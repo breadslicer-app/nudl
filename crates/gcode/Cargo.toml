@@ -1,0 +1,16 @@
+[package]
+name = "nudl-gcode"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "G-code writer: extrusion math, travel and retraction, speeds, fan, time estimate."
+
+[lints]
+workspace = true
+
+[dependencies]
+nudl-engine.workspace = true
+nudl-profile.workspace = true
+ryu.workspace = true
+itoa.workspace = true

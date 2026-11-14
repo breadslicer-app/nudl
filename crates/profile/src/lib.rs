@@ -1,0 +1,605 @@
+//! Printer, process and filament profiles.
+//!
+//! nudl reads Bambu Studio's profile JSON as is. A Bambu profile is a flat
+//! map of option name to value (a string, or an array of strings with one entry
+//! per extruder or per filament) and may `inherits` another profile of the same
+//! kind and `include` template files. [`flatten`] resolves both into one
+//! [`RawConfig`]; [`RawConfig::merge`] lays the machine, process and filament
+//! on top of each other, and [`PrintConfig::from_raw`] reads the options the
+//! engine uses into typed fields.
+//!
+//! The raw map is kept next to the typed config because the start and end
+//! G-code templates can reference any option by name.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// Kind of a Bambu profile, which is also its sub-folder in the vendor folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Machine,
+    Process,
+    Filament,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Machine => "machine",
+            Kind::Process => "process",
+            Kind::Filament => "filament",
+        }
+    }
+}
+
+/// Why a profile could not be loaded.
+#[derive(Debug)]
+pub enum ProfileError {
+    Io { path: PathBuf, source: std::io::Error },
+    Json { path: PathBuf, source: serde_json::Error },
+    NotAnObject { path: PathBuf },
+    InheritanceCycle { name: String },
+    Missing { key: String },
+    Invalid { key: String, value: String },
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(f, "cannot read {}: {source}", path.display()),
+            Self::Json { path, source } => write!(f, "{} is not valid JSON: {source}", path.display()),
+            Self::NotAnObject { path } => write!(f, "{} is not a JSON object", path.display()),
+            Self::InheritanceCycle { name } => write!(f, "profile {name:?} inherits itself"),
+            Self::Missing { key } => write!(f, "the profile has no option {key:?}"),
+            Self::Invalid { key, value } => write!(f, "option {key:?} has an invalid value {value:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ProfileError {}
+
+/// Keys that describe a profile file rather than a print option; they are
+/// not inherited.
+const META_KEYS: &[&str] = &["inherits", "include", "instantiation", "setting_id", "from", "type"];
+
+/// A flat map of option name to value, as Bambu Studio stores it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawConfig {
+    map: BTreeMap<String, Value>,
+}
+
+impl RawConfig {
+    /// Parses one profile document (no inheritance resolved).
+    pub fn from_json_str(text: &str, origin: &Path) -> Result<Self, ProfileError> {
+        let v: Value = serde_json::from_str(text).map_err(|source| ProfileError::Json {
+            path: origin.to_path_buf(),
+            source,
+        })?;
+        match v {
+            Value::Object(obj) => Ok(Self {
+                map: obj.into_iter().collect(),
+            }),
+            _ => Err(ProfileError::NotAnObject {
+                path: origin.to_path_buf(),
+            }),
+        }
+    }
+
+    /// Reads one profile file (no inheritance resolved).
+    pub fn read(path: &Path) -> Result<Self, ProfileError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ProfileError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_json_str(&text, path)
+    }
+
+    /// Writes the map as pretty JSON.
+    pub fn write(&self, path: &Path) -> Result<(), ProfileError> {
+        let obj: serde_json::Map<String, Value> =
+            self.map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let text = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
+        std::fs::write(path, text).map_err(|source| ProfileError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    /// Lays `other` on top of `self`: keys in `other` win.
+    pub fn merge(&mut self, other: &RawConfig) {
+        for (k, v) in &other.map {
+            self.map.insert(k.clone(), v.clone());
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: Value) {
+        self.map.insert(key.to_owned(), value);
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.map.get(key)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.map.iter()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// The value as a string; for arrays, the first entry (extruder 0).
+    #[must_use]
+    pub fn str(&self, key: &str) -> Option<&str> {
+        match self.map.get(key)? {
+            Value::String(s) => Some(s),
+            Value::Array(a) => a.first()?.as_str(),
+            _ => None,
+        }
+    }
+
+    fn require_str(&self, key: &str) -> Result<&str, ProfileError> {
+        self.str(key).ok_or_else(|| ProfileError::Missing { key: key.to_owned() })
+    }
+
+    /// A number. Accepts `"0.2"`, `["0.2"]` and percentages (`"15%"` reads as 15).
+    pub fn f64(&self, key: &str) -> Result<f64, ProfileError> {
+        let s = self.require_str(key)?;
+        parse_number(s).ok_or_else(|| ProfileError::Invalid {
+            key: key.to_owned(),
+            value: s.to_owned(),
+        })
+    }
+
+    /// A number, or `default` when the option is absent or `nil`.
+    #[must_use]
+    pub fn f64_or(&self, key: &str, default: f64) -> f64 {
+        self.str(key).and_then(parse_number).unwrap_or(default)
+    }
+
+    /// A percentage of `base`: `"50%"` reads as `base / 2`, a plain number as is.
+    #[must_use]
+    pub fn f64_or_percent_of(&self, key: &str, base: f64, default: f64) -> f64 {
+        match self.str(key) {
+            Some(s) if s.trim_end().ends_with('%') => {
+                parse_number(s).map_or(default, |p| base * p / 100.0)
+            }
+            Some(s) => parse_number(s).unwrap_or(default),
+            None => default,
+        }
+    }
+
+    /// A boolean stored as `"1"`/`"0"` or `"true"`/`"false"`.
+    #[must_use]
+    pub fn bool_or(&self, key: &str, default: bool) -> bool {
+        match self.str(key) {
+            Some("1" | "true") => true,
+            Some("0" | "false") => false,
+            _ => default,
+        }
+    }
+
+    /// A `WxH` point list such as `printable_area` (`["0x0", "256x0", ...]`).
+    #[must_use]
+    pub fn points(&self, key: &str) -> Vec<(f64, f64)> {
+        let Some(Value::Array(a)) = self.map.get(key) else {
+            return Vec::new();
+        };
+        a.iter()
+            .filter_map(|v| {
+                let (x, y) = v.as_str()?.split_once('x')?;
+                Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+            })
+            .collect()
+    }
+}
+
+fn parse_number(s: &str) -> Option<f64> {
+    let t = s.trim().trim_end_matches('%').trim();
+    if t.is_empty() || t == "nil" {
+        return None;
+    }
+    t.parse().ok()
+}
+
+/// A vendor folder of Bambu Studio profiles, such as
+/// `%APPDATA%\BambuStudio\system\BBL` or `resources\profiles\BBL`.
+#[derive(Clone, Debug)]
+pub struct VendorDir {
+    root: PathBuf,
+}
+
+impl VendorDir {
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn file(&self, kind: Kind, name: &str) -> PathBuf {
+        self.root.join(kind.folder()).join(format!("{name}.json"))
+    }
+
+    /// Loads profile `name` of `kind` with its `inherits` chain and `include`
+    /// files resolved. The result keeps `name` and drops the file metadata.
+    pub fn flatten(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
+        self.flatten_inner(kind, name, 0)
+    }
+
+    fn flatten_inner(&self, kind: Kind, name: &str, depth: u32) -> Result<RawConfig, ProfileError> {
+        if depth > 32 {
+            return Err(ProfileError::InheritanceCycle { name: name.to_owned() });
+        }
+        let own = RawConfig::read(&self.file(kind, name))?;
+        let mut out = match own.str("inherits") {
+            Some(parent) if !parent.is_empty() => self.flatten_inner(kind, parent, depth + 1)?,
+            _ => RawConfig::default(),
+        };
+        if let Some(Value::Array(includes)) = own.get("include") {
+            for inc in includes.iter().filter_map(Value::as_str) {
+                let mut part = RawConfig::read(&self.file(kind, inc))?;
+                part.map.remove("name");
+                out.merge(&part);
+            }
+        }
+        out.merge(&own);
+        for k in META_KEYS {
+            out.map.remove(*k);
+        }
+        Ok(out)
+    }
+}
+
+/// Loads machine, process and filament by name from `vendor` and merges them
+/// (machine, then process, then filament on top).
+pub fn load_bambu_set(
+    vendor: &VendorDir,
+    machine: &str,
+    process: &str,
+    filament: &str,
+) -> Result<ProfileSet, ProfileError> {
+    Ok(ProfileSet {
+        machine: vendor.flatten(Kind::Machine, machine)?,
+        process: vendor.flatten(Kind::Process, process)?,
+        filament: vendor.flatten(Kind::Filament, filament)?,
+    })
+}
+
+/// The 3 flattened profiles of a print.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileSet {
+    pub machine: RawConfig,
+    pub process: RawConfig,
+    pub filament: RawConfig,
+}
+
+impl ProfileSet {
+    /// Reads `machine.json`, `process.json` and `filament.json` (already
+    /// flattened) from `dir`.
+    pub fn read_dir(dir: &Path) -> Result<Self, ProfileError> {
+        Ok(Self {
+            machine: RawConfig::read(&dir.join("machine.json"))?,
+            process: RawConfig::read(&dir.join("process.json"))?,
+            filament: RawConfig::read(&dir.join("filament.json"))?,
+        })
+    }
+
+    /// Writes the 3 flattened profiles to `dir`.
+    pub fn write_dir(&self, dir: &Path) -> Result<(), ProfileError> {
+        self.machine.write(&dir.join("machine.json"))?;
+        self.process.write(&dir.join("process.json"))?;
+        self.filament.write(&dir.join("filament.json"))
+    }
+
+    /// Machine, then process, then filament, merged into one map. The names
+    /// of the 3 profiles are kept as `printer_settings_id`,
+    /// `print_settings_id` and `filament_settings_id`, as Bambu Studio does.
+    #[must_use]
+    pub fn merged(&self) -> RawConfig {
+        let mut out = self.machine.clone();
+        out.merge(&self.process);
+        out.merge(&self.filament);
+        for (key, src) in [
+            ("printer_settings_id", &self.machine),
+            ("print_settings_id", &self.process),
+            ("filament_settings_id", &self.filament),
+        ] {
+            if let Some(name) = src.str("name") {
+                out.set(key, Value::String(name.to_owned()));
+            }
+        }
+        out
+    }
+}
+
+/// Build plate types of the A1 family, with the option prefix of their bed
+/// temperature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BedType {
+    #[default]
+    TexturedPei,
+    SmoothPei,
+    CoolPlate,
+    EngineeringPlate,
+}
+
+impl BedType {
+    /// The name Bambu Studio uses for `curr_bed_type`.
+    #[must_use]
+    pub fn bambu_name(self) -> &'static str {
+        match self {
+            BedType::TexturedPei => "Textured PEI Plate",
+            BedType::SmoothPei => "High Temp Plate",
+            BedType::CoolPlate => "Cool Plate",
+            BedType::EngineeringPlate => "Engineering Plate",
+        }
+    }
+
+    fn temp_key(self) -> &'static str {
+        match self {
+            BedType::TexturedPei => "textured_plate_temp",
+            BedType::SmoothPei => "hot_plate_temp",
+            BedType::CoolPlate => "cool_plate_temp",
+            BedType::EngineeringPlate => "eng_plate_temp",
+        }
+    }
+}
+
+/// Per-feature speed (mm/s) and acceleration (mm/s², 0 = machine default).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub speed: f64,
+    pub accel: f64,
+}
+
+/// The options the engine and the G-code writer use, typed. Lengths in mm,
+/// speeds in mm/s, temperatures in °C, fan in percent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintConfig {
+    // Machine.
+    pub bed_shape: Vec<(f64, f64)>,
+    pub printable_height: f64,
+    pub nozzle_diameter: f64,
+    pub retraction_length: f64,
+    pub retraction_speed: f64,
+    pub deretraction_speed: f64,
+    pub retraction_minimum_travel: f64,
+    pub retract_when_changing_layer: bool,
+    pub wipe: bool,
+    pub wipe_distance: f64,
+    pub z_hop: f64,
+    pub max_accel_xy: f64,
+    pub max_speed_z: f64,
+    pub max_accel_z: f64,
+
+    // Process: layers and shells.
+    pub layer_height: f64,
+    pub first_layer_height: f64,
+    pub wall_loops: u32,
+    pub top_shell_layers: u32,
+    pub bottom_shell_layers: u32,
+    pub top_shell_thickness: f64,
+    pub bottom_shell_thickness: f64,
+    pub only_one_wall_top: bool,
+
+    // Process: infill.
+    /// 0..=1.
+    pub sparse_infill_density: f64,
+    pub sparse_infill_pattern: String,
+    pub infill_direction_deg: f64,
+    pub solid_infill_direction_deg: f64,
+    /// Fraction of the inner wall width the infill overlaps it by.
+    pub infill_wall_overlap: f64,
+    pub top_bottom_infill_wall_overlap: f64,
+    pub minimum_sparse_infill_area: f64,
+
+    // Process: line widths.
+    pub first_layer_line_width: f64,
+    pub outer_wall_line_width: f64,
+    pub inner_wall_line_width: f64,
+    pub sparse_infill_line_width: f64,
+    pub solid_infill_line_width: f64,
+    pub top_surface_line_width: f64,
+
+    // Process: speeds and accelerations.
+    pub outer_wall: Motion,
+    pub inner_wall: Motion,
+    pub sparse_infill: Motion,
+    pub solid_infill: Motion,
+    pub top_surface: Motion,
+    pub gap_infill: Motion,
+    pub bridge: Motion,
+    pub first_layer: Motion,
+    pub first_layer_infill_speed: f64,
+    pub travel: Motion,
+    pub default_accel: f64,
+    pub resolution: f64,
+    pub elephant_foot_compensation: f64,
+    pub seam_position: String,
+
+    // Filament.
+    pub filament_type: String,
+    pub filament_diameter: f64,
+    pub filament_density: f64,
+    pub filament_flow_ratio: f64,
+    pub max_volumetric_speed: f64,
+    pub nozzle_temperature: f64,
+    pub nozzle_temperature_first_layer: f64,
+    pub bed_type: BedType,
+    pub bed_temperature: f64,
+    pub bed_temperature_first_layer: f64,
+    pub fan_min_speed: f64,
+    pub fan_max_speed: f64,
+    pub fan_cooling_layer_time: f64,
+    pub slow_down_layer_time: f64,
+    pub slow_down_min_speed: f64,
+    pub close_fan_first_layers: u32,
+    pub filament_cost_per_kg: f64,
+}
+
+impl PrintConfig {
+    /// Reads the typed options from a merged map. `bed_type` picks which bed
+    /// temperature applies.
+    pub fn from_raw(raw: &RawConfig, bed_type: BedType) -> Result<Self, ProfileError> {
+        let nozzle = raw.f64("nozzle_diameter")?;
+        let line_width = raw.f64_or("line_width", nozzle * 1.05);
+        let width = |key: &str| raw.f64_or_percent_of(key, nozzle, line_width);
+        let default_accel = raw.f64_or("default_acceleration", 0.0);
+        let motion = |speed: &str, accel: &str| -> Result<Motion, ProfileError> {
+            let a = raw.f64_or_percent_of(accel, default_accel, 0.0);
+            Ok(Motion {
+                speed: raw.f64(speed)?,
+                accel: if a > 0.0 { a } else { default_accel },
+            })
+        };
+        let temp_key = bed_type.temp_key();
+        let percent = |key: &str, default: f64| raw.f64_or(key, default) / 100.0;
+        Ok(Self {
+            bed_shape: raw.points("printable_area"),
+            printable_height: raw.f64("printable_height")?,
+            nozzle_diameter: nozzle,
+            retraction_length: raw.f64_or("retraction_length", 0.8),
+            retraction_speed: raw.f64_or("retraction_speed", 30.0),
+            deretraction_speed: {
+                let d = raw.f64_or("deretraction_speed", 0.0);
+                if d > 0.0 { d } else { raw.f64_or("retraction_speed", 30.0) }
+            },
+            retraction_minimum_travel: raw.f64_or("retraction_minimum_travel", 1.0),
+            retract_when_changing_layer: raw.bool_or("retract_when_changing_layer", true),
+            wipe: raw.bool_or("wipe", false),
+            wipe_distance: raw.f64_or("wipe_distance", 0.0),
+            z_hop: raw.f64_or("z_hop", 0.0),
+            max_accel_xy: raw.f64_or("machine_max_acceleration_x", 10_000.0),
+            max_speed_z: raw.f64_or("machine_max_speed_z", 20.0),
+            max_accel_z: raw.f64_or("machine_max_acceleration_z", 500.0),
+
+            layer_height: raw.f64("layer_height")?,
+            first_layer_height: raw.f64("initial_layer_print_height")?,
+            wall_loops: raw.f64_or("wall_loops", 2.0) as u32,
+            top_shell_layers: raw.f64_or("top_shell_layers", 4.0) as u32,
+            bottom_shell_layers: raw.f64_or("bottom_shell_layers", 3.0) as u32,
+            top_shell_thickness: raw.f64_or("top_shell_thickness", 0.0),
+            bottom_shell_thickness: raw.f64_or("bottom_shell_thickness", 0.0),
+            only_one_wall_top: raw.bool_or("only_one_wall_top", false),
+
+            sparse_infill_density: percent("sparse_infill_density", 15.0),
+            sparse_infill_pattern: raw.str("sparse_infill_pattern").unwrap_or("grid").to_owned(),
+            infill_direction_deg: raw.f64_or("infill_direction", 45.0),
+            solid_infill_direction_deg: raw.f64_or("solid_infill_direction", 45.0),
+            infill_wall_overlap: percent("infill_wall_overlap", 15.0),
+            top_bottom_infill_wall_overlap: percent("top_bottom_infill_wall_overlap", 25.0),
+            minimum_sparse_infill_area: raw.f64_or("minimum_sparse_infill_area", 15.0),
+
+            first_layer_line_width: width("initial_layer_line_width"),
+            outer_wall_line_width: width("outer_wall_line_width"),
+            inner_wall_line_width: width("inner_wall_line_width"),
+            sparse_infill_line_width: width("sparse_infill_line_width"),
+            solid_infill_line_width: width("internal_solid_infill_line_width"),
+            top_surface_line_width: width("top_surface_line_width"),
+
+            outer_wall: motion("outer_wall_speed", "outer_wall_acceleration")?,
+            inner_wall: motion("inner_wall_speed", "inner_wall_acceleration")?,
+            sparse_infill: motion("sparse_infill_speed", "sparse_infill_acceleration")?,
+            solid_infill: motion("internal_solid_infill_speed", "internal_solid_infill_acceleration")?,
+            top_surface: motion("top_surface_speed", "top_surface_acceleration")?,
+            gap_infill: motion("gap_infill_speed", "default_acceleration")?,
+            bridge: motion("bridge_speed", "bridge_acceleration")?,
+            first_layer: motion("initial_layer_speed", "initial_layer_acceleration")?,
+            first_layer_infill_speed: raw.f64("initial_layer_infill_speed")?,
+            travel: motion("travel_speed", "travel_acceleration")?,
+            default_accel,
+            resolution: raw.f64_or("resolution", 0.012),
+            elephant_foot_compensation: raw.f64_or("elefant_foot_compensation", 0.0),
+            seam_position: raw.str("seam_position").unwrap_or("aligned").to_owned(),
+
+            filament_type: raw.str("filament_type").unwrap_or("PLA").to_owned(),
+            filament_diameter: raw.f64_or("filament_diameter", 1.75),
+            filament_density: raw.f64_or("filament_density", 1.24),
+            filament_flow_ratio: raw.f64_or("filament_flow_ratio", 1.0),
+            max_volumetric_speed: raw.f64_or("filament_max_volumetric_speed", 0.0),
+            nozzle_temperature: raw.f64("nozzle_temperature")?,
+            nozzle_temperature_first_layer: raw.f64_or(
+                "nozzle_temperature_initial_layer",
+                raw.f64("nozzle_temperature")?,
+            ),
+            bed_type,
+            bed_temperature: raw.f64_or(temp_key, 60.0),
+            bed_temperature_first_layer: raw.f64_or(
+                &format!("{temp_key}_initial_layer"),
+                raw.f64_or(temp_key, 60.0),
+            ),
+            fan_min_speed: raw.f64_or("fan_min_speed", 100.0),
+            fan_max_speed: raw.f64_or("fan_max_speed", 100.0),
+            fan_cooling_layer_time: raw.f64_or("fan_cooling_layer_time", 60.0),
+            slow_down_layer_time: raw.f64_or("slow_down_layer_time", 0.0),
+            slow_down_min_speed: raw.f64_or("slow_down_min_speed", 10.0),
+            close_fan_first_layers: raw.f64_or("close_fan_the_first_x_layers", 1.0) as u32,
+            filament_cost_per_kg: raw.f64_or("filament_cost", 0.0),
+        })
+    }
+
+    /// Cross-section area of the filament, mm².
+    #[must_use]
+    pub fn filament_area(&self) -> f64 {
+        let r = self.filament_diameter / 2.0;
+        std::f64::consts::PI * r * r
+    }
+}
+
+/// The bundled profile set for the Bambu Lab A1 with a 0.4 mm nozzle,
+/// "0.20mm Standard @BBL A1" and "Bambu PLA Basic @BBL A1", flattened.
+pub mod bundled {
+    use super::{Path, ProfileError, ProfileSet, RawConfig};
+
+    const MACHINE: &str = include_str!("../../../profiles/bbl-a1-0.4/machine.json");
+    const PROCESS: &str = include_str!("../../../profiles/bbl-a1-0.4/process.json");
+    const FILAMENT: &str = include_str!("../../../profiles/bbl-a1-0.4/filament.json");
+
+    /// The A1 0.4 / 0.20mm Standard / PLA Basic set.
+    pub fn a1_standard_pla() -> Result<ProfileSet, ProfileError> {
+        let origin = Path::new("profiles/bbl-a1-0.4");
+        Ok(ProfileSet {
+            machine: RawConfig::from_json_str(MACHINE, &origin.join("machine.json"))?,
+            process: RawConfig::from_json_str(PROCESS, &origin.join("process.json"))?,
+            filament: RawConfig::from_json_str(FILAMENT, &origin.join("filament.json"))?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_a1_profile_reads_into_typed_config() {
+        let set = bundled::a1_standard_pla().unwrap();
+        let cfg = PrintConfig::from_raw(&set.merged(), BedType::TexturedPei).unwrap();
+        assert!((cfg.layer_height - 0.2).abs() < 1e-9);
+        assert_eq!(cfg.wall_loops, 2);
+        assert!((cfg.sparse_infill_density - 0.15).abs() < 1e-9);
+        assert!((cfg.nozzle_diameter - 0.4).abs() < 1e-9);
+        assert!((cfg.bed_temperature - 65.0).abs() < 1e-9);
+        assert!((cfg.outer_wall.speed - 200.0).abs() < 1e-9);
+        assert!((cfg.outer_wall.accel - 5000.0).abs() < 1e-9);
+        // inner_wall_acceleration is 0 in the profile: falls back to default.
+        assert!((cfg.inner_wall.accel - 6000.0).abs() < 1e-9);
+        assert_eq!(cfg.bed_shape.len(), 4);
+    }
+
+    #[test]
+    fn percentages_and_nil_parse() {
+        assert_eq!(parse_number("15%"), Some(15.0));
+        assert_eq!(parse_number("nil"), None);
+        assert_eq!(parse_number(" 0.42 "), Some(0.42));
+    }
+}

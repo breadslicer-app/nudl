@@ -1,0 +1,13 @@
+nudl
+Copyright (C) 2026 SynrgStudio. Licensed under the GNU AGPL v3 or later.
+
+This project includes or derives from:
+
+- Breadslicer (https://github.com/breadslicer-app/breadslicer, AGPL-3.0) and
+  SoulCrafted Slicer (https://codeberg.org/SoulCrafted/Slicer; MyMiniFactory
+  Ltd, CTRLback SCCL; Apache-2.0): the crates under libs/, which keep their own
+  license headers.
+- Bambu Studio (https://github.com/bambulab/BambuStudio, AGPL-3.0): the printer,
+  process and filament profiles under profiles/, including the start, end and
+  layer-change G-code templates of the Bambu Lab A1.
+- Clipper2 (Angus Johnson, BSL-1.0) through clipper2-rust (Lars Brubaker).

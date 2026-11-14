@@ -1,0 +1,106 @@
+//! What the engine hands to the G-code writer: per layer, the extrusions in
+//! the order they are printed.
+
+use nudl_geom::{Path, Point};
+
+/// What an extrusion is, which decides its speed, acceleration, fan and the
+/// feature name in the G-code (`; FEATURE: ...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    OuterWall,
+    InnerWall,
+    GapFill,
+    SparseInfill,
+    SolidInfill,
+    TopSurface,
+    BottomSurface,
+    Bridge,
+    Skirt,
+    Brim,
+}
+
+impl Role {
+    /// The feature name Bambu Studio writes after `; FEATURE: `, which its
+    /// G-code viewer and the printer's progress reader recognise.
+    #[must_use]
+    pub fn bambu_feature(self) -> &'static str {
+        match self {
+            Role::OuterWall => "Outer wall",
+            Role::InnerWall => "Inner wall",
+            Role::GapFill => "Gap infill",
+            Role::SparseInfill => "Sparse infill",
+            Role::SolidInfill => "Internal solid infill",
+            Role::TopSurface => "Top surface",
+            Role::BottomSurface => "Bottom surface",
+            Role::Bridge => "Bridge",
+            Role::Skirt => "Skirt",
+            Role::Brim => "Brim",
+        }
+    }
+}
+
+/// One continuous extrusion. Points are in integer units (see
+/// [`nudl_geom::SCALE`]), in bed coordinates. A closed path returns to its
+/// first point; the writer adds that last segment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtrusionPath {
+    pub role: Role,
+    pub points: Path,
+    pub closed: bool,
+    /// Line width, mm.
+    pub width: f64,
+    /// Line height, mm (the layer height, or the first layer's).
+    pub height: f64,
+}
+
+impl ExtrusionPath {
+    /// Where the nozzle starts this path.
+    #[must_use]
+    pub fn first_point(&self) -> Point {
+        self.points[0]
+    }
+
+    /// Where the nozzle ends this path.
+    #[must_use]
+    pub fn last_point(&self) -> Point {
+        if self.closed {
+            self.points[0]
+        } else {
+            self.points[self.points.len() - 1]
+        }
+    }
+
+    /// Length, mm.
+    #[must_use]
+    pub fn length_mm(&self) -> f64 {
+        nudl_geom::length(&self.points, self.closed) / nudl_geom::SCALE
+    }
+}
+
+/// One printed layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerToolpaths {
+    /// 0-based.
+    pub index: usize,
+    /// Height of the top of this layer above the bed, mm (the Z the nozzle
+    /// prints at).
+    pub print_z: f64,
+    /// Thickness of this layer, mm.
+    pub height: f64,
+    /// Extrusions in print order. Consecutive paths of one island stay
+    /// together so travel is short.
+    pub paths: Vec<ExtrusionPath>,
+}
+
+/// The whole sliced plate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlicedPrint {
+    pub layers: Vec<LayerToolpaths>,
+    /// Bounds of everything printed on the first layer, mm: `(min, max)`.
+    /// The A1 start G-code levels the bed only over this area.
+    pub first_layer_bounds: ((f64, f64), (f64, f64)),
+    /// Bounds of the whole print, mm: `((min x, min y, min z), (max ...))`.
+    pub bounds: ((f64, f64, f64), (f64, f64, f64)),
+    /// How long each stage took, for `nudl bench`.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
+}
