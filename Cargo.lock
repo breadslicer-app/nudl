@@ -349,6 +349,7 @@ dependencies = [
 name = "nudl-bambu"
 version = "0.1.0"
 dependencies = [
+ "itoa",
  "md-5",
  "nudl-profile",
  "serde_json",
@@ -366,16 +367,23 @@ dependencies = [
  "nudl-profile",
  "sc-mesh-core",
  "sc-mesh-formats",
+ "sc-scene",
+ "sc-sl1cer",
+ "serde_json",
 ]
 
 [[package]]
 name = "nudl-engine"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "nudl-geom",
  "nudl-profile",
  "rayon",
  "sc-mesh-core",
+ "sc-mesh-fixtures",
+ "sc-mesh-formats",
+ "sc-scene",
  "sc-sl1cer",
 ]
 
@@ -383,10 +391,19 @@ dependencies = [
 name = "nudl-gcode"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "itoa",
+ "nudl-bambu",
  "nudl-engine",
+ "nudl-geom",
  "nudl-profile",
- "ryu",
+ "sc-mesh-core",
+ "sc-mesh-formats",
+ "sc-scene",
+ "sc-sl1cer",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

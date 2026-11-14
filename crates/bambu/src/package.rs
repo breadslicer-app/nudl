@@ -1,0 +1,407 @@
+//! The `.gcode.3mf` package Bambu printers print from: a zip (OPC) with the
+//! plate's G-code, its MD5, thumbnails and the metadata Bambu Studio writes.
+//!
+//! The layout mirrors Bambu Studio's (`bbs_3mf.cpp`, `_add_gcode_file_to_archive`
+//! and friends) for one plate, with one difference: Bambu also stores the full
+//! mesh of every object (`3D/Objects/object_N.model`, 17 MB for a Benchy),
+//! which only matters for reopening the project in the slicer. nudl writes an
+//! empty but valid `3D/3dmodel.model` instead.
+//!
+//! **To verify on hardware:** that the A1 prints a package without the object
+//! model (from the SD card and when sent over the network). If it refuses,
+//! the fix is to add a minimal object (its bounding box) to the model.
+
+use std::fmt::Write as _;
+use std::io::{Seek, Write};
+
+use md5::{Digest, Md5};
+use nudl_profile::RawConfig;
+use zip::CompressionMethod;
+use zip::write::{SimpleFileOptions, ZipWriter};
+
+/// The Bambu Studio version the package says it was written by. The firmware
+/// and Bambu Studio read it; this is the version whose output nudl mirrors.
+pub const BAMBU_COMPAT_VERSION: &str = "02.07.01.62";
+
+/// Why the package could not be written.
+#[derive(Debug)]
+pub enum PackageError {
+    Zip(zip::result::ZipError),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for PackageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Zip(e) => write!(f, "cannot write the .gcode.3mf: {e}"),
+            Self::Io(e) => write!(f, "cannot write the .gcode.3mf: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PackageError {}
+
+impl From<zip::result::ZipError> for PackageError {
+    fn from(e: zip::result::ZipError) -> Self {
+        Self::Zip(e)
+    }
+}
+
+impl From<std::io::Error> for PackageError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// What `slice_info.config` and `plate_1.json` report about the plate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceInfo {
+    /// Total estimated time, s.
+    pub prediction_s: f64,
+    pub weight_g: f64,
+    pub filament_used_m: f64,
+    /// Name shown for the object.
+    pub object_name: String,
+    /// Bounds of the first layer, mm: `[min x, min y, max x, max y]`.
+    pub first_layer_bbox: [f64; 4],
+    /// Area of the first layer, mm².
+    pub first_layer_area: f64,
+    pub layer_height: f64,
+    /// Bambu's plate name ("Textured PEI Plate", "Cool Plate", ...).
+    pub curr_bed_type: String,
+}
+
+/// Everything that goes into the package.
+#[derive(Clone, Copy, Debug)]
+pub struct PackageInput<'a> {
+    pub gcode: &'a [u8],
+    /// 512x512 PNG.
+    pub thumbnail_png: &'a [u8],
+    /// 128x128 PNG.
+    pub thumbnail_small_png: &'a [u8],
+    /// The merged print configuration, stored as `project_settings.config`.
+    pub config: &'a RawConfig,
+    pub info: &'a SliceInfo,
+}
+
+/// Uppercase hex MD5, as Bambu writes `plate_1.gcode.md5`.
+#[must_use]
+pub fn md5_upper_hex(data: &[u8]) -> String {
+    let digest = Md5::digest(data);
+    let mut s = String::with_capacity(32);
+    for b in digest {
+        let _ = write!(s, "{b:02X}");
+    }
+    s
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Bambu's short plate name used in `plate_1.json`.
+fn bed_type_short(curr_bed_type: &str) -> &'static str {
+    match curr_bed_type {
+        "Cool Plate" => "cool_plate",
+        "Engineering Plate" => "eng_plate",
+        "High Temp Plate" => "hot_plate",
+        "Supertack Plate" | "Cool Plate (SuperTack)" => "supertack_plate",
+        "Textured Cool Plate" => "textured_cool_plate",
+        _ => "textured_plate",
+    }
+}
+
+const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+ <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+ <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+ <Default Extension="png" ContentType="image/png"/>
+ <Default Extension="gcode" ContentType="text/x.gcode"/>
+</Types>"#;
+
+const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+ <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>
+ <Relationship Target="/Metadata/plate_1.png" Id="rel-4" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-middle"/>
+<Relationship Target="/Metadata/plate_1_small.png" Id="rel-5" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-small"/>
+</Relationships>"#;
+
+const MODEL_SETTINGS_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="/Metadata/plate_1.gcode" Id="rel-1" Type="http://schemas.bambulab.com/package/2021/gcode"/>
+</Relationships>"#;
+
+fn model_xml() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
+ <metadata name="Application">BambuStudio-{BAMBU_COMPAT_VERSION}</metadata>
+ <metadata name="BambuStudio:3mfVersion">1</metadata>
+ <metadata name="Generator">nudl {}</metadata>
+ <resources>
+ </resources>
+ <build>
+ </build>
+</model>
+"#,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn model_settings_xml() -> String {
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <metadata key="plater_name" value=""/>
+    <metadata key="locked" value="false"/>
+    <metadata key="filament_map_mode" value="Auto For Flush"/>
+    <metadata key="filament_maps" value="1"/>
+    <metadata key="gcode_file" value="Metadata/plate_1.gcode"/>
+    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>
+    <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_1.png"/>
+  </plate>
+  <assemble>
+  </assemble>
+</config>
+"#
+    .to_owned()
+}
+
+fn slice_info_xml(config: &RawConfig, info: &SliceInfo) -> String {
+    let nozzle = config.f64_or("nozzle_diameter", 0.4);
+    let ftype = config.str("filament_type").unwrap_or("PLA");
+    let fid = config.str("filament_id").or_else(|| config.str("filament_ids")).unwrap_or("");
+    let color = config
+        .str("filament_colour")
+        .or_else(|| config.str("default_filament_colour"))
+        .filter(|c| !c.is_empty())
+        .unwrap_or("#00AE42");
+    let mut s = String::with_capacity(2048);
+    let _ = write!(
+        s,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <header>
+    <header_item key="X-BBL-Client-Type" value="slicer"/>
+    <header_item key="X-BBL-Client-Version" value="{BAMBU_COMPAT_VERSION}"/>
+  </header>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="extruder_type" value="0"/>
+    <metadata key="nozzle_volume_type" value="0"/>
+    <metadata key="printer_model_id" value=""/>
+    <metadata key="nozzle_diameters" value="{nozzle}"/>
+    <metadata key="timelapse_type" value="0"/>
+    <metadata key="prediction" value="{prediction}"/>
+    <metadata key="weight" value="{weight:.2}"/>
+    <metadata key="first_layer_time" value="0.000000"/>
+    <metadata key="outside" value="false"/>
+    <metadata key="support_used" value="false"/>
+    <metadata key="label_object_enabled" value="false"/>
+    <metadata key="enable_filament_dynamic_map" value="false"/>
+    <metadata key="has_filament_switcher" value="false"/>
+    <metadata key="filament_maps" value="1"/>
+    <metadata key="limit_filament_maps" value="0"/>
+    <filament id="1" tray_info_idx="{fid}" type="{ftype}" color="{color}" used_m="{used_m:.2}" used_g="{weight:.2}" group_id="0" nozzle_diameter="{nozzle:.2}" volume_type="Standard" used_for_object="true" used_for_support="false"/>
+    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle}" volume_type="Standard"/>
+  </plate>
+</config>
+"#,
+        prediction = info.prediction_s.round() as i64,
+        weight = info.weight_g,
+        used_m = info.filament_used_m,
+        fid = xml_escape(fid),
+        ftype = xml_escape(ftype),
+        color = xml_escape(color),
+    );
+    s
+}
+
+fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
+    let color = config
+        .str("filament_colour")
+        .or_else(|| config.str("default_filament_colour"))
+        .filter(|c| !c.is_empty())
+        .unwrap_or("#00AE42");
+    let b = info.first_layer_bbox;
+    let v = serde_json::json!({
+        "bbox_all": b,
+        "bbox_objects": [{
+            "area": info.first_layer_area,
+            "bbox": b,
+            "id": 1,
+            "layer_height": info.layer_height,
+            "name": info.object_name,
+        }],
+        "bed_type": bed_type_short(&info.curr_bed_type),
+        "filament_colors": [color],
+        "filament_ids": [0],
+        "first_extruder": 0,
+        "first_layer_time": 0.0,
+        "is_seq_print": false,
+        "nozzle_diameter": config.f64_or("nozzle_diameter", 0.4),
+        "version": 2,
+    });
+    v.to_string()
+}
+
+fn project_settings(config: &RawConfig, info: &SliceInfo) -> Vec<u8> {
+    let mut obj = serde_json::Map::new();
+    for (k, v) in config.iter() {
+        obj.insert(k.clone(), v.clone());
+    }
+    obj.insert("curr_bed_type".into(), info.curr_bed_type.clone().into());
+    obj.insert("from".into(), "project".into());
+    obj.insert("name".into(), "project_settings".into());
+    obj.insert("version".into(), BAMBU_COMPAT_VERSION.into());
+    serde_json::to_vec_pretty(&serde_json::Value::Object(obj)).unwrap_or_default()
+}
+
+/// Writes the package to `w`.
+///
+/// # Errors
+///
+/// I/O and zip errors.
+pub fn write_gcode_3mf<W: Write + Seek>(w: W, input: &PackageInput<'_>) -> Result<W, PackageError> {
+    let mut zip = ZipWriter::new(w);
+    // Deflate level 1: 4x faster than the default for ~1.6x the size of the
+    // G-code, which compresses well anyway.
+    let deflate = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(1))
+        .large_file(input.gcode.len() >= u32::MAX as usize);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+
+    let mut put = |name: &str, data: &[u8], opts: SimpleFileOptions| -> Result<(), PackageError> {
+        zip.start_file(name, opts)?;
+        zip.write_all(data)?;
+        Ok(())
+    };
+    put("[Content_Types].xml", CONTENT_TYPES.as_bytes(), deflate)?;
+    put("_rels/.rels", RELS.as_bytes(), deflate)?;
+    put("3D/3dmodel.model", model_xml().as_bytes(), deflate)?;
+    // PNGs are already compressed.
+    put("Metadata/plate_1.png", input.thumbnail_png, stored)?;
+    put("Metadata/plate_no_light_1.png", input.thumbnail_png, stored)?;
+    put("Metadata/plate_1_small.png", input.thumbnail_small_png, stored)?;
+    put(
+        "Metadata/plate_1.json",
+        plate_json(input.config, input.info).as_bytes(),
+        deflate,
+    )?;
+    put(
+        "Metadata/project_settings.config",
+        &project_settings(input.config, input.info),
+        deflate,
+    )?;
+    put("Metadata/model_settings.config", model_settings_xml().as_bytes(), deflate)?;
+    put(
+        "Metadata/_rels/model_settings.config.rels",
+        MODEL_SETTINGS_RELS.as_bytes(),
+        deflate,
+    )?;
+    put(
+        "Metadata/slice_info.config",
+        slice_info_xml(input.config, input.info).as_bytes(),
+        deflate,
+    )?;
+    put(
+        "Metadata/plate_1.gcode.md5",
+        md5_upper_hex(input.gcode).as_bytes(),
+        deflate,
+    )?;
+    put("Metadata/plate_1.gcode", input.gcode, deflate)?;
+    Ok(zip.finish()?)
+}
+
+/// The package as bytes.
+///
+/// # Errors
+///
+/// See [`write_gcode_3mf`].
+pub fn gcode_3mf_bytes(input: &PackageInput<'_>) -> Result<Vec<u8>, PackageError> {
+    let cursor = std::io::Cursor::new(Vec::with_capacity(input.gcode.len() / 3 + 64 * 1024));
+    Ok(write_gcode_3mf(cursor, input)?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn md5_is_uppercase_hex() {
+        assert_eq!(md5_upper_hex(b""), "D41D8CD98F00B204E9800998ECF8427E");
+    }
+
+    #[test]
+    fn package_round_trips() {
+        let set = nudl_profile::bundled::a1_standard_pla().unwrap();
+        let config = set.merged();
+        let gcode = b"; HEADER_BLOCK_START\nG1 X1 Y2\n".repeat(1000);
+        let info = SliceInfo {
+            prediction_s: 2967.4,
+            weight_g: 11.744,
+            filament_used_m: 3.874,
+            object_name: "benchy & co".into(),
+            first_layer_bbox: [1.0, 2.0, 3.0, 4.0],
+            first_layer_area: 4.0,
+            layer_height: 0.2,
+            curr_bed_type: "Textured PEI Plate".into(),
+        };
+        let png = [0x89, b'P', b'N', b'G'];
+        let bytes = gcode_3mf_bytes(&PackageInput {
+            gcode: &gcode,
+            thumbnail_png: &png,
+            thumbnail_small_png: &png,
+            config: &config,
+            info: &info,
+        })
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        for name in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "3D/3dmodel.model",
+            "Metadata/plate_1.png",
+            "Metadata/plate_1_small.png",
+            "Metadata/plate_1.json",
+            "Metadata/project_settings.config",
+            "Metadata/model_settings.config",
+            "Metadata/slice_info.config",
+            "Metadata/plate_1.gcode.md5",
+            "Metadata/plate_1.gcode",
+        ] {
+            assert!(zip.by_name(name).is_ok(), "{name} missing");
+        }
+        let mut g = Vec::new();
+        zip.by_name("Metadata/plate_1.gcode").unwrap().read_to_end(&mut g).unwrap();
+        assert_eq!(g, gcode);
+        let mut md5 = String::new();
+        zip.by_name("Metadata/plate_1.gcode.md5").unwrap().read_to_string(&mut md5).unwrap();
+        assert_eq!(md5, md5_upper_hex(&gcode));
+        let mut si = String::new();
+        zip.by_name("Metadata/slice_info.config").unwrap().read_to_string(&mut si).unwrap();
+        assert!(si.contains(r#"<metadata key="prediction" value="2967"/>"#), "{si}");
+        assert!(si.contains(r#"used_g="11.74""#));
+        assert!(si.contains(r#"tray_info_idx="GFA00""#));
+        let mut pj = String::new();
+        zip.by_name("Metadata/plate_1.json").unwrap().read_to_string(&mut pj).unwrap();
+        let pj: serde_json::Value = serde_json::from_str(&pj).unwrap();
+        assert_eq!(pj["bed_type"], "textured_plate");
+        assert_eq!(pj["bbox_objects"][0]["name"], "benchy & co");
+    }
+}

@@ -21,3 +21,6 @@ nudl-gcode.workspace = true
 nudl-profile.workspace = true
 sc-mesh-formats.workspace = true
 sc-mesh-core.workspace = true
+sc-scene.workspace = true
+sc-sl1cer.workspace = true
+serde_json.workspace = true

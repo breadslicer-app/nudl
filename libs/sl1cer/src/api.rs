@@ -639,6 +639,32 @@ fn subtract_voids(mut solids: Vec<Polygon>, voids: Vec<Polygon>) -> Vec<Polygon>
     solids
 }
 
+/// nudl: slices an already-baked mesh (world space, millimetres) at the given
+/// plane heights, which must be strictly increasing. This is the FDM entry
+/// point: the layer heights come from the print settings rather than from a
+/// resin [`SliceProfile`]. The mesh is validated (and made sliceable) in place.
+///
+/// Layers run in parallel and are returned in the order of `zs`, each with
+/// its polygons (outer contour counter-clockwise plus holes).
+///
+/// # Errors
+///
+/// The validation errors of [`slice_leaf`], or
+/// [`SliceError::NonManifoldDuringStitching`] from a layer.
+pub fn slice_mesh_at_heights(mesh: &mut IndexedMesh, zs: &[f64]) -> Result<ContourStack, SliceError> {
+    let mesh = validate_baked(mesh).map_err(SliceError::from)?;
+    let topology = MeshTopology::from_edge_manifold(&mesh);
+    let shells = FaceShells::build(mesh.vertices(), mesh.faces());
+    let buckets = LayerBuckets::build(&mesh, zs);
+    let layers: Vec<Result<ContourLayer, SliceError>> = zs
+        .par_iter()
+        .enumerate()
+        .map(|(i, &z)| slice_layer(&mesh, z, &topology, &shells, buckets.faces_at(i)))
+        .collect();
+    let layers = layers.into_iter().collect::<Result<Vec<_>, _>>()?;
+    Ok(ContourStack::new_unchecked(layers))
+}
+
 #[cfg(test)]
 mod api_tests {
     use std::sync::Arc;
@@ -749,28 +775,3 @@ mod api_tests {
     }
 }
 
-/// nudl: slices an already-baked mesh (world space, millimetres) at the given
-/// plane heights, which must be strictly increasing. This is the FDM entry
-/// point: the layer heights come from the print settings rather than from a
-/// resin [`SliceProfile`]. The mesh is validated (and made sliceable) in place.
-///
-/// Layers run in parallel and are returned in the order of `zs`, each with
-/// its polygons (outer contour counter-clockwise plus holes).
-///
-/// # Errors
-///
-/// The validation errors of [`slice_leaf`], or
-/// [`SliceError::NonManifoldDuringStitching`] from a layer.
-pub fn slice_mesh_at_heights(mesh: &mut IndexedMesh, zs: &[f64]) -> Result<ContourStack, SliceError> {
-    let mesh = validate_baked(mesh).map_err(SliceError::from)?;
-    let topology = MeshTopology::from_edge_manifold(&mesh);
-    let shells = FaceShells::build(mesh.vertices(), mesh.faces());
-    let buckets = LayerBuckets::build(&mesh, zs);
-    let layers: Vec<Result<ContourLayer, SliceError>> = zs
-        .par_iter()
-        .enumerate()
-        .map(|(i, &z)| slice_layer(&mesh, z, &topology, &shells, buckets.faces_at(i)))
-        .collect();
-    let layers = layers.into_iter().collect::<Result<Vec<_>, _>>()?;
-    Ok(ContourStack::new_unchecked(layers))
-}

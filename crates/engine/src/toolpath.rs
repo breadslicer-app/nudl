@@ -49,7 +49,12 @@ pub struct ExtrusionPath {
     pub closed: bool,
     /// Line width, mm.
     pub width: f64,
-    /// Line height, mm (the layer height, or the first layer's).
+    /// Line height, mm (the layer height, or the first layer's). The
+    /// extruded section is Slic3r's rectangle with semicircular sides,
+    /// `height * (width - height * (1 - π/4))` ([`crate::mm3_per_mm`]); a
+    /// bridge is a round thread, written as `width == height` (its diameter),
+    /// which that formula turns into the circle's area. This is the flow
+    /// height only: the nozzle prints at the layer's `print_z`.
     pub height: f64,
 }
 

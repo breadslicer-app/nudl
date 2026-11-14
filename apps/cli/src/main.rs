@@ -1,1 +1,297 @@
-fn main() {}
+//! `nudl`: slice a model into a Bambu `.gcode.3mf` from the command line.
+
+mod model;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use nudl_gcode::WriterOptions;
+use nudl_gcode::export::export_gcode_3mf;
+use nudl_profile::{BedType, Kind, PrintConfig, ProfileSet, VendorDir};
+
+const USAGE: &str = "\
+nudl: a fast FDM slicer for Bambu Lab printers
+
+USAGE:
+  nudl slice <model.stl|.obj|.3mf> [options]
+  nudl bench <model> [--runs N] [options]
+  nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]
+
+SLICE OPTIONS:
+  -o, --output <file>    Output .gcode.3mf (default: next to the model)
+      --gcode <file>     Also write the plain G-code
+      --profiles <dir>   Flattened machine.json/process.json/filament.json
+                         (default: bundled A1 0.4 / 0.20mm Standard / PLA Basic)
+      --bed <plate>      textured (default), smooth, cool, engineering
+      --set key=value    Override a profile option (repeatable), e.g. --set sparse_infill_density=20%
+      --no-timelapse     Leave out the timelapse moves
+      --center X,Y       Where to place the model on the bed, mm (default: bed centre)
+";
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("slice") => slice_cmd(&args[1..], false),
+        Some("bench") => slice_cmd(&args[1..], true),
+        Some("profiles") if args.get(1).map(String::as_str) == Some("import") => {
+            profiles_import(&args[2..])
+        }
+        Some("-h" | "--help" | "help") | None => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
+    }
+}
+
+#[derive(Debug)]
+struct SliceArgs {
+    model: PathBuf,
+    output: Option<PathBuf>,
+    gcode: Option<PathBuf>,
+    profiles: Option<PathBuf>,
+    bed: BedType,
+    sets: Vec<(String, String)>,
+    timelapse: bool,
+    center: Option<(f64, f64)>,
+    runs: usize,
+}
+
+fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
+    let mut out = SliceArgs {
+        model: PathBuf::new(),
+        output: None,
+        gcode: None,
+        profiles: None,
+        bed: BedType::TexturedPei,
+        sets: Vec::new(),
+        timelapse: true,
+        center: None,
+        runs: 5,
+    };
+    let mut it = args.iter();
+    let mut model = None;
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .with_context(|| format!("{name} needs a value"))
+        };
+        match a.as_str() {
+            "-o" | "--output" => out.output = Some(value(a)?.into()),
+            "--gcode" => out.gcode = Some(value(a)?.into()),
+            "--profiles" => out.profiles = Some(value(a)?.into()),
+            "--bed" => {
+                out.bed = match value(a)?.as_str() {
+                    "textured" => BedType::TexturedPei,
+                    "smooth" => BedType::SmoothPei,
+                    "cool" => BedType::CoolPlate,
+                    "engineering" => BedType::EngineeringPlate,
+                    other => bail!("unknown bed {other:?}"),
+                }
+            }
+            "--set" => {
+                let kv = value(a)?;
+                let (k, v) = kv.split_once('=').context("--set takes key=value")?;
+                out.sets.push((k.to_owned(), v.to_owned()));
+            }
+            "--no-timelapse" => out.timelapse = false,
+            "--center" => {
+                let v = value(a)?;
+                let (x, y) = v.split_once(',').context("--center takes X,Y")?;
+                out.center = Some((x.trim().parse()?, y.trim().parse()?));
+            }
+            "--runs" => out.runs = value(a)?.parse()?,
+            s if s.starts_with('-') => bail!("unknown option {s:?}\n\n{USAGE}"),
+            s => {
+                if model.is_some() {
+                    bail!("only one model per slice for now");
+                }
+                model = Some(PathBuf::from(s));
+            }
+        }
+    }
+    out.model = model.context("which model? (nudl slice <model>)")?;
+    Ok(out)
+}
+
+/// Applies `--set key=value`: arrays (per-extruder options) get the value in
+/// every entry, plain strings are replaced.
+fn apply_sets(raw: &mut nudl_profile::RawConfig, sets: &[(String, String)]) {
+    use serde_json::Value;
+    for (k, v) in sets {
+        let new = match raw.get(k) {
+            Some(Value::Array(a)) => Value::Array(vec![Value::String(v.clone()); a.len().max(1)]),
+            _ => Value::String(v.clone()),
+        };
+        raw.set(k, new);
+    }
+}
+
+fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
+    let a = parse_slice_args(args)?;
+    let t_total = Instant::now();
+
+    let t = Instant::now();
+    let set = match &a.profiles {
+        Some(dir) => ProfileSet::read_dir(dir)?,
+        None => nudl_profile::bundled::a1_standard_pla()?,
+    };
+    let mut raw = set.merged();
+    apply_sets(&mut raw, &a.sets);
+    let cfg = PrintConfig::from_raw(&raw, a.bed)?;
+    let t_profile = t.elapsed();
+
+    let t = Instant::now();
+    let center = a.center.unwrap_or_else(|| model::bed_center(&cfg.bed_shape));
+    let mesh = model::load_on_bed(&a.model, center)?;
+    let t_load = t.elapsed();
+
+    let name = a
+        .model
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model")
+        .to_owned();
+    let options = WriterOptions {
+        timelapse: a.timelapse,
+    };
+
+    if bench {
+        return bench_runs(&mesh, &cfg, &raw, &options, &name, a.runs, t_load);
+    }
+
+    let t = Instant::now();
+    let print = nudl_engine::slice(&mesh, &cfg)?;
+    let t_slice = t.elapsed();
+
+    let t = Instant::now();
+    let exported = export_gcode_3mf(&print, &cfg, &raw, &options, &name)?;
+    let t_export = t.elapsed();
+
+    let output = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_output(&a.model));
+    std::fs::write(&output, &exported.package)
+        .with_context(|| format!("cannot write {}", output.display()))?;
+    if let Some(g) = &a.gcode {
+        std::fs::write(g, &exported.gcode.gcode)
+            .with_context(|| format!("cannot write {}", g.display()))?;
+    }
+
+    let s = &exported.gcode.stats;
+    println!("{}", output.display());
+    println!(
+        "  {} layers, {:.2} g ({:.2} m), {} estimated, {} KB",
+        s.layer_count,
+        s.filament_weight_g,
+        s.filament_length_mm / 1000.0,
+        hms(s.total_time_s),
+        exported.package.len() / 1024
+    );
+    println!(
+        "  profiles {}  load {}  slice {}  export {}  total {}",
+        ms(t_profile),
+        ms(t_load),
+        ms(t_slice),
+        ms(t_export),
+        ms(t_total.elapsed())
+    );
+    Ok(())
+}
+
+fn bench_runs(
+    mesh: &sc_mesh_core::IndexedMesh,
+    cfg: &PrintConfig,
+    raw: &nudl_profile::RawConfig,
+    options: &WriterOptions,
+    name: &str,
+    runs: usize,
+    t_load: Duration,
+) -> Result<()> {
+    let mut best: Option<(Duration, Vec<(&'static str, Duration)>)> = None;
+    let mut totals = Vec::with_capacity(runs);
+    for _ in 0..runs.max(1) {
+        let t = Instant::now();
+        let print = nudl_engine::slice(mesh, cfg)?;
+        let exported = export_gcode_3mf(&print, cfg, raw, options, name)?;
+        let total = t.elapsed();
+        totals.push(total);
+        if best.as_ref().is_none_or(|(b, _)| total < *b) {
+            let mut stages = print.timings.clone();
+            stages.extend(exported.timings.iter().copied());
+            best = Some((total, stages));
+        }
+    }
+    let Some((best_total, stages)) = best else {
+        return Ok(());
+    };
+    totals.sort();
+    let median = totals[totals.len() / 2];
+    println!("load {} (once)", ms(t_load));
+    println!(
+        "slice + export: best {}  median {}  ({} runs)",
+        ms(best_total),
+        ms(median),
+        totals.len()
+    );
+    for (stage, d) in stages {
+        println!("  {stage:<14} {}", ms(d));
+    }
+    Ok(())
+}
+
+fn profiles_import(args: &[String]) -> Result<()> {
+    let [vendor, out, rest @ ..] = args else {
+        bail!("usage: nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]");
+    };
+    let names = [
+        rest.first().map_or("Bambu Lab A1 0.4 nozzle", String::as_str),
+        rest.get(1).map_or("0.20mm Standard @BBL A1", String::as_str),
+        rest.get(2).map_or("Bambu PLA Basic @BBL A1", String::as_str),
+    ];
+    let vendor = VendorDir::new(vendor);
+    let set = ProfileSet {
+        machine: vendor.flatten(Kind::Machine, names[0])?,
+        process: vendor.flatten(Kind::Process, names[1])?,
+        filament: vendor.flatten(Kind::Filament, names[2])?,
+    };
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    set.write_dir(out)?;
+    println!(
+        "{}: machine {} / process {} / filament {} options",
+        out.display(),
+        set.machine.len(),
+        set.process.len(),
+        set.filament.len()
+    );
+    Ok(())
+}
+
+fn default_output(model: &Path) -> PathBuf {
+    let stem = model.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+    model.with_file_name(format!("{stem}.gcode.3mf"))
+}
+
+fn ms(d: Duration) -> String {
+    format!("{:.1} ms", d.as_secs_f64() * 1000.0)
+}
+
+fn hms(s: f64) -> String {
+    let s = s.round() as u64;
+    if s >= 3600 {
+        format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
+}

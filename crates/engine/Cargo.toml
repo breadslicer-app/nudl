@@ -15,3 +15,9 @@ nudl-profile.workspace = true
 rayon.workspace = true
 sc-mesh-core.workspace = true
 sc-sl1cer.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+sc-mesh-fixtures.workspace = true
+sc-mesh-formats.workspace = true
+sc-scene.workspace = true

@@ -1,0 +1,1102 @@
+//! The G-code writer: turns per-layer toolpaths into Bambu-style G-code.
+//!
+//! Each layer is first built as a list of [`Op`]s (moves with their speeds and
+//! accelerations, comments and commands), then timed with the motion planner,
+//! slowed down if it is shorter than the filament's minimum layer time, given
+//! its fan speed, and only then written out as text. This is Bambu's
+//! "cooling buffer" in one pass per layer.
+//!
+//! The file follows Bambu Studio's layout (header block, config block,
+//! executable block with the machine start G-code, per-layer markers that the
+//! printer and Bambu's viewer read, machine end G-code), and the progress
+//! lines `M73 P<percent> R<minutes>` are inserted afterwards from the time
+//! estimate, as Bambu's G-code processor does.
+
+use std::fmt::Write as _;
+
+use nudl_bambu::template::{Template, TemplateError, Vars, format_g};
+use nudl_bambu::vars::{PlateInfo, set_layer, start_vars};
+use nudl_engine::{ExtrusionPath, Role, SlicedPrint};
+use nudl_geom::Point;
+use nudl_profile::{PrintConfig, RawConfig};
+
+use crate::num::{push_comment_num, push_fixed, push_nm};
+use crate::planner::{Block, Limits, plan};
+
+/// Options of the writer that are not print settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WriterOptions {
+    /// Insert the timelapse G-code at the end of every layer.
+    pub timelapse: bool,
+}
+
+impl Default for WriterOptions {
+    fn default() -> Self {
+        Self { timelapse: true }
+    }
+}
+
+/// Why the G-code could not be written.
+#[derive(Debug)]
+pub enum GcodeError {
+    /// Nothing to print.
+    Empty,
+    /// A custom G-code template of the profile failed to parse or render.
+    Template { which: &'static str, error: TemplateError },
+}
+
+impl std::fmt::Display for GcodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "nothing to print"),
+            Self::Template { which, error } => write!(f, "{which}: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for GcodeError {}
+
+const ROLES: [Role; 10] = [
+    Role::OuterWall,
+    Role::InnerWall,
+    Role::GapFill,
+    Role::SparseInfill,
+    Role::SolidInfill,
+    Role::TopSurface,
+    Role::BottomSurface,
+    Role::Bridge,
+    Role::Skirt,
+    Role::Brim,
+];
+
+fn role_index(r: Role) -> usize {
+    ROLES.iter().position(|&x| x == r).unwrap_or(0)
+}
+
+/// What the print will take.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrintStats {
+    /// Everything, s: the model plus the start, end and timelapse G-code.
+    pub total_time_s: f64,
+    /// Printing the layers, s.
+    pub model_time_s: f64,
+    /// Start, end and timelapse G-code, s (moves and dwells only: heating
+    /// waits are not estimated).
+    pub custom_time_s: f64,
+    pub travel_time_s: f64,
+    /// Time per extrusion feature, s.
+    pub feature_times_s: Vec<(Role, f64)>,
+    /// Time of each layer, s.
+    pub layer_times_s: Vec<f64>,
+    pub filament_length_mm: f64,
+    pub filament_volume_mm3: f64,
+    pub filament_weight_g: f64,
+    pub filament_cost: f64,
+    pub layer_count: usize,
+    pub max_z: f64,
+    /// Lines of G-code.
+    pub line_count: usize,
+}
+
+/// The G-code text and its statistics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GcodeOutput {
+    pub gcode: Vec<u8>,
+    pub stats: PrintStats,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Op {
+    /// Text, newline-terminated (rendered templates, fixed commands).
+    Raw(String),
+    Static(&'static str),
+    Feature(Role),
+    Width(f64),
+    /// Extrusion speed for the next moves, mm/s (`G1 F...`).
+    Speed(f64),
+    /// `M204 S...`.
+    Accel(f64),
+    /// Part fan, 0..=255; set after the layer is timed.
+    Fan(f64),
+    Move(Move),
+    /// Time of the custom G-code just written, s.
+    CustomTime(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Move {
+    xy: Option<Point>,
+    z: Option<f64>,
+    e: Option<f64>,
+    /// Explicit feed, mm/s (travel, retract); `None` keeps the current one.
+    f: Option<f64>,
+    /// Displacement, mm.
+    d: [f64; 3],
+    role: Option<Role>,
+}
+
+/// Settings resolved once.
+struct Ctx<'a> {
+    cfg: &'a PrintConfig,
+    e_per_mm3: f64,
+    travel_speed: f64,
+    retract_len: f64,
+    retract_speed: f64,
+    deretract_speed: f64,
+    z_hop: f64,
+    overhang_fan: f64,
+    slow_down: bool,
+    layer_change: Template,
+    timelapse: Option<Template>,
+}
+
+/// Builds the ops of one layer, tracking the nozzle.
+struct LayerBuilder<'c, 'a> {
+    ctx: &'c Ctx<'a>,
+    ops: Vec<Op>,
+    pos: Point,
+    z: f64,
+    retracted: bool,
+    /// Points to wipe along after the last extrusion.
+    wipe_path: Vec<Point>,
+    feature: Option<Role>,
+    width: f64,
+    accel: f64,
+    fan_idx: usize,
+    /// The overhang fan is on for a bridge.
+    bridge_fan: bool,
+}
+
+impl Ctx<'_> {
+    fn speed(&self, role: Role, first: bool) -> f64 {
+        let c = self.cfg;
+        if first {
+            return match role {
+                Role::OuterWall | Role::InnerWall | Role::GapFill | Role::Skirt | Role::Brim => {
+                    c.first_layer.speed
+                }
+                _ => c.first_layer_infill_speed,
+            };
+        }
+        match role {
+            Role::OuterWall => c.outer_wall.speed,
+            Role::InnerWall => c.inner_wall.speed,
+            Role::GapFill => c.gap_infill.speed,
+            Role::SparseInfill => c.sparse_infill.speed,
+            Role::SolidInfill | Role::BottomSurface => c.solid_infill.speed,
+            Role::TopSurface => c.top_surface.speed,
+            Role::Bridge => c.bridge.speed,
+            Role::Skirt | Role::Brim => c.first_layer.speed,
+        }
+    }
+
+    fn accel(&self, role: Role, first: bool) -> f64 {
+        let c = self.cfg;
+        if first {
+            return c.first_layer.accel;
+        }
+        match role {
+            Role::OuterWall => c.outer_wall.accel,
+            Role::InnerWall => c.inner_wall.accel,
+            Role::GapFill => c.gap_infill.accel,
+            Role::SparseInfill => c.sparse_infill.accel,
+            Role::SolidInfill | Role::BottomSurface => c.solid_infill.accel,
+            Role::TopSurface => c.top_surface.accel,
+            Role::Bridge => c.bridge.accel,
+            Role::Skirt | Role::Brim => c.first_layer.accel,
+        }
+    }
+}
+
+fn mm(p: Point) -> (f64, f64) {
+    (nudl_geom::unscaled(p.x), nudl_geom::unscaled(p.y))
+}
+
+/// Slic3r's extruded volume per mm, mm³/mm.
+#[must_use]
+pub fn mm3_per_mm(width: f64, height: f64) -> f64 {
+    height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4))
+}
+
+impl<'c, 'a> LayerBuilder<'c, 'a> {
+    fn push_move(&mut self, xy: Option<Point>, z: Option<f64>, e: Option<f64>, f: Option<f64>, role: Option<Role>) {
+        let (dx, dy) = match xy {
+            Some(p) => {
+                let (a, b) = (mm(self.pos), mm(p));
+                (b.0 - a.0, b.1 - a.1)
+            }
+            None => (0.0, 0.0),
+        };
+        let dz = z.map_or(0.0, |z| z - self.z);
+        if let Some(p) = xy {
+            self.pos = p;
+        }
+        if let Some(z) = z {
+            self.z = z;
+        }
+        self.ops.push(Op::Move(Move {
+            xy,
+            z,
+            e,
+            f,
+            d: [dx, dy, dz],
+            role,
+        }));
+    }
+
+    fn set_accel(&mut self, a: f64) {
+        if (a - self.accel).abs() > 1e-6 {
+            self.accel = a;
+            self.ops.push(Op::Accel(a));
+        }
+    }
+
+    /// Retracts, wiping along the last extrusion first when it can.
+    fn retract(&mut self) {
+        if self.retracted {
+            return;
+        }
+        let c = self.ctx;
+        let len = c.retract_len;
+        if len <= 0.0 {
+            self.retracted = true;
+            return;
+        }
+        let mut left = len;
+        if c.cfg.wipe && c.cfg.wipe_distance > 0.0 && self.wipe_path.len() > 1 {
+            // Bambu retracts 95% while wiping and the rest after.
+            let wipe_e = 0.95 * len;
+            let path = std::mem::take(&mut self.wipe_path);
+            let mut budget = c.cfg.wipe_distance;
+            let mut moves = Vec::new();
+            for w in path.windows(2) {
+                let (a, b) = (mm(w[0]), mm(w[1]));
+                let seg = (b.0 - a.0).hypot(b.1 - a.1);
+                if seg < 1e-6 {
+                    continue;
+                }
+                if seg >= budget {
+                    let t = budget / seg;
+                    let end = Point::new(
+                        w[0].x + ((w[1].x - w[0].x) as f64 * t) as i64,
+                        w[0].y + ((w[1].y - w[0].y) as f64 * t) as i64,
+                    );
+                    moves.push((end, budget));
+                    budget = 0.0;
+                    break;
+                }
+                moves.push((w[1], seg));
+                budget -= seg;
+            }
+            let wiped = c.cfg.wipe_distance - budget;
+            if wiped > 1e-3 {
+                self.ops.push(Op::Static("; WIPE_START\n"));
+                for (p, seg) in moves {
+                    let e = -wipe_e * seg / wiped;
+                    self.push_move(Some(p), None, Some(e), None, None);
+                }
+                self.ops.push(Op::Static("; WIPE_END\n"));
+                left = len - wipe_e;
+            }
+        }
+        self.push_move(None, None, Some(-left), Some(c.retract_speed), None);
+        self.retracted = true;
+        self.wipe_path.clear();
+    }
+
+    fn deretract(&mut self) {
+        if self.retracted {
+            let c = self.ctx;
+            if c.retract_len > 0.0 {
+                self.push_move(None, None, Some(c.retract_len), Some(c.deretract_speed), None);
+            }
+            self.retracted = false;
+        }
+    }
+
+    /// Moves to `to` at `z`, retracting and lifting for long travels.
+    fn travel_to(&mut self, to: Point, z: f64, first_layer: bool) {
+        let c = self.ctx;
+        let dist = nudl_geom::dist(self.pos, to) / nudl_geom::SCALE;
+        let z_change = (z - self.z).abs() > 1e-6;
+        if dist < 1e-4 && !z_change {
+            return;
+        }
+        let long = dist > c.cfg.retraction_minimum_travel || z_change;
+        if long {
+            self.retract();
+        }
+        let travel_accel = if first_layer { c.cfg.default_accel } else { c.cfg.travel.accel };
+        self.set_accel(travel_accel);
+        if long && c.z_hop > 0.0 {
+            self.push_move(Some(to), Some(z + c.z_hop), None, Some(c.travel_speed), None);
+            self.push_move(None, Some(z), None, None, None);
+        } else {
+            if z_change {
+                self.push_move(None, Some(z), None, Some(c.travel_speed), None);
+            }
+            self.push_move(Some(to), None, None, Some(c.travel_speed), None);
+        }
+    }
+
+    fn extrude(&mut self, path: &ExtrusionPath, z: f64, first_layer: bool, layer_fan: f64) {
+        if path.points.len() < 2 {
+            return;
+        }
+        let c = self.ctx;
+        self.travel_to(path.first_point(), z, first_layer);
+        self.deretract();
+        if self.feature != Some(path.role) {
+            self.feature = Some(path.role);
+            self.ops.push(Op::Feature(path.role));
+            self.width = f64::NAN;
+            if path.role == Role::Bridge {
+                if !self.bridge_fan && c.overhang_fan > layer_fan {
+                    self.ops.push(Op::Fan(c.overhang_fan));
+                    self.bridge_fan = true;
+                }
+            } else if self.bridge_fan {
+                // Back from a bridge: restore the layer's fan (patched later).
+                self.ops.push(Op::Fan(f64::NAN));
+                self.bridge_fan = false;
+            }
+        }
+        if self.width.is_nan() || (path.width - self.width).abs() > 1e-6 {
+            self.width = path.width;
+            self.ops.push(Op::Width(path.width));
+        }
+        let flow = mm3_per_mm(path.width, path.height);
+        let mut v = c.speed(path.role, first_layer);
+        if c.cfg.max_volumetric_speed > 0.0 && flow > 0.0 {
+            v = v.min(c.cfg.max_volumetric_speed / flow);
+        }
+        self.ops.push(Op::Speed(v));
+        self.set_accel(c.accel(path.role, first_layer));
+        let e_per_mm = flow * c.e_per_mm3;
+        let n = path.points.len();
+        let count = if path.closed { n + 1 } else { n };
+        for i in 1..count {
+            let p = path.points[i % n];
+            let seg = nudl_geom::dist(self.pos, p) / nudl_geom::SCALE;
+            if seg < 1e-4 {
+                continue;
+            }
+            self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(path.role));
+        }
+        // Wipe along the start of a loop, or back along an open path.
+        self.wipe_path.clear();
+        if path.closed {
+            self.wipe_path.push(path.points[0]);
+            self.wipe_path.extend(path.points.iter().skip(1).take(16).copied());
+        } else {
+            self.wipe_path.extend(path.points.iter().rev().take(16).copied());
+        }
+    }
+}
+
+/// Planner state carried across layers (only positions; every layer's chain
+/// starts and ends at rest).
+struct Timer {
+    limits: Limits,
+    feed: f64,
+    accel: f64,
+    blocks: Vec<Block>,
+    times: Vec<f64>,
+    scratch: Vec<f64>,
+}
+
+impl Timer {
+    /// Times the moves of `ops` (from the current feed and acceleration), in
+    /// order. Returns the times in `self.times`; updates feed and accel.
+    fn time_ops(&mut self, ops: &[Op], speed_factor: f64, min_speed: f64) {
+        self.blocks.clear();
+        for op in ops {
+            match op {
+                Op::Speed(v) => self.feed = scaled_speed(*v, speed_factor, min_speed),
+                Op::Accel(a) => self.accel = *a,
+                Op::Move(m) => {
+                    if let Some(f) = m.f {
+                        self.feed = f;
+                    }
+                    let de = m.e.unwrap_or(0.0);
+                    self.blocks.push(self.limits.block(m.d[0], m.d[1], m.d[2], de, self.feed, self.accel));
+                }
+                _ => {}
+            }
+        }
+        plan(&self.blocks, self.limits.jerk_xy, &mut self.times, &mut self.scratch);
+    }
+}
+
+/// (extrusion time, total time) of the moves of `ops`, from their planned times.
+fn split_times(ops: &[Op], times: &[f64]) -> (f64, f64) {
+    let (mut ext, mut all) = (0.0, 0.0);
+    let mut i = 0;
+    for op in ops {
+        if let Op::Move(m) = op {
+            if m.role.is_some() {
+                ext += times[i];
+            }
+            all += times[i];
+            i += 1;
+        }
+    }
+    (ext, all)
+}
+
+fn scaled_speed(v: f64, factor: f64, min_speed: f64) -> f64 {
+    if factor >= 1.0 {
+        v
+    } else {
+        (v * factor).max(min_speed.min(v))
+    }
+}
+
+/// Machine limits of the time estimate, from the machine options.
+fn limits_from(raw: &RawConfig) -> Limits {
+    Limits {
+        max_speed_xy: raw
+            .f64_or("machine_max_speed_x", 500.0)
+            .min(raw.f64_or("machine_max_speed_y", 500.0)),
+        max_speed_z: raw.f64_or("machine_max_speed_z", 30.0),
+        max_speed_e: raw.f64_or("machine_max_speed_e", 30.0),
+        max_accel_xy: raw
+            .f64_or("machine_max_acceleration_x", 12_000.0)
+            .min(raw.f64_or("machine_max_acceleration_y", 12_000.0))
+            .min(raw.f64_or("machine_max_acceleration_extruding", 12_000.0)),
+        max_accel_z: raw.f64_or("machine_max_acceleration_z", 1_500.0),
+        accel_retract: raw.f64_or("machine_max_acceleration_retracting", 5_000.0),
+        jerk_xy: raw.f64_or("machine_max_jerk_x", 9.0),
+    }
+}
+
+/// Estimated time (s) of any G-code text with this machine's limits: moves
+/// (`G0`-`G3`, absolute or relative), accelerations (`M204 S`) and dwells
+/// (`G4`, `M400 S/P`). Heating waits are not counted. Used for the custom
+/// G-code blocks, and to check the estimator against other slicers' files.
+#[must_use]
+pub fn estimate_gcode_time(text: &str, raw: &RawConfig) -> f64 {
+    estimate_text(text, &limits_from(raw), raw.f64_or("default_acceleration", 6_000.0), [0.0; 3])
+}
+
+/// `start` is where the head is when the text begins, mm.
+fn estimate_text(text: &str, limits: &Limits, accel: f64, start: [f64; 3]) -> f64 {
+    let mut relative = false;
+    let mut pos = start;
+    let mut feed = 50.0;
+    let mut accel = accel;
+    let mut t = 0.0;
+    let mut blocks: Vec<Block> = Vec::new();
+    let (mut times, mut scratch) = (Vec::new(), Vec::new());
+    let mut flush = |blocks: &mut Vec<Block>, t: &mut f64| {
+        plan(blocks, limits.jerk_xy, &mut times, &mut scratch);
+        *t += times.iter().sum::<f64>();
+        blocks.clear();
+    };
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let mut words = code.split_ascii_whitespace();
+        let Some(cmd) = words.next() else { continue };
+        match cmd {
+            "G90" => relative = false,
+            "G91" => relative = true,
+            "M204" => {
+                for w in words {
+                    if let Some(v) = w.strip_prefix('S').and_then(|v| v.parse::<f64>().ok()) {
+                        accel = v;
+                    }
+                }
+            }
+            "G0" | "G1" | "G2" | "G3" => {
+                let mut target = if relative { [0.0; 3] } else { pos };
+                let (mut de, mut i, mut j) = (0.0, 0.0, 0.0);
+                for w in words {
+                    if w.len() < 2 {
+                        continue;
+                    }
+                    let (k, v) = w.split_at(1);
+                    let Ok(v) = v.parse::<f64>() else { continue };
+                    match k {
+                        "X" => target[0] = v,
+                        "Y" => target[1] = v,
+                        "Z" => target[2] = v,
+                        "E" => de = v,
+                        "F" => feed = v / 60.0,
+                        "I" => i = v,
+                        "J" => j = v,
+                        _ => {}
+                    }
+                }
+                let d = if relative {
+                    target
+                } else {
+                    [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]]
+                };
+                let start = pos;
+                for k in 0..3 {
+                    pos[k] = if relative { pos[k] + target[k] } else { target[k] };
+                }
+                let mut b = limits.block(d[0], d[1], d[2], de, feed.max(1.0), accel);
+                if (cmd == "G2" || cmd == "G3") && (i != 0.0 || j != 0.0) {
+                    // Arc length around the centre (start + I/J).
+                    let (cx, cy) = (start[0] + i, start[1] + j);
+                    let r = i.hypot(j);
+                    let a0 = (start[1] - cy).atan2(start[0] - cx);
+                    let a1 = (pos[1] - cy).atan2(pos[0] - cx);
+                    let mut sweep = a1 - a0;
+                    if cmd == "G3" && sweep <= 0.0 {
+                        sweep += std::f64::consts::TAU;
+                    }
+                    if cmd == "G2" && sweep >= 0.0 {
+                        sweep -= std::f64::consts::TAU;
+                    }
+                    let arc = (r * sweep.abs()).hypot(d[2]);
+                    if arc > b.len {
+                        b.len = arc;
+                    }
+                }
+                blocks.push(b);
+            }
+            "G4" | "M400" => {
+                flush(&mut blocks, &mut t);
+                for w in words {
+                    if w.len() < 2 {
+                        continue;
+                    }
+                    let (k, v) = w.split_at(1);
+                    let Ok(v) = v.parse::<f64>() else { continue };
+                    match k {
+                        "S" => t += v,
+                        "P" => t += v / 1000.0,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut blocks, &mut t);
+    t
+}
+
+fn render(t: &Template, vars: &Vars, which: &'static str) -> Result<String, GcodeError> {
+    let mut s = t
+        .render(vars)
+        .map_err(|error| GcodeError::Template { which, error })?;
+    if !s.ends_with('\n') {
+        s.push('\n');
+    }
+    Ok(s)
+}
+
+fn parse(raw: &RawConfig, key: &'static str) -> Result<Option<Template>, GcodeError> {
+    match raw.str(key) {
+        Some(src) if !src.is_empty() => Template::parse(src)
+            .map(Some)
+            .map_err(|error| GcodeError::Template { which: key, error }),
+        _ => Ok(None),
+    }
+}
+
+fn time_dhms(s: f64) -> String {
+    let s = s.round().max(0.0) as u64;
+    let (d, h, m, sec) = (s / 86_400, s / 3_600 % 24, s / 60 % 60, s % 60);
+    if d > 0 {
+        format!("{d}d {h}h {m}m {sec}s")
+    } else if h > 0 {
+        format!("{h}h {m}m {sec}s")
+    } else if m > 0 {
+        format!("{m}m {sec}s")
+    } else {
+        format!("{sec}s")
+    }
+}
+
+/// The config block value of an option, as Bambu serializes it: vectors of
+/// numbers joined by `,`, vectors of strings quoted and joined by `;`, and
+/// newlines escaped.
+fn config_value(v: &serde_json::Value, out: &mut String) {
+    fn esc(s: &str, out: &mut String) {
+        for c in s.chars() {
+            match c {
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                _ => out.push(c),
+            }
+        }
+    }
+    match v {
+        serde_json::Value::String(s) => esc(s, out),
+        serde_json::Value::Array(a) => {
+            let items: Vec<&str> = a.iter().filter_map(serde_json::Value::as_str).collect();
+            let numeric = items.iter().all(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'x' | b'%' | b'e' | b'+'))
+            });
+            if numeric {
+                out.push_str(&items.join(","));
+            } else {
+                for (i, s) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(';');
+                    }
+                    out.push('"');
+                    esc(s, out);
+                    out.push('"');
+                }
+            }
+        }
+        other => {
+            let _ = write!(out, "{other}");
+        }
+    }
+}
+
+/// Writes the G-code of `print`.
+///
+/// `raw` is the merged configuration (machine, process, filament): it holds
+/// the custom G-code templates and the options they reference.
+///
+/// # Errors
+///
+/// [`GcodeError::Empty`] when there is nothing to print, and template errors
+/// from the profile's custom G-code.
+#[allow(clippy::too_many_lines)]
+pub fn write_gcode(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+) -> Result<GcodeOutput, GcodeError> {
+    if print.layers.is_empty() {
+        return Err(GcodeError::Empty);
+    }
+    let limits = limits_from(raw);
+    let ctx = Ctx {
+        cfg,
+        e_per_mm3: cfg.filament_flow_ratio / cfg.filament_area(),
+        travel_speed: cfg.travel.speed,
+        retract_len: cfg.retraction_length,
+        retract_speed: cfg.retraction_speed,
+        deretract_speed: cfg.deretraction_speed,
+        z_hop: cfg.z_hop,
+        overhang_fan: raw.f64_or("overhang_fan_speed", 100.0) * 2.55,
+        slow_down: raw.bool_or("slow_down_for_layer_cooling", true),
+        layer_change: parse(raw, "layer_change_gcode")?.unwrap_or_default(),
+        timelapse: if opts.timelapse { parse(raw, "time_lapse_gcode")? } else { None },
+    };
+
+    let ((bx0, by0, _), (bx1, by1, top)) = print.bounds;
+    let ((fx0, fy0), (fx1, fy1)) = print.first_layer_bounds;
+    let plate = PlateInfo {
+        print_min: (bx0, by0),
+        print_max: (bx1, by1),
+        first_layer_min: (fx0, fy0),
+        first_layer_max: (fx1, fy1),
+        total_layer_count: print.layers.len(),
+        max_print_z: top,
+        curr_bed_type: cfg.bed_type.bambu_name().to_owned(),
+    };
+    let mut vars = start_vars(raw, &plate);
+    vars.set_int("filament_extruder_id", 0);
+    vars.set_int("current_filament_id", 0);
+
+    let mut timer = Timer {
+        limits,
+        feed: 50.0,
+        accel: cfg.default_accel,
+        blocks: Vec::new(),
+        times: Vec::new(),
+        scratch: Vec::new(),
+    };
+
+    // --- Body: start G-code, layers, end G-code. ---------------------------
+    let mut body: Vec<u8> = Vec::with_capacity(print.layers.len() * 16 * 1024);
+    // (byte offset after a line, cumulative time at that point)
+    let mut timeline: Vec<(usize, f32)> = Vec::with_capacity(print.layers.len() * 600);
+    let mut now = 0.0f64;
+    let mut stats = PrintStats {
+        layer_count: print.layers.len(),
+        max_z: top,
+        ..PrintStats::default()
+    };
+    let mut role_time = [0.0f64; ROLES.len()];
+
+    // Machine limits and the start G-code.
+    let lim_line = |key: &str| raw.f64_or(key, 0.0).round() as i64;
+    let _ = write!(
+        body_str(&mut body),
+        "M201 X{} Y{} Z{} E{}\nM203 X{} Y{} Z{} E{}\nM204 P{} R{} T{}\nM205 X{:.2} Y{:.2} Z{:.2} E{:.2}\nM106 S0\n; FEATURE: Custom\n",
+        lim_line("machine_max_acceleration_x"),
+        lim_line("machine_max_acceleration_y"),
+        lim_line("machine_max_acceleration_z"),
+        lim_line("machine_max_acceleration_e"),
+        lim_line("machine_max_speed_x"),
+        lim_line("machine_max_speed_y"),
+        lim_line("machine_max_speed_z"),
+        lim_line("machine_max_speed_e"),
+        lim_line("machine_max_acceleration_extruding"),
+        lim_line("machine_max_acceleration_retracting"),
+        // Legacy Marlin (Bambu's "marlin") takes the printing acceleration for travel.
+        if raw.str("gcode_flavor") == Some("marlin") {
+            lim_line("machine_max_acceleration_extruding")
+        } else {
+            lim_line("machine_max_acceleration_travel")
+        },
+        raw.f64_or("machine_max_jerk_x", 9.0),
+        raw.f64_or("machine_max_jerk_y", 9.0),
+        raw.f64_or("machine_max_jerk_z", 3.0),
+        raw.f64_or("machine_max_jerk_e", 3.0),
+    );
+    let mut custom_text = String::new();
+    if let Some(t) = parse(raw, "machine_start_gcode")? {
+        custom_text.push_str(&render(&t, &vars, "machine_start_gcode")?);
+    }
+    custom_text.push_str("; MACHINE_START_GCODE_END\n");
+    if let Some(t) = parse(raw, "filament_start_gcode")? {
+        custom_text.push_str(&render(&t, &vars, "filament_start_gcode")?);
+    }
+    custom_text.push_str(";VT0 H-1\nG90\nG21\nM83 ; use relative distances for extrusion\nM981 S1 P20000 ;open spaghetti detector\n");
+    let t_start = estimate_text(&custom_text, &limits, cfg.default_accel, [0.0; 3]);
+    body.extend_from_slice(custom_text.as_bytes());
+    now += t_start;
+    stats.custom_time_s += t_start;
+    timeline.push((body.len(), now as f32));
+
+    // Layers.
+    let mut pos = Point::new(0, 0);
+    let mut z = cfg.first_layer_height;
+    let mut retracted = false;
+    let mut feature: Option<Role> = None;
+    let mut width = f64::NAN;
+    let mut accel = cfg.default_accel;
+    let mut fan = -1.0f64;
+    let mut cur_f = f64::NAN;
+    let mut wipe_path: Vec<Point> = Vec::new();
+    let last = print.layers.len() - 1;
+
+    for (li, layer) in print.layers.iter().enumerate() {
+        let first = li == 0;
+        let mut b = LayerBuilder {
+            ctx: &ctx,
+            ops: Vec::with_capacity(layer.paths.len() * 8 + 32),
+            pos,
+            z,
+            retracted,
+            wipe_path: std::mem::take(&mut wipe_path),
+            feature,
+            width,
+            accel,
+            fan_idx: 0,
+            bridge_fan: false,
+        };
+        // Layer change.
+        let mut head = String::with_capacity(160);
+        head.push_str("; CHANGE_LAYER\n; Z_HEIGHT: ");
+        push_str_num(&mut head, layer.print_z);
+        head.push_str("\n; LAYER_HEIGHT: ");
+        push_str_num(&mut head, layer.height);
+        head.push('\n');
+        b.ops.push(Op::Raw(head));
+        if cfg.retract_when_changing_layer || first {
+            b.retract();
+        }
+        set_layer(&mut vars, li, layer.print_z, layer.print_z);
+        b.ops.push(Op::Raw(render(&ctx.layer_change, &vars, "layer_change_gcode")?));
+        b.fan_idx = b.ops.len();
+        b.ops.push(Op::Fan(0.0));
+        if li == 1 {
+            b.ops.push(Op::Static("; open powerlost recovery\nM1003 S1\n"));
+            if (cfg.nozzle_temperature - cfg.nozzle_temperature_first_layer).abs() > 0.5 {
+                b.ops.push(Op::Raw(format!("M104 S{}\n", cfg.nozzle_temperature.round())));
+            }
+            if (cfg.bed_temperature - cfg.bed_temperature_first_layer).abs() > 0.5 {
+                b.ops.push(Op::Raw(format!("M140 S{}\n", cfg.bed_temperature.round())));
+            }
+        }
+        // The layer's fan is decided after timing; bridges compare against
+        // the minimum so they always get the overhang fan.
+        let fan_floor = cfg.fan_min_speed * 2.55;
+        for path in &layer.paths {
+            b.extrude(path, layer.print_z, first, fan_floor);
+        }
+        if li == last {
+            b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
+            b.retract();
+            b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
+        } else if let Some(tl) = &ctx.timelapse {
+            b.retract();
+            let text = render(tl, &vars, "time_lapse_gcode")?;
+            let (hx, hy) = mm(b.pos);
+            let t = estimate_text(&text, &limits, cfg.default_accel, [hx, hy, b.z]);
+            b.ops.push(Op::Raw(text));
+            b.ops.push(Op::CustomTime(t));
+            // The timelapse moves the head; the next travel re-lifts.
+            b.z = layer.print_z + 0.4;
+        }
+
+        // Time the layer, slow it down if too short, pick the fan.
+        let (saved_feed, saved_accel) = (timer.feed, timer.accel);
+        timer.time_ops(&b.ops, 1.0, 0.0);
+        let (mut ext_t, total_t) = split_times(&b.ops, &timer.times);
+        let other_t = total_t - ext_t;
+        let mut factor = 1.0;
+        let target = cfg.slow_down_layer_time;
+        let mut layer_t = ext_t + other_t;
+        if ctx.slow_down && !first && target > 0.0 && layer_t < target && ext_t > 0.0 {
+            // Scale the extrusion speeds; accelerations make time not exactly
+            // proportional to 1/speed, so refine the factor a few times.
+            for _ in 0..4 {
+                factor = (factor * ext_t / (target - other_t).max(1e-3)).min(1.0);
+                timer.feed = saved_feed;
+                timer.accel = saved_accel;
+                timer.time_ops(&b.ops, factor, cfg.slow_down_min_speed);
+                (ext_t, layer_t) = split_times(&b.ops, &timer.times);
+                if layer_t >= 0.98 * target || factor >= 1.0 {
+                    break;
+                }
+            }
+        }
+        timer.feed = saved_feed;
+        timer.accel = saved_accel;
+        timer.time_ops(&b.ops, factor, cfg.slow_down_min_speed);
+        layer_t = timer.times.iter().sum();
+        let fan_pct = if li < cfg.close_fan_first_layers as usize {
+            0.0
+        } else if layer_t < cfg.slow_down_layer_time {
+            cfg.fan_max_speed
+        } else if layer_t < cfg.fan_cooling_layer_time && cfg.fan_cooling_layer_time > cfg.slow_down_layer_time {
+            let t = (layer_t - cfg.slow_down_layer_time) / (cfg.fan_cooling_layer_time - cfg.slow_down_layer_time);
+            cfg.fan_max_speed - (cfg.fan_max_speed - cfg.fan_min_speed) * t
+        } else {
+            cfg.fan_min_speed
+        };
+        let layer_fan = (fan_pct * 2.55).clamp(0.0, 255.0);
+        b.ops[b.fan_idx] = Op::Fan(layer_fan);
+        for op in &mut b.ops[b.fan_idx + 1..] {
+            if let Op::Fan(f) = op
+                && f.is_nan()
+            {
+                *f = layer_fan;
+            }
+        }
+
+        // Emit.
+        let mut mi = 0;
+        for op in &b.ops {
+            match op {
+                Op::Raw(s) => body.extend_from_slice(s.as_bytes()),
+                Op::Static(s) => body.extend_from_slice(s.as_bytes()),
+                Op::Feature(r) => {
+                    body.extend_from_slice(b"; FEATURE: ");
+                    body.extend_from_slice(r.bambu_feature().as_bytes());
+                    body.push(b'\n');
+                }
+                Op::Width(w) => {
+                    body.extend_from_slice(b"; LINE_WIDTH: ");
+                    let mut s = String::new();
+                    format_g(*w, &mut s);
+                    body.extend_from_slice(s.as_bytes());
+                    body.push(b'\n');
+                }
+                Op::Speed(v) => {
+                    let v = scaled_speed(*v, factor, cfg.slow_down_min_speed);
+                    if (v - cur_f).abs() > 1e-9 || cur_f.is_nan() {
+                        cur_f = v;
+                        body.extend_from_slice(b"G1 F");
+                        push_fixed(&mut body, v * 60.0, 3);
+                        body.push(b'\n');
+                    }
+                }
+                Op::Accel(a) => {
+                    body.extend_from_slice(b"M204 S");
+                    push_fixed(&mut body, *a, 0);
+                    body.push(b'\n');
+                }
+                Op::Fan(f) => {
+                    if (f - fan).abs() > 1e-6 || li == 0 {
+                        fan = *f;
+                        body.extend_from_slice(b"M106 S");
+                        push_fixed(&mut body, *f, 2);
+                        body.push(b'\n');
+                    }
+                }
+                Op::Move(m) => {
+                    body.extend_from_slice(b"G1");
+                    if let Some(p) = m.xy {
+                        body.extend_from_slice(b" X");
+                        push_nm(&mut body, p.x);
+                        body.extend_from_slice(b" Y");
+                        push_nm(&mut body, p.y);
+                    }
+                    if let Some(z) = m.z {
+                        body.extend_from_slice(b" Z");
+                        push_fixed(&mut body, z, 3);
+                    }
+                    if let Some(e) = m.e {
+                        body.extend_from_slice(b" E");
+                        push_fixed(&mut body, e, 5);
+                        if m.role.is_some() {
+                            stats.filament_length_mm += e;
+                        }
+                    }
+                    if let Some(f) = m.f {
+                        cur_f = f;
+                        body.extend_from_slice(b" F");
+                        push_fixed(&mut body, f * 60.0, 3);
+                    }
+                    body.push(b'\n');
+                    let t = timer.times[mi];
+                    mi += 1;
+                    now += t;
+                    match m.role {
+                        Some(r) => role_time[role_index(r)] += t,
+                        None => stats.travel_time_s += t,
+                    }
+                    timeline.push((body.len(), now as f32));
+                }
+                Op::CustomTime(t) => {
+                    now += t;
+                    stats.custom_time_s += t;
+                    timeline.push((body.len(), now as f32));
+                }
+            }
+        }
+        let custom_in_layer: f64 = b
+            .ops
+            .iter()
+            .map(|o| if let Op::CustomTime(t) = o { *t } else { 0.0 })
+            .sum();
+        stats.layer_times_s.push(layer_t + custom_in_layer);
+        stats.model_time_s += layer_t;
+
+        pos = b.pos;
+        z = b.z;
+        retracted = b.retracted;
+        wipe_path = b.wipe_path;
+        feature = b.feature;
+        width = b.width;
+        accel = b.accel;
+    }
+
+    // End G-code.
+    set_layer(&mut vars, last, print.layers[last].print_z, top);
+    let mut end = String::from("M106 S0\nM981 S0 P20000 ; close spaghetti detector\n; FEATURE: Custom\n; MACHINE_END_GCODE_START\n");
+    if let Some(t) = parse(raw, "filament_end_gcode")? {
+        end.push_str(&render(&t, &vars, "filament_end_gcode")?);
+    }
+    if let Some(t) = parse(raw, "machine_end_gcode")? {
+        end.push_str(&render(&t, &vars, "machine_end_gcode")?);
+    }
+    let (ex, ey) = mm(pos);
+    let t_end = estimate_text(&end, &limits, cfg.default_accel, [ex, ey, z]);
+    body.extend_from_slice(end.as_bytes());
+    now += t_end;
+    stats.custom_time_s += t_end;
+    timeline.push((body.len(), now as f32));
+
+    let total = now;
+    stats.total_time_s = total;
+    stats.feature_times_s = ROLES
+        .iter()
+        .zip(role_time)
+        .filter(|(_, t)| *t > 0.0)
+        .map(|(r, t)| (*r, t))
+        .collect();
+    stats.filament_volume_mm3 = stats.filament_length_mm * cfg.filament_area();
+    stats.filament_weight_g = stats.filament_volume_mm3 * cfg.filament_density / 1000.0;
+    stats.filament_cost = stats.filament_weight_g / 1000.0 * cfg.filament_cost_per_kg;
+
+    // --- Assemble: header, config, executable block with progress. ---------
+    let mut out: Vec<u8> = Vec::with_capacity(body.len() + body.len() / 40 + 64 * 1024);
+    {
+        let mut h = String::with_capacity(1024);
+        let _ = write!(
+            h,
+            "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n; model printing time: {}; total estimated time: {}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n; CONFIG_BLOCK_START\n",
+            env!("CARGO_PKG_VERSION"),
+            nudl_bambu::package::BAMBU_COMPAT_VERSION,
+            time_dhms(total - stats.custom_time_s),
+            time_dhms(total),
+            print.layers.len(),
+            stats.filament_length_mm,
+            // Bambu labels mm³ as cm³ here; the printer reads it as written.
+            stats.filament_volume_mm3,
+            stats.filament_weight_g,
+            g(cfg.filament_density),
+            g(cfg.filament_diameter),
+            top,
+        );
+        for (k, v) in raw.iter() {
+            h.push_str("; ");
+            h.push_str(k);
+            h.push_str(" = ");
+            config_value(v, &mut h);
+            h.push('\n');
+        }
+        h.push_str("; CONFIG_BLOCK_END\n\n; EXECUTABLE_BLOCK_START\n");
+        out.extend_from_slice(h.as_bytes());
+    }
+    // Progress: percent done and minutes left, written whenever either changes.
+    let progress = |t: f64| -> (u32, u32) {
+        let p = if total > 0.0 { (100.0 * t / total).floor().clamp(0.0, 99.0) } else { 0.0 };
+        (p as u32, ((total - t).max(0.0) / 60.0).round() as u32)
+    };
+    let mut buf = itoa::Buffer::new();
+    let mut put_m73 = |out: &mut Vec<u8>, (p, r): (u32, u32)| {
+        out.extend_from_slice(b"M73 P");
+        out.extend_from_slice(buf.format(p).as_bytes());
+        out.extend_from_slice(b" R");
+        out.extend_from_slice(buf.format(r).as_bytes());
+        out.push(b'\n');
+    };
+    let mut last_pr = progress(0.0);
+    put_m73(&mut out, last_pr);
+    let mut cursor = 0usize;
+    for &(off, t) in &timeline {
+        out.extend_from_slice(&body[cursor..off]);
+        cursor = off;
+        let pr = progress(f64::from(t));
+        if pr != last_pr {
+            last_pr = pr;
+            put_m73(&mut out, pr);
+        }
+    }
+    out.extend_from_slice(&body[cursor..]);
+    out.extend_from_slice(b"M73 P100 R0\n; EXECUTABLE_BLOCK_END\n\n");
+    stats.line_count = memchr_count(&out);
+    Ok(GcodeOutput { gcode: out, stats })
+}
+
+fn memchr_count(b: &[u8]) -> usize {
+    b.iter().filter(|&&c| c == b'\n').count()
+}
+
+fn g(v: f64) -> String {
+    let mut s = String::new();
+    format_g(v, &mut s);
+    s
+}
+
+fn push_str_num(s: &mut String, v: f64) {
+    let mut b = Vec::with_capacity(12);
+    push_comment_num(&mut b, v, 3);
+    s.push_str(std::str::from_utf8(&b).unwrap_or("0"));
+}
+
+/// `write!` into a byte buffer.
+fn body_str(b: &mut Vec<u8>) -> ByteWriter<'_> {
+    ByteWriter(b)
+}
+
+struct ByteWriter<'a>(&'a mut Vec<u8>);
+
+impl std::fmt::Write for ByteWriter<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.extend_from_slice(s.as_bytes());
+        Ok(())
+    }
+}
