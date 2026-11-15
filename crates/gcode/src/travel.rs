@@ -99,7 +99,7 @@ impl Rules {
         if len < self.min_travel {
             return false;
         }
-        if last_role == Some(Role::OuterWall) {
+        if matches!(last_role, Some(Role::OuterWall | Role::OverhangWall)) {
             return true;
         }
         if self.reduce_infill
@@ -117,7 +117,7 @@ impl Rules {
 
 /// Bambu's `is_perimeter`.
 pub(crate) fn is_wall(r: Role) -> bool {
-    matches!(r, Role::OuterWall | Role::InnerWall)
+    matches!(r, Role::OuterWall | Role::InnerWall | Role::OverhangWall)
 }
 
 /// Walls and internal-region borders of one layer, in a uniform grid, plus

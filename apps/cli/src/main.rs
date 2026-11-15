@@ -1,6 +1,26 @@
 //! `nudl`: slice a model into a Bambu `.gcode.3mf` from the command line.
 
-mod model;
+
+// mimalloc: the engine allocates many small polygons from many threads; the
+// system allocator costs ~15% of slice time there.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// `print!` that ignores a closed stdout (for example `nudl ... | head`).
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+
+/// `println!` that ignores a closed stdout.
+macro_rules! outln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($t)*);
+    }};
+}
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -59,7 +79,7 @@ fn run() -> Result<()> {
         Some("check") => check_cmd(&args[1..]),
         Some("compare") => compare_cmd(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
-            print!("{USAGE}");
+            out!("{USAGE}");
             Ok(())
         }
         Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
@@ -168,8 +188,8 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let t_profile = t.elapsed();
 
     let t = Instant::now();
-    let center = a.center.unwrap_or_else(|| model::bed_center(&cfg.bed_shape));
-    let mesh = model::load_on_bed(&a.model, center)?;
+    let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
+    let mesh = nudl_model::load_on_bed(&a.model, center)?;
     let t_load = t.elapsed();
 
     let name = a
@@ -206,8 +226,8 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     }
 
     let s = &exported.gcode.stats;
-    println!("{}", output.display());
-    println!(
+    outln!("{}", output.display());
+    outln!(
         "  {} layers, {:.2} g ({:.2} m), {} estimated, {} KB",
         s.layer_count,
         s.filament_weight_g,
@@ -215,7 +235,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         hms(s.total_time_s),
         exported.package.len() / 1024
     );
-    println!(
+    outln!(
         "  profiles {}  load {}  slice {}  export {}  total {}",
         ms(t_profile),
         ms(t_load),
@@ -229,12 +249,12 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         let errors = report.count(nudl_check::Severity::Error);
         let warnings = report.count(nudl_check::Severity::Warning);
         if report.passes() {
-            println!(
+            outln!(
                 "  check: OK to print ({warnings} warnings) in {}",
                 ms(t.elapsed())
             );
         } else {
-            print!(
+            out!(
                 "{}",
                 nudl_check::compare::render_check(&output.display().to_string(), &report)
             );
@@ -272,15 +292,15 @@ fn bench_runs(
     };
     totals.sort();
     let median = totals[totals.len() / 2];
-    println!("load {} (once)", ms(t_load));
-    println!(
+    outln!("load {} (once)", ms(t_load));
+    outln!(
         "slice + export: best {}  median {}  ({} runs)",
         ms(best_total),
         ms(median),
         totals.len()
     );
     for (stage, d) in stages {
-        println!("  {stage:<14} {}", ms(d));
+        outln!("  {stage:<14} {}", ms(d));
     }
     Ok(())
 }
@@ -303,7 +323,7 @@ fn profiles_import(args: &[String]) -> Result<()> {
     let out = Path::new(out);
     std::fs::create_dir_all(out)?;
     set.write_dir(out)?;
-    println!(
+    outln!(
         "{}: machine {} / process {} / filament {} options",
         out.display(),
         set.machine.len(),
@@ -322,8 +342,8 @@ fn check_cmd(args: &[String]) -> Result<()> {
         let t = Instant::now();
         let report = nudl_check::check_file(Path::new(f))
             .with_context(|| format!("cannot check {f}"))?;
-        print!("{}", nudl_check::compare::render_check(f, &report));
-        println!("  checked in {}", ms(t.elapsed()));
+        out!("{}", nudl_check::compare::render_check(f, &report));
+        outln!("  checked in {}", ms(t.elapsed()));
         all_ok &= report.passes();
     }
     if !all_ok {
@@ -344,11 +364,11 @@ fn compare_cmd(args: &[String]) -> Result<()> {
     let c = nudl_check::check_file(Path::new(candidate.as_str()))
         .with_context(|| format!("cannot check {candidate}"))?;
     let cmp = nudl_check::compare::compare(r, c);
-    print!(
+    out!(
         "{}",
         nudl_check::compare::render_compare(reference, candidate, &cmp, strict)
     );
-    println!("
+    outln!("
 compared in {}", ms(t.elapsed()));
     if !cmp.passes(strict) {
         std::process::exit(1);

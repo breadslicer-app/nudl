@@ -1,8 +1,10 @@
 //! Infill: parallel lines clipped to a region, chained into serpentines.
 //!
-//! Solid surfaces (top, bottom, bridge, internal solid) are monotonic
-//! rectilinear: lines at the solid direction, turned 90° every layer, swept
-//! from one side to the other. Sparse "grid" is 2 sets of lines (the infill
+//! Solid surfaces (top, bottom, internal solid) are monotonic rectilinear:
+//! lines at the solid direction, turned 90° every layer, swept from one side
+//! to the other. Bridges run in the direction the surface stage picked for
+//! each one; narrow internal solid and the floating vertical shell are
+//! concentric ([`crate::concentric`]). Sparse "grid" is 2 sets of lines (the infill
 //! direction and 90° from it) on every layer, anchored to the bed origin so
 //! they stack from layer to layer.
 //!
@@ -11,14 +13,17 @@
 //! region, which turns most of a region into a few long extrusions instead of
 //! many short ones (fewer travels and retractions).
 //
-// TODO: bridge direction from the anchors (libslic3r BridgeDetector), bridge
-// flow, other sparse patterns (gyroid, cubic, lightning), infill anchors along
-// the walls, ironing.
+// TODO: Bambu's even spacing of solid lines (adjust_solid_spacing), other
+// sparse patterns (gyroid, cubic, lightning), ironing.
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
 
 use crate::perimeters::{IslandWalls, LayerWidths, spacing};
+
+// Kept next to its only caller rather than in lib.rs.
+#[path = "infill_connect.rs"]
+mod infill_connect;
 use crate::surfaces::LayerSurfaces;
 use crate::toolpath::{ExtrusionPath, Role};
 
@@ -187,6 +192,10 @@ struct FillKind {
     angles: [Option<f64>; 2],
     /// Overlap with the inner wall, mm.
     overlap: f64,
+    /// Flow height, mm (the layer height; a thick bridge's diameter).
+    height: f64,
+    /// Concentric loops instead of lines.
+    concentric: bool,
 }
 
 /// Infill of every island of one layer, in island order.
@@ -207,29 +216,43 @@ pub(crate) fn make_fills(
         step: spacing(width, height),
         angles: [Some(solid_angle), None],
         overlap,
+        height,
+        concentric: false,
     };
-    let bottom = if layer_index == 0 {
-        solid_kind(Role::BottomSurface, widths.bottom, tb_overlap)
-    } else {
-        // Bridges are round threads of the nozzle's diameter (bridge flow 1),
-        // laid a little apart: width = height = diameter, which the flow
-        // formula turns into the thread's circular section.
-        // TODO: bridge_flow from the profile, bridge direction detection.
-        let d = cfg.nozzle_diameter;
-        FillKind {
-            role: Role::Bridge,
-            width: d,
-            step: d + BRIDGE_EXTRA_SPACING,
-            angles: [Some(solid_angle), None],
-            overlap: tb_overlap,
-        }
+    let concentric_kind = |role: Role| FillKind {
+        concentric: true,
+        ..solid_kind(role, widths.solid, in_overlap)
     };
-    let bridge_height = if layer_index == 0 { height } else { cfg.nozzle_diameter };
-    let mut kinds: Vec<(&Paths, FillKind)> = vec![
-        (&surfaces.bottom, bottom),
-        (&surfaces.solid, solid_kind(Role::SolidInfill, widths.solid, in_overlap)),
-        (&surfaces.top, solid_kind(Role::TopSurface, widths.top, tb_overlap)),
-    ];
+    let mut kinds: Vec<(&Paths, FillKind)> = vec![(&surfaces.bottom, solid_kind(Role::BottomSurface, widths.bottom, tb_overlap))];
+    for b in &surfaces.bridges {
+        // Bambu: internal bridges are always thick, round threads of the
+        // nozzle's diameter laid a little apart (width = height = diameter,
+        // which the flow formula turns into the thread's circle); external
+        // ones are normal solid lines with the bridge flow unless
+        // `thick_bridges` is on.
+        let kind = if b.internal || cfg.thick_bridges {
+            let d = cfg.nozzle_diameter * cfg.bridge_flow.max(0.0).sqrt();
+            FillKind {
+                role: Role::Bridge,
+                width: d,
+                step: d + BRIDGE_EXTRA_SPACING,
+                angles: [Some(b.angle_deg), None],
+                overlap: if b.internal { in_overlap } else { tb_overlap },
+                height: d,
+                concentric: false,
+            }
+        } else {
+            FillKind {
+                angles: [Some(b.angle_deg), None],
+                ..solid_kind(Role::Bridge, widths.solid, tb_overlap)
+            }
+        };
+        kinds.push((&b.area, kind));
+    }
+    kinds.push((&surfaces.solid, solid_kind(Role::SolidInfill, widths.solid, in_overlap)));
+    kinds.push((&surfaces.narrow_solid, concentric_kind(Role::SolidInfill)));
+    kinds.push((&surfaces.floating, concentric_kind(Role::FloatingVerticalShell)));
+    kinds.push((&surfaces.top, solid_kind(Role::TopSurface, widths.top, tb_overlap)));
     if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
         let sp = spacing(widths.sparse, height);
         let grid = cfg.sparse_infill_pattern != "rectilinear" && cfg.sparse_infill_pattern != "line";
@@ -250,6 +273,8 @@ pub(crate) fn make_fills(
                 step,
                 angles,
                 overlap: in_overlap,
+                height,
+                concentric: false,
             },
         ));
     }
@@ -266,18 +291,66 @@ pub(crate) fn make_fills(
                 if region.is_empty() {
                     continue;
                 }
-                let path_height = if kind.role == Role::Bridge { bridge_height } else { height };
-                let line_spacing = if kind.role == Role::Bridge { kind.step } else { spacing(kind.width, height) };
+                let path_height = kind.height;
+                let line_spacing = if kind.role == Role::SparseInfill { spacing(kind.width, height) } else { kind.step };
                 let inset = scaled(line_spacing / 2.0 - kind.overlap) as f64;
                 let clip_base = nudl_geom::offset(&base, -inset, Join::Miter);
                 let clip: ExPolygons = nudl_geom::intersection_ex(region, &clip_base);
                 if clip.is_empty() {
                     continue;
                 }
+                if kind.concentric {
+                    // The concentric generator works on the material region
+                    // (to the walls plus the overlap), not the line centres.
+                    let material = nudl_geom::intersection_ex(
+                        region,
+                        &nudl_geom::offset(&base, scaled(kind.overlap) as f64, Join::Miter),
+                    );
+                    out.extend(crate::concentric::concentric(
+                        &material,
+                        kind.role,
+                        kind.width,
+                        path_height,
+                        line_spacing,
+                        cfg.resolution,
+                    ));
+                    continue;
+                }
                 let clip_paths = nudl_geom::to_paths(&clip);
                 let step = scaled(kind.step) as f64;
                 let min_len = scaled(kind.width * 0.5) as f64;
                 let max_link = step * 3.0;
+                if kind.role == Role::SparseInfill {
+                    // Both directions together, joined along the walls like
+                    // libslic3r's connect_infill.
+                    let lines: Vec<[Point; 2]> = kind
+                        .angles
+                        .iter()
+                        .flatten()
+                        .flat_map(|a| hatch(&clip_paths, *a, step, min_len))
+                        .map(|seg| [seg.a, seg.b])
+                        .collect();
+                    let flow_spacing = spacing(kind.width, cfg.layer_height);
+                    let anchor_max = cfg.sparse_infill_anchor_max.resolve(flow_spacing);
+                    let anchor = cfg.sparse_infill_anchor.resolve(flow_spacing).min(anchor_max);
+                    let connected = infill_connect::connect_infill(
+                        &lines,
+                        &clip_paths,
+                        scaled(flow_spacing) as f64,
+                        scaled(anchor) as f64,
+                        scaled(anchor_max) as f64,
+                    );
+                    for points in connected {
+                        out.push(ExtrusionPath {
+                            role: kind.role,
+                            points,
+                            closed: false,
+                            width: kind.width,
+                            height: path_height,
+                        });
+                    }
+                    continue;
+                }
                 for angle in kind.angles.iter().flatten() {
                     let segs = hatch(&clip_paths, *angle, step, min_len);
                     for points in chain(segs, &clip, max_link) {

@@ -15,10 +15,16 @@
 //! classic generator; when nothing fits past the last wall, the whole inside
 //! is gap fill and there is no infill.
 //
-// TODO: only_one_wall_top, Arachne (variable-width walls), thin-wall
-// detection, Bambu's narrower outer wall for small islands.
+//! One wall on top (`only_one_wall_top`, Bambu's `top_one_wall_type = all
+//! top`): the object's topmost layer gets only the outer wall, and where a
+//! layer's top surface (not covered by the layer above) is wider than the
+//! top area threshold, the inner walls stop short of it so the top surface
+//! fill reaches the outer wall.
+//
+// TODO: Arachne (variable-width walls), thin-wall detection, Bambu's
+// narrower outer wall for small islands.
 
-use nudl_geom::{ExPolygon, ExPolygons, Join, Path, scaled};
+use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, scaled};
 use nudl_profile::PrintConfig;
 
 use crate::gap_fill::{GapParams, make_gap_fill};
@@ -96,17 +102,93 @@ impl LayerWidths {
     }
 }
 
+/// The outlines of the layers next to the one being walled.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Neighbours<'a> {
+    /// The layer above; `None` on the object's topmost layer.
+    pub(crate) upper: Option<&'a Paths>,
+    /// The layer below; `None` on the first layer.
+    pub(crate) lower: Option<&'a Paths>,
+}
+
 /// Walls of every island of one layer.
 pub(crate) fn make_walls(
     slices: &[ExPolygon],
     height: f64,
     widths: &LayerWidths,
     cfg: &PrintConfig,
+    nb: Neighbours<'_>,
 ) -> Vec<IslandWalls> {
+    // The layer above grown by the top area threshold, shared by every
+    // island's one-wall-on-top split.
+    let upper_grown = match nb.upper {
+        Some(upper) if cfg.only_one_wall_top && cfg.wall_loops > 1 => {
+            let ext_sp = scaled(spacing(widths.outer, height)) as f64;
+            let min_width = cfg.top_area_threshold * (ext_sp / 2.0).max(scaled(widths.inner) as f64 / 2.0);
+            Some(nudl_geom::offset(upper, min_width, Join::Miter))
+        }
+        _ => None,
+    };
     slices
         .iter()
-        .map(|island| island_walls(island, height, widths, cfg))
+        .map(|island| island_walls(island, height, widths, cfg, nb, upper_grown.as_ref()))
         .collect()
+}
+
+/// Bambu's "only one wall on top": splits the region inside the outer wall
+/// (`last`, the outer wall's centreline region) into what keeps the inner
+/// walls and the top surface they leave to the top fill. Returns the new
+/// `last` and the top fill region (bounded by the outer wall's inner edge).
+#[allow(clippy::too_many_arguments)]
+fn one_wall_top(
+    last: &ExPolygons,
+    upper_grown: &Paths,
+    lower: Option<&Paths>,
+    widths: &LayerWidths,
+    ext_spacing: f64,
+    inner_spacing: f64,
+    has_gap_fill: bool,
+    cfg: &PrintConfig,
+) -> (ExPolygons, Paths) {
+    let wall_loops = f64::from(cfg.wall_loops);
+    let ext_sp = scaled(ext_spacing) as f64;
+    let in_sp = scaled(inner_spacing) as f64;
+    let mut offset_top = 1.5 * (scaled(widths.outer) as f64 + in_sp * (wall_loops - 1.0));
+    let inner_part = 0.9 * if cfg.wall_loops <= 1 { 0.0 } else { in_sp * (wall_loops - 1.0) };
+    offset_top = if offset_top > inner_part { offset_top - inner_part } else { 0.0 };
+    let min_width = cfg.top_area_threshold * (ext_sp / 2.0).max(scaled(widths.inner) as f64 / 2.0);
+
+    let last_paths = nudl_geom::to_paths(last);
+    let fill_clip = nudl_geom::offset(&last_paths, -ext_sp, Join::Miter);
+    let top = nudl_geom::difference(&last_paths, upper_grown);
+    if top.is_empty() {
+        return (last.clone(), Paths::new());
+    }
+    let temp_gap = nudl_geom::difference(&top, &fill_clip);
+    let mut inner = nudl_geom::difference(
+        &last_paths,
+        &nudl_geom::offset(&top, offset_top + min_width - ext_sp / 2.0, Join::Miter),
+    );
+    if let Some(lower) = lower {
+        let bridge_offset = ext_sp.max(scaled(widths.inner) as f64);
+        let over_air = nudl_geom::difference(&last_paths, lower);
+        if !over_air.is_empty() {
+            let checker = nudl_geom::offset(&over_air, 1.5 * bridge_offset, Join::Miter);
+            if !nudl_geom::intersection(&checker, &inner).is_empty() {
+                inner.extend(checker);
+                inner = nudl_geom::union(&inner);
+            }
+        }
+    }
+    let top_fill = nudl_geom::difference(&fill_clip, &inner);
+    let mut new_last = nudl_geom::intersection(&inner, &last_paths);
+    if has_gap_fill {
+        new_last.extend(temp_gap);
+    }
+    // The top fill reaches the outer wall's inner edge.
+    let edge = nudl_geom::offset(&last_paths, -ext_sp / 2.0, Join::Miter);
+    let top_region = nudl_geom::intersection(&edge, &nudl_geom::offset(&top_fill, ext_sp / 2.0, Join::Miter));
+    (nudl_geom::union_ex(&new_last), top_region)
 }
 
 fn island_walls(
@@ -114,12 +196,19 @@ fn island_walls(
     height: f64,
     widths: &LayerWidths,
     cfg: &PrintConfig,
+    nb: Neighbours<'_>,
+    upper_grown: Option<&Paths>,
 ) -> IslandWalls {
     let ext_spacing = spacing(widths.outer, height);
     let inner_spacing = spacing(widths.inner, height);
     let has_gap_fill = cfg.gap_infill.speed > 0.0;
     let look_past_last = has_gap_fill && cfg.sparse_infill_density > 0.0;
-    let loop_number = cfg.wall_loops as usize;
+    let mut loop_number = cfg.wall_loops as usize;
+    // Bambu: the object's topmost layer gets only the outer wall.
+    if cfg.only_one_wall_top && nb.upper.is_none() && loop_number > 1 {
+        loop_number = 1;
+    }
+    let mut top_region = Paths::new();
     let mut loops = Vec::new();
     let mut gaps: ExPolygons = Vec::new();
     let mut last: ExPolygons = vec![island.clone()];
@@ -181,6 +270,26 @@ fn island_walls(
         }
         last = next;
         made += 1;
+        if i == 0
+            && loop_number > 1
+            && cfg.only_one_wall_top
+            && let Some(upper) = upper_grown
+        {
+            {
+                let (new_last, top) = one_wall_top(
+                    &last,
+                    upper,
+                    nb.lower,
+                    widths,
+                    ext_spacing,
+                    inner_spacing,
+                    has_gap_fill,
+                    cfg,
+                );
+                last = new_last;
+                top_region = top;
+            }
+        }
     }
 
     let gap_params = GapParams {
@@ -192,7 +301,7 @@ fn island_walls(
     };
     let (gap_fill, covered) = make_gap_fill(&gaps, &gap_params);
 
-    let fill_base = if cfg.wall_loops == 0 {
+    let mut fill_base = if cfg.wall_loops == 0 {
         vec![island.clone()]
     } else if made == 0 || nothing_left {
         Vec::new()
@@ -216,6 +325,12 @@ fn island_walls(
             Join::Miter,
         )
     };
+
+    if !top_region.is_empty() {
+        let mut all = nudl_geom::to_paths(&fill_base);
+        all.extend(top_region);
+        fill_base = nudl_geom::union_ex(&all);
+    }
 
     IslandWalls {
         outline: island.clone(),
@@ -252,7 +367,13 @@ mod tests {
     fn walls_of(w: f64, h: f64) -> IslandWalls {
         let c = cfg();
         let widths = LayerWidths::for_layer(&c, false);
-        make_walls(&[rect(w, h)], 0.2, &widths, &c).remove(0)
+        // A layer in the middle of a prism: the same outline above and below.
+        let same = rect(w, h).to_paths();
+        let nb = Neighbours {
+            upper: Some(&same),
+            lower: Some(&same),
+        };
+        make_walls(&[rect(w, h)], 0.2, &widths, &c, nb).remove(0)
     }
 
     fn gap_length(w: &IslandWalls) -> f64 {

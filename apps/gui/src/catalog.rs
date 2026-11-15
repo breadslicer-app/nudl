@@ -1,0 +1,184 @@
+//! The printer, process and filament profiles the pickers offer.
+//!
+//! The pickers show the profiles the user has used (the bundled A1 set the
+//! first time) and "Ver todos…", which lists every compatible profile of an
+//! installed Bambu Studio. Choosing one adds it to the used list, saved in
+//! `%APPDATA%\nudl\used_profiles.json`.
+
+use std::path::PathBuf;
+
+use nudl_profile::{Kind, ProfileError, ProfileSet, RawConfig, VendorDir};
+
+pub(crate) const KINDS: [Kind; 3] = [Kind::Machine, Kind::Process, Kind::Filament];
+
+#[derive(Debug)]
+pub(crate) struct Catalog {
+    bundled: ProfileSet,
+    bundled_names: [String; 3],
+    vendor: Option<VendorDir>,
+    /// Every profile of the installed Bambu Studio, by kind (names).
+    all: [Vec<String>; 3],
+    /// What the user has used, most recent first.
+    pub(crate) used: [Vec<String>; 3],
+}
+
+fn kind_index(kind: Kind) -> usize {
+    match kind {
+        Kind::Machine => 0,
+        Kind::Process => 1,
+        Kind::Filament => 2,
+    }
+}
+
+fn state_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl").join("used_profiles.json"))
+}
+
+impl Catalog {
+    pub(crate) fn load() -> Result<Self, ProfileError> {
+        let bundled = nudl_profile::bundled::a1_standard_pla()?;
+        let name = |r: &RawConfig| r.str("name").unwrap_or_default().to_owned();
+        let bundled_names = [name(&bundled.machine), name(&bundled.process), name(&bundled.filament)];
+        let vendor_root = std::env::var_os("APPDATA")
+            .map(|d| PathBuf::from(d).join("BambuStudio").join("system").join("BBL"))
+            .filter(|p| p.join("machine").is_dir());
+        let mut all: [Vec<String>; 3] = Default::default();
+        if let Some(root) = &vendor_root {
+            for (i, kind) in KINDS.iter().enumerate() {
+                let Ok(dir) = std::fs::read_dir(root.join(kind.folder())) else { continue };
+                all[i] = dir
+                    .filter_map(|e| {
+                        let p = e.ok()?.path();
+                        if p.extension()?.to_str()? != "json" {
+                            return None;
+                        }
+                        Some(p.file_stem()?.to_str()?.to_owned())
+                    })
+                    .collect();
+                all[i].sort();
+            }
+        }
+        let mut used = bundled_names.clone().map(|n| vec![n]);
+        if let Some(text) = state_file().and_then(|p| std::fs::read_to_string(p).ok())
+            && let Ok(serde_json::Value::Array(kinds)) = serde_json::from_str(&text)
+        {
+            for (i, list) in kinds.iter().enumerate().take(3) {
+                if let serde_json::Value::Array(names) = list {
+                    let names: Vec<String> =
+                        names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+                    if !names.is_empty() {
+                        used[i] = names;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            bundled,
+            bundled_names,
+            vendor: vendor_root.map(VendorDir::new),
+            all,
+            used,
+        })
+    }
+
+    /// Profiles of `kind` that fit the machine `machine`, filtered by `query`.
+    pub(crate) fn browse(&self, kind: Kind, machine: &str, query: &str) -> Vec<String> {
+        let i = kind_index(kind);
+        let suffix = compat_suffix(machine);
+        let q = query.to_lowercase();
+        let mut out: Vec<String> = Vec::new();
+        if !self.all[i].contains(&self.bundled_names[i]) {
+            out.push(self.bundled_names[i].clone());
+        }
+        out.extend(self.all[i].iter().filter(|n| match kind {
+            Kind::Machine => n.starts_with("Bambu Lab A1 ") && n.ends_with("nozzle") && !n.contains("mini"),
+            Kind::Process | Kind::Filament => n.ends_with(&suffix),
+        }).cloned());
+        out.retain(|n| q.is_empty() || n.to_lowercase().contains(&q));
+        out
+    }
+
+    /// The profile `name` of `kind`, flattened.
+    pub(crate) fn profile(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
+        let i = kind_index(kind);
+        if name == self.bundled_names[i] {
+            return Ok(match kind {
+                Kind::Machine => self.bundled.machine.clone(),
+                Kind::Process => self.bundled.process.clone(),
+                Kind::Filament => self.bundled.filament.clone(),
+            });
+        }
+        match &self.vendor {
+            Some(v) => v.flatten(kind, name),
+            None => Err(ProfileError::Missing { key: name.to_owned() }),
+        }
+    }
+
+    /// Moves `name` to the front of the used list of `kind` and saves it.
+    pub(crate) fn mark_used(&mut self, kind: Kind, name: &str) {
+        let list = &mut self.used[kind_index(kind)];
+        list.retain(|n| n != name);
+        list.insert(0, name.to_owned());
+        list.truncate(12);
+        if let Some(path) = state_file() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let v = serde_json::json!(self.used);
+            let _ = std::fs::write(path, v.to_string());
+        }
+    }
+
+    pub(crate) fn has_vendor(&self) -> bool {
+        self.vendor.is_some()
+    }
+}
+
+/// The suffix Bambu gives process and filament profiles for a machine:
+/// `@BBL A1` for the 0.4 nozzle, `@BBL A1 0.6 nozzle` for the others.
+fn compat_suffix(machine: &str) -> String {
+    let nozzle = machine
+        .trim_start_matches("Bambu Lab A1 ")
+        .trim_end_matches(" nozzle")
+        .trim();
+    if nozzle == "0.4" || nozzle.is_empty() {
+        "@BBL A1".to_owned()
+    } else {
+        format!("@BBL A1 {nozzle} nozzle")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suffix_follows_the_nozzle() {
+        assert_eq!(compat_suffix("Bambu Lab A1 0.4 nozzle"), "@BBL A1");
+        assert_eq!(compat_suffix("Bambu Lab A1 0.6 nozzle"), "@BBL A1 0.6 nozzle");
+    }
+
+    /// With Bambu Studio installed, every process offered for the A1 0.4
+    /// flattens and reads into a print configuration.
+    #[test]
+    fn installed_profiles_load() {
+        let Ok(cat) = Catalog::load() else { return };
+        if !cat.has_vendor() {
+            return;
+        }
+        let machine = "Bambu Lab A1 0.4 nozzle";
+        let processes = cat.browse(Kind::Process, machine, "");
+        assert!(processes.len() > 3, "{processes:?}");
+        for name in processes {
+            let mut set = nudl_profile::bundled::a1_standard_pla().expect("bundled");
+            set.process = cat.profile(Kind::Process, &name).expect("flatten");
+            let cfg = nudl_profile::PrintConfig::from_raw(&set.merged(), nudl_profile::BedType::TexturedPei);
+            assert!(cfg.is_ok(), "{name}: {cfg:?}");
+        }
+        let filaments = cat.browse(Kind::Filament, machine, "PLA");
+        assert!(!filaments.is_empty());
+        for name in filaments.iter().take(10) {
+            assert!(cat.profile(Kind::Filament, name).is_ok(), "{name}");
+        }
+    }
+}

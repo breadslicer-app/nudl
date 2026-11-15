@@ -355,6 +355,36 @@ impl BedType {
     }
 }
 
+/// A length that is either absolute or a percentage of some base length
+/// (Bambu's "float or percent" options).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MmOrPercent {
+    Mm(f64),
+    Percent(f64),
+}
+
+impl MmOrPercent {
+    /// `"20"` or `"400%"`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        if let Some(p) = t.strip_suffix('%') {
+            p.trim().parse().ok().map(Self::Percent)
+        } else {
+            t.parse().ok().map(Self::Mm)
+        }
+    }
+
+    /// The length in mm, with percentages taken of `base` mm.
+    #[must_use]
+    pub fn resolve(self, base: f64) -> f64 {
+        match self {
+            Self::Mm(v) => v,
+            Self::Percent(p) => base * p / 100.0,
+        }
+    }
+}
+
 /// Per-feature speed (mm/s) and acceleration (mm/s², 0 = machine default).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Motion {
@@ -404,6 +434,11 @@ pub struct PrintConfig {
     pub minimum_sparse_infill_area: f64,
     /// Gap fill pieces shorter than this are dropped, mm (0 keeps all).
     pub filter_out_gap_fill: f64,
+    /// Sparse infill anchor along the walls (`sparse_infill_anchor`), and
+    /// the longest stretch of wall that joins 2 infill lines
+    /// (`sparse_infill_anchor_max`); see [`MmOrPercent`].
+    pub sparse_infill_anchor: MmOrPercent,
+    pub sparse_infill_anchor_max: MmOrPercent,
 
     // Process: line widths.
     pub first_layer_line_width: f64,
@@ -428,6 +463,36 @@ pub struct PrintConfig {
     pub resolution: f64,
     pub elephant_foot_compensation: f64,
     pub seam_position: String,
+
+    // Process: shells, bridges and overhangs (Bambu's surface options).
+    /// `ensure_vertical_shell_thickness`: "enabled" (Bambu's default),
+    /// "partial" or "disabled".
+    pub ensure_vertical_shell_thickness: String,
+    /// `detect_narrow_internal_solid_infill`: narrow internal solid is
+    /// filled concentric.
+    pub detect_narrow_internal_solid_infill: bool,
+    /// `detect_floating_vertical_shell`: narrow solid over sparse infill is
+    /// its own feature ("Floating vertical shell").
+    pub detect_floating_vertical_shell: bool,
+    /// Floating vertical shell speed: `vertical_shell_speed` (a share of the
+    /// internal solid speed) with the internal solid acceleration.
+    pub floating_vertical_shell: Motion,
+    /// `bridge_flow`: extrusion multiplier of bridges.
+    pub bridge_flow: f64,
+    /// `thick_bridges`: external bridges as round threads of the nozzle's
+    /// diameter (internal bridges always are).
+    pub thick_bridges: bool,
+    /// `detect_overhang_wall`: walls past the layer below are "Overhang wall".
+    pub detect_overhang_wall: bool,
+    /// `enable_overhang_speed`, and the wall speeds for an overhang of 1/4,
+    /// 2/4, 3/4, 4/4 of the line and fully over air (`overhang_1_4_speed`
+    /// ... `overhang_totally_speed`; 0 keeps the wall's own speed), mm/s.
+    pub enable_overhang_speed: bool,
+    pub overhang_speeds: [f64; 5],
+    /// `top_area_threshold` as a factor (200% = 2): with one wall on top,
+    /// top areas narrower than this times half a wall line keep their
+    /// inner walls.
+    pub top_area_threshold: f64,
 
     // Filament.
     pub filament_type: String,
@@ -502,6 +567,11 @@ impl PrintConfig {
             top_bottom_infill_wall_overlap: percent("top_bottom_infill_wall_overlap", 25.0),
             minimum_sparse_infill_area: raw.f64_or("minimum_sparse_infill_area", 15.0),
             filter_out_gap_fill: raw.f64_or("filter_out_gap_fill", 0.0),
+            // Bambu Studio's defaults; the A1 profiles do not set them.
+            sparse_infill_anchor: MmOrPercent::parse(raw.str("sparse_infill_anchor").unwrap_or("400%"))
+                .unwrap_or(MmOrPercent::Percent(400.0)),
+            sparse_infill_anchor_max: MmOrPercent::parse(raw.str("sparse_infill_anchor_max").unwrap_or("20"))
+                .unwrap_or(MmOrPercent::Mm(20.0)),
 
             first_layer_line_width: width("initial_layer_line_width"),
             outer_wall_line_width: width("outer_wall_line_width"),
@@ -524,6 +594,33 @@ impl PrintConfig {
             resolution: raw.f64_or("resolution", 0.012),
             elephant_foot_compensation: raw.f64_or("elefant_foot_compensation", 0.0),
             seam_position: raw.str("seam_position").unwrap_or("aligned").to_owned(),
+
+            ensure_vertical_shell_thickness: raw
+                .str("ensure_vertical_shell_thickness")
+                .unwrap_or("enabled")
+                .to_owned(),
+            detect_narrow_internal_solid_infill: raw.bool_or("detect_narrow_internal_solid_infill", true),
+            detect_floating_vertical_shell: raw.bool_or("detect_floating_vertical_shell", true),
+            floating_vertical_shell: {
+                let solid = raw.f64("internal_solid_infill_speed")?;
+                let a = raw.f64_or_percent_of("internal_solid_infill_acceleration", default_accel, 0.0);
+                Motion {
+                    speed: raw.f64_or_percent_of("vertical_shell_speed", solid, solid),
+                    accel: if a > 0.0 { a } else { default_accel },
+                }
+            },
+            bridge_flow: raw.f64_or("bridge_flow", 1.0),
+            thick_bridges: raw.bool_or("thick_bridges", false),
+            detect_overhang_wall: raw.bool_or("detect_overhang_wall", true),
+            enable_overhang_speed: raw.bool_or("enable_overhang_speed", true),
+            overhang_speeds: [
+                raw.f64_or("overhang_1_4_speed", 0.0),
+                raw.f64_or("overhang_2_4_speed", 0.0),
+                raw.f64_or("overhang_3_4_speed", 0.0),
+                raw.f64_or("overhang_4_4_speed", 0.0),
+                raw.f64_or("overhang_totally_speed", 0.0),
+            ],
+            top_area_threshold: raw.f64_or("top_area_threshold", 200.0) / 100.0,
 
             filament_type: raw.str("filament_type").unwrap_or("PLA").to_owned(),
             filament_diameter: raw.f64_or("filament_diameter", 1.75),

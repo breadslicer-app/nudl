@@ -1,0 +1,563 @@
+import { Button, ComboBox, CheckBox, SpinBox, Slider, LineEdit, ListView, Switch } from "std-widgets.slint";
+import { Strings } from "strings.slint";
+
+export { Strings }
+
+export struct OptionRow {
+    key: string,
+    label: string,
+    value: string,
+    changed: bool,
+}
+
+component Panel inherits Rectangle {
+    background: #202227;
+    border-radius: 8px;
+}
+
+component Label inherits Text {
+    color: #c9ccd3;
+    font-size: 13px;
+    vertical-alignment: center;
+}
+
+component Muted inherits Text {
+    color: #8a8f99;
+    font-size: 12px;
+    vertical-alignment: center;
+}
+
+component LiteRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> unit;
+    in property <int> minimum;
+    in property <int> maximum;
+    in-out property <int> value;
+    in property <bool> changed;
+    callback edited(int);
+    spacing: 8px;
+    height: 34px;
+    Rectangle {
+        width: 6px;
+        Rectangle {
+            visible: root.changed;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: #3fa9f5;
+        }
+    }
+    Label { text: root.label; horizontal-stretch: 1; }
+    SpinBox {
+        width: 110px;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        edited(v) => { root.edited(v); }
+    }
+    Muted { text: root.unit; width: 14px; }
+}
+
+export component MainWindow inherits Window {
+    title: Strings.app-title;
+    preferred-width: 1600px;
+    preferred-height: 960px;
+    background: #16171a;
+
+    // 3D view.
+    in property <image> viewport;
+    out property <length> vp-width: vp.width;
+    out property <length> vp-height: vp.height;
+    in property <bool> has-model;
+    in property <string> model-name;
+    in property <string> note;
+
+    // Profiles.
+    in property <[string]> machine-names;
+    in property <[string]> process-names;
+    in property <[string]> filament-names;
+    in-out property <int> machine-index;
+    in-out property <int> process-index;
+    in-out property <int> filament-index;
+    in-out property <int> plate-index;
+    in property <[string]> browse-names;
+    in property <string> browse-title;
+    in property <bool> browse-has-catalog;
+
+    // Settings.
+    in-out property <bool> advanced;
+    in-out property <int> infill;
+    in-out property <int> walls;
+    in-out property <int> top-layers;
+    in-out property <int> bottom-layers;
+    in property <bool> infill-changed;
+    in property <bool> walls-changed;
+    in property <bool> top-changed;
+    in property <bool> bottom-changed;
+    in property <int> hidden-changed;
+    in property <[OptionRow]> options;
+
+    // Preview.
+    in-out property <bool> show-paths;
+    in property <int> layer-count;
+    in-out property <int> layer-lo;
+    in-out property <int> layer-hi;
+    in property <string> layer-label;
+
+    // Result.
+    in property <bool> busy;
+    in property <string> time-text;
+    in property <string> weight-text;
+    in property <string> layers-text;
+    in property <bool> verdict-ok;
+    in property <bool> has-verdict;
+    in property <string> verdict-detail;
+    in property <bool> can-export;
+
+    callback open-model();
+    callback export-package();
+    callback profile-picked(int, int);
+    callback browse(int);
+    callback browse-filter(string);
+    callback browse-pick(string);
+    callback plate-picked(int);
+    callback lite-edited(string, int);
+    callback option-edited(string, string);
+    callback option-reset(string);
+    callback search-options(string);
+    callback mode-changed();
+    callback preview-changed();
+    callback layers-changed();
+    callback viewport-changed();
+    callback pointer(int, int, length, length);
+    callback scroll(length);
+    callback dismiss-note();
+
+    /// Opens the "Ver todos…" list (for the screenshot run).
+    public function show-browse() {
+        browse-popup.show();
+    }
+
+    changed vp-width => { root.viewport-changed(); }
+    changed vp-height => { root.viewport-changed(); }
+
+    browse-popup := PopupWindow {
+        x: root.width - 760px;
+        y: 52px;
+        width: 520px;
+        height: 520px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: #24262c;
+            border-color: #3a3d45;
+            border-width: 1px;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Label { text: root.browse-title; font-size: 15px; font-weight: 600; height: 24px; }
+                LineEdit {
+                    placeholder-text: Strings.see-all-search;
+                    edited(t) => { root.browse-filter(t); }
+                }
+                if !root.browse-has-catalog: Muted { text: Strings.see-all-none; wrap: word-wrap; }
+                ListView {
+                    for name in root.browse-names: TouchArea {
+                        height: 30px;
+                        clicked => {
+                            root.browse-pick(name);
+                            browse-popup.close();
+                        }
+                        Rectangle {
+                            background: parent.has-hover ? #30333b : transparent;
+                            border-radius: 4px;
+                            Label { x: 8px; text: name; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        // Top bar.
+        Rectangle {
+            height: 52px;
+            background: #1c1d21;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 10px;
+                Button {
+                    text: Strings.open;
+                    primary: true;
+                    clicked => { root.open-model(); }
+                }
+                Label {
+                    text: root.model-name;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    color: #e6e8ec;
+                }
+                Muted { text: Strings.printer; }
+                ComboBox {
+                    width: 230px;
+                    model: root.machine-names;
+                    current-index <=> root.machine-index;
+                    selected => {
+                        if (self.current-index == root.machine-names.length - 1) {
+                            root.browse(0);
+                            browse-popup.show();
+                        } else {
+                            root.profile-picked(0, self.current-index);
+                        }
+                    }
+                }
+                Muted { text: Strings.process; }
+                ComboBox {
+                    width: 230px;
+                    model: root.process-names;
+                    current-index <=> root.process-index;
+                    selected => {
+                        if (self.current-index == root.process-names.length - 1) {
+                            root.browse(1);
+                            browse-popup.show();
+                        } else {
+                            root.profile-picked(1, self.current-index);
+                        }
+                    }
+                }
+                Muted { text: Strings.filament; }
+                ComboBox {
+                    width: 230px;
+                    model: root.filament-names;
+                    current-index <=> root.filament-index;
+                    selected => {
+                        if (self.current-index == root.filament-names.length - 1) {
+                            root.browse(2);
+                            browse-popup.show();
+                        } else {
+                            root.profile-picked(2, self.current-index);
+                        }
+                    }
+                }
+                Muted { text: Strings.plate; }
+                ComboBox {
+                    width: 150px;
+                    model: Strings.plates;
+                    current-index <=> root.plate-index;
+                    selected => { root.plate-picked(self.current-index); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            // 3D view.
+            vp := Rectangle {
+                horizontal-stretch: 1;
+                background: #1b1c1f;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.viewport;
+                    image-fit: fill;
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
+                            root.pointer(
+                                ev.kind == PointerEventKind.down ? 0 : 1,
+                                ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.middle ? 1 : 2,
+                                self.mouse-x,
+                                self.mouse-y);
+                        }
+                    }
+                    moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y); }
+                    scroll-event(ev) => {
+                        root.scroll(ev.delta-y);
+                        accept
+                    }
+                }
+                if !root.has-model: Text {
+                    text: Strings.empty;
+                    color: #8a8f99;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                // View switch.
+                HorizontalLayout {
+                    x: 12px;
+                    y: 12px;
+                    width: 240px;
+                    height: 34px;
+                    spacing: 6px;
+                    Button {
+                        text: Strings.model-view;
+                        checkable: true;
+                        checked: !root.show-paths;
+                        clicked => {
+                            root.show-paths = false;
+                            root.preview-changed();
+                        }
+                    }
+                    Button {
+                        text: Strings.paths-view;
+                        checkable: true;
+                        checked: root.show-paths;
+                        enabled: root.layer-count > 0;
+                        clicked => {
+                            root.show-paths = true;
+                            root.preview-changed();
+                        }
+                    }
+                }
+                Muted {
+                    x: 12px;
+                    y: parent.height - 28px;
+                    text: Strings.hint;
+                }
+                // Layer range.
+                if root.show-paths && root.layer-count > 0: Panel {
+                    x: parent.width - 330px;
+                    y: parent.height - 130px;
+                    width: 310px;
+                    height: 112px;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        Label { text: root.layer-label; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Muted { text: Strings.from; width: 44px; }
+                            Slider {
+                                minimum: 0;
+                                maximum: max(0, root.layer-count - 1);
+                                step: 1;
+                                value: root.layer-lo;
+                                changed(v) => {
+                                    root.layer-lo = round(v);
+                                    if (root.layer-hi < root.layer-lo) { root.layer-hi = root.layer-lo; }
+                                    root.layers-changed();
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Muted { text: Strings.to; width: 44px; }
+                            Slider {
+                                minimum: 0;
+                                maximum: max(0, root.layer-count - 1);
+                                step: 1;
+                                value: root.layer-hi;
+                                changed(v) => {
+                                    root.layer-hi = round(v);
+                                    if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
+                                    root.layers-changed();
+                                }
+                            }
+                        }
+                    }
+                }
+                // Note (for example: a 3MF opened as geometry only).
+                if root.note != "": Panel {
+                    x: (parent.width - self.width) / 2;
+                    y: 12px;
+                    width: min(parent.width - 280px, 640px);
+                    height: 44px;
+                    background: #263445;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        Label { text: root.note; wrap: word-wrap; horizontal-stretch: 1; color: #dbe8f7; }
+                        Button {
+                            text: "✕";
+                            width: 34px;
+                            clicked => { root.dismiss-note(); }
+                        }
+                    }
+                }
+            }
+
+            // Settings and result.
+            Rectangle {
+                width: 360px;
+                background: #1c1d21;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        height: 32px;
+                        Label { text: Strings.settings; font-size: 16px; font-weight: 600; color: #eef0f3; horizontal-stretch: 1; }
+                        Switch {
+                            text: Strings.advanced;
+                            checked <=> root.advanced;
+                            toggled => { root.mode-changed(); }
+                        }
+                    }
+                    if !root.advanced: Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                height: 34px;
+                                spacing: 8px;
+                                Rectangle { width: 6px; }
+                                CheckBox {
+                                    text: Strings.supports;
+                                    enabled: false;
+                                    checked: false;
+                                }
+                                Muted { text: "(" + Strings.soon + ")"; horizontal-stretch: 1; }
+                            }
+                            LiteRow {
+                                label: Strings.infill;
+                                unit: "%";
+                                minimum: 0;
+                                maximum: 100;
+                                value <=> root.infill;
+                                changed: root.infill-changed;
+                                edited(v) => { root.lite-edited("infill", v); }
+                            }
+                            LiteRow {
+                                label: Strings.walls;
+                                minimum: 1;
+                                maximum: 20;
+                                value <=> root.walls;
+                                changed: root.walls-changed;
+                                edited(v) => { root.lite-edited("walls", v); }
+                            }
+                            LiteRow {
+                                label: Strings.top-layers;
+                                minimum: 0;
+                                maximum: 30;
+                                value <=> root.top-layers;
+                                changed: root.top-changed;
+                                edited(v) => { root.lite-edited("top", v); }
+                            }
+                            LiteRow {
+                                label: Strings.bottom-layers;
+                                minimum: 0;
+                                maximum: 30;
+                                value <=> root.bottom-layers;
+                                changed: root.bottom-changed;
+                                edited(v) => { root.lite-edited("bottom", v); }
+                            }
+                            if root.hidden-changed > 0: TouchArea {
+                                height: 26px;
+                                clicked => {
+                                    root.advanced = true;
+                                    root.mode-changed();
+                                }
+                                Text {
+                                    x: 14px;
+                                    text: root.hidden-changed + Strings.hidden-changed;
+                                    color: #3fa9f5;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    if root.advanced: Panel {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            LineEdit {
+                                placeholder-text: Strings.search-options;
+                                edited(t) => { root.search-options(t); }
+                            }
+                            ListView {
+                                for row in root.options: HorizontalLayout {
+                                    height: 32px;
+                                    spacing: 6px;
+                                    Rectangle {
+                                        width: 6px;
+                                        Rectangle {
+                                            visible: row.changed;
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 3px;
+                                            background: #3fa9f5;
+                                        }
+                                    }
+                                    Label {
+                                        text: row.label;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        font-size: 12px;
+                                    }
+                                    LineEdit {
+                                        width: 110px;
+                                        text: row.value;
+                                        accepted(t) => { root.option-edited(row.key, t); }
+                                    }
+                                    Button {
+                                        width: 30px;
+                                        text: Strings.reset;
+                                        enabled: row.changed;
+                                        clicked => { root.option-reset(row.key); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !root.advanced: Rectangle { vertical-stretch: 1; }
+
+                    // Result.
+                    Panel {
+                        height: 186px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                Muted { text: Strings.time; horizontal-stretch: 1; }
+                                Label { text: root.busy ? Strings.slicing : root.time-text; color: #eef0f3; font-size: 15px; }
+                            }
+                            HorizontalLayout {
+                                Muted { text: Strings.weight; horizontal-stretch: 1; }
+                                Label { text: root.weight-text; color: #eef0f3; }
+                            }
+                            HorizontalLayout {
+                                Muted { text: Strings.layer-count; horizontal-stretch: 1; }
+                                Label { text: root.layers-text; color: #eef0f3; }
+                            }
+                            if root.has-verdict: HorizontalLayout {
+                                spacing: 6px;
+                                Rectangle {
+                                    width: 10px;
+                                    height: 10px;
+                                    y: 6px;
+                                    border-radius: 5px;
+                                    background: root.verdict-ok ? #3ccf6e : #ff5a52;
+                                }
+                                Label {
+                                    text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                        + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
+                                    overflow: elide;
+                                    color: root.verdict-ok ? #9fe7b6 : #ffb3ae;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            Button {
+                                text: Strings.export;
+                                primary: true;
+                                enabled: root.can-export;
+                                clicked => { root.export-package(); }
+                            }
+                            Button {
+                                text: Strings.send + " (" + Strings.soon + ")";
+                                enabled: false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

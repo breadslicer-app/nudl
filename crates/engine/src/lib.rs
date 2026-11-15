@@ -8,18 +8,24 @@
 //! 2. `slicing`: mesh to polygons per layer (the vendored `sc-sl1cer`).
 //! 3. `perimeters`: classic walls by inward offsets, and the region left for
 //!    infill.
-//! 4. `surfaces`: top, bottom and internal regions by comparing each layer
-//!    with the shells above and below.
-//! 5. `infill`: solid (monotonic lines) and sparse (grid/rectilinear) fill.
-//! 6. `ordering`: print order inside each layer, to keep travel short.
+//! 4. `surfaces`: top, bottom, bridge, internal solid and sparse regions,
+//!    following Bambu's `prepare_infill` (vertical shells, expansion of
+//!    external surfaces, bridge directions, `internal_bridges` over sparse
+//!    infill, narrow solid as concentric / floating vertical shell).
+//! 5. `infill`: solid (monotonic lines), bridges, concentric and sparse fill.
+//! 6. `ordering`: print order inside each layer, to keep travel short; then
+//!    `overhang` splits walls by how far they hang past the layer below.
 //!
 //! Every stage is parallel over layers where the data allows it.
 
+mod concentric;
 mod gap_fill;
 mod infill;
+mod internal_bridges;
 mod layers;
 mod medial_axis;
 mod ordering;
+mod overhang;
 mod perimeters;
 mod regions;
 mod surfaces;
@@ -94,21 +100,31 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     let widths: Vec<LayerWidths> = (0..specs.len())
         .map(|i| LayerWidths::for_layer(cfg, i == 0))
         .collect();
-    let walls: Vec<Vec<perimeters::IslandWalls>> = slices
-        .par_iter()
-        .zip(specs.par_iter())
-        .zip(widths.par_iter())
-        .map(|((s, spec), w)| perimeters::make_walls(s, spec.height(), w, cfg))
+    let outlines: Vec<Paths> = slices.par_iter().map(|s| nudl_geom::to_paths(s)).collect();
+    let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
+        .into_par_iter()
+        .map(|i| {
+            let nb = perimeters::Neighbours {
+                upper: outlines.get(i + 1),
+                lower: if i > 0 { outlines.get(i - 1) } else { None },
+            };
+            perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb)
+        })
         .collect();
     lap("perimeters", &mut timings);
 
-    let outlines: Vec<Paths> = slices.par_iter().map(|s| nudl_geom::to_paths(s)).collect();
     let fills: Vec<Paths> = walls
         .par_iter()
         .map(|islands| islands.iter().flat_map(|i| nudl_geom::to_paths(&i.fill_base)).collect())
         .collect();
-    let heights: Vec<f64> = specs.iter().map(layers::LayerSpec::height).collect();
-    let surfaces = surfaces::classify(&outlines, &fills, &heights, cfg);
+    let info: Vec<surfaces::LayerInfo> = specs
+        .iter()
+        .map(|s| surfaces::LayerInfo {
+            print_z: s.top,
+            height: s.height(),
+        })
+        .collect();
+    let surfaces = surfaces::classify(&outlines, &fills, &info, &widths, cfg);
     lap("surfaces", &mut timings);
 
     let infill: Vec<Vec<Vec<ExtrusionPath>>> = (0..specs.len())
@@ -121,13 +137,22 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .par_iter()
         .zip(infill)
         .enumerate()
-        .map(|(i, (islands, fills))| LayerToolpaths {
-            index: i,
-            print_z: specs[i].top,
-            height: specs[i].height(),
-            paths: ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0)),
-            internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
-            overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
+        .map(|(i, (islands, fills))| {
+            let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0));
+            let (paths, speed_caps) = if i == 0 {
+                (ordered, Vec::new())
+            } else {
+                overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg)
+            };
+            LayerToolpaths {
+                index: i,
+                print_z: specs[i].top,
+                height: specs[i].height(),
+                paths,
+                internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
+                overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
+                speed_caps,
+            }
         })
         .collect();
     lap("ordering", &mut timings);

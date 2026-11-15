@@ -5,6 +5,7 @@
 //! - [`thumbnail`]: the plate pictures the printer shows.
 //! - [`export`]: both packed into the `.gcode.3mf` the printer prints.
 
+mod arc;
 mod num;
 mod planner;
 mod travel;

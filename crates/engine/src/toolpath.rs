@@ -17,6 +17,13 @@ pub enum Role {
     Bridge,
     Skirt,
     Brim,
+    /// Narrow internal solid over sparse infill, filled concentric (Bambu's
+    /// `erFloatingVerticalShell`).
+    FloatingVerticalShell,
+    /// The part of a wall that sticks out past the layer below by more
+    /// than half the nozzle: printed like a bridge (Bambu's
+    /// `erOverhangPerimeter`).
+    OverhangWall,
 }
 
 impl Role {
@@ -35,6 +42,8 @@ impl Role {
             Role::Bridge => "Bridge",
             Role::Skirt => "Skirt",
             Role::Brim => "Brim",
+            Role::FloatingVerticalShell => "Floating vertical shell",
+            Role::OverhangWall => "Overhang wall",
         }
     }
 }
@@ -104,6 +113,10 @@ pub struct LayerToolpaths {
     /// What of this layer overhangs the layer below (Bambu's `loverhangs`):
     /// travels starting over it lift in a spiral instead of a slope.
     pub overhang_regions: nudl_geom::Paths,
+    /// Speed limits per path, mm/s, parallel to `paths` (0 or missing = no
+    /// limit): the overhang speeds of walls over the edge of the layer below
+    /// (Bambu's overhang degrees). Empty when no path is limited.
+    pub speed_caps: Vec<f64>,
 }
 
 /// The whole sliced plate.

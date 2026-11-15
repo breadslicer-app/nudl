@@ -80,20 +80,29 @@ fn cube_has_two_walls_and_the_right_shells() {
     assert_eq!(print.layers.len(), 50);
     for l in 0..50 {
         assert_eq!(count(&print, l, Role::OuterWall), 1, "layer {l}");
-        assert_eq!(count(&print, l, Role::InnerWall), 1, "layer {l}");
+        // Bambu's one wall on top: the topmost layer has only the outer wall.
+        let inner = usize::from(l < 49);
+        assert_eq!(count(&print, l, Role::InnerWall), inner, "layer {l}");
     }
     assert_eq!(roles_on(&print, 0), vec![Role::OuterWall, Role::InnerWall, Role::BottomSurface]);
     for l in 1..3 {
         assert_eq!(roles_on(&print, l), vec![Role::OuterWall, Role::InnerWall, Role::SolidInfill], "layer {l}");
     }
-    for l in 3..45 {
+    for l in 3..44 {
         assert_eq!(roles_on(&print, l), vec![Role::OuterWall, Role::InnerWall, Role::SparseInfill], "layer {l}");
     }
+    // Under the bridge, Bambu gives the sparse layer a solid rim along the
+    // walls to carry the bridge's ends: narrow, over sparse, so a floating
+    // vertical shell.
+    assert_eq!(
+        roles_on(&print, 44),
+        vec![Role::OuterWall, Role::InnerWall, Role::SparseInfill, Role::FloatingVerticalShell]
+    );
     assert_eq!(roles_on(&print, 45), vec![Role::OuterWall, Role::InnerWall, Role::Bridge], "first solid layer over sparse is a bridge");
     for l in 46..49 {
         assert_eq!(roles_on(&print, l), vec![Role::OuterWall, Role::InnerWall, Role::SolidInfill], "layer {l}");
     }
-    assert_eq!(roles_on(&print, 49), vec![Role::OuterWall, Role::InnerWall, Role::TopSurface]);
+    assert_eq!(roles_on(&print, 49), vec![Role::OuterWall, Role::TopSurface]);
     // Inner wall first, then the outer wall, then infill.
     let first = &print.layers[10].paths;
     assert_eq!(first[0].role, Role::InnerWall);

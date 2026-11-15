@@ -11,7 +11,8 @@ printer or filaments.
 ## Build
 
 ```sh
-cargo build --release -p nudl-cli
+cargo build --release -p nudl-cli -p nudl-gui
+target/release/nudl-gui                                   # the app
 target/release/nudl slice model.stl -o model.gcode.3mf   # also checks the output
 target/release/nudl check  some.gcode.3mf                 # exit 1: do not print
 target/release/nudl compare bambu.gcode.3mf nudl.gcode.3mf
@@ -25,7 +26,9 @@ target/release/nudl compare bambu.gcode.3mf nudl.gcode.3mf
 - `crates/gcode`: the G-code writer and time estimate.
 - `crates/bambu`: Bambu's template language and the `.gcode.3mf` package.
 - `crates/check`: printer-safety check of a `.gcode.3mf`/G-code, and comparison of 2 files (`nudl check`, `nudl compare`).
+- `crates/model`: loading STL/OBJ/3MF and placing it on the bed.
 - `apps/cli`: the `nudl` command.
+- `apps/gui`: the desktop app (Slint + wgpu): Lite/Avanzado settings, automatic slicing, toolpath preview, export.
 - `libs/`: crates taken from Breadslicer (see `libs/README.md`).
 - `profiles/`: bundled Bambu profiles, flattened.
 

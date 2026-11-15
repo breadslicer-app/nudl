@@ -22,6 +22,7 @@ use nudl_engine::{ExtrusionPath, Role, SlicedPrint};
 use nudl_geom::{Paths, Point};
 use nudl_profile::{PrintConfig, RawConfig};
 
+use crate::arc;
 use crate::num::{push_comment_num, push_fixed, push_nm};
 use crate::planner::{Block, Limits, plan};
 use crate::travel::{
@@ -61,7 +62,7 @@ impl std::fmt::Display for GcodeError {
 
 impl std::error::Error for GcodeError {}
 
-const ROLES: [Role; 10] = [
+const ROLES: [Role; 12] = [
     Role::OuterWall,
     Role::InnerWall,
     Role::GapFill,
@@ -72,6 +73,8 @@ const ROLES: [Role; 10] = [
     Role::Bridge,
     Role::Skirt,
     Role::Brim,
+    Role::FloatingVerticalShell,
+    Role::OverhangWall,
 ];
 
 fn role_index(r: Role) -> usize {
@@ -140,6 +143,9 @@ struct Move {
     role: Option<Role>,
     /// A spiral lift (`G17` + `G3 Z.. I.. J.. P1`) around this centre offset, mm.
     spiral: Option<(f64, f64)>,
+    /// An extruding arc (`G2`/`G3`): centre offset from the start, mm, and
+    /// whether it turns counter-clockwise (`G3`).
+    arc: Option<(f64, f64, bool)>,
 }
 
 /// Settings resolved once.
@@ -161,6 +167,11 @@ struct Ctx<'a> {
     slow_down: bool,
     layer_change: Template,
     timelapse: Option<Template>,
+    /// `enable_arc_fitting` (and not spiral vase): extrusions become arcs
+    /// where they follow a circle.
+    arc_fitting: bool,
+    /// `resolution` in units: the fit and simplification tolerance.
+    resolution: f64,
 }
 
 /// Builds the ops of one layer, tracking the nozzle.
@@ -184,6 +195,9 @@ struct LayerBuilder<'c, 'a, 'p> {
     fan_idx: usize,
     /// The overhang fan is on for a bridge.
     bridge_fan: bool,
+    /// Speed limit of the path being extruded (overhang degree), mm/s; 0 =
+    /// none.
+    speed_cap: f64,
 }
 
 impl Ctx<'_> {
@@ -191,7 +205,12 @@ impl Ctx<'_> {
         let c = self.cfg;
         if first {
             return match role {
-                Role::OuterWall | Role::InnerWall | Role::GapFill | Role::Skirt | Role::Brim => {
+                Role::OuterWall
+                | Role::InnerWall
+                | Role::OverhangWall
+                | Role::GapFill
+                | Role::Skirt
+                | Role::Brim => {
                     c.first_layer.speed
                 }
                 _ => c.first_layer_infill_speed,
@@ -204,7 +223,8 @@ impl Ctx<'_> {
             Role::SparseInfill => c.sparse_infill.speed,
             Role::SolidInfill | Role::BottomSurface => c.solid_infill.speed,
             Role::TopSurface => c.top_surface.speed,
-            Role::Bridge => c.bridge.speed,
+            Role::Bridge | Role::OverhangWall => c.bridge.speed,
+            Role::FloatingVerticalShell => c.floating_vertical_shell.speed,
             Role::Skirt | Role::Brim => c.first_layer.speed,
         }
     }
@@ -222,6 +242,8 @@ impl Ctx<'_> {
             Role::SolidInfill | Role::BottomSurface => c.solid_infill.accel,
             Role::TopSurface => c.top_surface.accel,
             Role::Bridge => c.bridge.accel,
+            Role::OverhangWall => c.outer_wall.accel,
+            Role::FloatingVerticalShell => c.floating_vertical_shell.accel,
             Role::Skirt | Role::Brim => c.first_layer.accel,
         }
     }
@@ -261,6 +283,7 @@ impl LayerBuilder<'_, '_, '_> {
             d: [dx, dy, dz],
             role,
             spiral: None,
+            arc: None,
         }));
     }
 
@@ -278,6 +301,7 @@ impl LayerBuilder<'_, '_, '_> {
             d: [2.0 * std::f64::consts::PI * r, 0.0, dz],
             role: None,
             spiral: Some(offset),
+            arc: None,
         }));
     }
 
@@ -453,7 +477,8 @@ impl LayerBuilder<'_, '_, '_> {
         self.pos_known = true;
     }
 
-    fn extrude(&mut self, path: &ExtrusionPath, z: f64, first_layer: bool, layer_fan: f64) {
+    /// `fitted` is the path's arc fit ([`fit_path`]) when arc fitting is on.
+    fn extrude(&mut self, path: &ExtrusionPath, fitted: Option<&Fitted>, z: f64, first_layer: bool, layer_fan: f64) {
         if path.points.len() < 2 {
             return;
         }
@@ -464,7 +489,7 @@ impl LayerBuilder<'_, '_, '_> {
             self.feature = Some(path.role);
             self.ops.push(Op::Feature(path.role));
             self.width = f64::NAN;
-            if path.role == Role::Bridge {
+            if matches!(path.role, Role::Bridge | Role::OverhangWall) {
                 if !self.bridge_fan && c.overhang_fan > layer_fan {
                     self.ops.push(Op::Fan(c.overhang_fan));
                     self.bridge_fan = true;
@@ -481,21 +506,28 @@ impl LayerBuilder<'_, '_, '_> {
         }
         let flow = mm3_per_mm(path.width, path.height);
         let mut v = c.speed(path.role, first_layer);
+        if self.speed_cap > 0.0 {
+            v = v.min(self.speed_cap);
+        }
         if c.cfg.max_volumetric_speed > 0.0 && flow > 0.0 {
             v = v.min(c.cfg.max_volumetric_speed / flow);
         }
         self.ops.push(Op::Speed(v));
         self.set_accel(c.accel(path.role, first_layer));
         let e_per_mm = flow * c.e_per_mm3;
-        let n = path.points.len();
-        let count = if path.closed { n + 1 } else { n };
-        for i in 1..count {
-            let p = path.points[i % n];
-            let seg = nudl_geom::dist(self.pos, p) / nudl_geom::SCALE;
-            if seg < 1e-4 {
-                continue;
+        if let Some(fitted) = fitted {
+            self.extrude_fitted(fitted, path.role, e_per_mm);
+        } else {
+            let n = path.points.len();
+            let count = if path.closed { n + 1 } else { n };
+            for i in 1..count {
+                let p = path.points[i % n];
+                let seg = nudl_geom::dist(self.pos, p) / nudl_geom::SCALE;
+                if seg < 1e-4 {
+                    continue;
+                }
+                self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(path.role));
             }
-            self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(path.role));
         }
         // Wipe along the start of a loop, or back along an open path.
         self.wipe_path.clear();
@@ -506,6 +538,75 @@ impl LayerBuilder<'_, '_, '_> {
             self.wipe_path.extend(path.points.iter().rev().take(16).copied());
         }
     }
+}
+
+impl LayerBuilder<'_, '_, '_> {
+    /// Extrudes a path through its arc fit: runs of points on a circle are
+    /// one `G2`/`G3`, straight runs simplified. Same flow per mm either way;
+    /// an arc's E is its length times `e_per_mm`.
+    fn extrude_fitted(&mut self, fitted: &Fitted, role: Role, e_per_mm: f64) {
+        let (pts, fits) = (&fitted.0, &fitted.1);
+        for f in fits.iter().copied() {
+            match f.kind {
+                arc::FitKind::Line => {
+                    for &p in &pts[f.start + 1..=f.end] {
+                        let seg = nudl_geom::dist(self.pos, p) / nudl_geom::SCALE;
+                        if seg < 1e-4 {
+                            continue;
+                        }
+                        self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(role));
+                    }
+                }
+                arc::FitKind::Arc { center, ccw, length } => {
+                    let len = length / nudl_geom::SCALE;
+                    if len < 1e-4 {
+                        continue;
+                    }
+                    self.push_arc(pts[f.end], center, ccw, len, len * e_per_mm, role);
+                }
+            }
+        }
+    }
+
+    /// An extruding arc from the current position to `to` around `center`.
+    fn push_arc(&mut self, to: Point, center: Point, ccw: bool, len: f64, e: f64, role: Role) {
+        let (a, b) = (mm(self.pos), mm(to));
+        let c = mm(center);
+        // Timed along the chord's direction with the arc's length.
+        let (cx, cy) = (b.0 - a.0, b.1 - a.1);
+        let chord = cx.hypot(cy);
+        let d = if chord > 1e-9 { [cx / chord * len, cy / chord * len, 0.0] } else { [len, 0.0, 0.0] };
+        self.pos = to;
+        self.ops.push(Op::Move(Move {
+            xy: Some(to),
+            z: None,
+            e: Some(e),
+            f: None,
+            d,
+            role: Some(role),
+            spiral: None,
+            arc: Some((c.0 - a.0, c.1 - a.1, ccw)),
+        }));
+    }
+}
+
+/// A path's simplified points and its runs of lines and arcs.
+type Fitted = (Vec<Point>, Vec<arc::Fit>);
+
+/// Bambu's arc fitting of one extrusion path (`simplify_by_fitting_arc`):
+/// sparse infill at 0.04 mm, everything else at `resolution` (units).
+fn fit_path(path: &ExtrusionPath, resolution: f64) -> Fitted {
+    let mut pts = path.points.clone();
+    if path.closed && !pts.is_empty() {
+        pts.push(path.points[0]);
+    }
+    let tol = if path.role == Role::SparseInfill {
+        nudl_geom::scaled(0.04) as f64
+    } else {
+        resolution
+    };
+    let fits = arc::fit_and_simplify(&mut pts, tol);
+    (pts, fits)
 }
 
 /// Planner state carried across layers (only positions; every layer's chain
@@ -816,6 +917,8 @@ pub fn write_gcode(
         slow_down: raw.bool_or("slow_down_for_layer_cooling", true),
         layer_change: parse(raw, "layer_change_gcode")?.unwrap_or_default(),
         timelapse: if opts.timelapse { parse(raw, "time_lapse_gcode")? } else { None },
+        arc_fitting: raw.bool_or("enable_arc_fitting", false) && !raw.bool_or("spiral_mode", false),
+        resolution: nudl_geom::scaled(cfg.resolution) as f64,
     };
 
     let ((bx0, by0, _), (bx1, by1, top)) = print.bounds;
@@ -924,6 +1027,16 @@ pub fn write_gcode(
             )
         })
         .collect();
+    // Arc fits only depend on each path, so they run in parallel up front.
+    let fitted: Vec<Vec<Fitted>> = if ctx.arc_fitting {
+        print
+            .layers
+            .par_iter()
+            .map(|layer| layer.paths.iter().map(|p| fit_path(p, ctx.resolution)).collect())
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (li, layer) in print.layers.iter().enumerate() {
         let first = li == 0;
         // Overhangs of this layer and those up to 0.4 mm below it.
@@ -949,6 +1062,7 @@ pub fn write_gcode(
             accel,
             fan_idx: 0,
             bridge_fan: false,
+            speed_cap: 0.0,
         };
         // Layer change.
         let mut head = String::with_capacity(160);
@@ -982,8 +1096,10 @@ pub fn write_gcode(
         // The layer's fan is decided after timing; bridges compare against
         // the minimum so they always get the overhang fan.
         let fan_floor = cfg.fan_min_speed * 2.55;
-        for path in &layer.paths {
-            b.extrude(path, layer.print_z, first, fan_floor);
+        for (pi, path) in layer.paths.iter().enumerate() {
+            b.speed_cap = layer.speed_caps.get(pi).copied().unwrap_or(0.0);
+            let fit = fitted.get(li).and_then(|f| f.get(pi));
+            b.extrude(path, fit, layer.print_z, first, fan_floor);
         }
         if li == last {
             b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
@@ -1087,6 +1203,34 @@ pub fn write_gcode(
                         push_fixed(&mut body, *f, 2);
                         body.push(b'\n');
                     }
+                }
+                Op::Move(m) if m.arc.is_some() => {
+                    let (i, j, ccw) = m.arc.unwrap_or_default();
+                    body.extend_from_slice(if ccw { b"G3" } else { b"G2" });
+                    if let Some(p) = m.xy {
+                        body.extend_from_slice(b" X");
+                        push_nm(&mut body, p.x);
+                        body.extend_from_slice(b" Y");
+                        push_nm(&mut body, p.y);
+                    }
+                    body.extend_from_slice(b" I");
+                    push_fixed(&mut body, i, 3);
+                    body.extend_from_slice(b" J");
+                    push_fixed(&mut body, j, 3);
+                    if let Some(e) = m.e {
+                        body.extend_from_slice(b" E");
+                        push_fixed(&mut body, e, 5);
+                        stats.filament_length_mm += e;
+                    }
+                    body.push(b'\n');
+                    let t = timer.times[mi];
+                    mi += 1;
+                    now += t;
+                    match m.role {
+                        Some(r) => role_time[role_index(r)] += t,
+                        None => stats.travel_time_s += t,
+                    }
+                    timeline.push((body.len(), now as f32));
                 }
                 Op::Move(m) if m.spiral.is_some() => {
                     let (i, j) = m.spiral.unwrap_or_default();

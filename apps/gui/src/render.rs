@@ -1,0 +1,414 @@
+//! The 3D view: the bed, the model and the toolpaths, drawn with wgpu into a
+//! texture that Slint shows as an image. Renders on demand only.
+
+use bytemuck::{Pod, Zeroable};
+use slint::wgpu_30::wgpu;
+use wgpu::util::DeviceExt as _;
+
+use crate::camera::OrbitCamera;
+
+/// One vertex: position (mm) and colour. Shading is flat, from screen-space
+/// derivatives, so vertices need no normal.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct Vertex {
+    pub(crate) pos: [f32; 3],
+    pub(crate) color: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Uniforms {
+    view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    bed: [f32; 4],
+}
+
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SAMPLES: u32 = 4;
+
+const SHADER: &str = r"
+struct U { view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
+    var o: VOut;
+    o.clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.world = pos;
+    o.color = color;
+    return o;
+}
+
+@fragment
+fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
+    var n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    let v = normalize(u.eye.xyz - i.world);
+    if (dot(n, v) < 0.0) { n = -n; }
+    let key = normalize(vec3<f32>(0.35, -0.55, 0.75));
+    let fill = normalize(vec3<f32>(-0.6, 0.4, 0.3));
+    let light = 0.24 + 0.55 * max(dot(n, key), 0.0) + 0.18 * max(dot(n, fill), 0.0)
+        + 0.18 * max(dot(n, v), 0.0);
+    return vec4<f32>(i.color.rgb * light, 1.0);
+}
+
+@fragment
+fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
+    let p = i.world.xy;
+    let w = fwidth(p);
+    let g10 = abs(fract(p / 10.0 + 0.5) - 0.5) * 10.0 / w;
+    let g50 = abs(fract(p / 50.0 + 0.5) - 0.5) * 50.0 / w;
+    let l10 = 1.0 - clamp(min(g10.x, g10.y), 0.0, 1.0);
+    let l50 = 1.0 - clamp(min(g50.x, g50.y) - 0.5, 0.0, 1.0);
+    let edge = min(min(p.x - u.bed.x, u.bed.z - p.x), min(p.y - u.bed.y, u.bed.w - p.y));
+    let border = 1.0 - clamp(edge / max(w.x, w.y) - 1.0, 0.0, 1.0);
+    var c = vec3<f32>(0.20, 0.205, 0.215);
+    c = mix(c, vec3<f32>(0.27, 0.28, 0.29), l10 * 0.8);
+    c = mix(c, vec3<f32>(0.36, 0.37, 0.39), l50);
+    c = mix(c, vec3<f32>(0.55, 0.56, 0.58), border);
+    return vec4<f32>(c, 1.0);
+}
+";
+
+/// Geometry on the GPU: a vertex and an index buffer.
+struct GpuMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+/// The toolpaths: one mesh, with the first index of every layer so a layer
+/// range is one draw call.
+struct GpuPaths {
+    mesh: GpuMesh,
+    layer_starts: Vec<u32>,
+}
+
+struct Targets {
+    width: u32,
+    height: u32,
+    msaa: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    /// 2 output textures, used in turn so Slint can still show one while the
+    /// next frame is drawn.
+    outputs: [wgpu::Texture; 2],
+    next: usize,
+}
+
+/// What to draw.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct View {
+    pub(crate) show_model: bool,
+    pub(crate) show_paths: bool,
+    /// Inclusive layer range for the toolpaths.
+    pub(crate) layers: (usize, usize),
+}
+
+pub(crate) struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lit: wgpu::RenderPipeline,
+    bed_pipeline: wgpu::RenderPipeline,
+    uniforms: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    bed: GpuMesh,
+    bed_rect: [f32; 4],
+    model: Option<GpuMesh>,
+    paths: Option<GpuPaths>,
+    targets: Option<Targets>,
+}
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Renderer").finish_non_exhaustive()
+    }
+}
+
+impl Renderer {
+    pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue, bed: &[(f64, f64)]) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nudl view"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nudl uniforms"),
+            size: size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nudl uniforms"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("nudl uniforms"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nudl view"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+        };
+        let make = |fs: &str, label: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(vertex_layout.clone())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..wgpu::PrimitiveState::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..wgpu::MultisampleState::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lit = make("fs_lit", "nudl lit");
+        let bed_pipeline = make("fs_bed", "nudl bed");
+
+        let (mut lo, mut hi) = ((0.0_f32, 0.0_f32), (256.0_f32, 256.0_f32));
+        if bed.len() >= 3 {
+            lo = (f32::MAX, f32::MAX);
+            hi = (f32::MIN, f32::MIN);
+            for &(x, y) in bed {
+                lo = (lo.0.min(x as f32), lo.1.min(y as f32));
+                hi = (hi.0.max(x as f32), hi.1.max(y as f32));
+            }
+        }
+        let z = -0.06;
+        let c = [0, 0, 0, 255];
+        let bed_vertices = [
+            Vertex { pos: [lo.0, lo.1, z], color: c },
+            Vertex { pos: [hi.0, lo.1, z], color: c },
+            Vertex { pos: [hi.0, hi.1, z], color: c },
+            Vertex { pos: [lo.0, hi.1, z], color: c },
+        ];
+        let bed = upload(&device, &bed_vertices, &[0, 1, 2, 0, 2, 3], "bed");
+        Self {
+            device,
+            queue,
+            lit,
+            bed_pipeline,
+            uniforms,
+            bind_group,
+            bed,
+            bed_rect: [lo.0, lo.1, hi.0, hi.1],
+            model: None,
+            paths: None,
+            targets: None,
+        }
+    }
+
+    pub(crate) fn set_model(&mut self, vertices: &[Vertex], indices: &[u32]) {
+        self.model = Some(upload(&self.device, vertices, indices, "model"));
+    }
+
+    pub(crate) fn set_paths(&mut self, vertices: &[Vertex], indices: &[u32], layer_starts: Vec<u32>) {
+        self.paths = if indices.is_empty() {
+            None
+        } else {
+            Some(GpuPaths {
+                mesh: upload(&self.device, vertices, indices, "toolpaths"),
+                layer_starts,
+            })
+        };
+    }
+
+    pub(crate) fn clear_paths(&mut self) {
+        self.paths = None;
+    }
+
+    fn targets(&mut self, width: u32, height: u32) -> &mut Targets {
+        let stale = self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if stale {
+            let size = wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            let tex = |label, format, samples, usage| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+            };
+            let out_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC;
+            self.targets = Some(Targets {
+                width,
+                height,
+                msaa: tex("msaa", COLOR_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                depth: tex("depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                outputs: [
+                    tex("view a", COLOR_FORMAT, 1, out_usage),
+                    tex("view b", COLOR_FORMAT, 1, out_usage),
+                ],
+                next: 0,
+            });
+        }
+        // Just ensured above.
+        self.targets.get_or_insert_with(|| unreachable!())
+    }
+
+    /// Draws one frame of `width` x `height` physical pixels and returns the
+    /// texture holding it.
+    pub(crate) fn render(&mut self, width: u32, height: u32, camera: &OrbitCamera, view: View) -> wgpu::Texture {
+        let (width, height) = (width.max(1), height.max(1));
+        let u = Uniforms {
+            view_proj: camera.view_proj(width as f32 / height as f32).to_cols_array_2d(),
+            eye: camera.eye().extend(1.0).to_array(),
+            bed: self.bed_rect,
+        };
+        self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+
+        let t = self.targets(width, height);
+        let out = t.outputs[t.next].clone();
+        t.next = 1 - t.next;
+        let msaa = t.msaa.clone();
+        let depth = t.depth.clone();
+        let resolve = out.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("nudl frame") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nudl view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&resolve),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.105,
+                            g: 0.11,
+                            b: 0.12,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.bed_pipeline);
+            draw(&mut pass, &self.bed, 0..self.bed.index_count);
+            pass.set_pipeline(&self.lit);
+            if view.show_model
+                && let Some(m) = &self.model
+            {
+                draw(&mut pass, m, 0..m.index_count);
+            }
+            if view.show_paths
+                && let Some(p) = &self.paths
+            {
+                let n = p.layer_starts.len().saturating_sub(1);
+                if n > 0 {
+                    let lo = view.layers.0.min(n - 1);
+                    let hi = view.layers.1.clamp(lo, n - 1);
+                    draw(&mut pass, &p.mesh, p.layer_starts[lo]..p.layer_starts[hi + 1]);
+                }
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        out
+    }
+}
+
+fn upload(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], label: &str) -> GpuMesh {
+    GpuMesh {
+        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        }),
+        index_count: u32::try_from(indices.len()).unwrap_or(u32::MAX),
+    }
+}
+
+fn draw(pass: &mut wgpu::RenderPass<'_>, m: &GpuMesh, range: std::ops::Range<u32>) {
+    if range.is_empty() {
+        return;
+    }
+    pass.set_vertex_buffer(0, m.vertices.slice(..));
+    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+    pass.draw_indexed(range, 0, 0..1);
+}
