@@ -459,6 +459,39 @@ fn expand_merge(src: &Paths, zones: &mut [Zone], closing_radius: f64) -> Paths {
 }
 
 /// Bounding boxes `a` and `b` (as (min, max)) overlap once `a` grows by `d`.
+/// How hard bridging `area` at `angle` (radians) is: the sum of the squared
+/// lengths of lines `step` units apart across it (long spans sag most).
+fn span_cost(area: &Paths, angle: f64, step: f64) -> f64 {
+    if area.is_empty() || step <= 0.0 {
+        return 0.0;
+    }
+    let (sin, cos) = angle.sin_cos();
+    let (nx, ny) = (-sin, cos);
+    let (dx, dy) = (cos, sin);
+    let (mut smin, mut smax, mut tmin, mut tmax) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in area.iter().flatten() {
+        let (x, y) = (p.x as f64, p.y as f64);
+        smin = smin.min(x * nx + y * ny);
+        smax = smax.max(x * nx + y * ny);
+        tmin = tmin.min(x * dx + y * dy);
+        tmax = tmax.max(x * dx + y * dy);
+    }
+    let mut lines = Paths::new();
+    let mut s = (smin / step).ceil() * step;
+    while s <= smax {
+        let p = |t: f64| Point::new((s * nx + t * dx).round() as i64, (s * ny + t * dy).round() as i64);
+        lines.push(vec![p(tmin - 1000.0), p(tmax + 1000.0)]);
+        s += step;
+    }
+    nudl_geom::clip_polylines(&lines, area)
+        .iter()
+        .map(|l| {
+            let len = nudl_geom::length(l, false) / SCALE;
+            len * len
+        })
+        .sum()
+}
+
 fn boxes_touch(a: (Point, Point), b: (Point, Point), d: f64) -> bool {
     let d = d.ceil() as i64;
     !(a.0.x - d > b.1.x || b.0.x > a.1.x + d || a.0.y - d > b.1.y || b.0.y > a.1.y + d)
@@ -639,10 +672,18 @@ fn external_surfaces(
     let mut bridges = Vec::new();
     if i > 0 && !det.bottom.is_empty() {
         let pieces = nudl_geom::union_ex(&det.bottom);
-        let mut taken = Paths::new();
+        // Each bridge with its expansion into the zones and its direction.
+        struct Piece {
+            grown: Paths,
+            expansion: Paths,
+            bounds: (Point, Point),
+            angle: f64,
+        }
+        let mut found: Vec<Piece> = Vec::with_capacity(pieces.len());
         for piece in &pieces {
             let src = piece.to_paths();
             let mut grown = src.clone();
+            let mut expansion = Paths::new();
             let mut anchors: ExPolygons = Vec::new();
             let sb = nudl_geom::bounds_of(&src);
             for z in &zones {
@@ -659,12 +700,79 @@ fn external_surfaces(
                         anchors.push(zpiece.clone());
                     }
                 }
+                expansion.extend(reached.iter().cloned());
                 grown.extend(reached);
             }
             let anchors_grown = nudl_geom::offset_ex(&anchors, SCALED_EPSILON, Join::Miter);
             let edges = floating_edges(piece, &anchors_grown);
             let angle = bridging_direction(&edges, &src);
-            let mut area = closing(&nudl_geom::union(&grown), closing_radius);
+            let bounds = nudl_geom::bounds_of(&grown);
+            found.push(Piece {
+                grown,
+                expansion,
+                bounds,
+                angle,
+            });
+        }
+        // Bambu's `merge_bridges`: bridges whose anchors overlap become one
+        // surface with the direction of the first of them (the lowest id).
+        let mut group: Vec<usize> = (0..found.len()).collect();
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                group[i] = group[group[i]];
+                i = group[i];
+            }
+            i
+        }
+        for a in 0..found.len() {
+            for b in a + 1..found.len() {
+                let (pa, pb) = (&found[a], &found[b]);
+                if pa.expansion.is_empty()
+                    || pb.expansion.is_empty()
+                    || !boxes_touch(pa.bounds, pb.bounds, 0.0)
+                    || nudl_geom::intersection(&pa.expansion, &pb.expansion).is_empty()
+                {
+                    continue;
+                }
+                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                if ra < rb {
+                    group[rb] = ra;
+                } else {
+                    group[ra] = rb;
+                }
+            }
+        }
+        let mut taken = Paths::new();
+        for head in 0..found.len() {
+            if root(&mut group, head) != head {
+                continue;
+            }
+            let mut acc = Paths::new();
+            let mut members = Vec::new();
+            for (k, f) in found.iter().enumerate().skip(head) {
+                if root(&mut group, k) == head {
+                    acc.extend(f.grown.iter().cloned());
+                    members.push(k);
+                }
+            }
+            // Bambu keeps the first bridge's direction (`//FIXME try to be
+            // smart and pick the best bridging angle for all?`): of the
+            // members' directions, take the one with the shortest spans
+            // over the bridged area.
+            let angle = if members.len() < 2 {
+                found[head].angle
+            } else {
+                let spans = nudl_geom::to_paths(&pieces.iter().enumerate().filter(|(k, _)| members.contains(k)).map(|(_, p)| p.clone()).collect::<Vec<_>>());
+                let mut best = (found[head].angle, f64::MAX);
+                for &k in &members {
+                    let cost = span_cost(&spans, found[k].angle, solid_spacing);
+                    if cost < best.1 - 1e-9 {
+                        best = (found[k].angle, cost);
+                    }
+                }
+                best.0
+            };
+            let mut area = closing(&nudl_geom::union(&acc), closing_radius);
             if !taken.is_empty() {
                 area = nudl_geom::difference(&area, &taken);
             }
