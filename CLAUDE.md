@@ -9,9 +9,15 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Reference output from Bambu Studio: `scripts/bambu_oracle.sh <model.stl> <out dir>` (needs Bambu Studio installed;
   unpacks to `<out dir>/unpacked`). The Benchy oracle lives in `.local/oracle/benchy` (git-ignored).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
-- GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]`;
-  `--screenshot <dir>` saves the Lite, Avanzado and toolpath views and quits (look at them after UI changes).
+- GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...`;
+  `--screenshot <dir>` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
+  the printer dialog, logs open/change→preview timings, and quits (look at them after UI changes). It ignores the
+  saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
+- The plate (`crates/model`): objects keep their mesh centred and a `Placement`; they always rest on the bed. Arrange
+  is Bambu's `Arrange.cpp` + libnest2d NFP placer, auto-orient is `Orient.cpp` with `OrientParamsArea` (what Bambu's
+  Orient button uses); keep their constants as in Bambu. The GUI merges the objects for the engine on the slicing
+  thread; sending goes through `apps/gui/src/printer.rs` (the only place that knows `nudl-send`).
 - The GUI looks like Breadslicer: `apps/gui/ui/kit/` is Breadslicer's kit copied as-is (never edit it here; resync with
   `scripts/sync_breadslicer_kit.sh [SoulCrafted-Slicer dir]`). Use its `Theme` tokens, never raw colours; the 3D view's
   clear colour, plate and model colour in `apps/gui/src/render.rs` / `geometry.rs` mirror Breadslicer's `plate.wgsl`
