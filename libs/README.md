@@ -14,4 +14,6 @@ here. They keep their names (`sc-*`) and their Apache-2.0 headers.
 | `mesh-fixtures`, `scene-fixtures` | Test meshes. |
 
 Changes made in nudl:
-- `sl1cer`: `api::slice_mesh_at_heights` (FDM entry point: arbitrary layer heights).
+- `sl1cer`: `api::slice_mesh_at_heights` (FDM entry point: arbitrary layer heights). It drops faces
+  with a zero-length edge before validating, as Bambu drops degenerate facets, instead of refusing
+  the mesh.

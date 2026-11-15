@@ -652,6 +652,16 @@ fn subtract_voids(mut solids: Vec<Polygon>, voids: Vec<Polygon>) -> Vec<Polygon>
 /// The validation errors of [`slice_leaf`], or
 /// [`SliceError::NonManifoldDuringStitching`] from a layer.
 pub fn slice_mesh_at_heights(mesh: &mut IndexedMesh, zs: &[f64]) -> Result<ContourStack, SliceError> {
+    // nudl: faces with a zero-length edge (a vertex repeated, as welding
+    // leaves after a boolean in another tool) have no area and only spoil
+    // the topology; drop them, as Bambu drops degenerate facets on load.
+    if let Err(errors) = mesh.validate_faces()
+        && errors
+            .iter()
+            .all(|e| matches!(e, sc_mesh_core::indexed_mesh::MeshFaceError::ZeroLengthEdge { .. }))
+    {
+        let _ = mesh.fix_zero_length_edges_into_validated(&errors);
+    }
     let mesh = validate_baked(mesh).map_err(SliceError::from)?;
     let topology = MeshTopology::from_edge_manifold(&mesh);
     let shells = FaceShells::build(mesh.vertices(), mesh.faces());
@@ -773,5 +783,17 @@ mod api_tests {
             "expected NotALeaf, got {err:?}",
         );
     }
-}
 
+    /// nudl: a face with a repeated vertex (zero-length edge) is dropped,
+    /// not a reason to refuse the mesh.
+    #[test]
+    fn slice_mesh_at_heights_drops_zero_length_edge_faces() {
+        let cube = unit_cube_mesh();
+        let mut faces = cube.faces().to_vec();
+        faces.push(IndexedTriangle::from_raw_indices([0, 0, 1]));
+        let mut mesh = IndexedMesh::new(None, cube.vertices().to_vec(), faces);
+        let stack = slice_mesh_at_heights(&mut mesh, &[0.0]).expect("sliced");
+        assert_eq!(stack.layers().len(), 1);
+        assert_eq!(mesh.faces().len(), cube.faces().len());
+    }
+}
