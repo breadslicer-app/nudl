@@ -17,6 +17,16 @@ USAGE:
   nudl slice <model.stl|.obj|.3mf> [options]
   nudl bench <model> [--runs N] [options]
   nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]
+  nudl check <file.gcode.3mf|.gcode>...
+  nudl compare <reference> <candidate> [--strict]
+
+CHECK / COMPARE:
+  Checks what would make a print fail (package integrity, MD5, extrusion
+  outside the bed or in the air, cold extrusion, layer counts, flow limits...).
+  Exit code 1 when a file should not be printed. `compare` also lists what
+  must match the reference (printer, nozzle, start/end G-code, commands) and
+  what changed (time, filament, travel, retractions, size). --strict fails
+  on warnings too.
 
 SLICE OPTIONS:
   -o, --output <file>    Output .gcode.3mf (default: next to the model)
@@ -26,6 +36,8 @@ SLICE OPTIONS:
       --bed <plate>      textured (default), smooth, cool, engineering
       --set key=value    Override a profile option (repeatable), e.g. --set sparse_infill_density=20%
       --no-timelapse     Leave out the timelapse moves
+      --no-check         Skip the printer-safety check of the output
+                         (on by default; exit code 1 when it fails)
       --center X,Y       Where to place the model on the bed, mm (default: bed centre)
 ";
 
@@ -44,6 +56,8 @@ fn run() -> Result<()> {
         Some("profiles") if args.get(1).map(String::as_str) == Some("import") => {
             profiles_import(&args[2..])
         }
+        Some("check") => check_cmd(&args[1..]),
+        Some("compare") => compare_cmd(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
@@ -63,6 +77,7 @@ struct SliceArgs {
     timelapse: bool,
     center: Option<(f64, f64)>,
     runs: usize,
+    check: bool,
 }
 
 fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
@@ -76,6 +91,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         timelapse: true,
         center: None,
         runs: 5,
+        check: true,
     };
     let mut it = args.iter();
     let mut model = None;
@@ -104,6 +120,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
                 out.sets.push((k.to_owned(), v.to_owned()));
             }
             "--no-timelapse" => out.timelapse = false,
+            "--no-check" => out.check = false,
             "--center" => {
                 let v = value(a)?;
                 let (x, y) = v.split_once(',').context("--center takes X,Y")?;
@@ -206,6 +223,24 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         ms(t_export),
         ms(t_total.elapsed())
     );
+    if a.check {
+        let t = Instant::now();
+        let report = nudl_check::check_bytes(&exported.package)?;
+        let errors = report.count(nudl_check::Severity::Error);
+        let warnings = report.count(nudl_check::Severity::Warning);
+        if report.passes() {
+            println!(
+                "  check: OK to print ({warnings} warnings) in {}",
+                ms(t.elapsed())
+            );
+        } else {
+            print!(
+                "{}",
+                nudl_check::compare::render_check(&output.display().to_string(), &report)
+            );
+            bail!("the output failed the printer-safety check ({errors} errors); do not print it");
+        }
+    }
     Ok(())
 }
 
@@ -275,6 +310,49 @@ fn profiles_import(args: &[String]) -> Result<()> {
         set.process.len(),
         set.filament.len()
     );
+    Ok(())
+}
+
+fn check_cmd(args: &[String]) -> Result<()> {
+    if args.is_empty() {
+        bail!("usage: nudl check <file.gcode.3mf|.gcode>...");
+    }
+    let mut all_ok = true;
+    for f in args {
+        let t = Instant::now();
+        let report = nudl_check::check_file(Path::new(f))
+            .with_context(|| format!("cannot check {f}"))?;
+        print!("{}", nudl_check::compare::render_check(f, &report));
+        println!("  checked in {}", ms(t.elapsed()));
+        all_ok &= report.passes();
+    }
+    if !all_ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn compare_cmd(args: &[String]) -> Result<()> {
+    let strict = args.iter().any(|a| a == "--strict");
+    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let [reference, candidate] = files.as_slice() else {
+        bail!("usage: nudl compare <reference> <candidate> [--strict]");
+    };
+    let t = Instant::now();
+    let r = nudl_check::check_file(Path::new(reference.as_str()))
+        .with_context(|| format!("cannot check {reference}"))?;
+    let c = nudl_check::check_file(Path::new(candidate.as_str()))
+        .with_context(|| format!("cannot check {candidate}"))?;
+    let cmp = nudl_check::compare::compare(r, c);
+    print!(
+        "{}",
+        nudl_check::compare::render_compare(reference, candidate, &cmp, strict)
+    );
+    println!("
+compared in {}", ms(t.elapsed()));
+    if !cmp.passes(strict) {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

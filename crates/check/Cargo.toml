@@ -1,0 +1,16 @@
+[package]
+name = "nudl-check"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Checks a Bambu .gcode.3mf (or plain G-code) for what would make a print fail, and compares 2 of them."
+
+[lints]
+workspace = true
+
+[dependencies]
+md-5.workspace = true
+quick-xml.workspace = true
+serde_json.workspace = true
+zip.workspace = true

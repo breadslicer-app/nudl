@@ -1,0 +1,968 @@
+//! One pass over the G-code: what could fail on the printer, and the
+//! numbers used to compare files.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::{Issue, Severity};
+
+/// The printer and filament limits a file is checked against. Read from the
+/// package's `project_settings.config`, or from the G-code's own
+/// `; CONFIG_BLOCK`, falling back to the Bambu Lab A1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits {
+    pub printable_area: Vec<(f64, f64)>,
+    pub printable_height: f64,
+    pub bed_exclude_area: Vec<(f64, f64)>,
+    pub nozzle_diameter: f64,
+    pub filament_diameter: f64,
+    pub filament_density: f64,
+    pub filament_type: String,
+    /// mm³/s; 0 when unknown.
+    pub max_volumetric_speed: f64,
+    pub nozzle_temp_low: f64,
+    pub nozzle_temp_high: f64,
+    pub first_layer_height: f64,
+    pub printer_model: String,
+    pub bed_type: String,
+}
+
+/// Below this nozzle target (°C) firmware refuses to extrude, or the
+/// filament grinds.
+pub const MIN_EXTRUDE_TEMP: f64 = 170.0;
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            printable_area: vec![(0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)],
+            printable_height: 256.0,
+            bed_exclude_area: Vec::new(),
+            nozzle_diameter: 0.4,
+            filament_diameter: 1.75,
+            filament_density: 1.24,
+            filament_type: "PLA".into(),
+            max_volumetric_speed: 0.0,
+            nozzle_temp_low: 190.0,
+            nozzle_temp_high: 240.0,
+            first_layer_height: 0.2,
+            printer_model: String::new(),
+            bed_type: String::new(),
+        }
+    }
+}
+
+impl Limits {
+    /// From Bambu's `project_settings.config` (a JSON object whose values are
+    /// strings or arrays of strings).
+    #[must_use]
+    pub fn from_settings(v: &Value) -> Self {
+        let lookup = |key: &str| -> Option<String> {
+            match v.get(key)? {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(a) => Some(
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                other => Some(other.to_string()),
+            }
+        };
+        Self::from_lookup(lookup)
+    }
+
+    /// From a `key = value` map such as the G-code's `; CONFIG_BLOCK`.
+    #[must_use]
+    pub fn from_config_block(map: &BTreeMap<String, String>) -> Self {
+        Self::from_lookup(|k| map.get(k).cloned())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let d = Self::default();
+        let first_num = |key: &str, default: f64| {
+            get(key)
+                .and_then(|s| {
+                    s.split(',')
+                        .next()
+                        .and_then(|t| t.trim().trim_end_matches('%').parse().ok())
+                })
+                .unwrap_or(default)
+        };
+        let points = |key: &str| -> Vec<(f64, f64)> {
+            get(key)
+                .map(|s| {
+                    s.split(',')
+                        .filter_map(|p| {
+                            let (x, y) = p.trim().split_once('x')?;
+                            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let first_str = |key: &str, default: &str| {
+            get(key)
+                .and_then(|s| s.split(',').next().map(|t| t.trim().to_owned()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| default.to_owned())
+        };
+        let area = points("printable_area");
+        Self {
+            printable_area: if area.len() >= 3 {
+                area
+            } else {
+                d.printable_area
+            },
+            printable_height: first_num("printable_height", d.printable_height),
+            bed_exclude_area: points("bed_exclude_area"),
+            nozzle_diameter: first_num("nozzle_diameter", d.nozzle_diameter),
+            filament_diameter: first_num("filament_diameter", d.filament_diameter),
+            filament_density: first_num("filament_density", d.filament_density),
+            filament_type: first_str("filament_type", &d.filament_type),
+            max_volumetric_speed: first_num("filament_max_volumetric_speed", 0.0),
+            nozzle_temp_low: first_num("nozzle_temperature_range_low", d.nozzle_temp_low),
+            nozzle_temp_high: first_num("nozzle_temperature_range_high", d.nozzle_temp_high),
+            first_layer_height: first_num("initial_layer_print_height", d.first_layer_height),
+            printer_model: first_str("printer_model", ""),
+            bed_type: first_str("curr_bed_type", ""),
+        }
+    }
+
+    fn filament_area(&self) -> f64 {
+        let r = self.filament_diameter / 2.0;
+        std::f64::consts::PI * r * r
+    }
+}
+
+/// The `; HEADER_BLOCK` values.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Header {
+    pub generator: Option<String>,
+    pub model_time_s: Option<f64>,
+    pub total_time_s: Option<f64>,
+    pub total_layers: Option<usize>,
+    pub length_mm: Option<f64>,
+    pub weight_g: Option<f64>,
+    pub max_z: Option<f64>,
+}
+
+/// Per printed layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerStat {
+    pub z: f64,
+    /// Plastic laid down, mm³.
+    pub volume_mm3: f64,
+    pub extrude_mm: f64,
+    pub travel_mm: f64,
+    pub retractions: u32,
+}
+
+/// Everything the pass learned.
+#[derive(Clone, Debug, Default)]
+pub struct Analysis {
+    pub header: Header,
+    /// The `; CONFIG_BLOCK` as written.
+    pub config: BTreeMap<String, String>,
+    pub limits: Limits,
+    pub lines: usize,
+    pub bytes: usize,
+    /// The machine start G-code as executed, without `M73` progress lines.
+    pub start_block: Vec<String>,
+    /// The machine end G-code, without `M73` progress lines.
+    pub end_block: Vec<String>,
+    pub layers: Vec<LayerStat>,
+    /// Plastic per `; FEATURE:`, mm³.
+    pub feature_volume: BTreeMap<String, f64>,
+    /// Filament pushed into the part (extruding moves of the print body), mm.
+    pub filament_mm: f64,
+    pub filament_weight_g: f64,
+    pub travel_mm: f64,
+    pub extrude_mm: f64,
+    pub retractions: u32,
+    pub z_hops: u32,
+    pub arcs: u32,
+    /// Highest flow on a move longer than 0.5 mm, mm³/s.
+    pub max_flow_mm3s: f64,
+    /// Bounds of every extruding move of the body: `((min x, min y), (max x, max y))`.
+    pub extrusion_bounds: ((f64, f64), (f64, f64)),
+    pub max_extrusion_z: f64,
+    /// How often each command (`G1`, `M1002`, ...) appears.
+    pub commands: BTreeMap<String, usize>,
+    pub m73_layer_max: usize,
+    pub change_layer_count: usize,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Before,
+    Start,
+    Body,
+    End,
+}
+
+/// Groups repeated findings so a broken file reports each problem once,
+/// with a count and the first place it happened.
+#[derive(Default)]
+struct Findings {
+    by_code: BTreeMap<&'static str, (Severity, usize, String)>,
+}
+
+impl Findings {
+    fn add(&mut self, severity: Severity, code: &'static str, first: impl FnOnce() -> String) {
+        self.by_code
+            .entry(code)
+            .and_modify(|e| e.1 += 1)
+            .or_insert_with(|| (severity, 1, first()));
+    }
+
+    fn into_issues(self) -> Vec<Issue> {
+        self.by_code
+            .into_iter()
+            .map(|(code, (sev, n, first))| {
+                let msg = if n > 1 {
+                    format!("{first} (and {} more)", n - 1)
+                } else {
+                    first
+                };
+                Issue::new(sev, code, msg)
+            })
+            .collect()
+    }
+}
+
+/// Analyses `text`. `settings` are the package's limits; without them the
+/// G-code's own config block is used.
+#[must_use]
+pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
+    let mut a = Analysis {
+        bytes: text.len(),
+        extrusion_bounds: ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)),
+        ..Analysis::default()
+    };
+    read_header_and_config(text, &mut a);
+    a.limits = settings
+        .cloned()
+        .unwrap_or_else(|| Limits::from_config_block(&a.config));
+    let lim = a.limits.clone();
+    let area = lim.filament_area();
+
+    let mut f = Findings::default();
+    let mut part = Part::Before;
+    let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut feed = 0.0_f64;
+    let mut absolute_xyz = true;
+    let mut relative_e: Option<bool> = None;
+    let mut e_abs = 0.0_f64;
+    let mut nozzle_target = 0.0_f64;
+    let mut bed_target = 0.0_f64;
+    let mut feature = String::from("(none)");
+    let mut layer_z: Option<f64> = None;
+    let mut last_m73_p = -1.0_f64;
+    let mut last_m73_p_line = 0;
+    let mut retracting = false;
+    let mut hopped = false;
+    let mut body_checked = false;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let lineno = idx + 1;
+        a.lines += 1;
+        let line = raw.trim_end();
+        if let Some(comment) = line.strip_prefix(';') {
+            let c = comment.trim_start();
+            if c.starts_with("EXECUTABLE_BLOCK_START") {
+                part = Part::Start;
+            } else if c.starts_with("MACHINE_START_GCODE_END") {
+                part = Part::Body;
+            } else if c.starts_with("MACHINE_END_GCODE_START") {
+                part = Part::End;
+            } else if c.starts_with("EXECUTABLE_BLOCK_END") {
+                part = Part::Before;
+            } else if let Some(v) = c.strip_prefix("FEATURE:") {
+                v.trim().clone_into(&mut feature);
+            } else if c.starts_with("CHANGE_LAYER") {
+                a.change_layer_count += 1;
+                a.layers.push(LayerStat::default());
+            } else if let Some(v) = c.strip_prefix("Z_HEIGHT:")
+                && let Ok(nz) = v.trim().parse::<f64>()
+            {
+                {
+                    if let Some(prev) = layer_z
+                        && nz <= prev + 1e-6
+                    {
+                        f.add(Severity::Error, "layer-z-not-increasing", || {
+                            format!("line {lineno}: layer at Z {nz} after Z {prev}")
+                        });
+                    }
+                    if layer_z.is_none() && (nz - lim.first_layer_height).abs() > 0.011 {
+                        f.add(Severity::Warning, "first-layer-height", || {
+                            format!(
+                                "first layer at Z {nz}, the profile says {}",
+                                lim.first_layer_height
+                            )
+                        });
+                    }
+                    layer_z = Some(nz);
+                    if let Some(l) = a.layers.last_mut() {
+                        l.z = nz;
+                    }
+                }
+            }
+            continue;
+        }
+        let code_part = line.split(';').next().unwrap_or("").trim();
+        if code_part.is_empty() {
+            continue;
+        }
+        let mut words = code_part.split_ascii_whitespace();
+        let cmd = words.next().unwrap_or("");
+        if !valid_command(cmd) {
+            f.add(Severity::Error, "bad-command", || {
+                format!("line {lineno}: {code_part:?} is not a G-code command")
+            });
+            continue;
+        }
+        *a.commands.entry(cmd.to_owned()).or_insert(0) += 1;
+        if matches!(part, Part::Start | Part::End) && !cmd.starts_with("M73") {
+            let block = if part == Part::Start {
+                &mut a.start_block
+            } else {
+                &mut a.end_block
+            };
+            block.push(code_part.to_owned());
+        }
+
+        match cmd {
+            "G0" | "G1" | "G2" | "G3" => {
+                let mut p = MoveParams::default();
+                for w in words {
+                    let (k, v) = w.split_at(1);
+                    let Ok(n) = v.parse::<f64>() else {
+                        f.add(Severity::Error, "bad-number", || {
+                            format!("line {lineno}: {w:?} is not a number")
+                        });
+                        continue;
+                    };
+                    if !n.is_finite() {
+                        f.add(Severity::Error, "bad-number", || {
+                            format!("line {lineno}: {w:?} is not finite")
+                        });
+                        continue;
+                    }
+                    match k {
+                        "X" => p.x = Some(n),
+                        "Y" => p.y = Some(n),
+                        "Z" => p.z = Some(n),
+                        "E" => p.e = Some(n),
+                        "F" => p.f = Some(n),
+                        "I" => p.i = n,
+                        "J" => p.j = n,
+                        "R" => p.r = Some(n),
+                        _ => {}
+                    }
+                }
+                if let Some(nf) = p.f {
+                    if nf <= 0.0 {
+                        f.add(Severity::Error, "bad-feedrate", || {
+                            format!("line {lineno}: feedrate F{nf}")
+                        });
+                    }
+                    feed = nf;
+                }
+                let (nx, ny, nz) = if absolute_xyz {
+                    (p.x.unwrap_or(x), p.y.unwrap_or(y), p.z.unwrap_or(z))
+                } else {
+                    (
+                        x + p.x.unwrap_or(0.0),
+                        y + p.y.unwrap_or(0.0),
+                        z + p.z.unwrap_or(0.0),
+                    )
+                };
+                let de = match (p.e, relative_e) {
+                    (Some(e), Some(false)) => {
+                        let d = e - e_abs;
+                        e_abs = e;
+                        d
+                    }
+                    (Some(e), _) => e,
+                    (None, _) => 0.0,
+                };
+                let arc = cmd == "G2" || cmd == "G3";
+                let xy = if arc {
+                    a.arcs += 1;
+                    arc_length(x, y, nx, ny, p.i, p.j, p.r, cmd == "G3")
+                } else {
+                    (nx - x).hypot(ny - y)
+                };
+
+                // The vendor's start and end G-code have their own heating
+                // tricks (the A1 pushes filament at 140 °C with `M109 S25
+                // H140`); they are checked by comparing with the reference.
+                if part == Part::Body && de > 0.0 && nozzle_target < MIN_EXTRUDE_TEMP {
+                    f.add(Severity::Error, "cold-extrusion", || {
+                        format!("line {lineno}: extrudes with the nozzle set to {nozzle_target} °C")
+                    });
+                }
+
+                if part == Part::Body {
+                    if !body_checked {
+                        body_checked = true;
+                        check_body_start(relative_e, nozzle_target, bed_target, lineno, &mut f);
+                    }
+                    let layer = a.layers.last_mut();
+                    if de > 0.0 && xy > 0.0 {
+                        // An extruding move.
+                        let vol = de * area;
+                        a.filament_mm += de;
+                        a.extrude_mm += xy;
+                        *a.feature_volume.entry(feature.clone()).or_insert(0.0) += vol;
+                        if let Some(l) = layer {
+                            l.volume_mm3 += vol;
+                            l.extrude_mm += xy;
+                        }
+                        retracting = false;
+                        hopped = false;
+                        check_extrusion(&lim, (x, y), (nx, ny), nz, layer_z, lineno, &mut f);
+                        let ((lx, ly), (hx, hy)) = a.extrusion_bounds;
+                        a.extrusion_bounds = (
+                            (lx.min(nx).min(x), ly.min(ny).min(y)),
+                            (hx.max(nx).max(x), hy.max(ny).max(y)),
+                        );
+                        a.max_extrusion_z = a.max_extrusion_z.max(nz);
+                        if xy > 0.5 && feed > 0.0 {
+                            let flow = vol / xy * feed / 60.0;
+                            a.max_flow_mm3s = a.max_flow_mm3s.max(flow);
+                            if lim.max_volumetric_speed > 0.0 {
+                                if flow > lim.max_volumetric_speed * 1.5 {
+                                    f.add(Severity::Error, "flow-far-over-limit", || {
+                                        format!(
+                                            "line {lineno}: {flow:.1} mm³/s, the filament's limit is {}",
+                                            lim.max_volumetric_speed
+                                        )
+                                    });
+                                } else if flow > lim.max_volumetric_speed * 1.05 {
+                                    f.add(Severity::Warning, "flow-over-limit", || {
+                                        format!(
+                                            "line {lineno}: {flow:.1} mm³/s, the filament's limit is {}",
+                                            lim.max_volumetric_speed
+                                        )
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        if xy > 0.0 {
+                            a.travel_mm += xy;
+                            if let Some(l) = layer {
+                                l.travel_mm += xy;
+                            }
+                        }
+                        if de < 0.0 && !retracting {
+                            retracting = true;
+                            a.retractions += 1;
+                            if let Some(l) = a.layers.last_mut() {
+                                l.retractions += 1;
+                            }
+                        } else if de > 0.0 {
+                            retracting = false;
+                        }
+                        if let Some(lz) = layer_z
+                            && nz > lz + 1e-4
+                            && !hopped
+                        {
+                            hopped = true;
+                            a.z_hops += 1;
+                        }
+                    }
+                }
+                x = nx;
+                y = ny;
+                z = nz;
+            }
+            "G90" => absolute_xyz = true,
+            "G91" => absolute_xyz = false,
+            "M82" => relative_e = Some(false),
+            "M83" => relative_e = Some(true),
+            "G92" => {
+                for w in words {
+                    if let Some(v) = w.strip_prefix('E') {
+                        e_abs = v.parse().unwrap_or(0.0);
+                    }
+                }
+            }
+            "M104" | "M109" => {
+                // Bambu firmware: `H` is the temperature actually reached.
+                let ws: Vec<&str> = words.collect();
+                let target =
+                    param(ws.iter().copied(), 'H').or_else(|| param(ws.iter().copied(), 'S'));
+                if let Some(s) = target {
+                    nozzle_target = s;
+                    if part == Part::Body
+                        && s > 0.0
+                        && (s < lim.nozzle_temp_low - 0.5 || s > lim.nozzle_temp_high + 0.5)
+                    {
+                        f.add(Severity::Warning, "nozzle-temp-range", || {
+                            format!(
+                                "line {lineno}: nozzle {s} °C, {} wants {}-{} °C",
+                                lim.filament_type, lim.nozzle_temp_low, lim.nozzle_temp_high
+                            )
+                        });
+                    }
+                }
+            }
+            "M140" | "M190" => {
+                if let Some(s) = param(words, 'S') {
+                    bed_target = s;
+                }
+            }
+            "M106" => {
+                if let Some(s) = param(words, 'S')
+                    && !(0.0..=255.0).contains(&s)
+                {
+                    f.add(Severity::Error, "bad-fan", || {
+                        format!("line {lineno}: fan S{s} is outside 0-255")
+                    });
+                }
+            }
+            "M73" => {
+                for w in words {
+                    let (k, v) = w.split_at(1);
+                    let Ok(n) = v.parse::<f64>() else { continue };
+                    match k {
+                        "P" => {
+                            if n + 1e-9 < last_m73_p && part != Part::Start {
+                                f.add(Severity::Warning, "progress-goes-back", || {
+                                    format!(
+                                        "line {lineno}: progress {n}% after {last_m73_p}% (line {last_m73_p_line})"
+                                    )
+                                });
+                            }
+                            if !(0.0..=100.0).contains(&n) {
+                                f.add(Severity::Error, "bad-progress", || {
+                                    format!("line {lineno}: progress {n}%")
+                                });
+                            }
+                            last_m73_p = n;
+                            last_m73_p_line = lineno;
+                        }
+                        "L" => a.m73_layer_max = a.m73_layer_max.max(n as usize),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let fd = lim.filament_area() * lim.filament_density / 1000.0;
+    a.filament_weight_g = a.filament_mm * fd;
+    if a.extrusion_bounds.0.0 == f64::MAX {
+        a.extrusion_bounds = ((0.0, 0.0), (0.0, 0.0));
+    }
+    final_checks(&mut a, last_m73_p, &mut f);
+    a.issues = f.into_issues();
+    a
+}
+
+#[derive(Default)]
+struct MoveParams {
+    x: Option<f64>,
+    y: Option<f64>,
+    z: Option<f64>,
+    e: Option<f64>,
+    f: Option<f64>,
+    i: f64,
+    j: f64,
+    r: Option<f64>,
+}
+
+fn param<'a>(words: impl Iterator<Item = &'a str>, key: char) -> Option<f64> {
+    words
+        .filter_map(|w| w.strip_prefix(key))
+        .find_map(|v| v.parse().ok())
+}
+
+/// `G1`, `M1002`, `M620.1`, `T1000`: a letter and a number, optionally with
+/// a sub-code.
+fn valid_command(cmd: &str) -> bool {
+    let mut chars = cmd.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !matches!(first, 'G' | 'M' | 'T') {
+        return false;
+    }
+    let rest = &cmd[1..];
+    let (num, sub) = rest.split_once('.').unwrap_or((rest, ""));
+    !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && sub.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arc_length(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    i: f64,
+    j: f64,
+    r: Option<f64>,
+    ccw: bool,
+) -> f64 {
+    let chord = (x1 - x0).hypot(y1 - y0);
+    let (cx, cy, radius) = match r {
+        Some(r) if r.abs() > 0.0 => {
+            // Radius form: the short arc; good enough for lengths.
+            let half = (chord / 2.0).min(r.abs());
+            let angle = 2.0 * (half / r.abs()).asin();
+            return r.abs() * angle;
+        }
+        _ => (x0 + i, y0 + j, i.hypot(j)),
+    };
+    let a0 = (y0 - cy).atan2(x0 - cx);
+    let a1 = (y1 - cy).atan2(x1 - cx);
+    let tau = std::f64::consts::TAU;
+    let mut sweep = if ccw {
+        (a1 - a0).rem_euclid(tau)
+    } else {
+        (a0 - a1).rem_euclid(tau)
+    };
+    if sweep < 1e-9 {
+        sweep = tau;
+    }
+    radius * sweep
+}
+
+fn check_body_start(
+    relative_e: Option<bool>,
+    nozzle: f64,
+    bed: f64,
+    lineno: usize,
+    f: &mut Findings,
+) {
+    if relative_e.is_none() {
+        f.add(Severity::Error, "e-mode-unknown", || {
+            format!("line {lineno}: the print starts without M82/M83 (absolute or relative E)")
+        });
+    }
+    if nozzle < MIN_EXTRUDE_TEMP {
+        f.add(Severity::Error, "print-starts-cold", || {
+            format!("line {lineno}: the print starts with the nozzle set to {nozzle} °C")
+        });
+    }
+    if bed <= 0.0 {
+        f.add(Severity::Warning, "bed-not-heated", || {
+            format!("line {lineno}: the print starts with the bed off")
+        });
+    }
+}
+
+fn check_extrusion(
+    lim: &Limits,
+    from: (f64, f64),
+    to: (f64, f64),
+    z: f64,
+    layer_z: Option<f64>,
+    lineno: usize,
+    f: &mut Findings,
+) {
+    for (px, py) in [from, to] {
+        if !inside(&lim.printable_area, px, py, 0.05) {
+            f.add(Severity::Error, "extrude-outside-bed", || {
+                format!("line {lineno}: extrudes at X{px:.2} Y{py:.2}, outside the printable area")
+            });
+        }
+        if lim.bed_exclude_area.len() >= 3 && inside(&lim.bed_exclude_area, px, py, -0.05) {
+            f.add(Severity::Error, "extrude-in-excluded-area", || {
+                format!("line {lineno}: extrudes at X{px:.2} Y{py:.2}, in the bed's excluded area")
+            });
+        }
+    }
+    if z > lim.printable_height + 1e-6 {
+        f.add(Severity::Error, "extrude-above-height", || {
+            format!(
+                "line {lineno}: extrudes at Z {z}, above the printable height {}",
+                lim.printable_height
+            )
+        });
+    }
+    if z < 0.0 {
+        f.add(Severity::Error, "extrude-below-bed", || {
+            format!("line {lineno}: extrudes at Z {z}")
+        });
+    }
+    if let Some(lz) = layer_z
+        && (z - lz).abs() > 0.0015
+    {
+        f.add(Severity::Error, "extrude-off-layer", || {
+            format!("line {lineno}: extrudes at Z {z} while the layer is at Z {lz} (a z-hop not undone?)")
+        });
+    }
+}
+
+/// Point in polygon (even-odd), with `tol` mm of slack on the bounding box
+/// for a rectangular bed.
+fn inside(poly: &[(f64, f64)], x: f64, y: f64, tol: f64) -> bool {
+    if poly.len() < 3 {
+        return true;
+    }
+    let (mut lx, mut ly, mut hx, mut hy) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(px, py) in poly {
+        lx = lx.min(px);
+        ly = ly.min(py);
+        hx = hx.max(px);
+        hy = hy.max(py);
+    }
+    if x < lx - tol || x > hx + tol || y < ly - tol || y > hy + tol {
+        return false;
+    }
+    if poly.len() == 4 {
+        // Axis-aligned rectangles (every Bambu bed) are decided by the box.
+        let axis_aligned = poly.iter().all(|&(px, py)| {
+            ((px - lx).abs() < 1e-9 || (px - hx).abs() < 1e-9)
+                && ((py - ly).abs() < 1e-9 || (py - hy).abs() < 1e-9)
+        });
+        if axis_aligned {
+            return true;
+        }
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn read_header_and_config(text: &str, a: &mut Analysis) {
+    let mut in_header = false;
+    let mut in_config = false;
+    for line in text.lines() {
+        let Some(c) = line.strip_prefix(';') else {
+            if !in_header && !in_config && !line.trim().is_empty() {
+                break;
+            }
+            continue;
+        };
+        let c = c.trim();
+        match c {
+            "HEADER_BLOCK_START" => in_header = true,
+            "HEADER_BLOCK_END" => in_header = false,
+            "CONFIG_BLOCK_START" => in_config = true,
+            "CONFIG_BLOCK_END" => break,
+            _ if in_header => read_header_line(c, &mut a.header),
+            _ if in_config => {
+                if let Some((k, v)) = c.split_once(" = ") {
+                    a.config.insert(k.trim().to_owned(), v.trim().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn read_header_line(c: &str, h: &mut Header) {
+    let num = |s: &str| s.trim().parse::<f64>().ok();
+    if let Some(rest) = c.strip_prefix("model printing time:") {
+        let (model, total) = rest
+            .split_once("; total estimated time:")
+            .unwrap_or((rest, ""));
+        h.model_time_s = parse_duration(model);
+        h.total_time_s = parse_duration(total);
+    } else if let Some(v) = c.strip_prefix("total layer number:") {
+        h.total_layers = v.trim().parse().ok();
+    } else if let Some(v) = c.strip_prefix("total filament length [mm] :") {
+        h.length_mm = num(v);
+    } else if let Some(v) = c.strip_prefix("total filament weight [g] :") {
+        h.weight_g = num(v);
+    } else if let Some(v) = c.strip_prefix("max_z_height:") {
+        h.max_z = num(v);
+    } else if h.generator.is_none() && !c.contains(':') {
+        h.generator = Some(c.to_owned());
+    }
+}
+
+/// `1d 2h 3m 4s` → seconds.
+fn parse_duration(s: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut any = false;
+    for part in s.split_ascii_whitespace() {
+        let (n, unit) = part.split_at(part.len().saturating_sub(1));
+        let Ok(n) = n.parse::<f64>() else { continue };
+        total += n * match unit {
+            "d" => 86_400.0,
+            "h" => 3_600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            _ => continue,
+        };
+        any = true;
+    }
+    any.then_some(total)
+}
+
+fn final_checks(a: &mut Analysis, last_p: f64, f: &mut Findings) {
+    if a.start_block.is_empty() {
+        f.add(Severity::Warning, "no-start-block", || {
+            "no `; EXECUTABLE_BLOCK_START` ... `; MACHINE_START_GCODE_END` section".into()
+        });
+    }
+    if a.end_block.is_empty() {
+        f.add(Severity::Warning, "no-end-block", || {
+            "no `; MACHINE_END_GCODE_START` section".into()
+        });
+    }
+    if a.change_layer_count == 0 {
+        f.add(Severity::Error, "no-layers", || {
+            "no `; CHANGE_LAYER` markers: the printer cannot track layers".into()
+        });
+    }
+    if let Some(n) = a.header.total_layers
+        && n != a.change_layer_count
+    {
+        f.add(Severity::Error, "layer-count-mismatch", || {
+            format!(
+                "the header says {n} layers, the G-code has {}",
+                a.change_layer_count
+            )
+        });
+    }
+    if a.m73_layer_max > 0 && a.m73_layer_max != a.change_layer_count {
+        f.add(Severity::Warning, "m73-layers", || {
+            format!(
+                "M73 L counts to {}, the G-code has {} layers",
+                a.m73_layer_max, a.change_layer_count
+            )
+        });
+    }
+    if (0.0..100.0).contains(&last_p) {
+        f.add(Severity::Warning, "progress-not-100", || {
+            format!("progress ends at {last_p}%")
+        });
+    }
+    if let Some(w) = a.header.weight_g
+        && a.filament_weight_g > 0.0
+        && (w - a.filament_weight_g).abs() > 0.03 * w.max(a.filament_weight_g)
+    {
+        f.add(Severity::Warning, "header-weight", || {
+            format!(
+                "the header says {w:.2} g, the print body extrudes {:.2} g",
+                a.filament_weight_g
+            )
+        });
+    }
+    if let Some(mz) = a.header.max_z
+        && (mz - a.max_extrusion_z).abs() > 0.011
+    {
+        f.add(Severity::Warning, "header-max-z", || {
+            format!(
+                "the header says max Z {mz}, the last extrusion is at Z {}",
+                a.max_extrusion_z
+            )
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = "\
+; HEADER_BLOCK_START
+; test
+; total layer number: 2
+; HEADER_BLOCK_END
+; EXECUTABLE_BLOCK_START
+M140 S60
+M109 S220
+M83
+G1 X10 Y10 E2 F600
+; MACHINE_START_GCODE_END
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+G1 Z0.2 F600
+; FEATURE: Outer wall
+G1 X20 Y10 E0.5 F3000
+G1 E-0.8
+G1 Z0.6
+G1 X30 Y30 F30000
+G1 Z0.2
+G1 E0.8
+G1 X40 Y30 E0.5
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+G1 Z0.4
+G3 X50 Y30 I5 J0 E0.6
+M73 P100 R0
+; MACHINE_END_GCODE_START
+M104 S0
+; EXECUTABLE_BLOCK_END
+";
+
+    fn codes(a: &Analysis) -> Vec<&'static str> {
+        a.issues.iter().map(|i| i.code).collect()
+    }
+
+    #[test]
+    fn a_clean_file_has_no_errors() {
+        let a = analyze(GOOD, None);
+        assert!(
+            !a.issues.iter().any(|i| i.severity == Severity::Error),
+            "{:?}",
+            a.issues
+        );
+        assert_eq!(a.change_layer_count, 2);
+        assert_eq!(a.retractions, 1);
+        assert_eq!(a.z_hops, 1);
+        assert_eq!(a.arcs, 1);
+        assert!((a.travel_mm - 22.360_679).abs() < 1e-3);
+        // Half a circle of radius 5.
+        assert!((a.extrude_mm - (10.0 + 10.0 + 5.0 * std::f64::consts::PI)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn catches_printing_in_the_air_after_a_hop() {
+        let bad = GOOD.replace("G1 Z0.2\nG1 E0.8", "G1 E0.8");
+        assert!(codes(&analyze(&bad, None)).contains(&"extrude-off-layer"));
+    }
+
+    #[test]
+    fn catches_extrusion_outside_the_bed() {
+        let bad = GOOD.replace("G1 X40 Y30 E0.5", "G1 X300 Y30 E0.5");
+        assert!(codes(&analyze(&bad, None)).contains(&"extrude-outside-bed"));
+    }
+
+    #[test]
+    fn catches_cold_extrusion_and_layer_mismatch() {
+        let bad = GOOD
+            .replace("M109 S220", "M109 S150")
+            .replace("number: 2", "number: 3");
+        let c = codes(&analyze(&bad, None));
+        assert!(c.contains(&"cold-extrusion"), "{c:?}");
+        assert!(c.contains(&"layer-count-mismatch"), "{c:?}");
+    }
+
+    #[test]
+    fn catches_garbage_and_nan() {
+        let bad = GOOD.replace("G1 X20 Y10 E0.5 F3000", "G1 X20 Ynan E0.5 F3000\nHELLO");
+        let c = codes(&analyze(&bad, None));
+        assert!(c.contains(&"bad-number"), "{c:?}");
+        assert!(c.contains(&"bad-command"), "{c:?}");
+    }
+
+    #[test]
+    fn durations_parse() {
+        assert_eq!(parse_duration(" 49m 27s"), Some(2967.0));
+        assert_eq!(parse_duration("1h 2m 3s"), Some(3723.0));
+        assert!(valid_command("M620.1"));
+        assert!(valid_command("T1000"));
+        assert!(!valid_command("X10"));
+    }
+}

@@ -9,6 +9,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Reference output from Bambu Studio: `scripts/bambu_oracle.sh <model.stl> <out dir>` (needs Bambu Studio installed;
   unpacks to `<out dir>/unpacked`). The Benchy oracle lives in `.local/oracle/benchy` (git-ignored).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
+- Printer-safety check (exit 1 = do not print): `nudl check <file.gcode.3mf|.gcode>...`; `nudl slice` runs it on its
+  own output (skip with `--no-check`).
+- Compare with Bambu Studio: `nudl compare <bambu.gcode.3mf> <nudl.gcode.3mf> [--strict]` (must-match items, metrics,
+  per-layer material). Slice nudl with the same plate (`--bed cool` for the CLI oracle) to compare like with like.
 - Benchmark (slice + export, best/median of N): `nudl bench <model> --runs 7`. Benchy reference: ~145 ms vs Bambu Studio ~3.8 s.
 - Compare layers with Bambu visually: `python -I scripts/compare_layers.py <a.gcode> <b.gcode> <out.png> <layer> ...`
   (draws Bambu's G2/G3 arcs; Bambu has arc fitting on).
@@ -24,4 +28,7 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Bambu Studio's CLI accepts our flattened profiles only with `"from": "system"` and `"type"` set (the oracle script does it).
 - The Benchy oracle was sliced on Bambu's default Cool Plate with machine limits 6000 mm/s² (Bambu's CLI writes those), so
   compare times with `NUDL_BED=cool` and expect the profile's 12000 to estimate faster.
+- A new failure mode the printer could hit gets a check in `crates/check` (and a test in `gcode.rs`), not just a fix.
+- Open question: Bambu's CLI writes `M201 X6000 Y6000` (limits 6000) where the A1 profile says 12000; nudl writes the
+  profile's value. Settle it with a plate exported from the Bambu Studio GUI and `nudl compare`.
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.

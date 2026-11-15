@@ -1,0 +1,315 @@
+//! The `.gcode.3mf` package: entries, MD5, parseable metadata.
+
+use std::io::{Cursor, Read};
+
+use md5::{Digest, Md5};
+use serde_json::Value;
+
+use crate::gcode::{Analysis, Limits};
+use crate::{CheckError, Issue, Severity};
+
+/// The plate G-code inside a Bambu package.
+pub const GCODE_ENTRY: &str = "Metadata/plate_1.gcode";
+
+/// Entries the printer or Bambu's own tools read; a package without one of
+/// them is refused or shows wrong information.
+const REQUIRED: &[&str] = &[
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "3D/3dmodel.model",
+    "Metadata/plate_1.gcode",
+    "Metadata/plate_1.gcode.md5",
+    "Metadata/slice_info.config",
+    "Metadata/plate_1.json",
+    "Metadata/project_settings.config",
+    "Metadata/model_settings.config",
+];
+
+/// Entries whose absence only costs a picture or a nicety.
+const EXPECTED: &[&str] = &["Metadata/plate_1.png", "Metadata/plate_1_small.png"];
+
+/// What the package says about itself.
+#[derive(Clone, Debug, Default)]
+pub struct PackageInfo {
+    /// Every entry with its uncompressed size, in zip order.
+    pub entries: Vec<(String, u64)>,
+    /// Size of the whole package, bytes.
+    pub package_size: u64,
+    /// Size of the plate G-code, bytes.
+    pub gcode_size: u64,
+    /// The MD5 the package declares for the G-code, and whether it matches.
+    pub md5_declared: Option<String>,
+    pub md5_ok: bool,
+    /// `prediction` (s) and `weight` (g) from `slice_info.config`.
+    pub prediction_s: Option<f64>,
+    pub weight_g: Option<f64>,
+    /// `X-BBL-Client-Version` from `slice_info.config`.
+    pub client_version: Option<String>,
+    /// `bed_type` from `plate_1.json`.
+    pub bed_type: Option<String>,
+    /// Limits and names read from `project_settings.config`.
+    pub settings: Option<Limits>,
+}
+
+/// Opens the package and checks its structure. Returns what it found, the
+/// plate G-code as text, and the findings.
+///
+/// # Errors
+///
+/// When the bytes are not a zip or hold no plate G-code.
+pub fn inspect(bytes: &[u8]) -> Result<(PackageInfo, String, Vec<Issue>), CheckError> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| CheckError::NotAPackage(e.to_string()))?;
+    let mut info = PackageInfo {
+        package_size: bytes.len() as u64,
+        ..PackageInfo::default()
+    };
+    let mut issues = Vec::new();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(zip.len());
+    for i in 0..zip.len() {
+        let mut f = match zip.by_index(i) {
+            Ok(f) => f,
+            Err(e) => {
+                issues.push(Issue::new(
+                    Severity::Error,
+                    "zip-entry-unreadable",
+                    format!("entry #{i} cannot be read: {e}"),
+                ));
+                continue;
+            }
+        };
+        let name = f.name().to_owned();
+        let mut data = Vec::with_capacity(usize::try_from(f.size()).unwrap_or(0));
+        if let Err(e) = f.read_to_end(&mut data) {
+            issues.push(Issue::new(
+                Severity::Error,
+                "zip-entry-corrupt",
+                format!("{name}: {e} (CRC or deflate error)"),
+            ));
+            continue;
+        }
+        info.entries.push((name.clone(), data.len() as u64));
+        files.push((name, data));
+    }
+    let get = |name: &str| {
+        files
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, d)| d.as_slice())
+    };
+
+    for name in REQUIRED {
+        if get(name).is_none() {
+            issues.push(Issue::new(
+                Severity::Error,
+                "missing-entry",
+                format!("{name} is missing"),
+            ));
+        }
+    }
+    for name in EXPECTED {
+        if get(name).is_none() {
+            issues.push(Issue::new(
+                Severity::Warning,
+                "missing-thumbnail",
+                format!("{name} is missing (no preview on the printer)"),
+            ));
+        }
+    }
+
+    let gcode = get(GCODE_ENTRY)
+        .ok_or_else(|| CheckError::NotAPackage(format!("no {GCODE_ENTRY}")))?
+        .to_vec();
+    info.gcode_size = gcode.len() as u64;
+
+    if let Some(md5) = get("Metadata/plate_1.gcode.md5") {
+        let declared = String::from_utf8_lossy(md5).trim().to_owned();
+        let actual = hex_upper(&Md5::digest(&gcode));
+        info.md5_ok = declared.eq_ignore_ascii_case(&actual);
+        if !info.md5_ok {
+            issues.push(Issue::new(
+                Severity::Error,
+                "md5-mismatch",
+                format!("plate_1.gcode.md5 says {declared}, the G-code hashes to {actual}"),
+            ));
+        } else if declared != actual {
+            issues.push(Issue::new(
+                Severity::Warning,
+                "md5-case",
+                "the MD5 is lower case; Bambu Studio writes upper case",
+            ));
+        }
+        info.md5_declared = Some(declared);
+    }
+
+    for (name, data) in &files {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".xml")
+            || lower.ends_with(".rels")
+            || lower.ends_with(".model")
+            || lower.ends_with(".config") && !lower.ends_with("project_settings.config")
+        {
+            if let Err(e) = xml_well_formed(data) {
+                issues.push(Issue::new(
+                    Severity::Error,
+                    "bad-xml",
+                    format!("{name} is not well-formed XML: {e}"),
+                ));
+            }
+        } else if lower.ends_with(".json") || lower.ends_with("project_settings.config") {
+            if let Err(e) = serde_json::from_slice::<Value>(data) {
+                issues.push(Issue::new(
+                    Severity::Error,
+                    "bad-json",
+                    format!("{name} is not valid JSON: {e}"),
+                ));
+            }
+        } else if lower.ends_with(".png") && !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            issues.push(Issue::new(
+                Severity::Warning,
+                "bad-png",
+                format!("{name} is not a PNG"),
+            ));
+        }
+    }
+
+    if let Some(si) = get("Metadata/slice_info.config") {
+        let text = String::from_utf8_lossy(si);
+        info.prediction_s = xml_attr_value(&text, "prediction").and_then(|v| v.parse().ok());
+        info.weight_g = xml_attr_value(&text, "weight").and_then(|v| v.parse().ok());
+        info.client_version = xml_attr_value(&text, "X-BBL-Client-Version");
+    }
+    if let Some(pj) = get("Metadata/plate_1.json")
+        && let Ok(v) = serde_json::from_slice::<Value>(pj)
+    {
+        info.bed_type = v.get("bed_type").and_then(Value::as_str).map(str::to_owned);
+    }
+    if let Some(ps) = get("Metadata/project_settings.config")
+        && let Ok(v) = serde_json::from_slice::<Value>(ps)
+    {
+        info.settings = Some(Limits::from_settings(&v));
+    }
+
+    let text = match String::from_utf8(gcode) {
+        Ok(t) => t,
+        Err(e) => {
+            issues.push(Issue::new(
+                Severity::Error,
+                "gcode-not-utf8",
+                "the G-code has bytes that are not text",
+            ));
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }
+    };
+    Ok((info, text, issues))
+}
+
+/// Checks the metadata against what the G-code actually does.
+#[must_use]
+pub fn cross_check(info: &PackageInfo, g: &Analysis) -> Vec<Issue> {
+    let mut out = Vec::new();
+    let near = |a: f64, b: f64, rel: f64| (a - b).abs() <= rel * a.abs().max(b.abs()).max(1e-9);
+    if let (Some(w), Some(hw)) = (info.weight_g, g.header.weight_g)
+        && !near(w, hw, 0.01)
+    {
+        out.push(Issue::new(
+            Severity::Warning,
+            "weight-disagrees",
+            format!("slice_info says {w:.2} g, the G-code header {hw:.2} g"),
+        ));
+    }
+    if let Some(w) = info.weight_g
+        && g.filament_weight_g > 0.0
+        && !near(w, g.filament_weight_g, 0.03)
+    {
+        out.push(Issue::new(
+            Severity::Warning,
+            "weight-vs-extrusion",
+            format!(
+                "slice_info says {w:.2} g but the G-code extrudes {:.2} g",
+                g.filament_weight_g
+            ),
+        ));
+    }
+    if let (Some(p), Some(ht)) = (info.prediction_s, g.header.total_time_s)
+        && (p - ht).abs() > 2.0
+    {
+        out.push(Issue::new(
+            Severity::Warning,
+            "time-disagrees",
+            format!("slice_info predicts {p:.0} s, the G-code header {ht:.0} s"),
+        ));
+    }
+    out
+}
+
+fn hex_upper(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push(char::from(HEX[usize::from(b >> 4)]));
+        s.push(char::from(HEX[usize::from(b & 0xf)]));
+    }
+    s
+}
+
+fn xml_well_formed(data: &[u8]) -> Result<(), String> {
+    let mut reader = quick_xml::Reader::from_reader(data);
+    let mut buf = Vec::new();
+    let mut depth: i64 = 0;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(_)) => depth += 1,
+            Ok(quick_xml::events::Event::End(_)) => depth -= 1,
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if depth < 0 {
+            return Err("closing tag without opening".into());
+        }
+        buf.clear();
+    }
+    if depth == 0 {
+        Ok(())
+    } else {
+        Err(format!("{depth} element(s) left open"))
+    }
+}
+
+/// The `value` of the first element whose `key` attribute is `key`
+/// (Bambu's `<metadata key=".." value=".."/>` shape).
+fn xml_attr_value(text: &str, key: &str) -> Option<String> {
+    let needle = format!("key=\"{key}\"");
+    let at = text.find(&needle)?;
+    let rest = &text[at + needle.len()..];
+    let end = rest.find('>')?;
+    let tag = &rest[..end];
+    let v = tag.find("value=\"")? + "value=\"".len();
+    let len = tag[v..].find('"')?;
+    Some(tag[v..v + len].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_bambu_metadata_values() {
+        let xml = r#"<plate><metadata key="prediction" value="2967"/><metadata key="weight" value="11.74"/></plate>"#;
+        assert_eq!(xml_attr_value(xml, "prediction").as_deref(), Some("2967"));
+        assert_eq!(xml_attr_value(xml, "weight").as_deref(), Some("11.74"));
+        assert_eq!(xml_attr_value(xml, "missing"), None);
+    }
+
+    #[test]
+    fn detects_broken_xml() {
+        assert!(xml_well_formed(b"<a><b/></a>").is_ok());
+        assert!(xml_well_formed(b"<a><b></a>").is_err());
+    }
+
+    #[test]
+    fn md5_hex_is_upper_case() {
+        assert_eq!(hex_upper(&[0xab, 0x01]), "AB01");
+    }
+}

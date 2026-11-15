@@ -12,7 +12,9 @@ printer or filaments.
 
 ```sh
 cargo build --release -p nudl-cli
-target/release/nudl slice model.stl -o model.gcode.3mf
+target/release/nudl slice model.stl -o model.gcode.3mf   # also checks the output
+target/release/nudl check  some.gcode.3mf                 # exit 1: do not print
+target/release/nudl compare bambu.gcode.3mf nudl.gcode.3mf
 ```
 
 ## Layout
@@ -22,6 +24,7 @@ target/release/nudl slice model.stl -o model.gcode.3mf
 - `crates/engine`: layers, walls, surfaces, infill, ordering.
 - `crates/gcode`: the G-code writer and time estimate.
 - `crates/bambu`: Bambu's template language and the `.gcode.3mf` package.
+- `crates/check`: printer-safety check of a `.gcode.3mf`/G-code, and comparison of 2 files (`nudl check`, `nudl compare`).
 - `apps/cli`: the `nudl` command.
 - `libs/`: crates taken from Breadslicer (see `libs/README.md`).
 - `profiles/`: bundled Bambu profiles, flattened.

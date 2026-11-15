@@ -357,11 +357,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nudl-check"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "quick-xml",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "nudl-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "nudl-bambu",
+ "nudl-check",
  "nudl-engine",
  "nudl-gcode",
  "nudl-profile",
