@@ -896,9 +896,15 @@ fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
     }
 }
 
-/// Organic smoothing (`organic_smooth_branches_avoid_collisions`), in 2D:
-/// each node moves halfway to the weighted average of its neighbours,
-/// unless that puts it into the part.
+/// Organic smoothing (`organic_smooth_branches_avoid_collisions`, the
+/// `TREE_SUPPORT_ORGANIC_NUDGE_NEW` variant Bambu builds), in 2D: each node
+/// but the tips and the roots resting on the part moves halfway to the
+/// average of its neighbours (its parents weighted by its own radius, its
+/// child by their sum), at most 0.2 mm per pass, unless that puts it into
+/// the part. Bambu runs another pass only while some node still collides
+/// (it nudges those out; here a colliding node just does not move), so a
+/// pass with no collision is the last: tips merge as sharply as they were
+/// routed.
 fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
     let n = elements.len();
     // Child of each element: (layer, index) -> index below.
@@ -913,11 +919,11 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
             }
         }
     }
-    let max_nudge = scaled(1.0) as f64;
+    let max_nudge = scaled(0.2) as f64;
+    let mut last_colliding = usize::MAX;
     for _ in 0..100 {
         let prev: Vec<Vec<Option<Point>>> = elements.iter().map(|l| l.iter().map(|e| e.st.result).collect()).collect();
-        let mut moved_any = false;
-        let mut max_shift: f64 = 0.0;
+        let mut colliding = 0usize;
         for layer in 0..n {
             for i in 0..elements[layer].len() {
                 let e = &elements[layer][i];
@@ -929,15 +935,18 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
                 if below.is_none() && layer > 0 {
                     continue;
                 }
+                let own_r = s.radius(&e.st);
+                if inside(v.collision(own_r, layer.min(v.layer_count() - 1), true), pos) {
+                    colliding += 1;
+                }
                 let mut ax = 0.0;
                 let mut ay = 0.0;
                 let mut w = 0.0;
                 for &p in &e.parents {
-                    if let (Some(q), Some(pe)) = (prev.get(layer + 1).and_then(|l| l[p as usize]), elements.get(layer + 1).map(|l| &l[p as usize])) {
-                        let r = s.radius(&pe.st);
-                        ax += r * q.x as f64;
-                        ay += r * q.y as f64;
-                        w += r;
+                    if let Some(q) = prev.get(layer + 1).and_then(|l| l[p as usize]) {
+                        ax += own_r * q.x as f64;
+                        ay += own_r * q.y as f64;
+                        w += own_r;
                     }
                 }
                 if let Some(b) = below
@@ -964,14 +973,13 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
                     continue;
                 }
                 elements[layer][i].st.result = Some(np);
-                moved_any = true;
-                max_shift = max_shift.max(d.min(max_nudge));
             }
         }
-        // Converged (moves under 10 µm).
-        if !moved_any || max_shift < scaled(0.01) as f64 {
+        // Another pass only while collisions remain and get fewer.
+        if colliding == 0 || colliding >= last_colliding {
             break;
         }
+        last_colliding = colliding;
     }
 }
 
