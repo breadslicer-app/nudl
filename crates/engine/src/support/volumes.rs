@@ -40,10 +40,17 @@ pub(crate) struct Volumes {
     max_move_slow: f64,
     resolution: f64,
     collision: Vec<Vec<OnceLock<Paths>>>,
+    /// The part's outline on each layer with everything off the bed, unioned
+    /// (what every collision radius grows).
+    blocked: Vec<OnceLock<Paths>>,
+    /// `blocked` of the layers from `z_bottom` below up to each layer,
+    /// unioned: the part a branch must keep its full XY gap from.
+    window: Vec<OnceLock<Paths>>,
     placeable0: Vec<OnceLock<Paths>>,
     placeable: Vec<Vec<OnceLock<Paths>>>,
-    /// [radius][slow, to model] -> per layer.
-    avoidance: Vec<[OnceLock<Vec<Paths>>; 4]>,
+    /// [radius][slow, to model][layer], each layer built from the one
+    /// below on first use.
+    avoidance: Vec<[Vec<OnceLock<Paths>>; 4]>,
 }
 
 impl std::fmt::Debug for Volumes {
@@ -99,22 +106,37 @@ impl Volumes {
             max_move_slow: s.max_move_slow,
             resolution: s.resolution,
             collision: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
+            blocked: (0..n).map(|_| OnceLock::new()).collect(),
+            window: (0..n).map(|_| OnceLock::new()).collect(),
             placeable0: (0..n).map(|_| OnceLock::new()).collect(),
             placeable: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
-            avoidance: (0..k).map(|_| std::array::from_fn(|_| OnceLock::new())).collect(),
+            avoidance: (0..k).map(|_| std::array::from_fn(|_| (0..n).map(|_| OnceLock::new()).collect())).collect(),
             radii,
         }
     }
 
-    /// Works out, in parallel, every collision area and avoidance chain for
-    /// radii up to `max_radius` (Bambu's `precalculate`), so the layer-by-
-    /// layer passes that follow only read.
-    pub(crate) fn precalculate(&self, max_radius: f64, to_model: bool) {
+    /// Works out, in parallel, the collision areas and avoidance chains the
+    /// tree will ask for (Bambu's `precalculate`): `until` gives, per radius
+    /// step, the highest layer a branch of that radius can be on (Bambu's
+    /// `radius_until_layer`); collisions of the steps in `collision_too` are
+    /// needed on every layer. Anything asked for later that is not here is
+    /// worked out then, the same way.
+    pub(crate) fn precalculate(&self, until: &[(usize, usize)], collision_too: &[usize], to_model: bool) {
         use rayon::prelude::*;
-        let keys: Vec<usize> = (0..self.radii.len()).filter(|&k| self.radii[k] <= max_radius || k <= 2).collect();
         let n = self.outlines.len();
-        keys.par_iter()
-            .flat_map(|&k| (0..n).into_par_iter().map(move |l| (k, l)))
+        if n == 0 {
+            return;
+        }
+        let mut coll: Vec<(usize, usize)> = until.iter().map(|&(k, l)| (k, l.min(n - 1))).collect();
+        for &k in collision_too {
+            match coll.iter_mut().find(|(c, _)| *c == k) {
+                Some(e) => e.1 = n - 1,
+                None => coll.push((k, n - 1)),
+            }
+        }
+        let t = std::time::Instant::now();
+        coll.par_iter()
+            .flat_map(|&(k, top)| (0..=top).into_par_iter().map(move |l| (k, l)))
             .for_each(|(k, l)| {
                 let _ = self.collision_key(k, l);
             });
@@ -123,20 +145,30 @@ impl Volumes {
                 let _ = self.placeable0(l);
             });
         }
-        let mut jobs: Vec<(usize, Speed, bool)> = Vec::new();
-        for &k in &keys {
+        let mut jobs: Vec<(usize, usize, Speed, bool)> = Vec::new();
+        for &(k, top) in until {
             for speed in [Speed::Fast, Speed::Slow] {
-                jobs.push((k, speed, false));
+                jobs.push((k, top.min(n - 1), speed, false));
                 if to_model {
-                    jobs.push((k, speed, true));
+                    jobs.push((k, top.min(n - 1), speed, true));
                 }
             }
         }
-        jobs.par_iter().for_each(|&(k, speed, model)| {
-            if n > 1 {
-                let _ = self.avoidance(self.radii[k], 1, speed, model, true);
+        let t_coll = t.elapsed();
+        jobs.par_iter().for_each(|&(k, top, speed, model)| {
+            if top > 0 {
+                let _ = self.avoidance_key(k, top, speed, model);
             }
         });
+        if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
+            eprintln!(
+                "support volumes: collision {t_coll:?} ({} chains), avoidance {:?} ({} chains, radii {:?})",
+                coll.len(),
+                t.elapsed() - t_coll,
+                jobs.len(),
+                until.iter().map(|&(k, l)| (self.radii[k] / 1e6, l)).collect::<Vec<_>>()
+            );
+        }
     }
 
     /// The part's outline on `layer`.
@@ -150,7 +182,7 @@ impl Volumes {
 
     /// Index of the smallest radius step at least `r` (with the regular XY
     /// gap unless `min_xy`).
-    fn key(&self, r: f64, min_xy: bool) -> usize {
+    pub(crate) fn key(&self, r: f64, min_xy: bool) -> usize {
         let r = if min_xy { r } else { r + self.xy_delta };
         if r <= 0.0 {
             return 0;
@@ -172,14 +204,28 @@ impl Volumes {
             let r = self.radii[k];
             let n = self.outlines.len();
             let mut all = Paths::new();
-            let grow = |l: usize, by: f64, all: &mut Paths| {
-                let mut src = self.off_bed.clone();
-                src.extend(self.outlines[l].iter().cloned());
-                all.extend(nudl_geom::offset(&nudl_geom::union(&src), by, Join::Miter));
+            let blocked = |l: usize| -> &Paths {
+                self.blocked[l].get_or_init(|| {
+                    let mut src = self.off_bed.clone();
+                    src.extend(self.outlines[l].iter().cloned());
+                    nudl_geom::union(&src)
+                })
             };
-            for l in layer.saturating_sub(self.z_bottom)..=layer {
-                grow(l, r + self.xy_min, &mut all);
-            }
+            // The layers within the bottom gap all keep the full XY gap: their
+            // union grows once (Bambu offsets each and unions; the same up to
+            // a few nm at miter corners).
+            let window = self.window[layer].get_or_init(|| {
+                let lo = layer.saturating_sub(self.z_bottom);
+                if lo == layer {
+                    return blocked(layer).clone();
+                }
+                let mut src = Paths::new();
+                for l in lo..=layer {
+                    src.extend(blocked(l).iter().cloned());
+                }
+                nudl_geom::union(&src)
+            });
+            all.extend(nudl_geom::offset(window, r + self.xy_min, Join::Miter));
             for i in 1..=self.z_top {
                 let l = layer + i;
                 if l >= n {
@@ -187,7 +233,7 @@ impl Volumes {
                 }
                 let half = if self.z_top == 1 { 0.5 } else { 0.0 };
                 let range = self.xy_min - (i as f64 - half) * self.xy_min / self.z_top as f64;
-                grow(l, r + range, &mut all);
+                all.extend(nudl_geom::offset(blocked(l), r + range, Join::Miter));
             }
             nudl_geom::simplify(&nudl_geom::union(&all), self.resolution, true)
         })
@@ -221,46 +267,59 @@ impl Volumes {
     /// Where a branch of radius `r` on `layer` can no longer reach the bed
     /// (`to_model`: nor a placeable top of the part).
     pub(crate) fn avoidance(&self, r: f64, layer: usize, speed: Speed, to_model: bool, min_xy: bool) -> &Paths {
-        let k = self.key(r, min_xy);
+        self.avoidance_key(self.key(r, min_xy), layer, speed, to_model)
+    }
+
+    fn avoidance_key(&self, k: usize, layer: usize, speed: Speed, to_model: bool) -> &Paths {
         if layer == 0 {
             return self.collision_key(k, 0);
         }
         let slot = usize::from(speed == Speed::Slow) * 2 + usize::from(to_model);
-        let chain = self.avoidance[k][slot].get_or_init(|| {
-            let n = self.outlines.len();
-            let max_move = if speed == Speed::Slow { self.max_move_slow } else { self.max_move };
-            let radius = self.radii[k];
-            let step = 1.9 * radius.max(self.xy_min);
-            let mut steps = if step > 0.0 { (max_move / step).ceil().max(1.0) as usize } else { 1 };
-            let mut move_step = step.min(max_move);
-            let mut last_step = max_move - (steps as f64 - 1.0) * move_step;
-            if last_step < scaled(0.05) as f64 && steps > 1 {
-                steps -= 1;
-                move_step = max_move / steps as f64;
-                last_step = move_step;
+        let chain = &self.avoidance[k][slot];
+        // Each layer grows from the one below: start above the highest one
+        // already built.
+        let mut from = layer;
+        while from > 1 && chain[from - 1].get().is_none() {
+            from -= 1;
+        }
+        for (l, cell) in chain.iter().enumerate().take(layer + 1).skip(from) {
+            cell.get_or_init(|| self.avoidance_step(k, l, speed, to_model));
+        }
+        chain[layer].get().expect("just built")
+    }
+
+    /// Layer `l` of an avoidance chain, from layer `l - 1`.
+    fn avoidance_step(&self, k: usize, l: usize, speed: Speed, to_model: bool) -> Paths {
+        let slot = usize::from(speed == Speed::Slow) * 2 + usize::from(to_model);
+        let max_move = if speed == Speed::Slow { self.max_move_slow } else { self.max_move };
+        let radius = self.radii[k];
+        let step = 1.9 * radius.max(self.xy_min);
+        let mut steps = if step > 0.0 { (max_move / step).ceil().max(1.0) as usize } else { 1 };
+        let mut move_step = step.min(max_move);
+        let mut last_step = max_move - (steps as f64 - 1.0) * move_step;
+        if last_step < scaled(0.05) as f64 && steps > 1 {
+            steps -= 1;
+            move_step = max_move / steps as f64;
+            last_step = move_step;
+        }
+        let mut latest = if l == 1 {
+            self.collision_key(k, 0).clone()
+        } else {
+            self.avoidance[k][slot][l - 1].get().expect("built in order").clone()
+        };
+        let coll = self.collision_key(k, l);
+        for s in 0..steps {
+            let d = if s + 1 == steps { last_step } else { move_step };
+            let mut merged = nudl_geom::offset_round(&latest, -d, self.resolution);
+            merged.extend(coll.iter().cloned());
+            latest = nudl_geom::union(&merged);
+        }
+        if to_model {
+            let place = self.placeable(radius, l);
+            if !place.is_empty() {
+                latest = nudl_geom::difference(&latest, place);
             }
-            let mut out = Vec::with_capacity(n);
-            let mut latest = self.collision_key(k, 0).clone();
-            out.push(latest.clone());
-            for l in 1..n {
-                let coll = self.collision_key(k, l);
-                for s in 0..steps {
-                    let d = if s + 1 == steps { last_step } else { move_step };
-                    let mut merged = nudl_geom::offset_round(&latest, -d, self.resolution);
-                    merged.extend(coll.iter().cloned());
-                    latest = nudl_geom::union(&merged);
-                }
-                if to_model {
-                    let place = self.placeable(radius, l);
-                    if !place.is_empty() {
-                        latest = nudl_geom::difference(&latest, place);
-                    }
-                }
-                latest = nudl_geom::simplify(&latest, self.resolution, true);
-                out.push(latest.clone());
-            }
-            out
-        });
-        &chain[layer]
+        }
+        nudl_geom::simplify(&latest, self.resolution, true)
     }
 }

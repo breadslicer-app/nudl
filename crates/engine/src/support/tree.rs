@@ -759,7 +759,26 @@ pub(crate) fn generate(
     );
     let num_support = num_layers - z_delta;
     // Feet grow to `bp_r`; the XY gap is added on top for regular checks.
-    v.precalculate(scaled(7.5) as f64 / 2.0 + s.xy + scaled(1.0) as f64, s.rests_on_model);
+    let debug = std::env::var_os("NUDL_SUPPORT_DEBUG").is_some();
+    let phase = std::time::Instant::now();
+    // Bambu's `radius_until_layer`: each radius step is only needed up to
+    // the highest layer a branch of that radius can be on.
+    let max_layer = (num_layers - 1).saturating_sub(s.z_top);
+    let mut until: Vec<(usize, usize)> = Vec::new();
+    for dtt in 0..=max_layer {
+        let layer = max_layer - dtt;
+        let r = s.radius_at(dtt, 0.0);
+        for k in [v.key(r, false), v.key(r, true), v.key(s.recommended_min_radius(layer), false)] {
+            if !until.iter().any(|&(c, _)| c == k) {
+                until.push((k, layer));
+            }
+        }
+    }
+    let collision_too = [v.key(s.inc_until_r, false), 0, v.key(0.0, false)];
+    v.precalculate(&until, &collision_too, s.rests_on_model);
+    if debug {
+        eprintln!("support phase: volumes {:?}", phase.elapsed());
+    }
 
     // Tips.
     let mut tips = Tips {
@@ -795,7 +814,9 @@ pub(crate) fn generate(
         }
     }
     let Tips { mut elements, roofs, .. } = tips;
-    let debug = std::env::var_os("NUDL_SUPPORT_DEBUG").is_some();
+    if debug {
+        eprintln!("support phase: tips {:?}", phase.elapsed());
+    }
     let t0 = std::time::Instant::now();
     if debug {
         eprintln!("support: {} tips over {} layers", elements.iter().map(Vec::len).sum::<usize>(), num_support);
@@ -831,12 +852,22 @@ pub(crate) fn generate(
         }
     }
 
+    if debug {
+        eprintln!("support phase: areas {:?}", phase.elapsed());
+    }
     // Nodes, bottom up.
     create_nodes(&s, &v, &mut elements);
 
     // Branches.
     smooth(&s, &v, &mut elements, layers);
-    draw(&s, &v, &elements, &roofs, num_layers, layers)
+    if debug {
+        eprintln!("support phase: nodes+smooth {:?}", phase.elapsed());
+    }
+    let out = draw(&s, &v, &elements, &roofs, num_layers, layers);
+    if debug {
+        eprintln!("support phase: draw {:?}", phase.elapsed());
+    }
+    out
 }
 
 /// `create_nodes_from_area`: from the bed up, every element gets a point
@@ -1231,33 +1262,64 @@ fn extend_roots(s: &Settings, v: &Volumes, elements: &[Vec<Element>], child: &[V
 /// support and no part within 2 mm on the 2 layers below), so no branch can
 /// start in mid-air whatever went wrong above. What is removed is gone for
 /// the layers above too.
+///
+/// An island that overlaps something below is kept at once; only the others
+/// are measured against the 2 mm grown union, built from what lies near them.
 fn drop_floating(v: &Volumes, out: &mut [SupportLayer]) {
     let reach = scaled(2.0) as f64;
+    // Miter offsets reach at most MITER_LIMIT times the distance.
+    let margin = (reach * nudl_geom::MITER_LIMIT) as i64 + 1;
+    let overlaps = |a: &(Point, Point), b: &(Point, Point), m: i64| {
+        a.0.x - m <= b.1.x && b.0.x - m <= a.1.x && a.0.y - m <= b.1.y && b.0.y - m <= a.1.y
+    };
     for l in 1..out.len() {
-        let mut under = Paths::new();
+        if out[l].base.is_empty() {
+            continue;
+        }
+        let mut under: Vec<&Path> = Vec::new();
         #[allow(clippy::needless_range_loop)]
         for k in l.saturating_sub(2)..l {
-            under.extend(out[k].base.iter().cloned());
-            under.extend(out[k].floor.iter().cloned());
-            under.extend(out[k].roof.iter().cloned());
+            under.extend(out[k].base.iter());
+            under.extend(out[k].floor.iter());
+            under.extend(out[k].roof.iter());
             if k < v.layer_count() {
-                under.extend(v.outline(k).iter().cloned());
+                under.extend(v.outline(k).iter());
             }
         }
         if under.is_empty() {
             out[l] = SupportLayer::default();
             continue;
         }
-        let under = nudl_geom::offset(&nudl_geom::union(&under), reach, Join::Miter);
-        let keep = |paths: &Paths| -> Paths {
-            nudl_geom::union_ex(paths)
-                .into_iter()
-                .filter(|isl| !nudl_geom::intersection(&isl.to_paths(), &under).is_empty())
-                .flat_map(|isl| isl.to_paths())
-                .collect()
-        };
-        let base = keep(&out[l].base);
-        out[l].base = base;
+        let boxes: Vec<(Point, Point)> = under.iter().map(|p| nudl_geom::bounds_of(std::slice::from_ref(*p))).collect();
+        let islands = nudl_geom::union_ex(&out[l].base);
+        let kept: Vec<Paths> = islands
+            .par_iter()
+            .filter_map(|isl| {
+                let ip = isl.to_paths();
+                let ib = bbox_of(&ip);
+                let near: Paths = under
+                    .iter()
+                    .zip(&boxes)
+                    .filter(|(_, b)| overlaps(&ib, b, 0))
+                    .map(|(p, _)| (*p).clone())
+                    .collect();
+                if !near.is_empty() && !nudl_geom::intersection(&ip, &nudl_geom::union(&near)).is_empty() {
+                    return Some(ip);
+                }
+                let near: Paths = under
+                    .iter()
+                    .zip(&boxes)
+                    .filter(|(_, b)| overlaps(&ib, b, margin))
+                    .map(|(p, _)| (*p).clone())
+                    .collect();
+                if near.is_empty() {
+                    return None;
+                }
+                let grown = nudl_geom::offset(&nudl_geom::union(&near), reach, Join::Miter);
+                (!nudl_geom::intersection(&ip, &grown).is_empty()).then_some(ip)
+            })
+            .collect();
+        out[l].base = kept.into_iter().flatten().collect();
     }
 }
 
@@ -1364,7 +1426,12 @@ fn draw(
         })
         .collect();
     out.truncate(num_layers);
+    let t = std::time::Instant::now();
     extend_roots(s, v, elements, &child, &mut out);
+    let t_roots = t.elapsed();
     drop_floating(v, &mut out);
+    if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
+        eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
+    }
     out
 }
