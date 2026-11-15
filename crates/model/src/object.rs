@@ -130,38 +130,7 @@ impl Object {
     /// The bed-space mesh of each slot the object uses.
     #[must_use]
     pub fn world_meshes_by_slot(&self) -> Vec<(usize, IndexedMesh)> {
-        let world = self.world_mesh().mesh;
-        if self.filaments.len() <= 1 {
-            return vec![(self.slot(), world)];
-        }
-        let faces = world.faces();
-        let mut out: Vec<(usize, IndexedMesh)> = Vec::new();
-        for slot in self.slots() {
-            let mut remap = vec![u32::MAX; world.vertices().len()];
-            let mut vertices = Vec::new();
-            let mut tris = Vec::new();
-            for (k, &(start, s)) in self.filaments.iter().enumerate() {
-                if s != slot {
-                    continue;
-                }
-                let end = self.filaments.get(k + 1).map_or(faces.len(), |r| r.0).min(faces.len());
-                for t in &faces[start.min(end)..end] {
-                    let idx = t.vertices.map(|v| {
-                        let v = usize::from(v);
-                        if remap[v] == u32::MAX {
-                            remap[v] = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-                            vertices.push(world.vertices()[v]);
-                        }
-                        remap[v]
-                    });
-                    tris.push(IndexedTriangle::from_raw_indices(idx));
-                }
-            }
-            if !tris.is_empty() {
-                out.push((slot, IndexedMesh::new(None, vertices, tris)));
-            }
-        }
-        out
+        split_by_slot(&self.world_mesh().mesh, &self.filaments)
     }
 
     /// The vertices turned and scaled (object centre at the origin), in f64.
@@ -241,6 +210,54 @@ impl Object {
         let pts = self.linear_points();
         let (off, _, _) = self.offset_for(&pts);
         crate::hull::hull_2d(pts.iter().map(|p| [p[0] + off[0], p[1] + off[1]]).collect())
+    }
+
+    /// Bambu's arrange on a bed slinger (`align_to_y_axis`, on for the A1's
+    /// `printer_structure` i3): an object whose footprint's smallest
+    /// bounding box is more than 10% longer one way is turned about Z so
+    /// the long side runs along Y, the axis the bed moves on. Returns
+    /// whether it turned.
+    pub fn align_to_y_axis(&mut self) -> bool {
+        let hull = self.footprint();
+        let n = hull.len();
+        if n < 3 {
+            return false;
+        }
+        // Smallest-area box over the hull's edge directions (rotating calipers).
+        let mut best: Option<(f64, f64, f64, f64)> = None; // (area, angle, w along edge, h)
+        for i in 0..n {
+            let (a, b) = (hull[i], hull[(i + 1) % n]);
+            let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
+            let (c, s) = (ang.cos(), ang.sin());
+            let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for p in &hull {
+                let u = p[0] * c + p[1] * s;
+                let v = -p[0] * s + p[1] * c;
+                u0 = u0.min(u);
+                u1 = u1.max(u);
+                v0 = v0.min(v);
+                v1 = v1.max(v);
+            }
+            let (w, h) = (u1 - u0, v1 - v0);
+            if best.is_none_or(|bb| w * h < bb.0 - 1e-9) {
+                best = Some((w * h, ang, w, h));
+            }
+        }
+        let Some((_, ang, w, h)) = best else { return false };
+        if !(w > h * 1.1 || h > w * 1.1) {
+            return false;
+        }
+        // The long side's direction, then the turn that lays it on Y.
+        let long = if w >= h { ang } else { ang + std::f64::consts::FRAC_PI_2 };
+        let mut turn = std::f64::consts::FRAC_PI_2 - long;
+        // The smallest equivalent turn (a box is the same every half turn).
+        turn = (turn + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI) - std::f64::consts::FRAC_PI_2;
+        if turn.abs() < 1e-3 {
+            return false;
+        }
+        let (c, s) = (turn.cos(), turn.sin());
+        self.placement.rotate(&[[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]);
+        true
     }
 
     /// Turns the object so its best side is down (Bambu's auto-orient), with
@@ -462,6 +479,48 @@ fn filament_runs(f: &crate::filaments::ObjectFilaments, parts: &[IndexedMesh]) -
         runs.push((0, 0));
     }
     runs
+}
+
+/// `mesh` cut by filament: `runs` are `(first face, slot)` in face order
+/// (an [`Object`]'s `filaments`). Each slot's faces keep only the vertices
+/// they use.
+#[must_use]
+pub fn split_by_slot(mesh: &IndexedMesh, runs: &[(usize, usize)]) -> Vec<(usize, IndexedMesh)> {
+    let slot0 = runs.first().map_or(0, |r| r.1);
+    if runs.len() <= 1 {
+        return vec![(slot0, mesh.clone())];
+    }
+    let faces = mesh.faces();
+    let mut slots: Vec<usize> = runs.iter().map(|r| r.1).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let mut out = Vec::new();
+    for slot in slots {
+        let mut remap = vec![u32::MAX; mesh.vertices().len()];
+        let mut vertices = Vec::new();
+        let mut tris = Vec::new();
+        for (k, &(start, s)) in runs.iter().enumerate() {
+            if s != slot {
+                continue;
+            }
+            let end = runs.get(k + 1).map_or(faces.len(), |r| r.0).min(faces.len());
+            for t in &faces[start.min(end)..end] {
+                let idx = t.vertices.map(|v| {
+                    let v = usize::from(v);
+                    if remap[v] == u32::MAX {
+                        remap[v] = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+                        vertices.push(mesh.vertices()[v]);
+                    }
+                    remap[v]
+                });
+                tris.push(IndexedTriangle::from_raw_indices(idx));
+            }
+        }
+        if !tris.is_empty() {
+            out.push((slot, IndexedMesh::new(None, vertices, tris)));
+        }
+    }
+    out
 }
 
 /// The bed-space meshes of `objects` merged per filament slot, ascending:

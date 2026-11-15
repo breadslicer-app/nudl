@@ -21,7 +21,7 @@ mod vec3;
 mod tests;
 
 pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange};
-pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot};
+pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot, split_by_slot};
 pub use orient::best_up;
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 

@@ -221,6 +221,9 @@ struct LayerBuilder<'c, 'a, 'p> {
     retracted: bool,
     /// Points to wipe along after the last extrusion.
     wipe_path: Vec<Point>,
+    /// How fast to wipe, mm/s: Bambu's role-based wipe speed is the speed
+    /// of the extrusion just printed, before any cooling slowdown.
+    wipe_speed: f64,
     feature: Option<Role>,
     width: f64,
     accel: f64,
@@ -412,7 +415,7 @@ impl LayerBuilder<'_, '_, '_> {
                 self.ops.push(Op::Static("; WIPE_START\n"));
                 for (p, seg) in moves {
                     let e = -wipe_e * seg / wiped;
-                    self.push_move(Some(p), None, Some(e), None, None);
+                    self.push_move(Some(p), None, Some(e), Some(self.wipe_speed), None);
                 }
                 self.ops.push(Op::Static("; WIPE_END\n"));
                 left = len - wipe_e;
@@ -573,6 +576,7 @@ impl LayerBuilder<'_, '_, '_> {
         // Wipe along the start of a loop (from where the clipped loop
         // ended, as Bambu), or back along an open path.
         self.wipe_path.clear();
+        self.wipe_speed = if c.cfg.role_based_wipe_speed { v } else { c.cfg.wipe_speed };
         if path.closed {
             self.wipe_path.push(self.pos);
             self.wipe_path.extend(path.points.iter().skip(1).take(16).copied());
@@ -637,6 +641,76 @@ type Fitted = (Vec<Point>, Vec<arc::Fit>);
 
 /// Bambu's arc fitting of one extrusion path (`simplify_by_fitting_arc`):
 /// sparse infill at 0.04 mm, everything else at `resolution` (units).
+/// What Bambu's `has_infill` counts: an island's fills, gap fill included
+/// (its thin fills go with the fills).
+fn is_island_fill(role: Role) -> bool {
+    matches!(
+        role,
+        Role::GapFill
+            | Role::SparseInfill
+            | Role::SolidInfill
+            | Role::TopSurface
+            | Role::BottomSurface
+            | Role::Bridge
+            | Role::FloatingVerticalShell
+    )
+}
+
+impl LayerBuilder<'_, '_, '_> {
+    /// Retracts, lifts and writes the timelapse G-code; the head comes back
+    /// down on the next travel.
+    fn insert_timelapse(&mut self, tl: &Template, vars: &Vars, limits: &Limits, print_z: f64) -> Result<(), GcodeError> {
+        let c = self.ctx;
+        self.retract();
+        self.eager_lift(c.z_hop_type.layer_change_lift());
+        let text = render(tl, vars, "time_lapse_gcode")?;
+        let (hx, hy) = mm(self.pos);
+        let t = estimate_text(&text, limits, c.cfg.default_accel, [hx, hy, self.z]);
+        // Where the timelapse leaves the head, so the way back is timed.
+        let end = last_xy(&text, (hx, hy));
+        self.ops.push(Op::Raw(text));
+        self.ops.push(Op::CustomTime(t));
+        self.pos = Point::new(nudl_geom::scaled(end.0), nudl_geom::scaled(end.1));
+        self.z = print_z + 0.4;
+        self.pos_known = false;
+        Ok(())
+    }
+}
+
+/// The last absolute X/Y a block of G-code moves to, from `start`.
+fn last_xy(text: &str, start: (f64, f64)) -> (f64, f64) {
+    let mut p = start;
+    let mut relative = false;
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let mut words = code.split_ascii_whitespace();
+        match words.next() {
+            Some("G90") => relative = false,
+            Some("G91") => relative = true,
+            Some("G0" | "G1" | "G2" | "G3") => {
+                for w in words {
+                    let v = |w: &str| w[1..].parse::<f64>().ok();
+                    match w.as_bytes().first() {
+                        Some(b'X') => {
+                            if let Some(x) = v(w) {
+                                p.0 = if relative { p.0 + x } else { x };
+                            }
+                        }
+                        Some(b'Y') => {
+                            if let Some(y) = v(w) {
+                                p.1 = if relative { p.1 + y } else { y };
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    p
+}
+
 /// The points a path is extruded through: a closed loop goes back towards
 /// its start and stops `seam_gap` mm short of it (Bambu's loop clipping, so
 /// the nozzle does not run over the seam).
@@ -698,11 +772,13 @@ struct Timer {
 impl Timer {
     /// Times the moves of `ops` (from the current feed and acceleration), in
     /// order. Returns the times in `self.times`; updates feed and accel.
-    fn time_ops(&mut self, ops: &[Op], speed_factor: f64, min_speed: f64) {
+    /// Plans `ops` with the extrusion speeds capped at `cap` (see
+    /// [`scaled_speed`]).
+    fn time_ops(&mut self, ops: &[Op], cap: f64, min_speed: f64) {
         self.blocks.clear();
         for op in ops {
             match op {
-                Op::Speed(v) => self.feed = scaled_speed(*v, speed_factor, min_speed),
+                Op::Speed(v) => self.feed = scaled_speed(*v, cap, min_speed),
                 Op::Accel(a) => self.accel = *a,
                 Op::Move(m) => {
                     if let Some(f) = m.f {
@@ -718,28 +794,108 @@ impl Timer {
     }
 }
 
-/// (extrusion time, total time) of the moves of `ops`, from their planned times.
-fn split_times(ops: &[Op], times: &[f64]) -> (f64, f64) {
-    let (mut ext, mut all) = (0.0, 0.0);
-    let mut i = 0;
-    for op in ops {
-        if let Op::Move(m) = op {
-            if m.role.is_some() {
-                ext += times[i];
-            }
-            all += times[i];
-            i += 1;
-        }
-    }
-    (ext, all)
+/// An extrusion speed under the layer's cooling cap: Bambu lowers what is
+/// faster than the cap to the cap (never under `min_speed`), and leaves
+/// slower moves alone.
+fn scaled_speed(v: f64, cap: f64, min_speed: f64) -> f64 {
+    if v > cap { cap.max(min_speed).min(v) } else { v }
 }
 
-fn scaled_speed(v: f64, factor: f64, min_speed: f64) -> f64 {
-    if factor >= 1.0 {
-        v
-    } else {
-        (v * factor).max(min_speed.min(v))
+/// The fastest extrusion speed of a layer's ops, mm/s.
+fn max_speed(ops: &[Op]) -> f64 {
+    ops.iter()
+        .filter_map(|op| if let Op::Speed(v) = op { Some(*v) } else { None })
+        .fold(0.0, f64::max)
+}
+
+/// Bambu's CoolingBuffer layer time, s: every move's length over its
+/// feedrate, with no acceleration; G-code blocks (the timelapse) by their
+/// own moves. Extrusion speeds are capped at `cap`.
+fn cooling_time(ops: &[Op], start_feed: f64, cap: f64, min_speed: f64) -> f64 {
+    let mut feed = start_feed.max(1e-3);
+    let mut t = 0.0;
+    let mut last_raw: Option<&str> = None;
+    for op in ops {
+        match op {
+            Op::Speed(v) => feed = scaled_speed(*v, cap, min_speed),
+            Op::Raw(text) => last_raw = Some(text),
+            Op::CustomTime(_) => {
+                if let Some(text) = last_raw.take() {
+                    t += plain_text_time(text);
+                }
+            }
+            Op::Move(m) => {
+                if let Some(f) = m.f {
+                    feed = f;
+                }
+                let xyz = (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2] * m.d[2]).sqrt();
+                let len = if xyz > 0.0 { xyz } else { m.e.unwrap_or(0.0).abs() };
+                if feed > 0.0 {
+                    t += len / feed;
+                }
+            }
+            _ => {}
+        }
     }
+    t
+}
+
+/// [`cooling_time`] of a G-code text: `G0`-`G3` moves (straight distance)
+/// over their feedrate, and `G4` dwells.
+fn plain_text_time(text: &str) -> f64 {
+    let (mut pos, mut feed, mut t) = ([0.0f64; 4], 0.0f64, 0.0);
+    let mut started = false;
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let mut words = code.split_ascii_whitespace();
+        match words.next() {
+            Some("G0" | "G1" | "G2" | "G3") => {
+                let mut next = pos;
+                let mut has_xy = false;
+                for w in words {
+                    let Ok(v) = w[1..].parse::<f64>() else { continue };
+                    match w.as_bytes()[0] {
+                        b'X' => {
+                            next[0] = v;
+                            has_xy = true;
+                        }
+                        b'Y' => {
+                            next[1] = v;
+                            has_xy = true;
+                        }
+                        b'Z' => next[2] = v,
+                        b'E' => next[3] = v,
+                        b'F' => feed = v / 60.0,
+                        _ => {}
+                    }
+                }
+                // The first absolute position is where the head comes from.
+                if started || !has_xy {
+                    let d = ((next[0] - pos[0]).powi(2) + (next[1] - pos[1]).powi(2) + (next[2] - pos[2]).powi(2)).sqrt();
+                    let len = if d > 0.0 { d } else { next[3].abs() };
+                    if feed > 0.0 && started {
+                        t += len / feed;
+                    }
+                }
+                started = started || has_xy;
+                next[3] = 0.0;
+                pos = next;
+            }
+            Some("G4") => {
+                for w in words {
+                    if let Ok(v) = w[1..].parse::<f64>() {
+                        match w.as_bytes()[0] {
+                            b'S' => t += v,
+                            b'P' => t += v / 1000.0,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    t
 }
 
 /// Machine limits of the time estimate, from the machine options.
@@ -1130,6 +1286,7 @@ fn write_gcode_inner(
     let mut fan = -1.0f64;
     let mut cur_f = f64::NAN;
     let mut wipe_path: Vec<Point> = Vec::new();
+    let mut wipe_speed = cfg.wipe_speed;
     let last = print.layers.len() - 1;
     // The slot printing, for the per-filament totals.
     let mut tool = mf.as_ref().map_or(0, |m| m.current);
@@ -1180,6 +1337,7 @@ fn write_gcode_inner(
             support_islands: &layer.support_islands,
             retracted,
             wipe_path: std::mem::take(&mut wipe_path),
+            wipe_speed,
             feature,
             width,
             accel,
@@ -1223,9 +1381,22 @@ fn write_gcode_inner(
         if let Some(m) = &mf {
             b.ops.push(Op::Tool(m.current));
         }
+        // Bambu's traditional timelapse on a bed slinger (no wipe tower):
+        // between the walls and the infill of the first island with infill
+        // (`GCode::process_layer`), else at the end of the layer.
+        let mut timelapse_done = li == last || ctx.timelapse.is_none() || mf.is_some();
         for (pi, path) in layer.paths.iter().enumerate() {
             if let Some(m) = &mut mf {
                 m.before_path(&mut b, &mut vars, li, pi, layer, top, &limits, &mut tower_done)?;
+            }
+            if !timelapse_done
+                && pi > 0
+                && is_island_fill(path.role)
+                && matches!(layer.paths[pi - 1].role, Role::OuterWall | Role::InnerWall | Role::OverhangWall)
+                && let Some(tl) = &ctx.timelapse
+            {
+                b.insert_timelapse(tl, &vars, &limits, layer.print_z)?;
+                timelapse_done = true;
             }
             b.speed_cap = layer.speed_caps.get(pi).copied().unwrap_or(0.0);
             let fit = fitted.get(li).and_then(|f| f.get(pi));
@@ -1240,45 +1411,38 @@ fn write_gcode_inner(
             b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
             b.retract();
             b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
-        } else if let Some(tl) = &ctx.timelapse {
-            b.retract();
-            b.eager_lift(ctx.z_hop_type.layer_change_lift());
-            let text = render(tl, &vars, "time_lapse_gcode")?;
-            let (hx, hy) = mm(b.pos);
-            let t = estimate_text(&text, &limits, cfg.default_accel, [hx, hy, b.z]);
-            b.ops.push(Op::Raw(text));
-            b.ops.push(Op::CustomTime(t));
-            // The timelapse moves the head; the next travel comes down.
-            b.z = layer.print_z + 0.4;
-            b.pos_known = false;
+        } else if !timelapse_done && let Some(tl) = &ctx.timelapse {
+            b.insert_timelapse(tl, &vars, &limits, layer.print_z)?;
         }
 
-        // Time the layer, slow it down if too short, pick the fan.
-        let (saved_feed, saved_accel) = (timer.feed, timer.accel);
-        timer.time_ops(&b.ops, 1.0, 0.0);
-        let (mut ext_t, total_t) = split_times(&b.ops, &timer.times);
-        let other_t = total_t - ext_t;
-        let mut factor = 1.0;
-        let target = cfg.slow_down_layer_time;
-        let mut layer_t = ext_t + other_t;
-        if ctx.slow_down && !first && target > 0.0 && layer_t < target && ext_t > 0.0 {
-            // Scale the extrusion speeds; accelerations make time not exactly
-            // proportional to 1/speed, so refine the factor a few times.
-            for _ in 0..4 {
-                factor = (factor * ext_t / (target - other_t).max(1e-3)).min(1.0);
-                timer.feed = saved_feed;
-                timer.accel = saved_accel;
-                timer.time_ops(&b.ops, factor, cfg.slow_down_min_speed);
-                (ext_t, layer_t) = split_times(&b.ops, &timer.times);
-                if layer_t >= 0.98 * target || factor >= 1.0 {
-                    break;
+        // Slow the layer down if too short and pick the fan, as Bambu's
+        // CoolingBuffer: layer time is length / feedrate of every move (no
+        // acceleration), and the extrusions are capped at one feedrate,
+        // fastest first, until the layer takes `slow_down_layer_time`
+        // (`extruder_range_slow_down_non_proportional`).
+        let min_v = cfg.slow_down_min_speed;
+        let mut cap = f64::INFINITY;
+        let target = cfg.slow_down_layer_time * 1.001;
+        let plain = cooling_time(&b.ops, timer.feed, cap, min_v);
+        if ctx.slow_down && !first && target > 0.0 && plain < target {
+            let slowest = cooling_time(&b.ops, timer.feed, min_v, min_v);
+            if slowest > target {
+                let (mut lo, mut hi) = (min_v, max_speed(&b.ops).max(min_v));
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if cooling_time(&b.ops, timer.feed, mid, min_v) > target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
                 }
+                cap = lo;
+            } else {
+                cap = min_v;
             }
         }
-        timer.feed = saved_feed;
-        timer.accel = saved_accel;
-        timer.time_ops(&b.ops, factor, cfg.slow_down_min_speed);
-        layer_t = timer.times.iter().sum();
+        let layer_t = cooling_time(&b.ops, timer.feed, cap, min_v);
+        timer.time_ops(&b.ops, cap, min_v);
         let fan_pct = if li < cfg.close_fan_first_layers as usize {
             0.0
         } else if layer_t < cfg.slow_down_layer_time {
@@ -1318,7 +1482,7 @@ fn write_gcode_inner(
                     body.push(b'\n');
                 }
                 Op::Speed(v) => {
-                    let v = scaled_speed(*v, factor, cfg.slow_down_min_speed);
+                    let v = scaled_speed(*v, cap, cfg.slow_down_min_speed);
                     if (v - cur_f).abs() > 1e-9 || cur_f.is_nan() {
                         cur_f = v;
                         body.extend_from_slice(b"G1 F");
@@ -1449,6 +1613,7 @@ fn write_gcode_inner(
         z = b.z;
         retracted = b.retracted;
         wipe_path = b.wipe_path;
+        wipe_speed = b.wipe_speed;
         feature = b.feature;
         width = b.width;
         accel = b.accel;
@@ -1504,7 +1669,9 @@ fn write_gcode_inner(
             "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n; model printing time: {}; total estimated time: {}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n; CONFIG_BLOCK_START\n",
             env!("CARGO_PKG_VERSION"),
             nudl_bambu::package::BAMBU_COMPAT_VERSION,
-            time_dhms(total - stats.custom_time_s),
+            // Bambu's model time leaves out only the start and end G-code:
+            // the timelapse is part of printing the layers.
+            time_dhms(total - t_start - t_end),
             time_dhms(total),
             print.layers.len(),
             stats.filament_length_mm,

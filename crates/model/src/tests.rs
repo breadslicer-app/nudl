@@ -236,3 +236,16 @@ fn a_3mf_keeps_bambus_filament_of_each_object_and_part() {
     assert_eq!(by_slot[1].1.faces().len(), 12);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_bed_slinger_arrange_lays_long_parts_along_y() {
+    // A 60 x 20 mm bar along X turns to run along Y, as Bambu's arrange
+    // does on the A1; a near-square block stays.
+    let mut bar = Object::new("bar".into(), cuboid([60.0, 20.0, 10.0]), [128.0, 128.0]);
+    assert!(bar.align_to_y_axis());
+    let (lo, hi) = bar.world_bounds();
+    assert!((hi[1] - lo[1] - 60.0).abs() < 1e-6 && (hi[0] - lo[0] - 20.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    assert!(!bar.align_to_y_axis());
+    let mut block = Object::new("block".into(), cuboid([20.0, 21.0, 10.0]), [128.0, 128.0]);
+    assert!(!block.align_to_y_axis());
+}
