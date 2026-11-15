@@ -254,6 +254,7 @@ pub(crate) fn split_walls(
         return (paths, Vec::new());
     };
     let piece = scaled(PIECE_MM) as f64;
+    let degrees = matches!(cfg.fuzzy_skin.kind.as_str(), "none" | "disabled_fuzzy" | "");
     let mut out = Vec::with_capacity(paths.len());
     let mut caps = Vec::with_capacity(paths.len());
     let mut any_cap = false;
@@ -271,7 +272,8 @@ pub(crate) fn split_walls(
         // Cut into pieces and classify each by its midpoint.
         let n = p.points.len();
         let seg_count = if p.closed { n } else { n - 1 };
-        let mut pieces: Vec<(Point, Point, Class)> = Vec::new();
+        // (start, end, class, whether the end is a vertex of the wall).
+        let mut pieces: Vec<(Point, Point, Class, bool)> = Vec::new();
         let mut all_zero = true;
         for k in 0..seg_count {
             let (a, b) = (p.points[k], p.points[(k + 1) % n]);
@@ -288,6 +290,11 @@ pub(crate) fn split_walls(
                 let mid = lerp((f0 + f1) / 2.0);
                 let class = if s.front.inside(mid) {
                     Class::Wall(0.0)
+                } else if s.back.inside(mid) && !degrees {
+                    // Bambu skips overhang degrees on fuzzy walls
+                    // (`fuzzy_skin_allows_overhang_slowdown`): the wall
+                    // is either on the layer below or a full overhang.
+                    Class::Wall(0.0)
                 } else if s.back.inside(mid) {
                     let d = s.front.distance(mid, s.upper * 1.5).min(s.upper);
                     let degree = mapped_degree(d / s.upper * 100.0);
@@ -298,7 +305,7 @@ pub(crate) fn split_walls(
                 if class != Class::Wall(0.0) {
                     all_zero = false;
                 }
-                pieces.push((lerp(f0), lerp(f1), class));
+                pieces.push((lerp(f0), lerp(f1), class, t + 1 == parts));
             }
         }
         if all_zero {
@@ -313,10 +320,11 @@ pub(crate) fn split_walls(
             let mut left = scaled(cfg.seam_gap) as f64;
             while left > 0.0 && !pieces.is_empty() {
                 let last = pieces.len() - 1;
-                let (a, b, _) = pieces[last];
+                let (a, b, _, _) = pieces[last];
                 let seg = nudl_geom::dist(a, b);
                 if seg > left {
                     let t = (seg - left) / seg;
+                    pieces[last].3 = true;
                     pieces[last].1 = Point::new(
                         a.x + ((b.x - a.x) as f64 * t).round() as i64,
                         a.y + ((b.y - a.y) as f64 * t).round() as i64,
@@ -336,10 +344,14 @@ pub(crate) fn split_walls(
         let mut k = 0;
         while k < pieces.len() {
             let class = pieces[k].2;
-            let mut pts = vec![pieces[k].0, pieces[k].1];
-            let mut m = k + 1;
+            // Only the wall's own vertices and the run's ends: the cuts
+            // between pieces of one segment are on a straight line.
+            let mut pts = vec![pieces[k].0];
+            let mut m = k;
             while m < pieces.len() && pieces[m].2 == class {
-                pts.push(pieces[m].1);
+                if pieces[m].3 || m + 1 == pieces.len() || pieces[m + 1].2 != class {
+                    pts.push(pieces[m].1);
+                }
                 m += 1;
             }
             k = m;
