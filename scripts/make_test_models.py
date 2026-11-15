@@ -103,12 +103,19 @@ def lathe(profile, cx, cy, segments=96):
     return tris
 
 
+def along_y(tris, c=128.0):
+    """Turns a model 90 degrees about Z, so its long side runs along Y:
+    Bambu's arrange does that on bed slingers like the A1
+    (`align_to_y_axis`), and both slicers must see the same thing."""
+    return [tuple((2 * c - p[1], p[0], p[2]) for p in t) for t in tris]
+
+
 def models():
     c = 128.0
     shelf = [(-5, 0), (5, 0), (5, 20), (20, 20), (20, 23), (-20, 23), (-20, 20), (-5, 20)]
-    yield "shelf", extrude_xz([(x + c, z) for x, z in shelf], c - 5, c + 5)
+    yield "shelf", along_y(extrude_xz([(x + c, z) for x, z in shelf], c - 5, c + 5))
     arch = [(-25, 0), (-15, 0), (-15, 15), (15, 15), (15, 0), (25, 0), (25, 19), (-25, 19)]
-    yield "arch", extrude_xz([(x + c, z) for x, z in arch], c - 6, c + 6)
+    yield "arch", along_y(extrude_xz([(x + c, z) for x, z in arch], c - 6, c + 6))
     yield "pin", lathe([(0, 0), (3, 0), (3, 60), (0, 60)], c, c)
     cap = [(0, 0), (4, 0), (4, 18)]
     for k in range(0, 13):
@@ -117,7 +124,7 @@ def models():
     yield "mushroom", lathe(cap, c, c)
     ledge = [(-20, 0), (20, 0), (20, 10), (20 + 10 / math.tan(math.radians(45)), 20),
              (-20 - 10 / math.tan(math.radians(60)), 20), (-20, 10)]
-    yield "ledge", extrude_xz([(x + c, z) for x, z in ledge], c - 8, c + 8)
+    yield "ledge", along_y(extrude_xz([(x + c, z) for x, z in ledge], c - 8, c + 8))
 
 
 def main():

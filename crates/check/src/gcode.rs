@@ -264,6 +264,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     let mut retracting = false;
     let mut hopped = false;
     let mut body_checked = false;
+    let mut floating = FloatingSupport::default();
 
     for (idx, raw) in text.lines().enumerate() {
         let lineno = idx + 1;
@@ -282,6 +283,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
             } else if let Some(v) = c.strip_prefix("FEATURE:") {
                 v.trim().clone_into(&mut feature);
             } else if c.starts_with("CHANGE_LAYER") {
+                floating.end_layer(a.change_layer_count, &mut f);
                 a.change_layer_count += 1;
                 a.layers.push(LayerStat::default());
             } else if let Some(v) = c.strip_prefix("Z_HEIGHT:")
@@ -424,6 +426,24 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                         retracting = false;
                         hopped = false;
                         check_extrusion(&lim, (x, y), (nx, ny), nz, layer_z, lineno, &mut f);
+                        let sup = feature.starts_with("Support");
+                        if arc && p.r.is_none() {
+                            // Along the arc, a chord at a time.
+                            let (cx, cy) = (x + p.i, y + p.j);
+                            let rad = p.i.hypot(p.j);
+                            let a0 = (y - cy).atan2(x - cx);
+                            let sweep = xy / rad.max(1e-9) * if cmd == "G3" { 1.0 } else { -1.0 };
+                            let n = ((xy / 0.5).ceil() as usize).max(1);
+                            let mut prev = (x, y);
+                            for k in 1..=n {
+                                let a = a0 + sweep * k as f64 / n as f64;
+                                let q = (cx + rad * a.cos(), cy + rad * a.sin());
+                                floating.extrude(prev, q, sup);
+                                prev = q;
+                            }
+                        } else {
+                            floating.extrude((x, y), (nx, ny), sup);
+                        }
                         let ((lx, ly), (hx, hy)) = a.extrusion_bounds;
                         a.extrusion_bounds = (
                             (lx.min(nx).min(x), ly.min(ny).min(y)),
@@ -563,6 +583,72 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     final_checks(&mut a, last_m73_p, &mut f);
     a.issues = f.into_issues();
     a
+}
+
+/// Support printed over nothing: each layer's extrusions on a 1 mm grid;
+/// support on a layer must stand within 2 mm of something printed on the
+/// layer below (tree branches lean and shift where they merge, but not that
+/// far; Bambu's own trees pass).
+#[derive(Default)]
+struct FloatingSupport {
+    below: std::collections::HashSet<(i32, i32)>,
+    /// Two layers down: support standing on the part leaves a Z gap layer.
+    below2: std::collections::HashSet<(i32, i32)>,
+    here: std::collections::HashSet<(i32, i32)>,
+    /// Support length over nothing on this layer, mm, and where.
+    floating_mm: f64,
+    at: Option<(f64, f64)>,
+}
+
+/// Grid cell, mm.
+const FLOAT_CELL: f64 = 1.0;
+/// Support over nothing on one layer above this length is reported, mm.
+const FLOAT_LIMIT_MM: f64 = 5.0;
+/// How many cells around count as "under it".
+const FLOAT_REACH: i32 = 2;
+
+impl FloatingSupport {
+    fn cell(x: f64, y: f64) -> (i32, i32) {
+        ((x / FLOAT_CELL).floor() as i32, (y / FLOAT_CELL).floor() as i32)
+    }
+
+    fn supported(&self, c: (i32, i32)) -> bool {
+        (-FLOAT_REACH..=FLOAT_REACH).any(|dx| {
+            (-FLOAT_REACH..=FLOAT_REACH).any(|dy| {
+                let k = (c.0 + dx, c.1 + dy);
+                self.below.contains(&k) || self.below2.contains(&k)
+            })
+        })
+    }
+
+    fn extrude(&mut self, from: (f64, f64), to: (f64, f64), support: bool) {
+        let len = (to.0 - from.0).hypot(to.1 - from.1);
+        let steps = (len / (FLOAT_CELL / 2.0)).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            let c = Self::cell(x, y);
+            self.here.insert(c);
+            // The first layer stands on the bed.
+            if support && !self.below.is_empty() && !self.supported(c) {
+                self.floating_mm += len / (steps + 1) as f64;
+                self.at.get_or_insert((x, y));
+            }
+        }
+    }
+
+    fn end_layer(&mut self, layer: usize, f: &mut Findings) {
+        if self.floating_mm > FLOAT_LIMIT_MM {
+            let mm = self.floating_mm;
+            let (x, y) = self.at.unwrap_or_default();
+            f.add(Severity::Warning, "support-floating", || {
+                format!("layer {layer}: {mm:.1} mm of support over nothing (near X{x:.1} Y{y:.1})")
+            });
+        }
+        self.below2 = std::mem::replace(&mut self.below, std::mem::take(&mut self.here));
+        self.floating_mm = 0.0;
+        self.at = None;
+    }
 }
 
 #[derive(Default)]

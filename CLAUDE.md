@@ -8,6 +8,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Tests: `cargo test --workspace`; lint: `cargo clippy --workspace --all-targets` (clippy::all is deny).
 - Reference output from Bambu Studio: `scripts/bambu_oracle.sh <model.stl> <out dir>` (needs Bambu Studio installed;
   unpacks to `<out dir>/unpacked`). The Benchy oracle lives in `.local/oracle/benchy` (git-ignored).
+  Extra `key=value` args override the process for both sides (e.g. `enable_support=1 brim_type=outer_only`).
+- Whole suite (Benchy, auto brim, brim+skirt, supports on 5 models) vs Bambu:
+  `scripts/oracle_suite.sh [nudl.exe] [--make-oracles]`; test models come from `scripts/make_test_models.py`.
+- Bambu's source (02.07.01.62, the installed version) for porting: `.local/BambuStudio/src` (sparse clone of `src/`).
+- Support debug timings: `NUDL_SUPPORT_DEBUG=1 nudl slice ... --set enable_support=1`.
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...`;
   `--screenshot <dir>` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
@@ -62,4 +67,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   Starting prints from third-party software needs LAN Only + Developer Mode on the printer (A1 firmware >= 01.05).
   Never log or print the access code (`Printer`'s `Debug` hides it). The FTP data connection does TLS after `STOR`'s
   150 reply and resumes the control session (one `TlsClient` per server); keep that order.
+- Bambu's CLI arrange turns long parts so they run along Y on the A1 (`align_to_y_axis` for bed slingers): test models
+  are generated already along Y, or the oracle and nudl see different orientations.
+- `tree(auto)` + style `default` is Bambu's *organic* tree support (`TreeSupport3D.cpp`), not `TreeSupport.cpp`'s
+  hybrid; `crates/engine/src/support/` follows it (simplifications listed in its module doc).
+- `nudl-check` flags `support-floating` (support with nothing within 2 mm on the 2 layers below; G2/G3 sampled along the
+  arc). Bambu's own trees pass it; keep it that way when changing the check.
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.
