@@ -15,9 +15,12 @@
 //! 5. `infill`: solid (monotonic lines), bridges, concentric and sparse fill.
 //! 6. `ordering`: print order inside each layer, to keep travel short; then
 //!    `overhang` splits walls by how far they hang past the layer below.
+//! 7. `brim`: Bambu's skirt and brim (auto brim by default) on the first
+//!    layers, printed before everything else there.
 //!
 //! Every stage is parallel over layers where the data allows it.
 
+mod brim;
 mod concentric;
 mod gap_fill;
 mod infill;
@@ -86,7 +89,7 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }
-    let mut slices = layers::slice_layers(mesh, &specs, cfg)?;
+    let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg)?;
     // Layers above the last one with anything in it are not printed.
     while slices.last().is_some_and(Vec::is_empty) {
         slices.pop();
@@ -133,7 +136,7 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .collect();
     lap("infill", &mut timings);
 
-    let layers: Vec<LayerToolpaths> = walls
+    let mut layers: Vec<LayerToolpaths> = walls
         .par_iter()
         .zip(infill)
         .enumerate()
@@ -157,6 +160,9 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .collect();
     lap("ordering", &mut timings);
 
+    add_skirt_and_brim(&mut layers, &slices, &first_uncompensated, max_z, cfg);
+    lap("brim", &mut timings);
+
     let first_layer_bounds = layers
         .first()
         .map_or(((0.0, 0.0), (0.0, 0.0)), |l| xy_bounds(&l.paths));
@@ -171,6 +177,58 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         bounds: ((all.0.0, all.0.1, 0.0), (all.1.0, all.1.1, top)),
         timings,
     })
+}
+
+/// Puts Bambu's skirt and brim at the start of the first layers: skirt, then
+/// brim, then the object (Bambu's `GCode::process_layer` order).
+fn add_skirt_and_brim(
+    layers: &mut [LayerToolpaths],
+    slices: &[nudl_geom::ExPolygons],
+    first_uncompensated: &nudl_geom::ExPolygons,
+    object_height: f64,
+    cfg: &PrintConfig,
+) {
+    if layers.is_empty() {
+        return;
+    }
+    let support_islands = nudl_geom::ExPolygons::new();
+    let brim = brim::make_brim(first_uncompensated, &support_islands, object_height, cfg);
+    // The skirt goes around everything printed up to its height, and the
+    // brim (Bambu's first layer convex hull, which only exists with a brim).
+    let skirt_layers = (cfg.skirt_height as usize).min(layers.len());
+    let mut skirt = Paths::new();
+    if cfg.skirt_loops > 0 && skirt_layers > 0 {
+        let mut points: Vec<Point> = Vec::new();
+        for (i, s) in slices.iter().take(skirt_layers).enumerate() {
+            let outline = if i == 0 { first_uncompensated } else { s };
+            points.extend(outline.iter().flat_map(|p| p.contour.iter().copied()));
+        }
+        if !brim.loops.is_empty() {
+            points.extend(brim.area.iter().flat_map(|p| p.contour.iter().copied()));
+        }
+        skirt = brim::make_skirt(&points, cfg);
+    }
+    for (i, layer) in layers.iter_mut().enumerate().take(skirt_layers.max(1)) {
+        let mut head = if i < skirt_layers {
+            brim::skirt_paths(&skirt, layer.height, cfg)
+        } else {
+            Vec::new()
+        };
+        if i == 0 {
+            head.extend(brim::brim_paths(&brim, cfg));
+        }
+        if head.is_empty() {
+            continue;
+        }
+        let n = head.len();
+        if !layer.speed_caps.is_empty() {
+            let mut caps = vec![0.0; n];
+            caps.append(&mut layer.speed_caps);
+            layer.speed_caps = caps;
+        }
+        head.append(&mut layer.paths);
+        layer.paths = head;
+    }
 }
 
 /// Bounds of every point of `paths`, mm: `(min, max)`.

@@ -11,7 +11,8 @@ COLORS = {
     "Outer wall": (255, 140, 0), "Inner wall": (255, 215, 80), "Sparse infill": (170, 40, 40),
     "Internal solid infill": (180, 60, 200), "Top surface": (230, 40, 40), "Bottom surface": (90, 90, 220),
     "Bridge": (60, 160, 230), "Gap infill": (255, 255, 255), "Overhang wall": (40, 200, 120),
-    "Floating vertical shell": (120, 220, 220),
+    "Floating vertical shell": (120, 220, 220), "Brim": (0, 170, 140), "Skirt": (0, 120, 100),
+    "Support": (90, 200, 90), "Support interface": (40, 120, 255), "Support transition": (160, 230, 120),
 }
 
 def layers(path):

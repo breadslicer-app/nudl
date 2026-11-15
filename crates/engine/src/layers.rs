@@ -57,12 +57,13 @@ pub(crate) fn plan(max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
 
 /// Cuts `mesh` at every layer's `slice_z` and returns the layer outlines as
 /// polygons with holes, simplified by `cfg.resolution`. Layer 0 is shrunk by
-/// the elephant-foot compensation.
+/// the elephant-foot compensation; its outline before that comes second
+/// (Bambu keeps it as the first layer's `lslices`, which the brim uses).
 pub(crate) fn slice_layers(
     mesh: &IndexedMesh,
     specs: &[LayerSpec],
     cfg: &PrintConfig,
-) -> Result<Vec<ExPolygons>, SliceError> {
+) -> Result<(Vec<ExPolygons>, ExPolygons), SliceError> {
     // A plane exactly on a flat face is ambiguous. sl1cer counts a face there
     // as if the plane were just above it (an up-facing face is left out, a
     // down-facing one kept); libslic3r keeps both. Where a plane sits on a
@@ -85,7 +86,8 @@ pub(crate) fn slice_layers(
     let cut_layers = stack.layers();
     let eps = scaled(cfg.resolution) as f64;
     let efc = scaled(cfg.elephant_foot_compensation) as f64;
-    let layers: Vec<ExPolygons> = cuts
+    let mut first_uncompensated = ExPolygons::new();
+    let layers: Vec<(ExPolygons, Option<ExPolygons>)> = cuts
         .par_iter()
         .enumerate()
         .map(|(i, &(at, below))| {
@@ -100,14 +102,25 @@ pub(crate) fn slice_layers(
             }
             let paths = nudl_geom::simplify(&paths, eps, true);
             let paths: Paths = paths.into_iter().filter(|p| p.len() >= 3).collect();
-            let mut polys = nudl_geom::union_ex(&paths);
+            let polys = nudl_geom::union_ex(&paths);
             if i == 0 && efc > 0.0 {
-                polys = nudl_geom::offset_ex(&polys, -efc, nudl_geom::Join::Miter);
+                let shrunk = nudl_geom::offset_ex(&polys, -efc, nudl_geom::Join::Miter);
+                return (shrunk, Some(polys));
+            }
+            (polys, None)
+        })
+        .collect();
+    let layers = layers
+        .into_iter()
+        .enumerate()
+        .map(|(i, (polys, raw))| {
+            if i == 0 {
+                first_uncompensated = raw.unwrap_or_else(|| polys.clone());
             }
             polys
         })
         .collect();
-    Ok(layers)
+    Ok((layers, first_uncompensated))
 }
 
 /// How close (mm) a slice plane must be to a flat face to count as on it.

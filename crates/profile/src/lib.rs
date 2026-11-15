@@ -512,6 +512,66 @@ pub struct PrintConfig {
     pub slow_down_min_speed: f64,
     pub close_fan_first_layers: u32,
     pub filament_cost_per_kg: f64,
+
+    // Skirt and brim (Bambu's options; defaults are Bambu Studio's).
+    /// `brim_type`: `auto_brim` (Bambu's default), `outer_only`,
+    /// `inner_only`, `outer_and_inner`, `brim_ears` or `no_brim`.
+    pub brim_type: String,
+    pub brim_width: f64,
+    pub brim_object_gap: f64,
+    pub skirt_loops: u32,
+    pub skirt_distance: f64,
+    /// Layers the skirt is printed on.
+    pub skirt_height: u32,
+    /// Fastest of the inner/outer wall, sparse, solid, top and support
+    /// speeds, mm/s: what Bambu's auto brim scales with
+    /// (`Model::setPrintSpeedTable`).
+    pub max_print_speed: f64,
+    pub support: SupportConfig,
+}
+
+/// Support options (Bambu's names and defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SupportConfig {
+    pub enable: bool,
+    /// `support_type`: `normal(auto)`, `tree(auto)`, `normal(manual)`,
+    /// `tree(manual)`. "auto" finds the overhangs; "manual" only uses
+    /// painted enforcers (nudl has none yet, so manual prints no support).
+    pub kind: String,
+    /// `support_style`: `default`, `grid`, `snug`, `tree_slim`,
+    /// `tree_strong`, `tree_hybrid`, `tree_organic`.
+    pub style: String,
+    /// Faces steeper than this from the horizontal need no support, degrees.
+    pub threshold_angle: f64,
+    pub on_build_plate_only: bool,
+    pub critical_regions_only: bool,
+    pub remove_small_overhang: bool,
+    pub top_z_distance: f64,
+    pub bottom_z_distance: f64,
+    pub object_xy_distance: f64,
+    pub object_first_layer_gap: f64,
+    pub interface_top_layers: u32,
+    /// -1 = same as the top.
+    pub interface_bottom_layers: i32,
+    pub interface_spacing: f64,
+    pub bottom_interface_spacing: f64,
+    pub interface_pattern: String,
+    pub base_pattern: String,
+    pub base_pattern_spacing: f64,
+    pub line_width: f64,
+    pub angle: f64,
+    pub expansion: f64,
+    pub speed: f64,
+    pub interface_speed: f64,
+    pub tree_branch_angle: f64,
+    pub tree_branch_diameter: f64,
+    pub tree_branch_diameter_angle: f64,
+    pub tree_branch_distance: f64,
+    /// -1 = Bambu decides (one wall, two on thick branches).
+    pub tree_wall_count: i32,
+    pub independent_layer_height: bool,
+    pub bridge_no_support: bool,
+    pub max_bridge_length: f64,
 }
 
 impl PrintConfig {
@@ -645,6 +705,60 @@ impl PrintConfig {
             slow_down_min_speed: raw.f64_or("slow_down_min_speed", 10.0),
             close_fan_first_layers: raw.f64_or("close_fan_the_first_x_layers", 1.0) as u32,
             filament_cost_per_kg: raw.f64_or("filament_cost", 0.0),
+
+            brim_type: raw.str("brim_type").unwrap_or("auto_brim").to_owned(),
+            brim_width: raw.f64_or("brim_width", 5.0),
+            brim_object_gap: raw.f64_or("brim_object_gap", 0.1),
+            skirt_loops: raw.f64_or("skirt_loops", 0.0).max(0.0) as u32,
+            skirt_distance: raw.f64_or("skirt_distance", 2.0),
+            skirt_height: raw.f64_or("skirt_height", 1.0).max(0.0) as u32,
+            max_print_speed: [
+                "inner_wall_speed",
+                "outer_wall_speed",
+                "sparse_infill_speed",
+                "internal_solid_infill_speed",
+                "top_surface_speed",
+                "support_speed",
+            ]
+            .iter()
+            .map(|k| raw.f64_or(k, 0.0))
+            .fold(0.0, f64::max),
+            support: SupportConfig {
+                enable: raw.bool_or("enable_support", false),
+                kind: raw.str("support_type").unwrap_or("tree(auto)").to_owned(),
+                style: raw.str("support_style").unwrap_or("default").to_owned(),
+                threshold_angle: raw.f64_or("support_threshold_angle", 30.0),
+                on_build_plate_only: raw.bool_or("support_on_build_plate_only", false),
+                critical_regions_only: raw.bool_or("support_critical_regions_only", false),
+                remove_small_overhang: raw.bool_or("support_remove_small_overhang", true),
+                top_z_distance: raw.f64_or("support_top_z_distance", 0.2),
+                bottom_z_distance: raw.f64_or("support_bottom_z_distance", 0.2),
+                object_xy_distance: raw.f64_or("support_object_xy_distance", 0.35),
+                object_first_layer_gap: raw.f64_or("support_object_first_layer_gap", 0.2),
+                interface_top_layers: raw.f64_or("support_interface_top_layers", 2.0).max(0.0) as u32,
+                interface_bottom_layers: raw.f64_or("support_interface_bottom_layers", -1.0) as i32,
+                interface_spacing: raw.f64_or("support_interface_spacing", 0.5),
+                bottom_interface_spacing: raw.f64_or("support_bottom_interface_spacing", 0.5),
+                interface_pattern: raw.str("support_interface_pattern").unwrap_or("auto").to_owned(),
+                base_pattern: raw.str("support_base_pattern").unwrap_or("default").to_owned(),
+                base_pattern_spacing: raw.f64_or("support_base_pattern_spacing", 2.5),
+                line_width: {
+                    let w = raw.f64_or_percent_of("support_line_width", nozzle, 0.0);
+                    if w > 0.0 { w } else { line_width }
+                },
+                angle: raw.f64_or("support_angle", 0.0),
+                expansion: raw.f64_or("support_expansion", 0.0),
+                speed: raw.f64_or("support_speed", 150.0),
+                interface_speed: raw.f64_or("support_interface_speed", 80.0),
+                tree_branch_angle: raw.f64_or("tree_support_branch_angle", 45.0),
+                tree_branch_diameter: raw.f64_or("tree_support_branch_diameter", 2.0),
+                tree_branch_diameter_angle: raw.f64_or("tree_support_branch_diameter_angle", 5.0),
+                tree_branch_distance: raw.f64_or("tree_support_branch_distance", 5.0),
+                tree_wall_count: raw.f64_or("tree_support_wall_count", -1.0) as i32,
+                independent_layer_height: raw.bool_or("independent_support_layer_height", true),
+                bridge_no_support: raw.bool_or("bridge_no_support", false),
+                max_bridge_length: raw.f64_or("max_bridge_length", 10.0),
+            },
         })
     }
 

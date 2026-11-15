@@ -600,6 +600,11 @@ fn fit_path(path: &ExtrusionPath, resolution: f64) -> Fitted {
     if path.closed && !pts.is_empty() {
         pts.push(path.points[0]);
     }
+    // Bambu neither fits nor simplifies the skirt and brim.
+    if matches!(path.role, Role::Skirt | Role::Brim) {
+        let end = pts.len().saturating_sub(1);
+        return (pts, vec![arc::Fit { start: 0, end, kind: arc::FitKind::Line }]);
+    }
     let tol = if path.role == Role::SparseInfill {
         nudl_geom::scaled(0.04) as f64
     } else {

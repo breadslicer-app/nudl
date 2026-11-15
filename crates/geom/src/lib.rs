@@ -355,9 +355,170 @@ pub fn contains(poly: &ExPolygon, pt: Point) -> bool {
         .any(|h| matches!(clipper2_rust::point_in_polygon(pt, h), R::IsInside))
 }
 
+/// Offsets closed paths with round joins whose arcs deviate at most
+/// `arc_tolerance` units from the true circle (libslic3r passes its scaled
+/// resolution there, which gives fewer vertices than [`ARC_TOLERANCE`]).
+#[must_use]
+pub fn offset_round(paths: &Paths, delta: f64, arc_tolerance: f64) -> Paths {
+    if paths.is_empty() {
+        return Paths::new();
+    }
+    inflate_paths_64(paths, delta, JoinType::Round, EndType::Polygon, MITER_LIMIT, arc_tolerance)
+}
+
+/// [`offset_round`] returning polygons with holes.
+#[must_use]
+pub fn offset_round_ex(polys: &[ExPolygon], delta: f64, arc_tolerance: f64) -> ExPolygons {
+    union_ex(&offset_round(&to_paths(polys), delta, arc_tolerance))
+}
+
+/// `a ∪ b ∪ ...` of closed paths with the even-odd rule, as a tree walked
+/// from the outside in: every ring, outermost first, holes turned
+/// counter-clockwise (libslic3r's `union_pt_chained_outside_in`, which orders
+/// the loops of a brim). Siblings come nearest-first from the first one.
+#[must_use]
+pub fn union_outside_in(paths: &Paths) -> Paths {
+    let mut c = Clipper64::new();
+    c.add_subject(paths);
+    let mut tree = PolyTree64::new();
+    let mut open = Paths::new();
+    c.execute_tree(ClipType::Union, FillRule::EvenOdd, &mut tree, &mut open);
+    let mut out = Paths::new();
+    fn walk(tree: &PolyTree64, nodes: &[usize], out: &mut Paths) {
+        let mut left: Vec<usize> = nodes.to_vec();
+        let mut last: Option<Point> = None;
+        while !left.is_empty() {
+            // Nearest first point, from the last one placed.
+            let k = match last {
+                None => 0,
+                Some(p) => {
+                    let mut best = 0;
+                    let mut best_d = f64::MAX;
+                    for (i, &n) in left.iter().enumerate() {
+                        let d = tree.nodes[n].polygon().first().map_or(f64::MAX, |q| dist(p, *q));
+                        if d < best_d {
+                            best_d = d;
+                            best = i;
+                        }
+                    }
+                    best
+                }
+            };
+            let n = left.swap_remove(k);
+            let node = &tree.nodes[n];
+            let mut ring = node.polygon().clone();
+            if area(&ring) < 0.0 {
+                ring.reverse();
+            }
+            last = ring.first().copied();
+            out.push(ring);
+            walk(tree, node.children(), out);
+        }
+    }
+    walk(&tree, tree.root().children(), &mut out);
+    out
+}
+
+/// Convex hull of points (Andrew's monotone chain), counter-clockwise, without
+/// repeating the first point. Fewer than 3 distinct points give them back.
+#[must_use]
+pub fn convex_hull(points: &[Point]) -> Path {
+    let mut pts: Vec<Point> = points.to_vec();
+    pts.sort_by_key(|p| (p.x, p.y));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    let cross = |o: Point, a: Point, b: Point| -> i128 {
+        i128::from(a.x - o.x) * i128::from(b.y - o.y) - i128::from(a.y - o.y) * i128::from(b.x - o.x)
+    };
+    let mut hull: Vec<Point> = Vec::with_capacity(pts.len() * 2);
+    for &p in &pts {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in pts.iter().rev().skip(1) {
+        while hull.len() >= lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    hull.pop();
+    hull
+}
+
+/// Douglas-Peucker simplification of a closed ring with tolerance `tol`
+/// units (libslic3r's `douglas_peucker`, which keeps the first point).
+#[must_use]
+pub fn douglas_peucker_closed(ring: &Path, tol: f64) -> Path {
+    if ring.len() < 4 {
+        return ring.clone();
+    }
+    let mut pts = ring.clone();
+    pts.push(ring[0]);
+    let mut keep = vec![false; pts.len()];
+    keep[0] = true;
+    let last = pts.len() - 1;
+    keep[last] = true;
+    let mut stack = vec![(0usize, last)];
+    let tol2 = tol * tol;
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (pa, pb) = (pts[a], pts[b]);
+        let (dx, dy) = ((pb.x - pa.x) as f64, (pb.y - pa.y) as f64);
+        let len2 = dx * dx + dy * dy;
+        let mut best = 0.0;
+        let mut at = a;
+        for (i, p) in pts.iter().enumerate().take(b).skip(a + 1) {
+            let (px, py) = ((p.x - pa.x) as f64, (p.y - pa.y) as f64);
+            let d2 = if len2 == 0.0 {
+                px * px + py * py
+            } else {
+                let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+                let (ex, ey) = (px - t * dx, py - t * dy);
+                ex * ex + ey * ey
+            };
+            if d2 > best {
+                best = d2;
+                at = i;
+            }
+        }
+        if best > tol2 {
+            keep[at] = true;
+            stack.push((a, at));
+            stack.push((at, b));
+        }
+    }
+    let mut out: Path = pts.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect();
+    out.pop();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convex_hull_of_a_square_with_an_inside_point() {
+        let pts = [point_mm(0.0, 0.0), point_mm(1.0, 0.0), point_mm(1.0, 1.0), point_mm(0.0, 1.0), point_mm(0.5, 0.5)];
+        let h = convex_hull(&pts);
+        assert_eq!(h.len(), 4);
+        assert!(area(&h) > 0.0);
+    }
+
+    #[test]
+    fn nested_rings_come_outside_in() {
+        let rings = vec![square(4.0, 4.0, 2.0), square(0.0, 0.0, 10.0), square(2.0, 2.0, 6.0)];
+        let out = union_outside_in(&rings);
+        assert_eq!(out.len(), 3);
+        let a: Vec<f64> = out.iter().map(|r| area(r) / (SCALE * SCALE)).collect();
+        assert!((a[0] - 100.0).abs() < 1e-6 && (a[1] - 36.0).abs() < 1e-6 && (a[2] - 4.0).abs() < 1e-6, "{a:?}");
+    }
 
     fn square(x0: f64, y0: f64, s: f64) -> Path {
         vec![
