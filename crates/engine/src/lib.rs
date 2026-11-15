@@ -191,9 +191,9 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
     drop(seam_inputs);
     lap("seams", &mut timings);
 
-    // The fill patterns' origin: the object's bounding box centre (Bambu's
+    // The fill patterns' origin: each object's bounding box centre (Bambu's
     // `Fill::_infill_direction`).
-    let fill_objects = fill_origins(mesh);
+    let fill_objects = fill_origins(mesh, objects);
     let fills: Vec<Paths> = walls
         .par_iter()
         .map(|islands| islands.iter().flat_map(|i| nudl_geom::to_paths(&i.fill_base)).collect())
@@ -500,18 +500,24 @@ fn xy_bounds(paths: &[ExtrusionPath]) -> ((f64, f64), (f64, f64)) {
     (lo, hi)
 }
 
-/// The mesh's bounding box centre and the half side of a square that
-/// covers it turned any way (units): where the fill patterns are anchored.
-fn fill_origins(mesh: &IndexedMesh) -> Vec<(Point, i64)> {
+/// Each object's bounding box centre and the half side of a square that
+/// covers it turned any way (units), the whole mesh first: where the fill
+/// patterns are anchored.
+fn fill_origins(mesh: &IndexedMesh, objects: &[PlateObject]) -> Vec<(Point, i64)> {
+    let origin = |lo: (f64, f64), hi: (f64, f64)| {
+        let c = nudl_geom::point_mm(f64::midpoint(lo.0, hi.0), f64::midpoint(lo.1, hi.1));
+        let half = (hi.0 - lo.0).max(hi.1 - lo.1) / 2.0 * std::f64::consts::SQRT_2;
+        (c, nudl_geom::scaled(half))
+    };
     let mut lo = (f64::MAX, f64::MAX);
     let mut hi = (f64::MIN, f64::MIN);
     for v in mesh.vertices() {
         lo = (lo.0.min(f64::from(v[0])), lo.1.min(f64::from(v[1])));
         hi = (hi.0.max(f64::from(v[0])), hi.1.max(f64::from(v[1])));
     }
-    let c = nudl_geom::point_mm(f64::midpoint(lo.0, hi.0), f64::midpoint(lo.1, hi.1));
-    let half = (hi.0 - lo.0).max(hi.1 - lo.1) / 2.0 * std::f64::consts::SQRT_2;
-    vec![(c, nudl_geom::scaled(half))]
+    let mut out = vec![origin(lo, hi)];
+    out.extend(objects.iter().map(|o| origin((o.bounds.0[0], o.bounds.0[1]), (o.bounds.1[0], o.bounds.1[1]))));
+    out
 }
 
 /// Slic3r's extruded volume per millimetre of a line of `width` x `height`
