@@ -77,6 +77,8 @@ struct State {
     layer_z: Vec<f64>,
     note: String,
     printers: Vec<SavedPrinter>,
+    /// Printers found on the LAN that are not saved yet (no access code).
+    found: Vec<SavedPrinter>,
     printer: Option<usize>,
     /// When a model was opened, until its first preview (for the log).
     opened_at: Option<Instant>,
@@ -146,6 +148,7 @@ impl App {
                 note: String::new(),
                 printer: (!printers.is_empty()).then_some(0),
                 printers,
+                found: Vec::new(),
                 opened_at: None,
             }),
             catalog: RefCell::new(catalog),
@@ -281,10 +284,7 @@ impl App {
             }
         });
         cb!(on_printer_dialog_opened, |app| app.refresh_printers());
-        cb!(on_printer_picked, |app, index: i32| {
-            app.st.borrow_mut().printer = usize::try_from(index).ok();
-            app.poll_status();
-        });
+        cb!(on_printer_picked, |app, index: i32| app.printer_picked(index));
         cb!(on_printer_discover, |app| app.discover());
         cb!(on_printer_save, |app, name: SharedString, ip: SharedString, serial: SharedString, code: SharedString| {
             app.save_printer(&name, &ip, &serial, &code);
@@ -293,10 +293,13 @@ impl App {
             let i = usize::try_from(index).unwrap_or(usize::MAX);
             {
                 let mut st = app.st.borrow_mut();
-                if i < st.printers.len() {
+                let saved = st.printers.len();
+                if i < saved {
                     st.printers.remove(i);
                     printer::store(&st.printers);
                     st.printer = (!st.printers.is_empty()).then_some(0);
+                } else if i - saved < st.found.len() {
+                    st.found.remove(i - saved);
                 }
             }
             app.refresh_printers();
@@ -1147,33 +1150,61 @@ impl App {
 
     fn refresh_printers(&self) {
         let st = self.st.borrow();
-        let rows: Vec<PrinterRow> = st
+        let label = |p: &SavedPrinter| if p.name.is_empty() { p.serial.clone() } else { p.name.clone() };
+        let mut rows: Vec<PrinterRow> = st
             .printers
             .iter()
             .map(|p| PrinterRow {
-                name: if p.name.is_empty() { p.serial.clone() } else { p.name.clone() }.into(),
+                name: label(p).into(),
                 detail: format!("{} · {}", p.ip, p.serial).into(),
             })
             .collect();
+        rows.extend(st.found.iter().map(|p| PrinterRow {
+            name: label(p).into(),
+            detail: format!("{} · en la red, falta el código de acceso", p.ip).into(),
+        }));
         self.ui.set_printers(ModelRc::new(VecModel::from(rows)));
         self.ui
             .set_printer_index(st.printer.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
     }
 
+    /// A saved printer becomes the one to send to; a printer found on the
+    /// LAN fills the form, for its access code.
+    fn printer_picked(&self, index: i32) {
+        let i = usize::try_from(index).unwrap_or(usize::MAX);
+        let found = {
+            let mut st = self.st.borrow_mut();
+            let saved = st.printers.len();
+            if i < saved {
+                st.printer = Some(i);
+                None
+            } else {
+                st.found.get(i - saved).cloned()
+            }
+        };
+        if let Some(p) = found {
+            self.ui.set_form_name(p.name.into());
+            self.ui.set_form_ip(p.ip.into());
+            self.ui.set_form_serial(p.serial.into());
+            self.refresh_printers();
+            return;
+        }
+        self.poll_status();
+    }
+
     fn save_printer(&self, name: &str, ip: &str, serial: &str, code: &str) {
         {
             let mut st = self.st.borrow_mut();
-            let p = SavedPrinter {
-                name: name.trim().to_owned(),
-                ip: ip.trim().to_owned(),
-                serial: serial.trim().to_owned(),
-                access_code: code.trim().to_owned(),
-            };
+            let p = printer::new_printer(name.trim(), ip.trim(), serial.trim(), code.trim());
             st.printers.retain(|q| q.serial != p.serial);
+            st.found.retain(|q| q.serial != p.serial);
             st.printers.insert(0, p);
             st.printer = Some(0);
             printer::store(&st.printers);
         }
+        self.ui.set_form_name(SharedString::new());
+        self.ui.set_form_ip(SharedString::new());
+        self.ui.set_form_serial(SharedString::new());
         self.refresh_printers();
         self.poll_status();
     }
@@ -1187,18 +1218,24 @@ impl App {
                     app.ui.set_discovering(false);
                     match found {
                         Ok(list) => {
-                            let added = {
+                            let (seen, new) = {
                                 let mut st = app.st.borrow_mut();
-                                let mut n = 0;
-                                for p in list {
-                                    if !st.printers.iter().any(|q| q.serial == p.serial) {
-                                        st.printers.push(p);
-                                        n += 1;
-                                    }
-                                }
-                                n
+                                let seen = list.len();
+                                let fresh: Vec<SavedPrinter> = list
+                                    .into_iter()
+                                    .filter(|p| !st.printers.iter().any(|q| q.serial == p.serial))
+                                    .collect();
+                                st.found = fresh;
+                                (seen, st.found.len())
                             };
-                            app.ui.set_send_status(format!("{added} impresora(s) nueva(s) en la red.").into());
+                            app.ui.set_send_status(
+                                if seen == 0 {
+                                    "No se encontró ninguna impresora en la red.".to_owned()
+                                } else {
+                                    format!("{seen} en la red, {new} sin guardar: elegila y poné su código de acceso.")
+                                }
+                                .into(),
+                            );
                             app.refresh_printers();
                         }
                         Err(e) => app.ui.set_send_status(e.into()),
@@ -1220,17 +1257,27 @@ impl App {
             let progress = |f: f32| {
                 let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_progress(f)));
             };
+            let t = Instant::now();
             let res = printer::send(&p, &bytes, &format!("{stem}.gcode.3mf"), &progress);
+            let secs = t.elapsed().as_secs_f64();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
                     app.ui.set_send_busy(false);
-                    app.ui.set_send_status(
-                        match res {
-                            Ok(()) => "Enviado: la impresión empezó.".to_owned(),
-                            Err(e) => format!("No se pudo enviar: {e}"),
+                    let text = match res {
+                        Ok(updated) => {
+                            // Keep the certificate pins seen.
+                            let mut st = app.st.borrow_mut();
+                            if let Some(q) = st.printers.iter_mut().find(|q| q.serial == updated.serial)
+                                && q.pins != updated.pins
+                            {
+                                *q = updated;
+                                printer::store(&st.printers);
+                            }
+                            format!("Enviado en {secs:.0} s: la impresión empezó.")
                         }
-                        .into(),
-                    );
+                        Err(e) => format!("No se pudo enviar: {e}"),
+                    };
+                    app.ui.set_send_status(text.into());
                     app.poll_status();
                 });
             });

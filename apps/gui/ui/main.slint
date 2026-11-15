@@ -213,6 +213,10 @@ export component MainWindow inherits Window {
     in property <string> send-status;
     in property <string> printer-line;
     in property <bool> discovering;
+    // The "add a printer" form, filled from a printer found on the LAN.
+    in-out property <string> form-name;
+    in-out property <string> form-ip;
+    in-out property <string> form-serial;
 
     callback open-model();
     callback add-model();
@@ -462,12 +466,21 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 6px;
-                    new-name := ScLineEdit { placeholder-text: Strings.printer-name; }
-                    new-ip := ScLineEdit { placeholder-text: Strings.printer-ip; }
+                    new-name := ScLineEdit {
+                        placeholder-text: Strings.printer-name;
+                        text <=> root.form-name;
+                    }
+                    new-ip := ScLineEdit {
+                        placeholder-text: Strings.printer-ip;
+                        text <=> root.form-ip;
+                    }
                 }
                 HorizontalLayout {
                     spacing: 6px;
-                    new-serial := ScLineEdit { placeholder-text: Strings.printer-serial; }
+                    new-serial := ScLineEdit {
+                        placeholder-text: Strings.printer-serial;
+                        text <=> root.form-serial;
+                    }
                     new-code := ScLineEdit {
                         placeholder-text: Strings.printer-code;
                         input-type: InputType.password;

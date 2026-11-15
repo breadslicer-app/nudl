@@ -3435,6 +3435,7 @@ dependencies = [
  "sc-mesh-formats",
  "sc-scene",
  "sc-sl1cer",
+ "zip",
 ]
 
 [[package]]

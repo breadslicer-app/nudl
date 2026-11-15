@@ -1,81 +1,90 @@
-//! Sending to the printer, behind a small adapter so the app does not
-//! depend on how it is done. The LAN sender (`nudl-send`: FTPS upload and
-//! the MQTT print command) plugs in here; until it does, the functions say
-//! it is not available and the printers the user adds are kept in
-//! `%APPDATA%\nudl\gui_printers.json`.
+//! Sending to the printer: a thin adapter over `nudl-send` (FTPS upload and
+//! the MQTT print command, LAN mode), so the app only sees what it shows.
+//! The saved printers are `nudl-send`'s store, `%APPDATA%\nudl\printers.json`,
+//! shared with `nudl send` on the command line.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use nudl_send::{GcodeState, JobOptions, PrinterStore, store};
 
-/// A printer on the LAN.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SavedPrinter {
-    pub(crate) name: String,
-    pub(crate) ip: String,
-    pub(crate) serial: String,
-    /// The LAN access code shown on the printer's screen.
-    pub(crate) access_code: String,
-}
+/// A printer on the LAN (its access code is never logged: `Debug` hides it).
+pub(crate) type SavedPrinter = nudl_send::Printer;
 
 /// Whether sending works in this build.
-pub(crate) const AVAILABLE: bool = false;
+pub(crate) const AVAILABLE: bool = true;
 
-const UNAVAILABLE: &str = "el envío por LAN todavía no está disponible";
-
-fn file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl").join("gui_printers.json"))
+pub(crate) fn new_printer(name: &str, ip: &str, serial: &str, access_code: &str) -> SavedPrinter {
+    nudl_send::Printer::new(name, ip, serial, access_code)
 }
 
 pub(crate) fn load() -> Vec<SavedPrinter> {
-    let Some(text) = file().and_then(|p| std::fs::read_to_string(p).ok()) else {
-        return Vec::new();
-    };
-    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|p| {
-            Some(SavedPrinter {
-                name: p["name"].as_str().unwrap_or_default().to_owned(),
-                ip: p["ip"].as_str()?.to_owned(),
-                serial: p["serial"].as_str()?.to_owned(),
-                access_code: p["access_code"].as_str()?.to_owned(),
-            })
-        })
-        .collect()
+    PrinterStore::load(&store::default_path())
+        .map(|s| s.printers)
+        .unwrap_or_default()
 }
 
 pub(crate) fn store(printers: &[SavedPrinter]) {
-    let Some(path) = file() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let s = PrinterStore {
+        printers: printers.to_vec(),
+    };
+    if let Err(e) = s.save(&store::default_path()) {
+        eprintln!("[nudl-gui] cannot save the printers: {e}");
     }
-    let v: Vec<Value> = printers
-        .iter()
-        .map(|p| json!({"name": p.name, "ip": p.ip, "serial": p.serial, "access_code": p.access_code}))
-        .collect();
-    let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
 }
 
-/// Printers announcing themselves on the LAN.
-pub(crate) fn discover(_timeout: Duration) -> Result<Vec<SavedPrinter>, String> {
-    Err(UNAVAILABLE.into())
+/// Printers announcing themselves on the LAN, without their access code
+/// (the user reads it on the printer's screen).
+pub(crate) fn discover(timeout: Duration) -> Result<Vec<SavedPrinter>, String> {
+    nudl_send::discover(timeout)
+        .map(|found| found.iter().map(|f| f.to_printer("")).collect())
+        .map_err(|e| e.to_string())
 }
 
 /// Uploads `bytes` as `file_name` and starts the print; `progress` gets the
-/// share uploaded, 0 to 1.
+/// share uploaded, 0 to 1. Returns the printer with the certificate pins
+/// seen, to save.
 pub(crate) fn send(
-    _printer: &SavedPrinter,
-    _bytes: &[u8],
-    _file_name: &str,
-    _progress: &dyn Fn(f32),
-) -> Result<(), String> {
-    Err(UNAVAILABLE.into())
+    printer: &SavedPrinter,
+    bytes: &[u8],
+    file_name: &str,
+    progress: &dyn Fn(f32),
+) -> Result<SavedPrinter, String> {
+    let opts = JobOptions::default();
+    let sent = nudl_send::send(printer, bytes, file_name, &opts, |done, total| {
+        if total > 0 {
+            progress((done as f64 / total as f64) as f32);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    let mut p = printer.clone();
+    p.pins = sent.pins;
+    Ok(p)
 }
 
 /// One line on what the printer is doing.
-pub(crate) fn status(_printer: &SavedPrinter) -> Result<String, String> {
-    Err(UNAVAILABLE.into())
+pub(crate) fn status(printer: &SavedPrinter) -> Result<String, String> {
+    let s = nudl_send::status(printer, Duration::from_secs(6)).map_err(|e| e.to_string())?;
+    let state = match &s.state {
+        GcodeState::Idle | GcodeState::Finish | GcodeState::Init => "lista",
+        GcodeState::Prepare => "preparando",
+        GcodeState::Running => "imprimiendo",
+        GcodeState::Pause => "en pausa",
+        GcodeState::Failed => "falló la impresión",
+        GcodeState::Slicing => "cortando",
+        GcodeState::Offline => "desconectada",
+        GcodeState::Unknown | GcodeState::Other(_) => "conectada",
+    };
+    let mut line = state.to_owned();
+    if s.state.is_active() {
+        if let Some(p) = s.percent {
+            line += &format!(" {p}%");
+        }
+        if let Some(m) = s.remaining_minutes {
+            line += &format!(" · faltan {}h {:02}m", m / 60, m % 60);
+        }
+    }
+    if !s.hms.is_empty() {
+        line += &format!(" · {} aviso(s)", s.hms.len());
+    }
+    Ok(line)
 }
