@@ -234,6 +234,12 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
                 merged.speed_caps.extend(l.speed_caps.iter().copied());
                 merged.speed_caps.resize(merged.paths.len() + l.paths.len(), 0.0);
             }
+            // Overhang degrees too (they decide the overhang fan).
+            if !l.overhang_degrees.is_empty() || !merged.overhang_degrees.is_empty() {
+                merged.overhang_degrees.resize(merged.paths.len(), 0.0);
+                merged.overhang_degrees.extend(l.overhang_degrees.iter().copied());
+                merged.overhang_degrees.resize(merged.paths.len() + l.paths.len(), 0.0);
+            }
             merged.paths.extend(l.paths.iter().cloned());
             merged.internal_regions.extend(l.internal_regions.iter().cloned());
             merged.overhang_regions.extend(l.overhang_regions.iter().cloned());
