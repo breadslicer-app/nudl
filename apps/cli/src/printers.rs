@@ -19,6 +19,9 @@ PRINTING OVER THE LAN:
             [--no-flow-cali] [--no-vibration-cali] [--dir FOLDER] [--force]
       Checks the file (refuses one that fails `nudl check` unless --force),
       uploads it to the printer's SD card and starts it.
+  nudl send <file.gcode.3mf> --connect
+      Checks the file and opens it in Bambu Connect (Bambu's own sender, for a
+      printer that is not in Developer Mode): pick the printer, press Print.
   nudl status [--printer NAME] [--watch]
   The A1 shows its IP and access code in Settings > WLAN, the serial in
   Settings > Device. Third-party printing needs LAN Only mode with Developer
@@ -109,9 +112,6 @@ pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
         bail!("usage: nudl send <file.gcode.3mf> [--printer NAME] [options]\n\n{USAGE}");
     };
     let has = |f: &str| args.iter().any(|a| a == f);
-    let path = default_path();
-    let mut store = PrinterStore::load(&path)?;
-    let printer = pick(&store, flag_value(args, "--printer"))?.clone();
 
     let bytes = std::fs::read(file.as_str()).with_context(|| format!("cannot read {file}"))?;
     let report = nudl_check::check_bytes(&bytes).with_context(|| format!("cannot check {file}"))?;
@@ -123,6 +123,13 @@ pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
             bail!("not sent: the file fails the check (use --force to send it anyway)");
         }
     }
+    if has("--connect") {
+        return send_with_connect(Path::new(file.as_str()));
+    }
+
+    let path = default_path();
+    let mut store = PrinterStore::load(&path)?;
+    let printer = pick(&store, flag_value(args, "--printer"))?.clone();
 
     let opts = JobOptions {
         timelapse: !has("--no-timelapse"),
@@ -168,6 +175,21 @@ pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
              (is Developer Mode on?)."
         ),
     }
+    Ok(())
+}
+
+/// `nudl send --connect`: opens the file in Bambu Connect.
+fn send_with_connect(file: &Path) -> Result<()> {
+    use nudl_send::connect;
+    if !connect::is_installed() {
+        bail!("Bambu Connect is not installed: download it from {}", connect::DOWNLOAD_URL);
+    }
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map_or("nudl", |n| n.trim_end_matches(".3mf").trim_end_matches(".gcode"));
+    connect::open(file, name)?;
+    outln!("Opened in Bambu Connect: pick the printer and press Print there.");
     Ok(())
 }
 

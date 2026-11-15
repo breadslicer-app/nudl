@@ -22,6 +22,8 @@
 //! a print from third-party software needs the printer in *LAN Only* mode
 //! with *Developer Mode* on (A1: firmware 01.05.00.00 or later). The upload
 //! alone works without it; `project_file` is then refused or ignored.
+//! For a printer that is not in Developer Mode, [`connect`] hands the file
+//! to Bambu Connect instead (one click there).
 //!
 //! # Certificates
 //!
@@ -61,6 +63,7 @@
 //!   print.
 
 mod commands;
+pub mod connect;
 mod discover;
 mod ftps;
 mod job;

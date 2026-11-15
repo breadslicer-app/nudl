@@ -337,6 +337,7 @@ impl App {
             app.refresh_printers();
         });
         cb!(on_send_to_printer, |app| app.send());
+        cb!(on_send_to_connect, |app| app.send_connect());
 
         // Files dropped on the window open on the plate, next to what is
         // there.
@@ -1370,6 +1371,25 @@ impl App {
                     app.poll_status();
                 });
             });
+        });
+    }
+
+    /// Opens the current package in Bambu Connect, Bambu's own sender (for
+    /// a printer that is not in Developer Mode): one click there prints it.
+    fn send_connect(&self) {
+        let Some((bytes, stem)) = self.current_package() else { return };
+        self.ui.set_send_status("Abriendo Bambu Connect…".into());
+        std::thread::spawn(move || {
+            use nudl_send::connect;
+            let text = if connect::is_installed() {
+                match connect::stage(&bytes, &format!("{stem}.gcode.3mf")).and_then(|p| connect::open(&p, &stem)) {
+                    Ok(()) => "Abierto en Bambu Connect: elegí la impresora y tocá Imprimir ahí.".to_owned(),
+                    Err(e) => format!("No se pudo abrir Bambu Connect: {e}"),
+                }
+            } else {
+                format!("Bambu Connect no está instalado. Bajalo de {}", connect::DOWNLOAD_URL)
+            };
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_status(text.into())));
         });
     }
 

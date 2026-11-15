@@ -282,6 +282,7 @@ export component MainWindow inherits Window {
     callback printer-save(string, string, string, string);
     callback printer-forget(int);
     callback send-to-printer();
+    callback send-to-connect();
 
     /// Opens the "Ver todos…" list (for the screenshot run).
     public function show-browse() {
@@ -584,6 +585,13 @@ export component MainWindow inherits Window {
                     button-height: 32px;
                     enabled: root.send-available && root.can-export && root.printer-index >= 0 && !root.send-busy;
                     clicked => { root.send-to-printer(); }
+                }
+                ScButton {
+                    text: Strings.send-connect;
+                    icon: Icons.printer;
+                    button-height: 32px;
+                    enabled: root.can-export && !root.send-busy;
+                    clicked => { root.send-to-connect(); }
                 }
             }
         }
