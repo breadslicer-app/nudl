@@ -27,6 +27,7 @@ nudl-gcode = { path = "crates/gcode" }
 nudl-geom = { path = "crates/geom" }
 nudl-model = { path = "crates/model" }
 nudl-profile = { path = "crates/profile" }
+nudl-send = { path = "crates/send" }
 
 any_ascii = "0.3.3"
 anyhow = "1.0.102"
