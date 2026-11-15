@@ -317,12 +317,12 @@ fn liang_barsky(p: [f64; 2], d: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> Option<
 
 /// Projects the line ends on the boundary, inserts them as T-joints and
 /// links the joints along each contour (`create_boundary_infill_graph`).
-fn build_graph(lines: &[[Point; 2]], boundary: &[Path], spacing: f64) -> Graph {
+fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64) -> Graph {
     let src_grid = SegGrid::new(boundary, SNAP);
     // (contour, segment, t, joint index)
     let mut hits: Vec<(usize, usize, f64, usize)> = Vec::with_capacity(lines.len() * 2);
     for (li, line) in lines.iter().enumerate() {
-        for (end, &pt) in line.iter().enumerate() {
+        for (end, pt) in [line[0], line[line.len() - 1]].into_iter().enumerate() {
             let mut best: Option<(f64, usize, usize, f64)> = None;
             let (x, y) = (pt.x as f64, pt.y as f64);
             src_grid.visit_box(x - SNAP, y - SNAP, x + SNAP, y + SNAP, |c, s| {
@@ -358,7 +358,8 @@ fn build_graph(lines: &[[Point; 2]], boundary: &[Path], spacing: f64) -> Graph {
             }
             while it < hits.len() && hits[it].0 == ci && hits[it].1 == pi {
                 let ji = hits[it].3;
-                let pt = lines[ji / 2][ji % 2];
+                let l = &lines[ji / 2];
+                let pt = if ji.is_multiple_of(2) { l[0] } else { l[l.len() - 1] };
                 let idx = if pi + 1 < src.len() || Some(&pt) != dst.first() {
                     if dst.last() != Some(&pt) {
                         dst.push(pt);
@@ -412,7 +413,7 @@ fn build_graph(lines: &[[Point; 2]], boundary: &[Path], spacing: f64) -> Graph {
 
 /// `mark_boundary_segments_touching_infill`: trims the boundary where it runs
 /// within `colliding` of an infill line (ignoring `clip` at each line end).
-fn mark_touching(g: &mut Graph, lines: &[[Point; 2]], clip: f64, colliding: f64) {
+fn mark_touching(g: &mut Graph, lines: &[Path], clip: f64, colliding: f64) {
     let grid = SegGrid::new(&g.boundary, colliding * 1.43);
     let seg_base: Vec<usize> = g
         .boundary
@@ -425,20 +426,34 @@ fn mark_touching(g: &mut Graph, lines: &[[Point; 2]], clip: f64, colliding: f64)
         .collect();
     let total: usize = g.boundary.iter().map(Vec::len).sum();
     let mut stamp = vec![u32::MAX; total];
-    for (li, line) in lines.iter().enumerate() {
-        let (a, b) = ([line[0].x as f64, line[0].y as f64], [line[1].x as f64, line[1].y as f64]);
-        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-        if len <= 2.0 * clip {
+    // Each line is clipped by `clip` at both ends, measured along it; a
+    // polyline (gyroid) is walked piece by piece.
+    let mut piece_id: u32 = 0;
+    for line in lines {
+        let total: f64 = line.windows(2).map(|w| nudl_geom::dist(w[0], w[1])).sum();
+        if total <= 2.0 * clip {
             continue;
         }
-        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-        let p1 = [a[0] + u[0] * clip, a[1] + u[1] * clip];
-        let p2 = [b[0] - u[0] * clip, b[1] - u[1] * clip];
+        let mut t_acc = 0.0;
+        for w in line.windows(2) {
+        let (a, b) = ([w[0].x as f64, w[0].y as f64], [w[1].x as f64, w[1].y as f64]);
+        let seg_len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let (ta, tb) = (t_acc, t_acc + seg_len);
+        t_acc = tb;
+        let (lo, hi) = (ta.max(clip), tb.min(total - clip));
+        if seg_len <= 0.0 || hi <= lo {
+            continue;
+        }
+        let li = piece_id;
+        piece_id += 1;
+        let u = [(b[0] - a[0]) / seg_len, (b[1] - a[1]) / seg_len];
+        let p1 = [a[0] + u[0] * (lo - ta), a[1] + u[1] * (lo - ta)];
+        let p2 = [a[0] + u[0] * (hi - ta), a[1] + u[1] * (hi - ta)];
         let (bx0, by0) = (p1[0].min(p2[0]) - colliding, p1[1].min(p2[1]) - colliding);
         let (bx1, by1) = (p1[0].max(p2[0]) + colliding, p1[1].max(p2[1]) + colliding);
         // Walk the line in half-cell steps, visiting the cells around it.
         let step = grid.cell * 0.5;
-        let inner = len - 2.0 * clip;
+        let inner = hi - lo;
         let n = (inner / step).ceil().max(1.0) as usize;
         let reach = colliding + step * 0.5;
         let mut cand: Vec<(usize, usize)> = Vec::new();
@@ -447,8 +462,8 @@ fn mark_touching(g: &mut Graph, lines: &[[Point; 2]], clip: f64, colliding: f64)
             let (x, y) = (p1[0] + u[0] * t, p1[1] + u[1] * t);
             grid.visit_box(x - reach, y - reach, x + reach, y + reach, |c, s| {
                 let id = seg_base[c] + s;
-                if stamp[id] != li as u32 {
-                    stamp[id] = li as u32;
+                if stamp[id] != li {
+                    stamp[id] = li;
                     cand.push((c, s));
                 }
             });
@@ -501,6 +516,7 @@ fn mark_touching(g: &mut Graph, lines: &[[Point; 2]], clip: f64, colliding: f64)
             g.joints[low].trim_next(tl);
             let th = ccw_distance(o2, g.joints[high].param, clen);
             g.joints[high].trim_prev(th);
+        }
         }
     }
 }
@@ -699,15 +715,15 @@ fn root(merged: &mut [usize], i: usize) -> usize {
 /// Connects infill `lines` (2-point segments whose ends lie on `boundary`)
 /// along the boundary. `spacing` is the infill line spacing (flow spacing),
 /// `anchor` and `anchor_max` libslic3r's anchor lengths; all in units.
-pub(crate) fn connect_infill(lines: &[[Point; 2]], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64) -> Vec<Path> {
+pub(crate) fn connect_infill(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64) -> Vec<Path> {
     if lines.is_empty() {
         return Vec::new();
     }
     if lines.len() == 1 || anchor_max < 0.05 * nudl_geom::SCALE {
-        return lines.iter().map(|l| vec![l[0], l[1]]).collect();
+        return lines.to_vec();
     }
     let mut g = build_graph(lines, boundary, spacing);
-    let mut infill: Vec<Path> = lines.iter().map(|l| vec![l[0], l[1]]).collect();
+    let mut infill: Vec<Path> = lines.to_vec();
     let mut merged: Vec<usize> = (0..infill.len()).collect();
     let half_width = 0.5 * spacing;
 
@@ -830,11 +846,11 @@ mod tests {
         vec![point_mm(0.0, 0.0), point_mm(s, 0.0), point_mm(s, s), point_mm(0.0, s)]
     }
 
-    fn vertical_lines(s: f64, step: f64) -> Vec<[Point; 2]> {
+    fn vertical_lines(s: f64, step: f64) -> Vec<Path> {
         let mut out = Vec::new();
         let mut x = step;
         while x < s - 1e-9 {
-            out.push([point_mm(x, 0.0), point_mm(x, s)]);
+            out.push(vec![point_mm(x, 0.0), point_mm(x, s)]);
             x += step;
         }
         out
@@ -886,11 +902,11 @@ mod tests {
         let region = nudl_geom::union_ex(&boundary);
         let mut lines = Vec::new();
         for x in [1.0, 2.0, 8.0, 9.0] {
-            lines.push([point_mm(x, 0.0), point_mm(x, 10.0)]);
+            lines.push(vec![point_mm(x, 0.0), point_mm(x, 10.0)]);
         }
         for x in [4.0, 5.0, 6.0] {
-            lines.push([point_mm(x, 0.0), point_mm(x, 3.0)]);
-            lines.push([point_mm(x, 7.0), point_mm(x, 10.0)]);
+            lines.push(vec![point_mm(x, 0.0), point_mm(x, 3.0)]);
+            lines.push(vec![point_mm(x, 7.0), point_mm(x, 10.0)]);
         }
         let out = connect_infill(&lines, &boundary, scaled(0.4) as f64, scaled(1.6) as f64, scaled(20.0) as f64);
         for path in &out {

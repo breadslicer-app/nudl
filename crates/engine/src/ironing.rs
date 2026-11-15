@@ -7,17 +7,25 @@
 //! - the area is the top surface of the layer's slices (walls included),
 //!   kept `ironing_inset` inside the outline (half a nozzle when 0);
 //! - lines `ironing_spacing` apart at `ironing_direction` +
-//!   `infill_direction`, linked up to 3 spacings;
+//!   `infill_direction` (turned 90° every other layer), monotonic, linked
+//!   along the boundary up to 3 spacings: Bambu fills it with
+//!   `FillRectilinear` in monotonic mode and prints it in that order;
 //! - the flow is `ironing_flow` of a layer-height line, spread over the
 //!   spacing: height `layer_height * flow * spacing / nozzle`.
 
 use nudl_geom::{ExPolygons, Paths, scaled};
 use nudl_profile::PrintConfig;
 
+use crate::fill::FillGroup;
+use crate::fill::rectilinear::{LinesParams, fill_by_lines};
 use crate::toolpath::{ExtrusionPath, Role};
 
 /// What decides where to iron on one layer.
 pub(crate) struct LayerIroning<'a> {
+    /// Layer index (the lines turn 90° on odd layers).
+    pub(crate) layer: usize,
+    /// The pattern's origin (the object's centre), units.
+    pub(crate) origin: nudl_geom::Point,
     pub(crate) last: bool,
     /// This layer's outline and the next one's.
     pub(crate) outline: &'a ExPolygons,
@@ -27,8 +35,8 @@ pub(crate) struct LayerIroning<'a> {
     pub(crate) solid: Paths,
 }
 
-/// The ironing paths of one layer, or none.
-pub(crate) fn make(l: &LayerIroning<'_>, cfg: &PrintConfig) -> Vec<ExtrusionPath> {
+/// The ironing of one layer: a group per ironed region, or none.
+pub(crate) fn make(l: &LayerIroning<'_>, cfg: &PrintConfig) -> Vec<FillGroup> {
     let ir = &cfg.ironing;
     let kind = ir.kind.as_str();
     let wanted = match kind {
@@ -65,15 +73,32 @@ pub(crate) fn make(l: &LayerIroning<'_>, cfg: &PrintConfig) -> Vec<ExtrusionPath
     if area.is_empty() {
         return Vec::new();
     }
-    let angle = ir.angle_deg;
-    let spacing = scaled(ir.spacing) as f64;
-    let lines = crate::infill::rectilinear(&area, angle, spacing, 3.0 * spacing);
+    let turn = if l.layer % 2 == 1 { 90.0 } else { 0.0 };
+    let params = LinesParams {
+        angle: (ir.angle_deg + turn + 90.0).to_radians(),
+        refpt: l.origin,
+        spacing: ir.spacing,
+        overlap: 0.0,
+        density: 1.0,
+        dont_adjust: false,
+        monotonic: true,
+        dont_connect: false,
+        link_max_length: scaled(3.0 * ir.spacing) as f64,
+        consistent: None,
+    };
     // Flow: Bambu's height and its rounded-rectangle width from the spacing.
     let height = cfg.layer_height * ir.flow / 100.0 * ir.spacing / nozzle;
     let width = nozzle + height * (1.0 - std::f64::consts::FRAC_PI_4);
-    lines
-        .into_iter()
-        .filter(|p| p.len() >= 2)
-        .map(|points| ExtrusionPath { role: Role::Ironing, points, closed: false, width, height })
+    area.iter()
+        .filter_map(|ex| {
+            let mut lines = Vec::new();
+            fill_by_lines(ex, &params, &mut lines);
+            let paths: Vec<ExtrusionPath> = lines
+                .into_iter()
+                .filter(|p| p.len() >= 2)
+                .map(|points| ExtrusionPath { role: Role::Ironing, points, closed: false, width, height })
+                .collect();
+            (!paths.is_empty()).then_some(FillGroup { paths, keep_order: true })
+        })
         .collect()
 }

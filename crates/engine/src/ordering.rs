@@ -6,6 +6,7 @@
 
 use nudl_geom::Point;
 
+use crate::fill::FillGroup;
 use crate::perimeters::IslandWalls;
 use crate::seam::Seams;
 use crate::toolpath::{ExtrusionPath, Role};
@@ -193,10 +194,45 @@ impl Walls {
     }
 }
 
-/// Orders layer `li`. `fills[i]` are the infill paths of `islands[i]`.
+/// Chains fill groups as Bambu's G-code export chains an island's fill
+/// collections: the group that starts nearest first, then the paths inside
+/// it nearest-first, unless their order matters (monotonic, concentric).
+fn chain_groups(mut groups: Vec<FillGroup>, mut pos: Point, out: &mut Vec<ExtrusionPath>) -> Point {
+    while !groups.is_empty() {
+        let mut best = 0usize;
+        let mut best_d = f64::MAX;
+        for (i, g) in groups.iter().enumerate() {
+            let d = if g.keep_order {
+                nudl_geom::dist(pos, g.paths[0].first_point())
+            } else {
+                g.paths
+                    .iter()
+                    .flat_map(|p| [p.first_point(), p.points[p.points.len() - 1]])
+                    .map(|q| nudl_geom::dist(pos, q))
+                    .fold(f64::MAX, f64::min)
+            };
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        let g = groups.swap_remove(best);
+        if g.keep_order {
+            for p in g.paths {
+                pos = p.last_point();
+                out.push(p);
+            }
+        } else {
+            pos = nearest_first(g.paths, pos, out);
+        }
+    }
+    pos
+}
+
+/// Orders layer `li`. `fills[i]` are the infill groups of `islands[i]`.
 pub(crate) fn order_layer(
     islands: &[IslandWalls],
-    fills: Vec<Vec<ExtrusionPath>>,
+    fills: Vec<Vec<FillGroup>>,
     height: f64,
     start: Point,
     seams: &Seams,
@@ -207,7 +243,7 @@ pub(crate) fn order_layer(
         arachne: Vec<ExtrusionPath>,
         walls: Walls,
         gap: Vec<ExtrusionPath>,
-        fill: Vec<ExtrusionPath>,
+        fill: Vec<FillGroup>,
     }
     let mut pending: Vec<Island> = islands
         .iter()
@@ -275,7 +311,7 @@ pub(crate) fn order_layer(
             } else if !isl.gap.is_empty() {
                 isl.gap.iter().map(ExtrusionPath::first_point).collect()
             } else {
-                isl.fill.iter().map(ExtrusionPath::first_point).collect()
+                isl.fill.iter().flat_map(|g| g.paths.iter().map(ExtrusionPath::first_point)).collect()
             };
             for p in firsts {
                 let d = nudl_geom::dist(pos, p);
@@ -295,10 +331,13 @@ pub(crate) fn order_layer(
         // Bambu prints an island's gap fill right after its walls.
         pos = nearest_first(isl.gap, pos, &mut out);
         // Bambu irons an island after its infill.
-        let (ironing, fill): (Vec<ExtrusionPath>, Vec<ExtrusionPath>) =
-            isl.fill.into_iter().partition(|p| p.role == Role::Ironing);
-        pos = nearest_first(fill, pos, &mut out);
-        pos = nearest_first(ironing, pos, &mut out);
+        let (ironing, fill): (Vec<FillGroup>, Vec<FillGroup>) = isl
+            .fill
+            .into_iter()
+            .filter(|g| !g.paths.is_empty())
+            .partition(|g| g.paths[0].role == Role::Ironing);
+        pos = chain_groups(fill, pos, &mut out);
+        pos = chain_groups(ironing, pos, &mut out);
     }
     out
 }

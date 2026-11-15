@@ -25,6 +25,7 @@
 mod brim;
 mod concentric;
 mod elephant_foot;
+mod fill;
 mod fuzzy;
 mod gap_fill;
 mod infill;
@@ -44,6 +45,7 @@ pub mod toolpath;
 #[cfg(test)]
 mod tests;
 
+pub use fill::{SPARSE_PATTERNS, effective_solid_pattern, effective_sparse_pattern};
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 
 use std::time::{Duration, Instant};
@@ -192,14 +194,19 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     lap("support", &mut timings);
 
     let last_layer = specs.len() - 1;
-    let infill: Vec<Vec<Vec<ExtrusionPath>>> = (0..specs.len())
+    // The fill patterns' origin: the object's bounding box centre (Bambu's
+    // `Fill::_infill_direction`).
+    let fill_objects = fill_origins(mesh);
+    let infill: Vec<Vec<Vec<fill::FillGroup>>> = (0..specs.len())
         .into_par_iter()
         .map(|i| {
-            let mut fills = infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg);
+            let mut fills = infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg, specs[i].top, &fill_objects);
             // Ironing goes with the island it lies on, after its infill
             // (`order_layer` keeps it last).
             let ironing = ironing::make(
                 &ironing::LayerIroning {
+                    layer: i,
+                    origin: fill_objects[0].0,
                     last: i == last_layer,
                     outline: &slices[i],
                     upper: slices.get(i + 1),
@@ -207,13 +214,13 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
                 },
                 cfg,
             );
-            for p in ironing {
+            for group in ironing {
                 let k = walls[i]
                     .iter()
-                    .position(|isl| nudl_geom::contains(&isl.outline, p.points[0]))
+                    .position(|isl| nudl_geom::contains(&isl.outline, group.paths[0].points[0]))
                     .unwrap_or(0);
                 if let Some(f) = fills.get_mut(k) {
-                    f.push(p);
+                    f.push(group);
                 }
             }
             fills
@@ -366,6 +373,20 @@ fn xy_bounds(paths: &[ExtrusionPath]) -> ((f64, f64), (f64, f64)) {
         hi = (hi.0.max(x), hi.1.max(y));
     }
     (lo, hi)
+}
+
+/// The mesh's bounding box centre and the half side of a square that
+/// covers it turned any way (units): where the fill patterns are anchored.
+fn fill_origins(mesh: &IndexedMesh) -> Vec<(Point, i64)> {
+    let mut lo = (f64::MAX, f64::MAX);
+    let mut hi = (f64::MIN, f64::MIN);
+    for v in mesh.vertices() {
+        lo = (lo.0.min(f64::from(v[0])), lo.1.min(f64::from(v[1])));
+        hi = (hi.0.max(f64::from(v[0])), hi.1.max(f64::from(v[1])));
+    }
+    let c = nudl_geom::point_mm(f64::midpoint(lo.0, hi.0), f64::midpoint(lo.1, hi.1));
+    let half = (hi.0 - lo.0).max(hi.1 - lo.1) / 2.0 * std::f64::consts::SQRT_2;
+    vec![(c, nudl_geom::scaled(half))]
 }
 
 /// Slic3r's extruded volume per millimetre of a line of `width` x `height`

@@ -1,20 +1,15 @@
-//! Infill: parallel lines clipped to a region, chained into serpentines.
+//! Infill: which pattern fills each kind of surface, as Bambu Studio's
+//! `Layer::make_fills` decides it (the patterns are in [`crate::fill`]).
 //!
-//! Solid surfaces (top, bottom, internal solid) are monotonic rectilinear:
-//! lines at the solid direction, turned 90° every layer, swept from one side
-//! to the other. Bridges run in the direction the surface stage picked for
-//! each one; narrow internal solid and the floating vertical shell are
-//! concentric ([`crate::concentric`]). Sparse "grid" is 2 sets of lines (the infill
-//! direction and 90° from it) on every layer, anchored to the bed origin so
-//! they stack from layer to layer.
+//! - bottom, top and internal solid: `bottom_surface_pattern` (monotonic),
+//!   `top_surface_pattern` (monotonic line, with its gap fill) and
+//!   `internal_solid_infill_pattern` (zig-zag), turned 90° every layer;
+//! - bridges: zig-zag in the direction the surface stage picked;
+//! - narrow internal solid and the floating vertical shell: concentric;
+//! - sparse: `sparse_infill_pattern`, laid out with the object's layer
+//!   height and anchored at the object's centre.
 //!
-//! Each line set is chained: from the end of a line the sweep continues on
-//! the next line over when the short link between them stays inside the
-//! region, which turns most of a region into a few long extrusions instead of
-//! many short ones (fewer travels and retractions).
-//
-// TODO: Bambu's even spacing of solid lines (adjust_solid_spacing), other
-// sparse patterns (gyroid, cubic, lightning), ironing.
+//! The old serpentine chainer ([`rectilinear`]) still fills the support.
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
@@ -24,8 +19,9 @@ use crate::perimeters::{IslandWalls, LayerWidths, spacing};
 // Kept next to its only caller rather than in lib.rs.
 #[path = "infill_connect.rs"]
 mod infill_connect;
+use crate::fill::{FillCtx, FillGroup, Spec};
 use crate::surfaces::LayerSurfaces;
-use crate::toolpath::{ExtrusionPath, Role};
+use crate::toolpath::Role;
 
 /// Gap between bridge threads, mm (libslic3r's BRIDGE_EXTRA_SPACING).
 const BRIDGE_EXTRA_SPACING: f64 = 0.05;
@@ -194,23 +190,34 @@ pub(crate) fn rectilinear(region: &[ExPolygon], angle_deg: f64, step: f64, max_l
     chain(segs, region, max_link)
 }
 
-/// What a region is filled with.
-#[derive(Clone, Copy, Debug)]
-struct FillKind {
-    role: Role,
-    width: f64,
-    /// Distance between lines, mm.
-    step: f64,
-    angles: [Option<f64>; 2],
-    /// Overlap with the inner wall, mm.
-    overlap: f64,
-    /// Flow height, mm (the layer height; a thick bridge's diameter).
-    height: f64,
-    /// Concentric loops instead of lines.
-    concentric: bool,
+/// `connect_infill` with mm arguments: joins `lines` along `boundary`.
+pub(crate) fn connect(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64) -> Vec<Path> {
+    infill_connect::connect_infill(lines, boundary, scaled(spacing) as f64, scaled(anchor) as f64, scaled(anchor_max) as f64)
 }
 
-/// Infill of every island of one layer, in island order.
+/// `plain` (a kind's region inside the island) with the walls' `overlap`
+/// added where it meets the walls: Bambu's fill surfaces reach into the
+/// inner wall by `infill_wall_overlap` / `top_bottom_infill_wall_overlap`,
+/// and the kinds still partition the area (the ring along the walls goes to
+/// the kind next to it). `ring` is the island's band between its fill base
+/// and the base grown by `overlap`.
+fn with_overlap(plain: &ExPolygons, ring: &Paths, overlap: f64) -> ExPolygons {
+    if overlap <= 0.0 || ring.is_empty() {
+        return plain.clone();
+    }
+    let plain_paths = nudl_geom::to_paths(plain);
+    let grown = nudl_geom::offset(&plain_paths, scaled(overlap) as f64, Join::Miter);
+    let mut parts = nudl_geom::intersection(&grown, ring);
+    if parts.is_empty() {
+        return plain.clone();
+    }
+    parts.extend(plain_paths);
+    nudl_geom::union_ex(&parts)
+}
+
+/// Infill of every island of one layer, in island order: one group per
+/// filled region (Bambu's `Layer::make_fills`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn make_fills(
     layer_index: usize,
     height: f64,
@@ -218,78 +225,109 @@ pub(crate) fn make_fills(
     surfaces: &LayerSurfaces,
     widths: &LayerWidths,
     cfg: &PrintConfig,
-) -> Vec<Vec<ExtrusionPath>> {
-    let solid_angle = cfg.solid_infill_direction_deg + if layer_index % 2 == 1 { 90.0 } else { 0.0 };
+    print_z: f64,
+    origins: &[(Point, i64)],
+) -> Vec<Vec<FillGroup>> {
+    let pat = &cfg.patterns;
     let tb_overlap = cfg.top_bottom_infill_wall_overlap * widths.inner;
     let in_overlap = cfg.infill_wall_overlap * widths.inner;
-    let solid_kind = |role: Role, width: f64, overlap: f64| FillKind {
+    // Solid fills: no anchor limit (Bambu: anchor 1000 mm).
+    let solid = |pattern: &'static str, role: Role, width: f64, density: f64| Spec {
+        pattern,
         role,
         width,
-        step: spacing(width, height),
-        angles: [Some(solid_angle), None],
-        overlap,
         height,
-        concentric: false,
+        spacing: spacing(width, height),
+        density,
+        angle_deg: cfg.solid_infill_direction_deg,
+        alternate: true,
+        round: false,
+        adjust_width: true,
+        anchor: 1000.0,
+        anchor_max: 1000.0,
+        multiline: 1,
+        lattice: (0.0, 0.0),
     };
-    let concentric_kind = |role: Role| FillKind {
-        concentric: true,
-        ..solid_kind(role, widths.solid, in_overlap)
-    };
-    let mut kinds: Vec<(&Paths, FillKind)> = vec![(&surfaces.bottom, solid_kind(Role::BottomSurface, widths.bottom, tb_overlap))];
+    // (region, overlap, spec)
+    let mut kinds: Vec<(&Paths, f64, Spec<'static>)> = vec![(
+        &surfaces.bottom,
+        tb_overlap,
+        solid(static_pattern(crate::fill::effective_solid_pattern(&pat.bottom)), Role::BottomSurface, widths.bottom, pat.bottom_density),
+    )];
+    let bridge_pattern = if pat.top == "monotonic" { "monotonic" } else { "zig-zag" };
     for b in &surfaces.bridges {
         // Bambu: internal bridges are always thick, round threads of the
-        // nozzle's diameter laid a little apart (width = height = diameter,
-        // which the flow formula turns into the thread's circle); external
-        // ones are normal solid lines with the bridge flow unless
-        // `thick_bridges` is on.
-        let kind = if b.internal || cfg.thick_bridges {
+        // nozzle's diameter laid a little apart (width = height = diameter);
+        // external ones are normal solid lines unless `thick_bridges`.
+        let spec = if b.internal || cfg.thick_bridges {
             let d = cfg.nozzle_diameter * cfg.bridge_flow.max(0.0).sqrt();
-            FillKind {
+            Spec {
                 role: Role::Bridge,
                 width: d,
-                step: d + BRIDGE_EXTRA_SPACING,
-                angles: [Some(b.angle_deg), None],
-                overlap: if b.internal { in_overlap } else { tb_overlap },
                 height: d,
-                concentric: false,
+                spacing: d + BRIDGE_EXTRA_SPACING,
+                angle_deg: b.angle_deg,
+                alternate: false,
+                round: true,
+                adjust_width: false,
+                ..solid(bridge_pattern, Role::Bridge, widths.solid, 1.0)
             }
         } else {
-            FillKind {
-                angles: [Some(b.angle_deg), None],
-                ..solid_kind(Role::Bridge, widths.solid, tb_overlap)
+            Spec {
+                angle_deg: b.angle_deg,
+                alternate: false,
+                ..solid(bridge_pattern, Role::Bridge, widths.solid, 1.0)
             }
         };
-        kinds.push((&b.area, kind));
+        kinds.push((&b.area, if b.internal { in_overlap } else { tb_overlap }, spec));
     }
-    kinds.push((&surfaces.solid, solid_kind(Role::SolidInfill, widths.solid, in_overlap)));
-    kinds.push((&surfaces.narrow_solid, concentric_kind(Role::SolidInfill)));
-    kinds.push((&surfaces.floating, concentric_kind(Role::FloatingVerticalShell)));
-    kinds.push((&surfaces.top, solid_kind(Role::TopSurface, widths.top, tb_overlap)));
+    kinds.push((
+        &surfaces.solid,
+        in_overlap,
+        solid(static_pattern(crate::fill::effective_solid_pattern(&pat.internal_solid)), Role::SolidInfill, widths.solid, 1.0),
+    ));
+    kinds.push((&surfaces.narrow_solid, in_overlap, solid("concentric", Role::SolidInfill, widths.solid, 1.0)));
+    kinds.push((&surfaces.floating, in_overlap, solid("concentric", Role::FloatingVerticalShell, widths.solid, 1.0)));
+    kinds.push((
+        &surfaces.top,
+        tb_overlap,
+        solid(static_pattern(crate::fill::effective_solid_pattern(&pat.top)), Role::TopSurface, widths.top, pat.top_density),
+    ));
     if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
-        let sp = spacing(widths.sparse, height);
-        let grid = cfg.sparse_infill_pattern != "rectilinear" && cfg.sparse_infill_pattern != "line";
-        let (step, angles) = if grid {
-            (
-                2.0 * sp / cfg.sparse_infill_density,
-                [Some(cfg.infill_direction_deg), Some(cfg.infill_direction_deg + 90.0)],
-            )
-        } else {
-            let a = cfg.infill_direction_deg + if layer_index % 2 == 1 { 90.0 } else { 0.0 };
-            (sp / cfg.sparse_infill_density, [Some(a), None])
-        };
+        // Sparse infill is laid out with the object's layer height, so it
+        // stays aligned over all layers (Bambu's `params.spacing`).
+        let flow_spacing = spacing(widths.sparse, cfg.layer_height);
+        let anchor_max = cfg.sparse_infill_anchor_max.resolve(flow_spacing);
+        let anchor = cfg.sparse_infill_anchor.resolve(flow_spacing).min(anchor_max);
+        let pattern = static_pattern(crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern));
         kinds.push((
             &surfaces.sparse,
-            FillKind {
+            in_overlap,
+            Spec {
+                pattern,
                 role: Role::SparseInfill,
                 width: widths.sparse,
-                step,
-                angles,
-                overlap: in_overlap,
                 height,
-                concentric: false,
+                spacing: flow_spacing,
+                density: cfg.sparse_infill_density.min(1.0),
+                angle_deg: cfg.infill_direction_deg,
+                alternate: true,
+                round: false,
+                adjust_width: false,
+                anchor,
+                anchor_max,
+                multiline: pat.multiline as usize,
+                lattice: (pat.lattice_angle_1, pat.lattice_angle_2),
             },
         ));
     }
+    let gap = crate::gap_fill::GapParams {
+        perimeter_width: widths.top,
+        perimeter_spacing: spacing(widths.top, height),
+        height,
+        resolution: cfg.resolution,
+        filter_length: cfg.filter_out_gap_fill,
+    };
 
     islands
         .iter()
@@ -299,86 +337,59 @@ pub(crate) fn make_fills(
                 return out;
             }
             let base = nudl_geom::to_paths(&island.fill_base);
-            for (region, kind) in &kinds {
+            // The island's object: the first whose box holds it (the whole
+            // plate's when none does).
+            let at = island.fill_base[0].contour[0];
+            let &(refpt, half_extent) = origins
+                .iter()
+                .skip(1)
+                .find(|(c, h)| (at.x - c.x).abs() <= *h && (at.y - c.y).abs() <= *h)
+                .unwrap_or(&origins[0]);
+            let ctx = FillCtx {
+                refpt,
+                half_extent,
+                z: print_z,
+                layer: layer_index,
+            };
+            let mut rings: Vec<(f64, Paths)> = Vec::new();
+            for (region, overlap, spec) in &kinds {
                 if region.is_empty() {
                     continue;
                 }
-                let path_height = kind.height;
-                let line_spacing = if kind.role == Role::SparseInfill { spacing(kind.width, height) } else { kind.step };
-                let inset = scaled(line_spacing / 2.0 - kind.overlap) as f64;
-                let clip_base = nudl_geom::offset(&base, -inset, Join::Miter);
-                let clip: ExPolygons = nudl_geom::intersection_ex(region, &clip_base);
-                if clip.is_empty() {
+                let plain = nudl_geom::intersection_ex(region, &base);
+                if plain.is_empty() {
                     continue;
                 }
-                if kind.concentric {
-                    // The concentric generator works on the material region
-                    // (to the walls plus the overlap), not the line centres.
-                    let material = nudl_geom::intersection_ex(
-                        region,
-                        &nudl_geom::offset(&base, scaled(kind.overlap) as f64, Join::Miter),
-                    );
-                    out.extend(crate::concentric::concentric(
-                        &material,
-                        kind.role,
-                        kind.width,
-                        path_height,
-                        line_spacing,
-                        cfg.resolution,
-                    ));
-                    continue;
-                }
-                let clip_paths = nudl_geom::to_paths(&clip);
-                let step = scaled(kind.step) as f64;
-                let min_len = scaled(kind.width * 0.5) as f64;
-                let max_link = step * 3.0;
-                if kind.role == Role::SparseInfill {
-                    // Both directions together, joined along the walls like
-                    // libslic3r's connect_infill.
-                    let lines: Vec<[Point; 2]> = kind
-                        .angles
-                        .iter()
-                        .flatten()
-                        .flat_map(|a| hatch(&clip_paths, *a, step, min_len))
-                        .map(|seg| [seg.a, seg.b])
-                        .collect();
-                    let flow_spacing = spacing(kind.width, cfg.layer_height);
-                    let anchor_max = cfg.sparse_infill_anchor_max.resolve(flow_spacing);
-                    let anchor = cfg.sparse_infill_anchor.resolve(flow_spacing).min(anchor_max);
-                    let connected = infill_connect::connect_infill(
-                        &lines,
-                        &clip_paths,
-                        scaled(flow_spacing) as f64,
-                        scaled(anchor) as f64,
-                        scaled(anchor_max) as f64,
-                    );
-                    for points in connected {
-                        out.push(ExtrusionPath {
-                            role: kind.role,
-                            points,
-                            closed: false,
-                            width: kind.width,
-                            height: path_height,
-                        });
-                    }
-                    continue;
-                }
-                for angle in kind.angles.iter().flatten() {
-                    let segs = hatch(&clip_paths, *angle, step, min_len);
-                    for points in chain(segs, &clip, max_link) {
-                        out.push(ExtrusionPath {
-                            role: kind.role,
-                            points,
-                            closed: false,
-                            width: kind.width,
-                            height: path_height,
-                        });
-                    }
-                }
+                // Concentric fills work on the material region as it is.
+                let s = if spec.pattern == "concentric" {
+                    plain.clone()
+                } else {
+                    let ring = match rings.iter().find(|(o, _)| o == overlap) {
+                        Some((_, r)) => r.clone(),
+                        None => {
+                            let grown = nudl_geom::offset(&base, scaled(*overlap) as f64, Join::Miter);
+                            let r = nudl_geom::difference(&grown, &base);
+                            rings.push((*overlap, r.clone()));
+                            r
+                        }
+                    };
+                    with_overlap(&plain, &ring, *overlap)
+                };
+                out.extend(crate::fill::fill(&s, &plain, spec, &ctx, &gap));
             }
             out
         })
         .collect()
+}
+
+/// The `&'static str` of a known pattern name.
+fn static_pattern(p: &str) -> &'static str {
+    crate::fill::SPARSE_PATTERNS
+        .iter()
+        .chain(["monotonicline"].iter())
+        .find(|&&k| k == p)
+        .copied()
+        .unwrap_or("grid")
 }
 
 #[cfg(test)]

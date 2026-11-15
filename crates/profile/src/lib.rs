@@ -580,6 +580,60 @@ pub struct PrintConfig {
     pub max_layer_height: f64,
     /// Variable-width walls (`wall_generator = arachne`).
     pub arachne: ArachneConfig,
+    /// Fill patterns of each surface kind.
+    pub patterns: FillPatterns,
+}
+
+/// Which pattern fills each kind of surface, and the options that go with
+/// the patterns (Bambu's names and defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillPatterns {
+    /// `top_surface_pattern` (Bambu's default `monotonicline`).
+    pub top: String,
+    /// `bottom_surface_pattern` (`monotonic`).
+    pub bottom: String,
+    /// `internal_solid_infill_pattern` (`zig-zag`, Bambu's "Rectilinear").
+    pub internal_solid: String,
+    /// `top_surface_density` / `bottom_surface_density`, fractions.
+    pub top_density: f64,
+    pub bottom_density: f64,
+    /// `top_solid_infill_flow_ratio` / `bottom_solid_infill_flow_ratio`.
+    pub top_flow_ratio: f64,
+    pub bottom_flow_ratio: f64,
+    /// `fill_multiline`: lines side by side in each sparse infill line.
+    pub multiline: u32,
+    /// `sparse_infill_lattice_angle_1/2`, degrees (2D lattice).
+    pub lattice_angle_1: f64,
+    pub lattice_angle_2: f64,
+    /// `infill_rotate_step` (zigzag), degrees per 2 layers.
+    pub rotate_step: f64,
+    /// `bridge_angle` / `internal_bridge_angle`, degrees (0: automatic).
+    pub bridge_angle: f64,
+    pub internal_bridge_angle: f64,
+    /// `ironing_pattern` (`zig-zag` or `concentric`).
+    pub ironing: String,
+}
+
+impl FillPatterns {
+    fn from_raw(raw: &RawConfig) -> Self {
+        let percent = |k: &str, d: f64| raw.f64_or(k, d) / 100.0;
+        Self {
+            top: raw.str("top_surface_pattern").unwrap_or("monotonicline").to_owned(),
+            bottom: raw.str("bottom_surface_pattern").unwrap_or("monotonic").to_owned(),
+            internal_solid: raw.str("internal_solid_infill_pattern").unwrap_or("zig-zag").to_owned(),
+            top_density: percent("top_surface_density", 100.0),
+            bottom_density: percent("bottom_surface_density", 100.0),
+            top_flow_ratio: raw.f64_or("top_solid_infill_flow_ratio", 1.0),
+            bottom_flow_ratio: raw.f64_or("bottom_solid_infill_flow_ratio", 1.0),
+            multiline: raw.f64_or("fill_multiline", 1.0).max(1.0) as u32,
+            lattice_angle_1: raw.f64_or("sparse_infill_lattice_angle_1", -45.0),
+            lattice_angle_2: raw.f64_or("sparse_infill_lattice_angle_2", 45.0),
+            rotate_step: raw.f64_or("infill_rotate_step", 0.0),
+            bridge_angle: raw.f64_or("bridge_angle", 0.0),
+            internal_bridge_angle: raw.f64_or("internal_bridge_angle", 0.0),
+            ironing: raw.str("ironing_pattern").unwrap_or("zig-zag").to_owned(),
+        }
+    }
 }
 
 /// Ironing options (Bambu's names and defaults).
@@ -911,6 +965,7 @@ impl PrintConfig {
                 first_layer: raw.bool_or("fuzzy_skin_first_layer", false),
             },
             arachne: ArachneConfig::from_raw(raw),
+            patterns: FillPatterns::from_raw(raw),
         })
     }
 
