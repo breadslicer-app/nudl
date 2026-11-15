@@ -577,3 +577,73 @@ fn fill_gyroid(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx) -> Vec<Path> 
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nudl_geom::point_mm;
+
+    fn cfg(sets: &[(&str, &str)]) -> nudl_profile::PrintConfig {
+        let mut raw = nudl_profile::bundled::a1_standard_pla().expect("bundled profile").merged();
+        for (k, v) in sets {
+            raw.set_text(k, v);
+        }
+        nudl_profile::PrintConfig::from_raw(&raw, nudl_profile::BedType::default()).expect("config")
+    }
+
+    #[test]
+    fn missing_patterns_are_reported_and_recorded() {
+        let c = cfg(&[("sparse_infill_pattern", "lightning")]);
+        let subs = substitutions(&c);
+        assert_eq!(subs.len(), 1);
+        assert_eq!((subs[0].key, subs[0].used), ("sparse_infill_pattern", "grid"));
+        assert!(substitutions(&cfg(&[("sparse_infill_pattern", "gyroid")])).is_empty());
+        assert!(substitutions(&cfg(&[])).is_empty());
+    }
+
+    fn square(s: f64) -> ExPolygons {
+        vec![ExPolygon {
+            contour: vec![point_mm(0.0, 0.0), point_mm(s, 0.0), point_mm(s, s), point_mm(0.0, s)],
+            holes: Vec::new(),
+        }]
+    }
+
+    #[test]
+    fn every_sparse_pattern_fills_a_square() {
+        let ctx = FillCtx {
+            refpt: point_mm(10.0, 10.0),
+            half_extent: scaled(15.0),
+            z: 3.0,
+            layer: 15,
+        };
+        let gap = crate::gap_fill::GapParams {
+            perimeter_width: 0.45,
+            perimeter_spacing: 0.4,
+            height: 0.2,
+            resolution: 0.012,
+            filter_length: 0.0,
+        };
+        for &pattern in SPARSE_PATTERNS {
+            let spec = Spec {
+                pattern,
+                role: Role::SparseInfill,
+                width: 0.45,
+                height: 0.2,
+                spacing: 0.4,
+                density: 0.15,
+                angle_deg: 45.0,
+                alternate: true,
+                round: false,
+                adjust_width: false,
+                anchor: 0.4,
+                anchor_max: 20.0,
+                multiline: 1,
+                lattice: (-45.0, 45.0),
+            };
+            let groups = fill(&square(20.0), &square(20.0), &spec, &ctx, &gap);
+            let len: f64 = groups.iter().flat_map(|g| g.paths.iter()).map(ExtrusionPath::length_mm).sum();
+            // 15% of a 20 mm square at 0.4 mm spacing is about 150 mm of line.
+            assert!((60.0..400.0).contains(&len), "{pattern}: {len} mm");
+        }
+    }
+}
