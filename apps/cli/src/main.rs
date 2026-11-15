@@ -189,16 +189,11 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
     Ok(out)
 }
 
-/// Applies `--set key=value`: arrays (per-extruder options) get the value in
-/// every entry, plain strings are replaced.
+/// Applies `--set key=value` ([`nudl_profile::RawConfig::set_text`]): an
+/// array option takes `a,b` as one entry each, or one value in every entry.
 fn apply_sets(raw: &mut nudl_profile::RawConfig, sets: &[(String, String)]) {
-    use serde_json::Value;
     for (k, v) in sets {
-        let new = match raw.get(k) {
-            Some(Value::Array(a)) => Value::Array(vec![Value::String(v.clone()); a.len().max(1)]),
-            _ => Value::String(v.clone()),
-        };
-        raw.set(k, new);
+        raw.set_text(k, v);
     }
 }
 

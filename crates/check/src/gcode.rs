@@ -557,6 +557,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                     bed_target = s;
                 }
             }
+            "M201" | "M203" | "M204" | "M205" => check_machine_limit(cmd, words, lineno, &mut f),
             "M106" => {
                 if let Some(s) = param(words, 'S')
                     && !(0.0..=255.0).contains(&s)
@@ -687,6 +688,35 @@ struct MoveParams {
     i: f64,
     j: f64,
     r: Option<f64>,
+}
+
+/// Machine limits and accelerations (`M201` max accelerations, `M203` max
+/// speeds, `M204` accelerations, `M205` jerks): a zero, negative or absurd
+/// value makes the printer crawl, stall or slam (a bad `--set` once wrote
+/// `M201 X0 Y0`). Accelerations and speeds must be above 0 and below
+/// 100000 mm/s² / 2000 mm/s; jerks 0-100 mm/s.
+fn check_machine_limit<'a>(cmd: &str, words: impl Iterator<Item = &'a str>, lineno: usize, f: &mut Findings) {
+    let (low_ok_zero, high) = match cmd {
+        "M201" | "M204" => (false, 100_000.0),
+        "M203" => (false, 2000.0),
+        _ => (true, 100.0),
+    };
+    for w in words {
+        let (k, v) = w.split_at(1);
+        if !matches!(k, "X" | "Y" | "Z" | "E" | "S" | "P" | "R" | "T") {
+            continue;
+        }
+        let Ok(n) = v.parse::<f64>() else {
+            f.add(Severity::Error, "bad-number", || format!("line {lineno}: {w:?} is not a number"));
+            continue;
+        };
+        let bad = !n.is_finite() || n < 0.0 || (n == 0.0 && !low_ok_zero) || n > high;
+        if bad {
+            f.add(Severity::Error, "bad-machine-limit", || {
+                format!("line {lineno}: {cmd} {w} is not a usable value")
+            });
+        }
+    }
 }
 
 fn param<'a>(words: impl Iterator<Item = &'a str>, key: char) -> Option<f64> {
@@ -1169,6 +1199,24 @@ G1 X40 Y30 E0.5");
         let c = codes(&analyze(&bad, None));
         assert!(c.contains(&"bad-number"), "{c:?}");
         assert!(c.contains(&"bad-command"), "{c:?}");
+    }
+
+    #[test]
+    fn catches_zero_machine_limits() {
+        let ok = GOOD.replace("M140 S60
+", "M140 S60
+M201 X12000 Y12000 Z1500 E5000
+M204 S250
+M205 X9.00 Y9.00 Z3.00 E3.00
+");
+        assert!(!codes(&analyze(&ok, None)).contains(&"bad-machine-limit"));
+        for bad in ["M201 X0 Y0 Z1500 E5000", "M203 X500 Y-1 Z30 E30", "M204 S0", "M205 X900"] {
+            let text = GOOD.replace("M140 S60
+", &format!("M140 S60
+{bad}
+"));
+            assert!(codes(&analyze(&text, None)).contains(&"bad-machine-limit"), "{bad}");
+        }
     }
 
     #[test]

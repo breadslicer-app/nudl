@@ -12,6 +12,7 @@ mod arc;
 pub mod multi;
 mod num;
 mod planner;
+mod smooth;
 mod travel;
 pub mod thumbnail;
 pub mod toolchange;

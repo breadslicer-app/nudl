@@ -207,6 +207,9 @@ struct Ctx<'a> {
     arc_fitting: bool,
     /// `resolution` in units: the fit and simplification tolerance.
     resolution: f64,
+    /// `smooth_speed_discontinuity_area`'s coefficient (`smooth_coefficient`
+    /// x `filament_velocity_adaptation_factor`), 0 when off.
+    smooth_k: f64,
 }
 
 /// Builds the ops of one layer, tracking the nozzle.
@@ -244,6 +247,20 @@ struct LayerBuilder<'c, 'a, 'p> {
 }
 
 impl Ctx<'_> {
+    /// The speed `path` prints at, mm/s: its role's, under its speed cap
+    /// (`0` = none) and the filament's volumetric limit.
+    fn path_speed(&self, path: &ExtrusionPath, cap: f64, first: bool) -> f64 {
+        let flow = mm3_per_mm(path.width, path.height);
+        let mut v = self.speed(path.role, first);
+        if cap > 0.0 {
+            v = v.min(cap);
+        }
+        if self.cfg.max_volumetric_speed > 0.0 && flow > 0.0 {
+            v = v.min(self.cfg.max_volumetric_speed / flow);
+        }
+        v
+    }
+
     fn speed(&self, role: Role, first: bool) -> f64 {
         let c = self.cfg;
         if first {
@@ -455,7 +472,20 @@ impl LayerBuilder<'_, '_, '_> {
         if dist < 1e-4 && !z_change {
             return;
         }
-        let travel_accel = if first_layer { c.cfg.default_accel } else { c.cfg.travel.accel };
+        // Bambu (`GCode::travel_to`): a short travel into an outer or
+        // overhang wall uses the gentle short-travel acceleration, against
+        // VFA; never on the first layer.
+        let short = !first_layer
+            && c.cfg.travel_short_accel > 0.0
+            && matches!(next, Role::OuterWall | Role::OverhangWall)
+            && dist < c.rules.min_travel;
+        let travel_accel = if first_layer {
+            c.cfg.default_accel
+        } else if short {
+            c.cfg.travel_short_accel
+        } else {
+            c.cfg.travel.accel
+        };
         if self.z > z + 1e-6 {
             // Still lifted from the layer change: travel at this height and
             // come down at the start of the extrusion.
@@ -571,13 +601,7 @@ impl LayerBuilder<'_, '_, '_> {
             self.ops.push(Op::Width(path.width));
         }
         let flow = mm3_per_mm(path.width, path.height);
-        let mut v = c.speed(path.role, first_layer);
-        if self.speed_cap > 0.0 {
-            v = v.min(self.speed_cap);
-        }
-        if c.cfg.max_volumetric_speed > 0.0 && flow > 0.0 {
-            v = v.min(c.cfg.max_volumetric_speed / flow);
-        }
+        let v = c.path_speed(path, self.speed_cap, first_layer);
         self.ops.push(Op::Speed(v));
         self.set_accel(c.accel(path.role, first_layer));
         let e_per_mm = flow * c.e_per_mm3;
@@ -835,22 +859,35 @@ fn max_speed(ops: &[Op]) -> f64 {
 /// Bambu's CoolingBuffer layer time, s: every move's length over its
 /// feedrate, with no acceleration; G-code blocks (the timelapse) by their
 /// own moves. Extrusion speeds are capped at `cap`.
-fn cooling_time(ops: &[Op], start_feed: f64, cap: f64, min_speed: f64) -> f64 {
+fn cooling_time(ops: &[Op], start: [f64; 3], start_feed: f64, cap: f64, min_speed: f64) -> f64 {
     let mut feed = start_feed.max(1e-3);
     let mut t = 0.0;
     let mut last_raw: Option<&str> = None;
+    // Where the head is, as CoolingBuffer tracks it through the layer, so a
+    // G-code block's first move is timed from there.
+    let mut pos = start;
     for op in ops {
         match op {
             Op::Speed(v) => feed = scaled_speed(*v, cap, min_speed),
             Op::Raw(text) => last_raw = Some(text),
             Op::CustomTime(_) => {
                 if let Some(text) = last_raw.take() {
-                    t += plain_text_time(text);
+                    let (dt, end, f) = plain_text_time(text, pos, feed);
+                    t += dt;
+                    pos = end;
+                    feed = f;
                 }
             }
             Op::Move(m) => {
                 if let Some(f) = m.f {
                     feed = f;
+                }
+                if let Some(p) = m.xy {
+                    pos[0] = nudl_geom::unscaled(p.x);
+                    pos[1] = nudl_geom::unscaled(p.y);
+                }
+                if let Some(z) = m.z {
+                    pos[2] = z;
                 }
                 let xyz = (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2] * m.d[2]).sqrt();
                 let len = if xyz > 0.0 { xyz } else { m.e.unwrap_or(0.0).abs() };
@@ -864,44 +901,34 @@ fn cooling_time(ops: &[Op], start_feed: f64, cap: f64, min_speed: f64) -> f64 {
     t
 }
 
-/// [`cooling_time`] of a G-code text: `G0`-`G3` moves (straight distance)
-/// over their feedrate, and `G4` dwells.
-fn plain_text_time(text: &str) -> f64 {
-    let (mut pos, mut feed, mut t) = ([0.0f64; 4], 0.0f64, 0.0);
-    let mut started = false;
+/// [`cooling_time`] of a G-code text starting with the head at `from`
+/// (mm) and feed `feed` (mm/s): `G0`-`G3` moves (straight distance) over
+/// their feedrate, and `G4` dwells, as CoolingBuffer parses them. Returns
+/// the time, where the head ends and the feed in force.
+fn plain_text_time(text: &str, from: [f64; 3], feed: f64) -> (f64, [f64; 3], f64) {
+    let (mut pos, mut feed, mut t) = ([from[0], from[1], from[2], 0.0f64], feed, 0.0);
     for line in text.lines() {
         let code = line.split(';').next().unwrap_or("").trim();
         let mut words = code.split_ascii_whitespace();
         match words.next() {
             Some("G0" | "G1" | "G2" | "G3") => {
                 let mut next = pos;
-                let mut has_xy = false;
                 for w in words {
                     let Ok(v) = w[1..].parse::<f64>() else { continue };
                     match w.as_bytes()[0] {
-                        b'X' => {
-                            next[0] = v;
-                            has_xy = true;
-                        }
-                        b'Y' => {
-                            next[1] = v;
-                            has_xy = true;
-                        }
+                        b'X' => next[0] = v,
+                        b'Y' => next[1] = v,
                         b'Z' => next[2] = v,
                         b'E' => next[3] = v,
                         b'F' => feed = v / 60.0,
                         _ => {}
                     }
                 }
-                // The first absolute position is where the head comes from.
-                if started || !has_xy {
-                    let d = ((next[0] - pos[0]).powi(2) + (next[1] - pos[1]).powi(2) + (next[2] - pos[2]).powi(2)).sqrt();
-                    let len = if d > 0.0 { d } else { next[3].abs() };
-                    if feed > 0.0 && started {
-                        t += len / feed;
-                    }
+                let d = ((next[0] - pos[0]).powi(2) + (next[1] - pos[1]).powi(2) + (next[2] - pos[2]).powi(2)).sqrt();
+                let len = if d > 0.0 { d } else { next[3].abs() };
+                if feed > 0.0 {
+                    t += len / feed;
                 }
-                started = started || has_xy;
                 next[3] = 0.0;
                 pos = next;
             }
@@ -919,7 +946,7 @@ fn plain_text_time(text: &str) -> f64 {
             _ => {}
         }
     }
-    t
+    (t, [pos[0], pos[1], pos[2]], feed)
 }
 
 /// Machine limits of the time estimate, from the machine options.
@@ -1212,6 +1239,11 @@ fn write_gcode_inner(
         timelapse: if opts.timelapse { parse(raw, "time_lapse_gcode")? } else { None },
         arc_fitting: raw.bool_or("enable_arc_fitting", false) && !raw.bool_or("spiral_mode", false),
         resolution: nudl_geom::scaled(cfg.resolution) as f64,
+        smooth_k: if cfg.detect_overhang_wall && raw.bool_or("smooth_speed_discontinuity_area", true) {
+            raw.f64_or("smooth_coefficient", 80.0) * raw.f64_or("filament_velocity_adaptation_factor", 1.0)
+        } else {
+            0.0
+        },
     };
 
     let ((bx0, by0, _), (bx1, by1, top)) = print.bounds;
@@ -1351,6 +1383,22 @@ fn write_gcode_inner(
     } else {
         Vec::new()
     };
+    // Speed ramps along wall loops split by overhang (Bambu's
+    // `smooth_speed_discontinuity_area`); not on the first layer, where
+    // every wall prints at one speed.
+    let smoothed: Vec<Vec<crate::smooth::Replacement>> = if ctx.smooth_k > 0.0 {
+        let speed_of = |p: &ExtrusionPath, cap: f64| ctx.path_speed(p, cap, false);
+        print
+            .layers
+            .par_iter()
+            .enumerate()
+            .map(|(li, layer)| {
+                if li == 0 { Vec::new() } else { crate::smooth::smooth_layer(layer, ctx.smooth_k, &speed_of) }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (li, layer) in print.layers.iter().enumerate() {
         let first = li == 0;
         // Overhangs of this layer and those up to 0.4 mm below it.
@@ -1361,6 +1409,7 @@ fn write_gcode_inner(
             .map(|l| &l.overhang_regions)
             .collect();
         let index = std::mem::take(&mut indexes[li]);
+        let layer_start = [nudl_geom::unscaled(pos.x), nudl_geom::unscaled(pos.y), z];
         let mut b = LayerBuilder {
             ctx: &ctx,
             ops: Vec::with_capacity(layer.paths.len() * 8 + 32),
@@ -1436,8 +1485,19 @@ fn write_gcode_inner(
             }
             b.speed_cap = layer.speed_caps.get(pi).copied().unwrap_or(0.0);
             b.overhang_degree = layer.overhang_degrees.get(pi).copied().unwrap_or(0.0);
-            let fit = fitted.get(li).and_then(|f| f.get(pi));
-            b.extrude(path, fit, layer.print_z, first, fan_floor);
+            let pieces = smoothed
+                .get(li)
+                .and_then(|r| r.binary_search_by_key(&pi, |x| x.0).ok().map(|k| &r[k].1));
+            if let Some(pieces) = pieces {
+                for (piece, v) in pieces {
+                    b.speed_cap = *v;
+                    let fit = ctx.arc_fitting.then(|| fit_path(piece, ctx.resolution, cfg.seam_gap));
+                    b.extrude(piece, fit.as_ref(), layer.print_z, first, fan_floor);
+                }
+            } else {
+                let fit = fitted.get(li).and_then(|f| f.get(pi));
+                b.extrude(path, fit, layer.print_z, first, fan_floor);
+            }
         }
         if let Some(m) = &mut mf
             && !tower_done
@@ -1460,14 +1520,14 @@ fn write_gcode_inner(
         let min_v = cfg.slow_down_min_speed;
         let mut cap = f64::INFINITY;
         let target = cfg.slow_down_layer_time * 1.001;
-        let plain = cooling_time(&b.ops, timer.feed, cap, min_v);
+        let plain = cooling_time(&b.ops, layer_start, timer.feed, cap, min_v);
         if ctx.slow_down && !first && target > 0.0 && plain < target {
-            let slowest = cooling_time(&b.ops, timer.feed, min_v, min_v);
+            let slowest = cooling_time(&b.ops, layer_start, timer.feed, min_v, min_v);
             if slowest > target {
                 let (mut lo, mut hi) = (min_v, max_speed(&b.ops).max(min_v));
                 for _ in 0..40 {
                     let mid = 0.5 * (lo + hi);
-                    if cooling_time(&b.ops, timer.feed, mid, min_v) > target {
+                    if cooling_time(&b.ops, layer_start, timer.feed, mid, min_v) > target {
                         lo = mid;
                     } else {
                         hi = mid;
@@ -1478,7 +1538,7 @@ fn write_gcode_inner(
                 cap = min_v;
             }
         }
-        let layer_t = cooling_time(&b.ops, timer.feed, cap, min_v);
+        let layer_t = cooling_time(&b.ops, layer_start, timer.feed, cap, min_v);
         timer.time_ops(&b.ops, cap, min_v);
         let fan_pct = if li < cfg.close_fan_first_layers as usize {
             0.0

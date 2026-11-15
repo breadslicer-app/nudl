@@ -125,6 +125,26 @@ impl RawConfig {
         self.map.insert(key.to_owned(), value);
     }
 
+    /// Sets `key` from a user's text (`--set key=value`, the GUI's
+    /// overrides), the way Bambu's command line reads it: for an array option
+    /// (one entry per extruder or filament) `"a,b"` gives one entry per
+    /// comma-separated value, and a single value fills every entry; other
+    /// options take the text as is.
+    pub fn set_text(&mut self, key: &str, text: &str) {
+        let new = match self.map.get(key) {
+            Some(Value::Array(a)) => {
+                let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+                if parts.len() > 1 {
+                    Value::Array(parts.into_iter().map(|p| Value::String(p.to_owned())).collect())
+                } else {
+                    Value::Array(vec![Value::String(text.trim().to_owned()); a.len().max(1)])
+                }
+            }
+            _ => Value::String(text.to_owned()),
+        };
+        self.map.insert(key.to_owned(), new);
+    }
+
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.map.get(key)
@@ -465,6 +485,10 @@ pub struct PrintConfig {
     pub first_layer_infill_speed: f64,
     pub travel: Motion,
     pub default_accel: f64,
+    /// Travel acceleration for a short travel (under the retraction minimum
+    /// travel) into an outer or overhang wall, mm/s², 0 = off
+    /// (`travel_short_distance_acceleration`; Bambu's VFA guard).
+    pub travel_short_accel: f64,
     pub resolution: f64,
     pub elephant_foot_compensation: f64,
     pub seam_position: String,
@@ -749,6 +773,7 @@ impl PrintConfig {
             first_layer_infill_speed: raw.f64("initial_layer_infill_speed")?,
             travel: motion("travel_speed", "travel_acceleration")?,
             default_accel,
+            travel_short_accel: raw.f64_or("travel_short_distance_acceleration", 0.0),
             resolution: raw.f64_or("resolution", 0.012),
             elephant_foot_compensation: raw.f64_or("elefant_foot_compensation", 0.0),
             seam_position: raw.str("seam_position").unwrap_or("aligned").to_owned(),

@@ -53,11 +53,7 @@ impl Overrides {
     /// the value in every entry.
     pub(crate) fn apply(&self, raw: &mut RawConfig) {
         for (k, v) in &self.map {
-            let new = match raw.get(k) {
-                Some(Value::Array(a)) => Value::Array(vec![Value::String(v.clone()); a.len().max(1)]),
-                _ => Value::String(v.clone()),
-            };
-            raw.set(k, new);
+            raw.set_text(k, v);
         }
     }
 
