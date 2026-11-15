@@ -21,7 +21,7 @@ use crate::render::{Renderer, View};
 use crate::settings::{self, Overrides};
 use crate::slicer::{self, Job, Outcome};
 use crate::state::Saved;
-use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow};
+use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const PLATES: [BedType; 4] = [
@@ -82,6 +82,15 @@ struct State {
     printer: Option<usize>,
     /// When a model was opened, until its first preview (for the log).
     opened_at: Option<Instant>,
+    /// AMS slots 2-4 (slot 1 is the Filamento profile above): their profile
+    /// name, flattened profile and colour.
+    extra_slots: Vec<(String, RawConfig, String)>,
+    /// Slot 1's colour (empty: the profile's).
+    slot1_colour: String,
+    /// The preview colours paths by filament instead of by feature.
+    by_filament: bool,
+    /// The prime tower of the last slice, as a box on the plate.
+    tower: Option<sc_mesh_core::IndexedMesh>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -150,6 +159,10 @@ impl App {
                 printers,
                 found: Vec::new(),
                 opened_at: None,
+                extra_slots: Vec::new(),
+                slot1_colour: String::new(),
+                by_filament: false,
+                tower: None,
             }),
             catalog: RefCell::new(catalog),
             jobs,
@@ -169,6 +182,7 @@ impl App {
         }
         app.ui.set_send_available(printer::AVAILABLE);
         app.wire();
+        app.restore_slots();
         app.refresh_profiles();
         app.refresh_settings();
         app.refresh_printers();
@@ -250,6 +264,20 @@ impl App {
         cb!(on_dismiss_note, |app| {
             app.st.borrow_mut().note.clear();
             app.ui.set_note(SharedString::new());
+        });
+        cb!(on_slot_add, |app| app.slot_add());
+        cb!(on_slot_remove, |app, i: i32| app.slot_remove(usize::try_from(i).unwrap_or(0)));
+        cb!(on_slot_colour, |app, i: i32, c: i32| {
+            app.slot_colour(usize::try_from(i).unwrap_or(0), usize::try_from(c).unwrap_or(0));
+        });
+        cb!(on_slot_profile, |app, i: i32, p: i32| {
+            app.slot_profile(usize::try_from(i).unwrap_or(0), usize::try_from(p).unwrap_or(0));
+        });
+        cb!(on_object_slot_cycle, |app, i: i32| app.object_slot_cycle(usize::try_from(i).unwrap_or(0)));
+        cb!(on_colour_mode_changed, |app| {
+            let by = app.ui.get_colour_by_filament();
+            app.st.borrow_mut().by_filament = by;
+            app.schedule_slice();
         });
         cb!(on_object_clicked, |app, index: i32| {
             app.select(usize::try_from(index).ok());
@@ -467,6 +495,15 @@ impl App {
     /// when `from` is 0). Returns how many found no room.
     fn arrange(&self, from: usize) -> usize {
         let (lo, hi) = self.bed_rect();
+        // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
+        if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
+            let mut st = self.st.borrow_mut();
+            for i in from..st.objects.len() {
+                if st.objects[i].align_to_y_axis() {
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                }
+            }
+        }
         let items: Vec<ArrangeItem> = {
             let st = self.st.borrow();
             st.objects
@@ -476,6 +513,7 @@ impl App {
                     footprint: o.footprint(),
                     fixed: i < from,
                 })
+                .chain(self.tower_item(&st))
                 .collect()
         };
         let t = Instant::now();
@@ -492,6 +530,9 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             for (i, p) in placed.into_iter().enumerate() {
+                if i >= st.objects.len() {
+                    break;
+                }
                 match p {
                     Placed::Moved(d) => {
                         st.objects[i].placement.position[0] += d[0];
@@ -691,6 +732,9 @@ impl App {
                     name: o.name.clone().into(),
                     selected: st.selected == Some(i),
                     outside: out,
+                    slot: i32::try_from(o.slot()).unwrap_or(0) + 1,
+                    colour: slint_colour(&slot_colour(&st, o.slot())),
+                    multi_part: o.slots().len() > 1,
                 }
             })
             .collect();
@@ -746,6 +790,7 @@ impl App {
                 }
                 (&w.mesh, flags)
             })
+            .chain(st.tower.iter().map(|t| (t, 0)))
             .collect();
         let (vertices, indices) = crate::geometry::plate_mesh(&parts);
         self.renderer.borrow_mut().set_model(&vertices, &indices);
@@ -771,6 +816,7 @@ impl App {
     // ---------- Profiles ----------
 
     fn refresh_profiles(&self) {
+        self.refresh_slots();
         let cat = self.catalog.borrow();
         let st = self.st.borrow();
         let see_all = SharedString::from("Ver todos…");
@@ -1041,6 +1087,7 @@ impl App {
                 }
                 Job {
                     generation,
+                    multi: app.multi_job(&st),
                     meshes: st.world.clone(),
                     raw: app.effective(),
                     bed: st.bed,
@@ -1057,6 +1104,12 @@ impl App {
         match outcome {
             Outcome::Preview(p) if p.generation == latest => {
                 let t = Instant::now();
+                let tower = p.tower.map(|((x0, y0), (x1, y1), h)| crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h]));
+                let tower_changed = tower.is_some() != self.st.borrow().tower.is_some() || tower.is_some();
+                self.st.borrow_mut().tower = tower;
+                if tower_changed {
+                    self.upload_model();
+                }
                 let n = p.layer_starts.len().saturating_sub(1);
                 self.renderer
                     .borrow_mut()
@@ -1092,6 +1145,12 @@ impl App {
                 self.ui.set_busy(false);
                 self.ui.set_time_text(hms(e.time_s).into());
                 self.ui.set_weight_text(format!("{:.1} g", e.grams).into());
+                self.ui.set_changes_text(if e.changes > 0 {
+                    let per: Vec<String> = e.slot_grams.iter().map(|(s, g)| format!("{}: {g:.1} g", s + 1)).collect();
+                    format!("{} cambios de filamento · {}", e.changes, per.join(" · ")).into()
+                } else {
+                    SharedString::new()
+                });
                 self.ui.set_layers_text(e.layers.to_string().into());
                 self.ui.set_has_verdict(true);
                 self.ui.set_verdict_ok(e.ok);
@@ -1600,6 +1659,25 @@ impl App {
             }
             7 => {
                 save("printer.png");
+                self.ui.invoke_close_popups();
+                // AMS: a second filament in red, the middle object on it.
+                self.slot_add();
+                self.slot_colour(1, 2);
+                self.object_slot_cycle(1);
+                self.select(None);
+                wait = Duration::from_millis(2500);
+            }
+            8 => {
+                save("ams-plate.png");
+                self.ui.set_show_paths(true);
+                self.ui.set_colour_by_filament(true);
+                self.st.borrow_mut().by_filament = true;
+                self.schedule_slice();
+                self.update_layer_label();
+                wait = Duration::from_millis(2500);
+            }
+            9 => {
+                save("ams-paths.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -1633,5 +1711,245 @@ fn hms(s: f64) -> String {
         format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
     } else {
         format!("{}m {:02}s", s / 60, s % 60)
+    }
+}
+
+/// Bambu PLA Basic colours offered for a slot.
+const PALETTE: [&str; 16] = [
+    "#FFFFFF", "#000000", "#C12E1F", "#F4EE2A", "#00AE42", "#0A2989", "#5E43B7", "#FF6A13", "#8E9089",
+    "#545454", "#D1D3D5", "#9D432C", "#E4BD68", "#F55A74", "#0086D6", "#5B6579",
+];
+
+/// The colour of slot `slot` (0-based) as a `#RRGGBB` string.
+fn slot_colour(st: &State, slot: usize) -> String {
+    let profile_colour = |raw: &RawConfig| raw.str("filament_colour").unwrap_or("#FFFFFF").to_owned();
+    if slot == 0 {
+        if st.slot1_colour.is_empty() { profile_colour(&st.profiles[2]) } else { st.slot1_colour.clone() }
+    } else {
+        st.extra_slots.get(slot - 1).map_or_else(|| "#FFFFFF".to_owned(), |(_, raw, c)| {
+            if c.is_empty() { profile_colour(raw) } else { c.clone() }
+        })
+    }
+}
+
+fn slint_colour(hex: &str) -> slint::Color {
+    let c = nudl_profile::flush::parse_colour(hex).unwrap_or([255, 255, 255]);
+    slint::Color::from_rgb_u8(c[0], c[1], c[2])
+}
+
+impl App {
+    /// The slots in force, slot 1 first.
+    fn slots(&self, st: &State) -> Vec<nudl_profile::Slot> {
+        let mut v = vec![nudl_profile::Slot {
+            filament: st.profiles[2].clone(),
+            colour: slot_colour(st, 0),
+        }];
+        for (i, (_, raw, _)) in st.extra_slots.iter().enumerate() {
+            v.push(nudl_profile::Slot {
+                filament: raw.clone(),
+                colour: slot_colour(st, i + 1),
+            });
+        }
+        v
+    }
+
+    /// The worker's multi-filament part: `None` with one slot.
+    fn multi_job(&self, st: &State) -> Option<slicer::MultiJob> {
+        if st.extra_slots.is_empty() {
+            return None;
+        }
+        let set = ProfileSet {
+            machine: st.profiles[0].clone(),
+            process: st.profiles[1].clone(),
+            filament: st.profiles[2].clone(),
+        };
+        let slots = self.slots(st);
+        let slot_raws = slots
+            .iter()
+            .map(|s| {
+                let mut r = set.merged_with(&s.filament);
+                st.overrides.apply(&mut r);
+                r
+            })
+            .collect();
+        let colours = slots
+            .iter()
+            .map(|s| {
+                let c = nudl_profile::flush::parse_colour(&s.colour()).unwrap_or([255, 255, 255]);
+                [c[0], c[1], c[2], 255]
+            })
+            .collect();
+        Some(slicer::MultiJob {
+            slot_raws,
+            flush: set.flush_matrix(&slots),
+            runs: st.objects.iter().map(|o| o.filaments.clone()).collect(),
+            colours,
+            by_filament: st.by_filament,
+        })
+    }
+
+    /// The slot rows of the FILAMENTOS section.
+    fn refresh_slots(&self) {
+        let st = self.st.borrow();
+        let used = self.catalog.borrow().used[2].clone();
+        let mut rows = vec![SlotRow {
+            name: st.names[2].clone().into(),
+            colour: slint_colour(&slot_colour(&st, 0)),
+            profile_index: -1,
+        }];
+        for (i, (name, _, _)) in st.extra_slots.iter().enumerate() {
+            rows.push(SlotRow {
+                name: name.clone().into(),
+                colour: slint_colour(&slot_colour(&st, i + 1)),
+                profile_index: used.iter().position(|n| n == name).and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
+            });
+        }
+        let names: Vec<SharedString> = used.iter().map(|n| SharedString::from(n.as_str())).collect();
+        self.ui.set_slot_profiles(ModelRc::new(VecModel::from(names)));
+        self.ui.set_slots(ModelRc::new(VecModel::from(rows)));
+        let palette: Vec<slint::Color> = PALETTE.iter().map(|c| slint_colour(c)).collect();
+        self.ui.set_palette(ModelRc::new(VecModel::from(palette)));
+    }
+
+    fn slots_changed(self: &Rc<Self>) {
+        {
+            let mut guard = self.st.borrow_mut();
+            let st = &mut *guard;
+            let n = st.extra_slots.len() + 1;
+            for o in &mut st.objects {
+                o.clamp_slots(n);
+            }
+            st.saved.slots = st.extra_slots.iter().map(|(n, _, c)| (n.clone(), c.clone())).collect();
+            st.saved.slot1_colour.clone_from(&st.slot1_colour);
+            if st.extra_slots.is_empty() {
+                st.by_filament = false;
+            }
+        }
+        self.ui.set_colour_by_filament(self.st.borrow().by_filament);
+        self.persist();
+        self.refresh_slots();
+        self.refresh_scene();
+        self.schedule_slice();
+    }
+
+    /// Adds a slot with the same filament as slot 1, in the next palette
+    /// colour not in use.
+    fn slot_add(self: &Rc<Self>) {
+        {
+            let mut st = self.st.borrow_mut();
+            if st.extra_slots.len() + 1 >= nudl_profile::MAX_SLOTS {
+                return;
+            }
+            let taken: Vec<String> = (0..=st.extra_slots.len()).map(|i| slot_colour(&st, i).to_uppercase()).collect();
+            let colour = PALETTE
+                .iter()
+                .find(|c| !taken.iter().any(|t| t.as_str() == **c))
+                .copied()
+                .unwrap_or("#C12E1F");
+            let entry = (st.names[2].clone(), st.profiles[2].clone(), colour.to_owned());
+            st.extra_slots.push(entry);
+        }
+        self.slots_changed();
+    }
+
+    fn slot_remove(self: &Rc<Self>, slot: usize) {
+        {
+            let mut st = self.st.borrow_mut();
+            if slot == 0 || slot > st.extra_slots.len() {
+                return;
+            }
+            st.extra_slots.remove(slot - 1);
+            // Objects on a later slot move down one; on this one, to slot 1.
+            for o in &mut st.objects {
+                for r in &mut o.filaments {
+                    if r.1 == slot {
+                        r.1 = 0;
+                    } else if r.1 > slot {
+                        r.1 -= 1;
+                    }
+                }
+            }
+        }
+        self.slots_changed();
+    }
+
+    fn slot_colour(self: &Rc<Self>, slot: usize, palette: usize) {
+        let Some(c) = PALETTE.get(palette) else { return };
+        {
+            let mut st = self.st.borrow_mut();
+            if slot == 0 {
+                st.slot1_colour = (*c).to_owned();
+            } else if let Some(s) = st.extra_slots.get_mut(slot - 1) {
+                s.2 = (*c).to_owned();
+            }
+        }
+        self.slots_changed();
+    }
+
+    fn slot_profile(self: &Rc<Self>, slot: usize, index: usize) {
+        let Some(name) = self.catalog.borrow().used[2].get(index).cloned() else { return };
+        let raw = match self.catalog.borrow().profile(KINDS[2], &name) {
+            Ok(r) => r,
+            Err(e) => {
+                self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
+                return;
+            }
+        };
+        if let Some(s) = self.st.borrow_mut().extra_slots.get_mut(slot.wrapping_sub(1)) {
+            s.0 = name;
+            s.1 = raw;
+        }
+        self.slots_changed();
+    }
+
+    /// The object's filament goes to the next slot.
+    fn object_slot_cycle(self: &Rc<Self>, index: usize) {
+        {
+            let mut st = self.st.borrow_mut();
+            let n = st.extra_slots.len() + 1;
+            let Some(o) = st.objects.get_mut(index) else { return };
+            let next = (o.slot() + 1) % n;
+            o.set_filament(next);
+        }
+        self.refresh_scene();
+        self.schedule_slice();
+    }
+
+    /// With several filaments, the prime tower's place as a fixed item for
+    /// arrange (Bambu keeps objects off it): at `wipe_tower_x/y`, its width
+    /// at most `prime_tower_width` plus its brim.
+    fn tower_item(&self, st: &State) -> Option<ArrangeItem> {
+        if st.extra_slots.is_empty() {
+            return None;
+        }
+        let raw = self.effective();
+        if !raw.bool_or("enable_prime_tower", true) {
+            return None;
+        }
+        let (x, y) = (raw.f64_or("wipe_tower_x", 15.0), raw.f64_or("wipe_tower_y", 220.0));
+        let w = raw.f64_or("prime_tower_width", 35.0) + 2.0 * raw.f64_or("prime_tower_brim_width", 3.0);
+        Some(ArrangeItem {
+            footprint: vec![[x, y], [x + w, y], [x + w, y + w], [x, y + w]],
+            fixed: true,
+        })
+    }
+
+    /// The saved slots, back from last session.
+    fn restore_slots(&self) {
+        let (saved, c1) = {
+            let st = self.st.borrow();
+            (st.saved.slots.clone(), st.saved.slot1_colour.clone())
+        };
+        let mut extra = Vec::new();
+        for (name, colour) in saved.into_iter().take(nudl_profile::MAX_SLOTS - 1) {
+            if let Ok(raw) = self.catalog.borrow().profile(KINDS[2], &name) {
+                extra.push((name, raw, colour));
+            }
+        }
+        let mut st = self.st.borrow_mut();
+        st.extra_slots = extra;
+        st.slot1_colour = c1;
+        drop(st);
+        self.refresh_slots();
     }
 }

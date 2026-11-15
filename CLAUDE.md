@@ -18,6 +18,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   (`emplace_front`) and `ankerl` set order, which the arenas mirror; don't "simplify" those away. The Voronoi is
   `boostvoronoi` (Boost.Polygon port) with Bambu's repair by rotation; an island it can't build falls back to classic.
 - Support debug timings: `NUDL_SUPPORT_DEBUG=1 nudl slice ... --set enable_support=1`.
+- Several filaments (AMS): `nudl slice model.3mf --filaments "#FFFFFF,#E02020" [--object-filaments 1,2]` (a slot is a
+  colour, a filament .json or `file.json@#RRGGBB`). Multi-filament oracles: `FILAMENTS="#FFFFFF,#E02020"
+  scripts/bambu_oracle.sh model.3mf <out>`; test projects from `scripts/make_multi_models.py` (Bambu's CLI ignores the
+  triangle-range parts of `capped-cube.3mf`: no oracle for per-part filaments yet).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...`;
   `--screenshot <dir>` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
@@ -65,6 +69,13 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
   with no acceleration, slowdown caps the fastest extrusions first. The A1 timelapse goes between the first island's
   walls and its infill (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
+- Multi-filament (`crates/gcode/src/{multi,toolchange,tower}.rs`, `writer/multi_state.rs`): each slot's meshes are
+  sliced alone and merged in Bambu's order (`solve_extruder_order_with_forcast`, first layer in slot order); the change
+  is the machine's `change_filament_gcode` (flush = matrix x multiplier - `grab_length` x 2.4, >= 100 mm³, split in
+  135 mm³ `flush_length_N`). Used filament and time follow Bambu's estimator: only `FLUSH_START`..`FLUSH_END`
+  extrusion counts (its first `nozzle_volume` to the old filament), heating waits are not timed, load+unload time is.
+  The flush matrix is Bambu's (`crates/profile/src/flush.rs` + `profiles/flush/flush_data_standard.txt`). The tower is
+  a plain square (no rib walls), sized like `plan_tower_new`; the A1 purges the colour into the chute.
 - Retraction follows Bambu's `GCode::needs_retraction` (`crates/gcode/src/travel.rs`); remaining extra retractions
   come from path structure (sparse lines not linked along walls), not from the rule.
 - The binaries use mimalloc (`#[global_allocator]` in apps/*/src/main.rs): ~15% faster slicing; keep it in new binaries.

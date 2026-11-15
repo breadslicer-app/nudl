@@ -11,14 +11,29 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use nudl_gcode::WriterOptions;
+use rayon::prelude::*;
 use nudl_model::WorldMesh;
 use nudl_profile::{BedType, PrintConfig, RawConfig};
 
 use crate::geometry;
 use crate::render::Vertex;
 
+/// Several filaments (two or more slots): what each slot prints with and
+/// which faces of each object it prints.
+pub(crate) struct MultiJob {
+    /// Each slot's merged configuration (machine, process, that filament).
+    pub(crate) slot_raws: Vec<RawConfig>,
+    pub(crate) flush: Vec<f64>,
+    /// Per object (parallel to `Job::meshes`): `(first face, slot)` runs.
+    pub(crate) runs: Vec<Vec<(usize, usize)>>,
+    /// Slot colours, for the preview by filament.
+    pub(crate) colours: Vec<[u8; 4]>,
+    pub(crate) by_filament: bool,
+}
+
 pub(crate) struct Job {
     pub(crate) generation: u64,
+    pub(crate) multi: Option<MultiJob>,
     /// The plate's objects in bed space, merged into one mesh for the
     /// engine on the worker.
     pub(crate) meshes: Vec<Arc<WorldMesh>>,
@@ -29,12 +44,17 @@ pub(crate) struct Job {
     pub(crate) changed_at: Instant,
 }
 
+/// The prime tower's box: `(min, max)` corners, mm, and its height.
+pub(crate) type TowerBox = ((f64, f64), (f64, f64), f64);
+
 pub(crate) struct Preview {
     pub(crate) generation: u64,
     pub(crate) vertices: Vec<Vertex>,
     pub(crate) indices: Vec<u32>,
     pub(crate) layer_starts: Vec<u32>,
     pub(crate) layer_z: Vec<f64>,
+    /// The prime tower, with its brim.
+    pub(crate) tower: Option<TowerBox>,
     pub(crate) merge_ms: f64,
     pub(crate) slice_ms: f64,
     pub(crate) build_ms: f64,
@@ -46,6 +66,9 @@ pub(crate) struct Exported {
     pub(crate) package: Arc<Vec<u8>>,
     pub(crate) time_s: f64,
     pub(crate) grams: f64,
+    /// Grams per slot used, `(slot, g)`, with several filaments.
+    pub(crate) slot_grams: Vec<(usize, f64)>,
+    pub(crate) changes: usize,
     pub(crate) layers: usize,
     pub(crate) ok: bool,
     /// The first error (or warning) of the check, empty when there is none.
@@ -89,22 +112,49 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             }
         };
         let t = Instant::now();
-        let mesh = nudl_model::merge(job.meshes.iter().map(|m| &m.mesh));
+        let parts = by_slot(&job);
         let merge_ms = ms(t);
         let t = Instant::now();
-        let print = match nudl_engine::slice(&mesh, &cfg) {
+        let sliced: Result<Vec<(usize, nudl_engine::SlicedPrint)>, _> = parts
+            .par_iter()
+            .map(|(slot, mesh)| nudl_engine::slice(mesh, &cfg).map(|p| (*slot, p)))
+            .collect();
+        let sliced = match sliced {
             Ok(p) => p,
             Err(e) => {
                 post(Outcome::Failed { generation: g, message: e.to_string() });
                 continue;
             }
         };
+        let (print, plan) = match &job.multi {
+            Some(m) => {
+                let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
+                (p, Some(plan))
+            }
+            None => (sliced.into_iter().next().map(|(_, p)| p).unwrap_or_default(), None),
+        };
         let slice_ms = ms(t);
+        if print.layers.is_empty() {
+            post(Outcome::Failed { generation: g, message: "nothing to print".into() });
+            continue;
+        }
+        let tower = match (&job.multi, &plan) {
+            (Some(m), Some(plan)) => tower_of(&job.raw, m, plan, &print),
+            _ => None,
+        };
         if stale(g) {
             continue;
         }
         let t = Instant::now();
-        let (vertices, indices, layer_starts) = geometry::toolpath_mesh(&print);
+        let colours = match (&job.multi, &plan) {
+            (Some(m), Some(plan)) if m.by_filament => Some((plan, m.colours.as_slice())),
+            _ => None,
+        };
+        let tower_rect = tower.as_ref().map(|(t, top)| {
+            let ((x0, y0), (x1, y1)) = ((t.x0, t.y0), (t.x0 + t.width, t.y0 + t.depth));
+            (x0, y0, x1, y1, *top)
+        });
+        let (vertices, indices, layer_starts) = geometry::toolpath_mesh(&print, colours, tower_rect);
         let layer_z = print.layers.iter().map(|l| l.print_z).collect();
         post(Outcome::Preview(Box::new(Preview {
             generation: g,
@@ -112,6 +162,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             indices,
             layer_starts,
             layer_z,
+            tower: tower.as_ref().map(|(t, top)| {
+                let ((x0, y0), (x1, y1)) = t.bounds();
+                ((x0, y0), (x1, y1), print.layers.get(*top).map_or(0.0, |l| l.print_z))
+            }),
             merge_ms,
             slice_ms,
             build_ms: ms(t),
@@ -119,13 +173,22 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
         })));
 
         let t = Instant::now();
-        let exported = match nudl_gcode::export::export_gcode_3mf(
-            &print,
-            &cfg,
-            &job.raw,
-            &WriterOptions::default(),
-            &job.name,
-        ) {
+        let exported = match (&job.multi, &plan) {
+            (Some(m), Some(plan)) => nudl_gcode::export::export_gcode_3mf_multi(
+                &print,
+                &cfg,
+                &job.raw,
+                &WriterOptions::default(),
+                &job.name,
+                &nudl_gcode::MultiFilament {
+                    plan,
+                    slots: &m.slot_raws,
+                    flush: &m.flush,
+                },
+            ),
+            _ => nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &WriterOptions::default(), &job.name),
+        };
+        let exported = match exported {
             Ok(e) => e,
             Err(e) => {
                 post(Outcome::Failed { generation: g, message: e.to_string() });
@@ -151,6 +214,13 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             generation: g,
             time_s: s.total_time_s,
             grams: s.filament_weight_g,
+            slot_grams: plan.as_ref().map_or_else(Vec::new, |p| {
+                p.used()
+                    .into_iter()
+                    .map(|i| (i, s.filament_weights_g.get(i).copied().unwrap_or(0.0)))
+                    .collect()
+            }),
+            changes: s.tool_changes,
             layers: s.layer_count,
             package: Arc::new(exported.package),
             ok,
@@ -163,4 +233,57 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// The meshes to slice, per slot: one merged mesh with one filament.
+fn by_slot(job: &Job) -> Vec<(usize, sc_mesh_core::IndexedMesh)> {
+    let Some(m) = &job.multi else {
+        return vec![(0, nudl_model::merge(job.meshes.iter().map(|w| &w.mesh)))];
+    };
+    let per: Vec<Vec<(usize, sc_mesh_core::IndexedMesh)>> = job
+        .meshes
+        .par_iter()
+        .zip(&m.runs)
+        .map(|(w, runs)| nudl_model::split_by_slot(&w.mesh, runs))
+        .collect();
+    let mut slots: Vec<usize> = per.iter().flatten().map(|(s, _)| *s).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .into_iter()
+        .map(|s| (s, nudl_model::merge(per.iter().flatten().filter(|(k, _)| *k == s).map(|(_, m)| m))))
+        .collect()
+}
+
+/// The prime tower the writer will print, and its last layer.
+fn tower_of(
+    raw: &RawConfig,
+    m: &MultiJob,
+    plan: &nudl_gcode::multi::ToolPlan,
+    print: &nudl_engine::SlicedPrint,
+) -> Option<(nudl_gcode::tower::Tower, usize)> {
+    let mut cur = plan.first_filament;
+    let changes: Vec<usize> = plan
+        .runs
+        .iter()
+        .map(|layer| {
+            let mut n = 0;
+            for &(_, f) in layer {
+                if f != cur {
+                    n += 1;
+                    cur = f;
+                }
+            }
+            n
+        })
+        .collect();
+    let heights: Vec<f64> = print.layers.iter().map(|l| l.height).collect();
+    let prime = m
+        .slot_raws
+        .iter()
+        .map(|r| r.f64_or("filament_prime_volume", 30.0))
+        .fold(0.0, f64::max);
+    let t = nudl_gcode::tower::Tower::plan(raw, &changes, &heights, prime)?;
+    let top = t.top_layer;
+    Some((t, top))
 }

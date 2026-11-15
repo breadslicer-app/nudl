@@ -61,18 +61,50 @@ pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8)]) -> (Vec<Vertex>, Vec<u3
 /// (8 vertices, 18 indices). Returns the vertices, the indices and the first
 /// index of every layer (plus the end), so a layer range is one draw.
 #[must_use]
-pub(crate) fn toolpath_mesh(print: &SlicedPrint) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
+/// `by_filament`: colour by filament slot instead of by feature (the plan
+/// and the slot colours). `tower`: the prime tower's rectangle `(x0, y0,
+/// x1, y1)`, mm, and its last layer, drawn as its walls.
+pub(crate) fn toolpath_mesh(
+    print: &SlicedPrint,
+    by_filament: Option<(&nudl_gcode::multi::ToolPlan, &[[u8; 4]])>,
+    tower: Option<(f64, f64, f64, f64, usize)>,
+) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
     // Build every layer in parallel, then concatenate with offsets.
     let per_layer: Vec<(Vec<Vertex>, Vec<u32>)> = print
         .layers
         .par_iter()
-        .map(|layer| {
+        .enumerate()
+        .map(|(li, layer)| {
             let top = layer.print_z as f32;
             let bottom = (layer.print_z - layer.height) as f32 + 0.01;
             let mut v = Vec::new();
             let mut idx = Vec::new();
-            for path in &layer.paths {
-                let color = role_color(path.role);
+            let runs = by_filament.and_then(|(plan, _)| plan.runs.get(li));
+            let mut tower_paths = Vec::new();
+            if let Some((x0, y0, x1, y1, last)) = tower
+                && li <= last
+            {
+                let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+                tower_paths.push(nudl_engine::ExtrusionPath {
+                    role: Role::Skirt,
+                    points: vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)],
+                    closed: true,
+                    width: 0.5,
+                    height: layer.height,
+                });
+            }
+            for (pi, path) in layer.paths.iter().chain(&tower_paths).enumerate() {
+                let color = match (by_filament, runs) {
+                    (Some((_, colours)), Some(runs)) if pi < layer.paths.len() => runs
+                        .iter()
+                        .rev()
+                        .find(|r| r.0 <= pi)
+                        .and_then(|r| colours.get(r.1))
+                        .copied()
+                        .unwrap_or_else(|| role_color(path.role)),
+                    _ if pi >= layer.paths.len() => TOWER_COLOR,
+                    _ => role_color(path.role),
+                };
                 let half = (path.width as f32 * 0.5).max(0.05);
                 let pts = &path.points;
                 let n = pts.len();
@@ -127,7 +159,34 @@ pub(crate) fn toolpath_mesh(print: &SlicedPrint) -> (Vec<Vertex>, Vec<u32>, Vec<
     (vertices, indices, starts)
 }
 
+/// The prime tower in the preview.
+const TOWER_COLOR: [u8; 4] = [140, 150, 160, 255];
+
 #[inline]
 fn nudl_geom_mm(v: i64) -> f32 {
     nudl_geom::unscaled(v) as f32
+}
+
+/// A box from `lo` to `hi`, mm (the prime tower on the plate).
+#[must_use]
+pub(crate) fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> IndexedMesh {
+    let v = |x: f64, y: f64, z: f64| sc_mesh_core::Vertex::new([x as f32, y as f32, z as f32]);
+    let vertices = vec![
+        v(lo[0], lo[1], lo[2]),
+        v(hi[0], lo[1], lo[2]),
+        v(hi[0], hi[1], lo[2]),
+        v(lo[0], hi[1], lo[2]),
+        v(lo[0], lo[1], hi[2]),
+        v(hi[0], lo[1], hi[2]),
+        v(hi[0], hi[1], hi[2]),
+        v(lo[0], hi[1], hi[2]),
+    ];
+    let faces = [
+        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+        [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+    ]
+    .iter()
+    .map(|&f| sc_mesh_core::IndexedTriangle::from_raw_indices(f))
+    .collect();
+    IndexedMesh::new(None, vertices, faces)
 }

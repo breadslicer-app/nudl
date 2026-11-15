@@ -1,6 +1,6 @@
 //! What the app remembers between sessions, in `%APPDATA%\nudl\state.json`:
-//! the Lite/Avanzado mode, the plate type, the window size and the user's
-//! overrides for each process profile. The profiles last used are kept by
+//! the Lite/Avanzado mode, the plate type, the window size, the user's
+//! overrides for each process profile and the AMS filament slots. The profiles last used are kept by
 //! the catalog (`used_profiles.json`).
 
 use std::collections::BTreeMap;
@@ -16,6 +16,10 @@ pub(crate) struct Saved {
     pub(crate) window: Option<(u32, u32)>,
     /// Overrides by process profile name.
     pub(crate) overrides: BTreeMap<String, BTreeMap<String, String>>,
+    /// AMS slots 2-4: filament profile name and colour.
+    pub(crate) slots: Vec<(String, String)>,
+    /// Slot 1's colour (empty: the profile's).
+    pub(crate) slot1_colour: String,
 }
 
 fn file() -> Option<PathBuf> {
@@ -57,6 +61,15 @@ impl Saved {
                 .min(3),
             window,
             overrides,
+            slots: v["slots"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| Some((e["filament"].as_str()?.to_owned(), e["colour"].as_str().unwrap_or("").to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            slot1_colour: v["slot1_colour"].as_str().unwrap_or("").to_owned(),
         }
     }
 
@@ -70,6 +83,8 @@ impl Saved {
             "plate": self.plate,
             "window": self.window.map(|(w, h)| vec![w, h]),
             "overrides": self.overrides,
+            "slots": self.slots.iter().map(|(f, c)| json!({"filament": f, "colour": c})).collect::<Vec<_>>(),
+            "slot1_colour": self.slot1_colour,
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }

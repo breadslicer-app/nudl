@@ -27,6 +27,19 @@ export struct ObjectRow {
     selected: bool,
     // Partly or wholly off the printable area.
     outside: bool,
+    // Its filament slot (1-based) and that slot's colour; parts on
+    // several filaments (a 3MF) show the first.
+    slot: int,
+    colour: color,
+    multi-part: bool,
+}
+
+// One AMS slot of the FILAMENTOS section.
+export struct SlotRow {
+    name: string,
+    colour: color,
+    // Index in slot-profiles (-1 for slot 1, which is the Filamento combo).
+    profile-index: int,
 }
 
 // One printer of the send dialog.
@@ -145,6 +158,14 @@ export component MainWindow inherits Window {
 
     // The plate.
     in property <[ObjectRow]> objects;
+    // AMS slots (slot 1 first), the filament profiles a slot can take and
+    // the colours offered.
+    in property <[SlotRow]> slots;
+    in property <[string]> slot-profiles;
+    in property <[color]> palette;
+    in-out property <bool> colour-by-filament;
+    in property <string> changes-text;
+    property <int> palette-slot;
     in property <int> selected-index: -1;
     in property <int> outside-count;
     in-out property <bool> lay-mode;
@@ -240,6 +261,12 @@ export component MainWindow inherits Window {
     callback scroll(length);
     callback dismiss-note();
     callback object-clicked(int);
+    callback slot-add();
+    callback slot-remove(int);
+    callback slot-colour(int, int);
+    callback slot-profile(int, int);
+    callback object-slot-cycle(int);
+    callback colour-mode-changed();
     callback delete-object();
     callback duplicate-object();
     callback arrange();
@@ -303,6 +330,44 @@ export component MainWindow inherits Window {
     changed layer-hi => { root.hi-f = root.layer-hi; }
     changed layer-lo => { root.lo-f = root.layer-lo; }
     property <bool> has-selection: root.selected-index >= 0;
+
+    palette-popup := PopupWindow {
+        x: root.width - Theme.inspector-width - 212px;
+        y: Theme.topbar-height + 140px;
+        width: 200px;
+        height: 104px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-color: Theme.border-strong;
+            border-width: 1px;
+            border-radius: Theme.radius-lg;
+            for c[i] in root.palette: Rectangle {
+                x: 10px + Math.mod(i, 8) * 23px;
+                y: 10px + Math.floor(i / 8) * 23px;
+                width: 19px;
+                height: 19px;
+                border-radius: Theme.radius-sm;
+                background: c;
+                border-width: 1px;
+                border-color: sw-touch.has-hover ? Theme.text : Theme.border-strong;
+                sw-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.slot-colour(root.palette-slot, i);
+                        palette-popup.close();
+                    }
+                }
+            }
+            Text {
+                x: 10px;
+                y: parent.height - self.height - 8px;
+                text: Strings.slot-colour-note;
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+            }
+        }
+    }
 
     browse-popup := PopupWindow {
         x: root.width - Theme.inspector-width - 528px;
@@ -830,6 +895,27 @@ export component MainWindow inherits Window {
                                     padding-left: 10px;
                                     padding-right: 6px;
                                     spacing: 6px;
+                                    if root.slots.length > 1: Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: Theme.radius-sm;
+                                        background: o.colour;
+                                        border-width: 1px;
+                                        border-color: slot-touch.has-hover ? Theme.text : Theme.border-strong;
+                                        Text {
+                                            text: o.multi-part ? "+" : o.slot;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            color: (o.colour.red * 0.3 + o.colour.green * 0.59 + o.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        slot-touch := TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
+                                            clicked => { root.object-slot-cycle(i); }
+                                        }
+                                    }
                                     Text {
                                         text: o.name;
                                         color: o.selected ? Theme.text : Theme.text-soft;
@@ -1034,6 +1120,23 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // Colour the preview by feature or by filament.
+                    if root.show-paths && root.layer-count > 0 && root.slots.length > 1: Rectangle {
+                        x: 12px;
+                        y: 12px;
+                        width: 200px;
+                        height: 26px;
+                        Segmented {
+                            width: parent.width;
+                            options: Strings.colour-modes;
+                            current: root.colour-by-filament ? 1 : 0;
+                            picked(i) => {
+                                root.colour-by-filament = i == 1;
+                                root.colour-mode-changed();
+                            }
+                        }
+                    }
+
                     // The bottom layer shown, as a chip in the corner.
                     if root.show-paths && root.layer-count > 0: Rectangle {
                         x: 12px;
@@ -1181,6 +1284,63 @@ export component MainWindow inherits Window {
                                     current-index <=> root.plate-index;
                                     selected => { root.plate-picked(self.current-index); }
                                 }
+                            }
+                        }
+
+                        Card {
+                            title: Strings.filaments-section;
+                            note: root.slots.length > 1 ? "AMS" : "";
+                            for sl[k] in root.slots: HorizontalLayout {
+                                spacing: 8px;
+                                height: 26px;
+                                Rectangle {
+                                    width: 20px;
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: Theme.radius-sm;
+                                    background: sl.colour;
+                                    border-width: 1px;
+                                    border-color: swatch-touch.has-hover ? Theme.text : Theme.border-strong;
+                                    Text {
+                                        text: k + 1;
+                                        font-size: Theme.font-xs;
+                                        font-weight: 700;
+                                        color: (sl.colour.red * 0.3 + sl.colour.green * 0.59 + sl.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    swatch-touch := TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => {
+                                            root.palette-slot = k;
+                                            palette-popup.show();
+                                        }
+                                    }
+                                }
+                                if k == 0: Text {
+                                    text: sl.name;
+                                    color: Theme.text-soft;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if k > 0: ScComboBox {
+                                    model: root.slot-profiles;
+                                    current-index: Math.max(0, sl.profile-index);
+                                    selected => { root.slot-profile(k, self.current-index); }
+                                }
+                                if k > 0: IconButton {
+                                    icon: Icons.close;
+                                    label: Strings.remove-filament;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.slot-remove(k); }
+                                }
+                            }
+                            if root.slots.length < 4: ScButton {
+                                text: Strings.add-filament;
+                                icon: Icons.plus;
+                                kind: ButtonKind.ghost;
+                                clicked => { root.slot-add(); }
                             }
                         }
 
@@ -1343,6 +1503,12 @@ export component MainWindow inherits Window {
                                     value: root.layers-text != "" ? root.layers-text : "—";
                                     caption: Strings.layer-count;
                                 }
+                            }
+                            if root.changes-text != "": Text {
+                                text: root.changes-text;
+                                font-size: Theme.font-sm;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
                             }
                             if root.has-verdict: HorizontalLayout {
                                 spacing: 8px;
