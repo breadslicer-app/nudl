@@ -68,6 +68,13 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   beside slicing (`rayon::join` in `slice`). Walls print in Bambu's `traverse_loops` nesting order (`ordering.rs`).
 - Fuzzy skin (`crates/engine/src/fuzzy.rs`) runs on the walls right after they are made (classic loops and Arachne
   walls) and is seeded, so slices repeat; with fuzzy on, walls get no overhang degrees (Bambu's rule).
+- Fill patterns are a line-by-line port of Bambu's `Fill/` in `crates/engine/src/fill/` (`rectilinear.rs` is
+  FillRectilinear: monotonic + ant colony, zig-zag graph, multilines; keep its quirks). Patterns are anchored at each
+  object's bbox centre (`fill_origins`), never the bed origin. `infill.rs` picks the pattern per surface kind as
+  Bambu's `group_fills`; each region is a `FillGroup` (monotonic/concentric keep their order). Gap fill is chained with
+  the infill (Bambu's `thin_fills`). A pattern nudl lacks is never silent: `nudl_engine::substitutions` warns (CLI,
+  app note) and `record_substitutions` writes the pattern used into the package. Check patterns against the oracles
+  in `.local/research/infill/oracle/box80-<pattern>-15` with `nudl slice ... --set sparse_infill_pattern=<p>`.
 - Ironing (`ironing.rs`) is appended to its island's fill and `order_layer` prints it last; `adaptive_layer_height=1`
   uses `layers::plan_adaptive` (Bambu's variable layer height tool; Bambu's own CLI ignores the option).
 - The engine works per object where Bambu does: callers that merge a plate pass its objects to
