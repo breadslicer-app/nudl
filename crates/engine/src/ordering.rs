@@ -1,10 +1,11 @@
 //! Print order inside a layer: islands nearest-first, and inside an island
-//! inner walls, then the outer wall, then gap fill, then infill (the A1
-//! default "inner wall/outer wall/infill"), each group nearest-first.
+//! the walls in `wall_sequence` order (the A1 default inner walls, then the
+//! outer wall), then gap fill, then infill, each group nearest-first.
 //!
 //! Every wall loop starts at the seam [`crate::seam`] placed for it.
 
 use nudl_geom::Point;
+use nudl_profile::WallSequence;
 
 use crate::fill::FillGroup;
 use crate::perimeters::IslandWalls;
@@ -64,6 +65,8 @@ struct Walls {
     /// Path (started at its seam unless "nearest") and whether it is an
     /// inner wall.
     loops: Vec<Option<(ExtrusionPath, bool)>>,
+    /// Bambu's `elrSecondPerimeter`: the loop next to the outer wall.
+    second: Vec<bool>,
     contour: Vec<bool>,
     children: Vec<Vec<usize>>,
     roots: Vec<usize>,
@@ -141,6 +144,7 @@ impl Walls {
         roots.extend(holes.into_iter().flatten());
         Self {
             loops: loops.into_iter().map(Some).collect(),
+            second: depths.iter().map(|&d| d == 1).collect(),
             contour,
             children,
             roots,
@@ -156,7 +160,7 @@ impl Walls {
 
     /// Bambu's `traverse_loops`: a level nearest-first; a contour after the
     /// loops inside it, a hole loop before the loops around it.
-    fn emit(&mut self, level: Vec<usize>, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<ExtrusionPath>) {
+    fn emit(&mut self, level: Vec<usize>, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<(ExtrusionPath, usize)>) {
         let mut rest = level;
         while !rest.is_empty() {
             let mut best = 0usize;
@@ -182,7 +186,7 @@ impl Walls {
         }
     }
 
-    fn emit_one(&mut self, i: usize, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<ExtrusionPath>) {
+    fn emit_one(&mut self, i: usize, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<(ExtrusionPath, usize)>) {
         let Some((mut path, inner)) = self.loops[i].take() else {
             return;
         };
@@ -190,7 +194,64 @@ impl Walls {
             path.points = seams.place_loop(li, &path.points, inner, *pos);
         }
         *pos = path.last_point();
-        out.push(path);
+        out.push((path, i));
+    }
+
+    /// The island's wall loops in print order: `traverse_loops` (inner walls
+    /// first), then `wall_sequence` as `process_classic` applies it.
+    /// `outer_first` is Bambu's "outer wall first": `outer wall/inner wall`,
+    /// or the first layer under an outer-only brim.
+    fn print_order(
+        &mut self,
+        pos: &mut Point,
+        seams: &Seams,
+        li: usize,
+        sequence: WallSequence,
+        outer_first: bool,
+    ) -> Vec<ExtrusionPath> {
+        let roots = std::mem::take(&mut self.roots);
+        let start = *pos;
+        let mut seq = Vec::new();
+        self.emit(roots, pos, seams, li, &mut seq);
+        if outer_first {
+            seq.reverse();
+        } else if sequence == WallSequence::InnerOuterInner && seq.len() > 1 {
+            seq = self.inner_outer_inner(seq);
+        } else {
+            return seq.into_iter().map(|(p, _)| p).collect();
+        }
+        // Reordered: a "nearest" seam is placed from where the loop before
+        // it now ends (Bambu places seams while writing the G-code).
+        let mut out = Vec::with_capacity(seq.len());
+        *pos = start;
+        for (mut path, _) in seq {
+            if seams.nearest() {
+                path.points = seams.place_loop(li, &path.points, path.role == Role::InnerWall, *pos);
+            }
+            *pos = path.last_point();
+            out.push(path);
+        }
+        out
+    }
+
+    /// `process_classic`'s `InnerOuterInner`: each second wall waits for the
+    /// next outer wall and prints right after it. Second walls with no outer
+    /// wall after them are dropped, as Bambu drops them.
+    fn inner_outer_inner(&self, seq: Vec<(ExtrusionPath, usize)>) -> Vec<(ExtrusionPath, usize)> {
+        let mut out = Vec::with_capacity(seq.len());
+        let mut second = Vec::new();
+        for (path, i) in seq {
+            if self.second[i] {
+                second.push((path, i));
+            } else {
+                let outer = path.role == Role::OuterWall;
+                out.push((path, i));
+                if outer {
+                    out.append(&mut second);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -229,6 +290,26 @@ fn chain_groups(mut groups: Vec<FillGroup>, mut pos: Point, out: &mut Vec<Extrus
     pos
 }
 
+/// How layer `li`'s classic walls are ordered: `sequence` is
+/// `wall_sequence`, `outer_first` forces outer walls first (Bambu does it on
+/// the first layer under an outer-only brim).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WallOrder {
+    pub(crate) sequence: WallSequence,
+    pub(crate) outer_first: bool,
+}
+
+impl WallOrder {
+    /// `process_classic`'s rule for layer `li`.
+    pub(crate) fn for_layer(cfg: &nudl_profile::PrintConfig, li: usize) -> Self {
+        Self {
+            sequence: cfg.wall_sequence,
+            outer_first: cfg.wall_sequence == WallSequence::OuterInner
+                || (li == 0 && cfg.brim_type == "outer_only" && cfg.brim_width > 0.0),
+        }
+    }
+}
+
 /// Orders layer `li`. `fills[i]` are the infill groups of `islands[i]`.
 pub(crate) fn order_layer(
     islands: &[IslandWalls],
@@ -237,6 +318,7 @@ pub(crate) fn order_layer(
     start: Point,
     seams: &Seams,
     li: usize,
+    order: WallOrder,
 ) -> Vec<ExtrusionPath> {
     struct Island {
         /// Arachne walls, already in Bambu's print order.
@@ -326,8 +408,7 @@ pub(crate) fn order_layer(
             pos = p.last_point();
             out.push(p);
         }
-        let roots = std::mem::take(&mut isl.walls.roots);
-        isl.walls.emit(roots, &mut pos, seams, li, &mut out);
+        out.extend(isl.walls.print_order(&mut pos, seams, li, order.sequence, order.outer_first));
         // Bambu's gap fill is the region's `thin_fills`, added to its fills
         // one extrusion per collection: chained together with the infill.
         // Ironing comes after the infill.

@@ -256,7 +256,15 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
         .zip(infill)
         .enumerate()
         .map(|(i, (islands, fills))| {
-            let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0), &seams, i);
+            let ordered = ordering::order_layer(
+                islands,
+                fills,
+                specs[i].height(),
+                Point::new(0, 0),
+                &seams,
+                i,
+                ordering::WallOrder::for_layer(cfg, i),
+            );
             let (mut paths, mut speed_caps, mut overhang_degrees) = if i == 0 {
                 (ordered, Vec::new(), Vec::new())
             } else {

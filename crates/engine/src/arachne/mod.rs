@@ -29,7 +29,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, scaled};
-use nudl_profile::PrintConfig;
+use nudl_profile::{PrintConfig, WallSequence};
 
 use crate::perimeters::{INSET_OVERLAP_TOLERANCE, IslandWalls, LayerWidths, Neighbours, WallLoop, spacing};
 use crate::toolpath::{ExtrusionPath, Role};
@@ -152,7 +152,22 @@ pub(crate) fn island_walls(
         infill_contour = last.clone();
     }
 
-    let ordered = order_walls(total.iter().rev().flatten().cloned().collect());
+    // `wall_sequence`: inner-outer-inner walls go outer first (then the
+    // reorder below), except on the first layer.
+    let outer_first = match cfg.wall_sequence {
+        WallSequence::OuterInner => true,
+        WallSequence::InnerOuterInner => !first_layer,
+        WallSequence::InnerOuter => false,
+    };
+    let all: Vec<ExtrusionLine> = if outer_first {
+        total.iter().flatten().cloned().collect()
+    } else {
+        total.iter().rev().flatten().cloned().collect()
+    };
+    let mut ordered = order_walls(all, outer_first);
+    if cfg.wall_sequence == WallSequence::InnerOuterInner {
+        inner_outer_inner(&mut ordered);
+    }
     let arachne: Vec<ArachneWall> = ordered
         .into_iter()
         .filter(|l| l.junctions.len() >= 2)
@@ -252,14 +267,15 @@ fn to_wall(l: &ExtrusionLine) -> ArachneWall {
 
 /// The print order of an island's walls (`process_arachne`): a nearest-first
 /// walk that respects `WallToolPaths::getRegionOrder` (inner walls before
-/// the wall outside them, odd lines after their enclosing walls). `all` is
-/// innermost inset first.
-fn order_walls(all: Vec<ExtrusionLine>) -> Vec<ExtrusionLine> {
+/// the wall outside them, or after it with `outer_first`; odd lines after
+/// their enclosing walls). `all` is innermost inset first, or outermost
+/// with `outer_first`.
+fn order_walls(all: Vec<ExtrusionLine>, outer_first: bool) -> Vec<ExtrusionLine> {
     let n = all.len();
     if n == 0 {
         return all;
     }
-    let constraints = region_order(&all, false);
+    let constraints = region_order(&all, outer_first);
     let mut blocked = vec![0usize; n];
     let mut blocking: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (before, after) in constraints {
@@ -307,6 +323,43 @@ fn order_walls(all: Vec<ExtrusionLine>) -> Vec<ExtrusionLine> {
     }
     let mut slots: Vec<Option<ExtrusionLine>> = all.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// `process_arachne`'s `InnerOuterInner` reorder: from each outer wall on,
+/// the first outer wall, the first inset 1 after it and the first inset 2
+/// after that become inset 2, outer, inset 1 (only with 3 walls or more).
+fn inner_outer_inner(order: &mut [ExtrusionLine]) {
+    if order.len() <= 2 {
+        return;
+    }
+    let n = order.len() as i64;
+    let mut position = 0i64;
+    while position < n {
+        let (mut outer, mut first, mut second) = (-1i64, -1i64, -1i64);
+        let mut i = position;
+        while i < n {
+            match order[i as usize].inset_idx {
+                0 if outer == -1 => outer = i,
+                1 if first == -1 && i > outer && outer != -1 => first = i,
+                // Bambu tests `i > first` even before `first` is found.
+                2 if second == -1 && i > first && outer != -1 => second = i,
+                _ => {}
+            }
+            if outer > -1 && first > -1 && second > -1 {
+                break;
+            }
+            i += 1;
+        }
+        if outer > -1 && first > -1 && second > -1 {
+            let (o, f, s) = (outer as usize, first as usize, second as usize);
+            // [s] <- [f], [f] <- [o], [o] <- old [s].
+            order.swap(s, f);
+            order.swap(f, o);
+        } else {
+            break;
+        }
+        position = i + 1;
+    }
 }
 
 /// `WallToolPaths::getRegionOrder`: pairs (before, after) of adjacent lines.

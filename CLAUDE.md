@@ -74,6 +74,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `boostvoronoi` matched Bambu but cost ~435 ms CPU per Benchy. Keep new geometry within a few ms per stage.
 - Seams are Bambu's SeamPlacer (`crates/engine/src/seam.rs`): visibility by ray casting on the decimated mesh, run
   beside slicing (`rayon::join` in `slice`). Walls print in Bambu's `traverse_loops` nesting order (`ordering.rs`).
+- `wall_sequence` (legacy `wall_infill_order` mapped in `crates/profile/src/walls.rs`): classic reorders the
+  `traverse_loops` list (`Walls::print_order`; also outer first on layer 0 under an outer-only brim), Arachne in
+  `island_walls`. Bambu's seam placer ignores it. Outer first exposes gaps the default hides: corner gap fill is one
+  piece where Bambu splits it (more retractions after the inner wall), and with 3+ Arachne walls ~40% of open lines
+  run the other way.
 - Fuzzy skin (`crates/engine/src/fuzzy.rs`) runs on the walls right after they are made (classic loops and Arachne
   walls) and is seeded, so slices repeat; with fuzzy on, walls get no overhang degrees (Bambu's rule).
 - Fill patterns are a line-by-line port of Bambu's `Fill/` in `crates/engine/src/fill/` (`rectilinear.rs` is

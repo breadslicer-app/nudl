@@ -202,3 +202,79 @@ fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     assert!(hs.iter().skip(3).take(10).all(|&h| (h - cfg.max_layer_height).abs() < 1e-6), "{hs:?}");
     assert!(print.layers.len() < 50);
 }
+
+/// The A1 profile with `key=value` overrides, as `--set` gives them.
+fn config_with(sets: &[(&str, &str)]) -> PrintConfig {
+    let mut raw = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+    for (k, v) in sets {
+        raw.set_text(k, v);
+    }
+    PrintConfig::from_raw(&raw, BedType::TexturedPei).unwrap()
+}
+
+/// The walls of `layer` in print order, as their depth (0 = outer wall),
+/// ranked by how wide each wall's bounding box is.
+fn wall_depths(print: &SlicedPrint, layer: usize) -> Vec<usize> {
+    let walls: Vec<&ExtrusionPath> = print.layers[layer]
+        .paths
+        .iter()
+        .filter(|p| matches!(p.role, Role::OuterWall | Role::InnerWall))
+        .collect();
+    let extent = |p: &ExtrusionPath| {
+        let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&p.points));
+        hi.x - lo.x
+    };
+    let mut sizes: Vec<i64> = walls.iter().map(|p| extent(p)).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    sizes.dedup_by(|a, b| (*a - *b).abs() < 50_000);
+    walls
+        .iter()
+        .map(|p| sizes.iter().position(|&s| (s - extent(p)).abs() < 50_000).unwrap())
+        .collect()
+}
+
+/// `wall_sequence` on a 3-wall cube, classic and Arachne, as Bambu's
+/// `process_classic` / `process_arachne` order them.
+#[test]
+fn wall_sequence_orders_the_walls() {
+    let cube = cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 10.0]);
+    // (generator, wall_sequence, first layer, a middle layer)
+    let cases: [(&str, &str, [usize; 3], [usize; 3]); 6] = [
+        ("classic", "inner wall/outer wall", [2, 1, 0], [2, 1, 0]),
+        ("classic", "outer wall/inner wall", [0, 1, 2], [0, 1, 2]),
+        ("classic", "inner-outer-inner wall", [2, 0, 1], [2, 0, 1]),
+        ("arachne", "inner wall/outer wall", [2, 1, 0], [2, 1, 0]),
+        ("arachne", "outer wall/inner wall", [0, 1, 2], [0, 1, 2]),
+        // Arachne goes inner-first on the first layer, where the reorder
+        // then finds no inner wall after the outer one.
+        ("arachne", "inner-outer-inner wall", [2, 1, 0], [2, 0, 1]),
+    ];
+    for (generator, sequence, first, middle) in cases {
+        let cfg = config_with(&[
+            ("wall_loops", "3"),
+            ("wall_generator", generator),
+            ("wall_sequence", sequence),
+            ("brim_type", "no_brim"),
+        ]);
+        let print = slice(&cube, &cfg).unwrap();
+        assert_eq!(wall_depths(&print, 0), first, "{generator} {sequence}, first layer");
+        assert_eq!(wall_depths(&print, 25), middle, "{generator} {sequence}, layer 25");
+    }
+}
+
+/// The legacy `wall_infill_order` still sets the order, and classic walls go
+/// outer first on the first layer under an outer-only brim (Bambu's rule).
+#[test]
+fn legacy_wall_order_and_outer_only_brim() {
+    let cube = cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 10.0]);
+    let mut raw = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+    raw.set_text("wall_infill_order", "outer wall/inner wall/infill");
+    let cfg = PrintConfig::from_raw(&raw, BedType::TexturedPei).unwrap();
+    let print = slice(&cube, &cfg).unwrap();
+    assert_eq!(wall_depths(&print, 25), [0, 1]);
+
+    let brim = config_with(&[("brim_type", "outer_only"), ("brim_width", "5")]);
+    let print = slice(&cube, &brim).unwrap();
+    assert_eq!(wall_depths(&print, 0), [0, 1]);
+    assert_eq!(wall_depths(&print, 25), [1, 0]);
+}

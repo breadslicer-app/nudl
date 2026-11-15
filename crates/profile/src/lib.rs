@@ -19,8 +19,10 @@ use serde_json::Value;
 
 pub mod flush;
 mod slots;
+mod walls;
 
 pub use slots::{MAX_SLOTS, Slot};
+pub use walls::WallSequence;
 
 /// Kind of a Bambu profile, which is also its sub-folder in the vendor folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -574,6 +576,8 @@ pub struct PrintConfig {
     pub top_shell_thickness: f64,
     pub bottom_shell_thickness: f64,
     pub only_one_wall_top: bool,
+    /// `wall_sequence` (or the legacy `wall_infill_order`).
+    pub wall_sequence: WallSequence,
 
     // Process: infill.
     /// 0..=1.
@@ -922,6 +926,7 @@ impl PrintConfig {
             top_shell_thickness: raw.f64_or("top_shell_thickness", 0.0),
             bottom_shell_thickness: raw.f64_or("bottom_shell_thickness", 0.0),
             only_one_wall_top: raw.bool_or("only_one_wall_top", false),
+            wall_sequence: WallSequence::from_raw(raw),
 
             sparse_infill_density: percent("sparse_infill_density", 15.0),
             sparse_infill_pattern: raw.str("sparse_infill_pattern").unwrap_or("grid").to_owned(),
