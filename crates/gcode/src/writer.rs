@@ -65,7 +65,7 @@ impl std::fmt::Display for GcodeError {
 
 impl std::error::Error for GcodeError {}
 
-const ROLES: [Role; 15] = [
+const ROLES: [Role; 16] = [
     Role::OuterWall,
     Role::InnerWall,
     Role::GapFill,
@@ -81,6 +81,7 @@ const ROLES: [Role; 15] = [
     Role::Support,
     Role::SupportInterface,
     Role::SupportTransition,
+    Role::Ironing,
 ];
 
 fn role_index(r: Role) -> usize {
@@ -261,6 +262,7 @@ impl Ctx<'_> {
             Role::TopSurface => c.top_surface.speed,
             Role::Bridge | Role::OverhangWall => c.bridge.speed,
             Role::FloatingVerticalShell => c.floating_vertical_shell.speed,
+            Role::Ironing => c.ironing.speed,
             Role::Skirt | Role::Brim => c.first_layer.speed,
             Role::Support => c.support.speed,
             Role::SupportInterface => c.support.interface_speed,
@@ -284,6 +286,7 @@ impl Ctx<'_> {
             Role::Bridge => c.bridge.accel,
             Role::OverhangWall => c.outer_wall.accel,
             Role::FloatingVerticalShell => c.floating_vertical_shell.accel,
+            Role::Ironing => c.default_accel,
             Role::Skirt | Role::Brim => c.first_layer.accel,
             Role::Support | Role::SupportInterface | Role::SupportTransition => c.default_accel,
         }
@@ -531,6 +534,10 @@ impl LayerBuilder<'_, '_, '_> {
         let c = self.ctx;
         self.travel_to(path.first_point(), z, first_layer, path.role);
         self.deretract();
+        if path.role == Role::Ironing {
+            self.ops.push(Op::Static("M1031 S1 ;IRONING_EXTRUSIONS_START
+"));
+        }
         if self.feature != Some(path.role) {
             self.feature = Some(path.role);
             self.ops.push(Op::Feature(path.role));
@@ -572,6 +579,10 @@ impl LayerBuilder<'_, '_, '_> {
                 }
                 self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(path.role));
             }
+        }
+        if path.role == Role::Ironing {
+            self.ops.push(Op::Static("M1031 S0 ;IRONING_EXTRUSIONS_END
+"));
         }
         // Wipe along the start of a loop (from where the clipped loop
         // ended, as Bambu), or back along an open path.

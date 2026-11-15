@@ -27,6 +27,7 @@ mod concentric;
 mod fuzzy;
 mod gap_fill;
 mod infill;
+mod ironing;
 mod internal_bridges;
 mod layers;
 mod medial_axis;
@@ -185,9 +186,33 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     let support = support::generate(&slices, &support_heights, cfg);
     lap("support", &mut timings);
 
+    let last_layer = specs.len() - 1;
     let infill: Vec<Vec<Vec<ExtrusionPath>>> = (0..specs.len())
         .into_par_iter()
-        .map(|i| infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg))
+        .map(|i| {
+            let mut fills = infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg);
+            // Ironing goes with the island it lies on, after its infill
+            // (`order_layer` keeps it last).
+            let ironing = ironing::make(
+                &ironing::LayerIroning {
+                    last: i == last_layer,
+                    outline: &slices[i],
+                    upper: slices.get(i + 1),
+                    solid: Paths::new(),
+                },
+                cfg,
+            );
+            for p in ironing {
+                let k = walls[i]
+                    .iter()
+                    .position(|isl| nudl_geom::contains(&isl.outline, p.points[0]))
+                    .unwrap_or(0);
+                if let Some(f) = fills.get_mut(k) {
+                    f.push(p);
+                }
+            }
+            fills
+        })
         .collect();
     lap("infill", &mut timings);
 

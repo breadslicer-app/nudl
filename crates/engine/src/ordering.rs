@@ -294,7 +294,11 @@ pub(crate) fn order_layer(
         isl.walls.emit(roots, &mut pos, seams, li, &mut out);
         // Bambu prints an island's gap fill right after its walls.
         pos = nearest_first(isl.gap, pos, &mut out);
-        pos = nearest_first(isl.fill, pos, &mut out);
+        // Bambu irons an island after its infill.
+        let (ironing, fill): (Vec<ExtrusionPath>, Vec<ExtrusionPath>) =
+            isl.fill.into_iter().partition(|p| p.role == Role::Ironing);
+        pos = nearest_first(fill, pos, &mut out);
+        pos = nearest_first(ironing, pos, &mut out);
     }
     out
 }

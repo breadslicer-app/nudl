@@ -31,6 +31,8 @@ pub enum Role {
     /// Between interface and body when they differ in filament
     /// (`erSupportTransition`).
     SupportTransition,
+    /// A second, nearly dry pass over a top surface (Bambu's `erIroning`).
+    Ironing,
 }
 
 impl Role {
@@ -54,6 +56,7 @@ impl Role {
             Role::Support => "Support",
             Role::SupportInterface => "Support interface",
             Role::SupportTransition => "Support transition",
+            Role::Ironing => "Ironing",
         }
     }
 

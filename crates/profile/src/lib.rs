@@ -546,8 +546,26 @@ pub struct PrintConfig {
     /// `wipe_speed`, mm/s (a percentage of the travel speed; 80%).
     pub wipe_speed: f64,
     pub fuzzy_skin: FuzzySkinConfig,
+    pub ironing: IroningConfig,
     /// Variable-width walls (`wall_generator = arachne`).
     pub arachne: ArachneConfig,
+}
+
+/// Ironing options (Bambu's names and defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IroningConfig {
+    /// `ironing_type`: `none`, `top`, `topmost` or `solid`.
+    pub kind: String,
+    /// `ironing_spacing`, mm.
+    pub spacing: f64,
+    /// `ironing_inset`, mm (0: half the nozzle).
+    pub inset: f64,
+    /// `ironing_flow`, % of a layer-height line.
+    pub flow: f64,
+    /// `ironing_speed`, mm/s.
+    pub speed: f64,
+    /// `ironing_direction` + `infill_direction`, degrees.
+    pub angle_deg: f64,
 }
 
 /// Fuzzy skin options (Bambu's names and defaults; classic uniform noise).
@@ -837,6 +855,20 @@ impl PrintConfig {
             seam_away_from_overhangs: raw.bool_or("seam_placement_away_from_overhangs", false),
             role_based_wipe_speed: raw.bool_or("role_base_wipe_speed", true),
             wipe_speed: raw.f64_or("travel_speed", 500.0) * raw.f64_or("wipe_speed", 80.0) / 100.0,
+            ironing: IroningConfig {
+                kind: match raw.str("ironing_type").unwrap_or("no ironing") {
+                    "top" | "top surfaces" => "top",
+                    "topmost" | "topmost surface" => "topmost",
+                    "solid" | "all solid layer" => "solid",
+                    _ => "none",
+                }
+                .to_owned(),
+                spacing: raw.f64_or("ironing_spacing", 0.1),
+                inset: raw.f64_or("ironing_inset", 0.0),
+                flow: raw.f64_or("ironing_flow", 10.0),
+                speed: raw.f64_or("ironing_speed", 20.0),
+                angle_deg: (raw.f64_or("ironing_direction", 45.0) + raw.f64_or("infill_direction", 45.0)).rem_euclid(180.0),
+            },
             fuzzy_skin: FuzzySkinConfig {
                 kind: raw.str("fuzzy_skin").unwrap_or("none").to_owned(),
                 thickness: raw.f64_or("fuzzy_skin_thickness", 0.3),
