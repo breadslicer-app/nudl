@@ -145,6 +145,8 @@ pub struct Header {
     pub length_mm: Option<f64>,
     pub weight_g: Option<f64>,
     pub max_z: Option<f64>,
+    /// `; filament: 1,2`: the filaments the print uses (1-based).
+    pub filaments: Vec<usize>,
 }
 
 /// Per printed layer.
@@ -177,6 +179,11 @@ pub struct Analysis {
     /// Filament pushed into the part (extruding moves of the print body), mm.
     pub filament_mm: f64,
     pub filament_weight_g: f64,
+    /// Filament flushed at filament changes (between `; FLUSH_START` and
+    /// `; FLUSH_END`), mm; part of `filament_mm`, as Bambu counts it.
+    pub flush_mm: f64,
+    /// Filament changes (`M620 S<n>A` in the body).
+    pub tool_changes: usize,
     pub travel_mm: f64,
     pub extrude_mm: f64,
     pub retractions: u32,
@@ -265,6 +272,9 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     let mut hopped = false;
     let mut body_checked = false;
     let mut floating = FloatingSupport::default();
+    let mut flushing = false;
+    // The filament change being framed (`M620 S<n>A` .. `M621 S<n>A`).
+    let mut frame: Option<(u32, usize)> = None;
 
     for (idx, raw) in text.lines().enumerate() {
         let lineno = idx + 1;
@@ -280,6 +290,10 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                 part = Part::End;
             } else if c.starts_with("EXECUTABLE_BLOCK_END") {
                 part = Part::Before;
+            } else if c.starts_with("FLUSH_START") {
+                flushing = true;
+            } else if c.starts_with("FLUSH_END") {
+                flushing = false;
             } else if let Some(v) = c.strip_prefix("FEATURE:") {
                 v.trim().clone_into(&mut feature);
             } else if c.starts_with("CHANGE_LAYER") {
@@ -326,6 +340,9 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
             continue;
         }
         *a.commands.entry(cmd.to_owned()).or_insert(0) += 1;
+        if part == Part::Body {
+            check_toolchange_frame(cmd, code_part, lineno, &a.header.filaments, &mut frame, &mut a.tool_changes, &mut f);
+        }
         if matches!(part, Part::Start | Part::End) && !cmd.starts_with("M73") {
             let block = if part == Part::Start {
                 &mut a.start_block
@@ -411,6 +428,10 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                     if !body_checked {
                         body_checked = true;
                         check_body_start(relative_e, nozzle_target, bed_target, lineno, &mut f);
+                    }
+                    if flushing && de > 0.0 && xy == 0.0 {
+                        a.filament_mm += de;
+                        a.flush_mm += de;
                     }
                     let layer = a.layers.last_mut();
                     if de > 0.0 && xy > 0.0 {
@@ -577,6 +598,11 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
 
     let fd = lim.filament_area() * lim.filament_density / 1000.0;
     a.filament_weight_g = a.filament_mm * fd;
+    if let Some((n, line)) = frame {
+        f.add(Severity::Error, "toolchange-unframed", || {
+            format!("line {line}: the change to filament {} (M620 S{n}A) is never closed by M621 S{n}A", n + 1)
+        });
+    }
     if a.extrusion_bounds.0.0 == f64::MAX {
         a.extrusion_bounds = ((0.0, 0.0), (0.0, 0.0));
     }
@@ -854,6 +880,77 @@ fn read_header_and_config(text: &str, a: &mut Analysis) {
     }
 }
 
+/// A header value, or the sum of a per-filament list (`40.07,18.91`).
+fn sum(s: &str) -> Option<f64> {
+    s.split(',').map(|v| v.trim().parse::<f64>().ok()).sum()
+}
+
+/// Filament changes must be framed as Bambu frames them: `M620 S<n>A`, the
+/// change (`T<n>`), `M621 S<n>A`, with `n` one of the print's filaments.
+/// The printer pairs them to drive the AMS; an unframed `T` or an unclosed
+/// frame leaves it in the wrong state.
+fn check_toolchange_frame(
+    cmd: &str,
+    code: &str,
+    lineno: usize,
+    filaments: &[usize],
+    frame: &mut Option<(u32, usize)>,
+    changes: &mut usize,
+    f: &mut Findings,
+) {
+    let slot = |code: &str| -> Option<u32> {
+        code.split_ascii_whitespace()
+            .nth(1)?
+            .strip_prefix('S')?
+            .strip_suffix('A')?
+            .parse()
+            .ok()
+    };
+    let known = |n: u32| filaments.is_empty() || n == 255 || filaments.contains(&(n as usize + 1));
+    match cmd {
+        "M620" => {
+            let Some(n) = slot(code) else { return };
+            if let Some((open, _)) = *frame {
+                f.add(Severity::Error, "toolchange-unframed", || {
+                    format!("line {lineno}: M620 S{n}A while the change to filament {} is still open", open + 1)
+                });
+            }
+            if !known(n) {
+                f.add(Severity::Error, "unknown-filament", || {
+                    format!("line {lineno}: changes to filament {}, the print lists {filaments:?}", n + 1)
+                });
+            }
+            *frame = Some((n, lineno));
+            if n != 255 {
+                *changes += 1;
+            }
+        }
+        "M621" => {
+            let Some(n) = slot(code) else { return };
+            match frame.take() {
+                Some((open, _)) if open == n => {}
+                other => f.add(Severity::Error, "toolchange-unframed", || match other {
+                    Some((open, _)) => format!("line {lineno}: M621 S{n}A closes the change to filament {}", open + 1),
+                    None => format!("line {lineno}: M621 S{n}A without its M620"),
+                }),
+            }
+        }
+        t if t.len() > 1 && t.starts_with('T') => {
+            let Ok(n) = t[1..].parse::<u32>() else { return };
+            // T1000 (no filament, the A1's park) and T255 (unload) stand alone.
+            if n >= 255 {
+                return;
+            }
+            if frame.is_none_or(|(open, _)| open != n) {
+                f.add(Severity::Error, "toolchange-unframed", || {
+                    format!("line {lineno}: {t} outside its M620 S{n}A / M621 S{n}A")
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 fn read_header_line(c: &str, h: &mut Header) {
     let num = |s: &str| s.trim().parse::<f64>().ok();
     if let Some(rest) = c.strip_prefix("model printing time:") {
@@ -865,9 +962,11 @@ fn read_header_line(c: &str, h: &mut Header) {
     } else if let Some(v) = c.strip_prefix("total layer number:") {
         h.total_layers = v.trim().parse().ok();
     } else if let Some(v) = c.strip_prefix("total filament length [mm] :") {
-        h.length_mm = num(v);
+        h.length_mm = sum(v);
     } else if let Some(v) = c.strip_prefix("total filament weight [g] :") {
-        h.weight_g = num(v);
+        h.weight_g = sum(v);
+    } else if let Some(v) = c.strip_prefix("filament:") {
+        h.filaments = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
     } else if let Some(v) = c.strip_prefix("max_z_height:") {
         h.max_z = num(v);
     } else if h.generator.is_none() && !c.contains(':') {
@@ -994,6 +1093,35 @@ M104 S0
 
     fn codes(a: &Analysis) -> Vec<&'static str> {
         a.issues.iter().map(|i| i.code).collect()
+    }
+
+    #[test]
+    fn filament_changes_must_be_framed_and_known() {
+        let multi = GOOD.replace("; total layer number: 2", "; total layer number: 2
+; filament: 1,2");
+        let framed = multi.replace("G1 X40 Y30 E0.5", "M620 S1A
+T1
+; FLUSH_START
+G1 E10 F300
+; FLUSH_END
+M621 S1A
+G1 X40 Y30 E0.5");
+        let a = analyze(&framed, None);
+        assert!(codes(&a).is_empty(), "{:?}", a.issues);
+        assert_eq!(a.tool_changes, 1);
+        assert!((a.flush_mm - 10.0).abs() < 1e-9);
+        let bare = multi.replace("G1 X40 Y30 E0.5", "T1
+G1 X40 Y30 E0.5");
+        assert!(codes(&analyze(&bare, None)).contains(&"toolchange-unframed"));
+        let open = multi.replace("G1 X40 Y30 E0.5", "M620 S1A
+T1
+G1 X40 Y30 E0.5");
+        assert!(codes(&analyze(&open, None)).contains(&"toolchange-unframed"));
+        let unknown = multi.replace("G1 X40 Y30 E0.5", "M620 S2A
+T2
+M621 S2A
+G1 X40 Y30 E0.5");
+        assert!(codes(&analyze(&unknown, None)).contains(&"unknown-filament"));
     }
 
     #[test]

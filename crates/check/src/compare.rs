@@ -238,6 +238,10 @@ pub fn compare(reference: Report, candidate: Report) -> Comparison {
         f64::from(c.retractions),
         Better::Lower,
     );
+    if r.tool_changes + c.tool_changes > 0 {
+        m("filament changes", "", r.tool_changes as f64, c.tool_changes as f64, Better::Lower);
+        m("flushed filament", "m", r.flush_mm / 1000.0, c.flush_mm / 1000.0, Better::Lower);
+    }
     m(
         "z-hops",
         "",
