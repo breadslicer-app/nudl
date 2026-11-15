@@ -12,6 +12,8 @@ This project includes or derives from:
 - Bambu Studio (https://github.com/bambulab/BambuStudio, AGPL-3.0): the printer,
   process and filament profiles under profiles/, including the start, end and
   layer-change G-code templates of the Bambu Lab A1.
+  Also its measured flush volumes, profiles/flush/flush_data_standard.txt
+  (resources/flush of Bambu Studio 02.07.01.62).
 - Clipper2 (Angus Johnson, BSL-1.0) through clipper2-rust (Lars Brubaker).
 - The LAN printing protocol in crates/send follows Bambu Studio's source
   (AGPL-3.0) and the community references OpenBambuAPI
