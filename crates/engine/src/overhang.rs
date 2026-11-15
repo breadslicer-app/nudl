@@ -212,10 +212,10 @@ pub(crate) fn split_walls(
     outline: &Paths,
     lower: &Paths,
     cfg: &PrintConfig,
-) -> (Vec<ExtrusionPath>, Vec<f64>) {
+) -> (Vec<ExtrusionPath>, Vec<f64>, Vec<f64>) {
     let walls = |r: Role| matches!(r, Role::OuterWall | Role::InnerWall);
     if !cfg.detect_overhang_wall || lower.is_empty() || !paths.iter().any(|p| walls(p.role)) {
-        return (paths, Vec::new());
+        return (paths, Vec::new(), Vec::new());
     }
     // Walls sit at least half a line inside the outline and `front` is the
     // lower outline shrunk by less than that, so when this layer does not
@@ -233,7 +233,7 @@ pub(crate) fn split_walls(
         )
         .is_empty()
     {
-        return (paths, Vec::new());
+        return (paths, Vec::new(), Vec::new());
     }
     let back_paths =
         nudl_geom::offset(lower, scaled(0.5 * cfg.nozzle_diameter) as f64, Join::Miter);
@@ -251,17 +251,20 @@ pub(crate) fn split_walls(
             &back_paths,
         ),
     ) else {
-        return (paths, Vec::new());
+        return (paths, Vec::new(), Vec::new());
     };
     let piece = scaled(PIECE_MM) as f64;
-    let degrees = matches!(cfg.fuzzy_skin.kind.as_str(), "none" | "disabled_fuzzy" | "");
+    let with_degrees = matches!(cfg.fuzzy_skin.kind.as_str(), "none" | "disabled_fuzzy" | "");
     let mut out = Vec::with_capacity(paths.len());
     let mut caps = Vec::with_capacity(paths.len());
+    let mut degrees: Vec<f64> = Vec::with_capacity(paths.len());
     let mut any_cap = false;
+    let mut any_degree = false;
     for p in paths {
         if !walls(p.role) || p.points.len() < 2 {
             out.push(p);
             caps.push(0.0);
+            degrees.push(0.0);
             continue;
         }
         let s = if p.role == Role::OuterWall {
@@ -290,7 +293,7 @@ pub(crate) fn split_walls(
                 let mid = lerp((f0 + f1) / 2.0);
                 let class = if s.front.inside(mid) {
                     Class::Wall(0.0)
-                } else if s.back.inside(mid) && !degrees {
+                } else if s.back.inside(mid) && !with_degrees {
                     // Bambu skips overhang degrees on fuzzy walls
                     // (`fuzzy_skin_allows_overhang_slowdown`): the wall
                     // is either on the layer below or a full overhang.
@@ -311,6 +314,7 @@ pub(crate) fn split_walls(
         if all_zero {
             out.push(p);
             caps.push(0.0);
+            degrees.push(0.0);
             continue;
         }
         // A loop stops `seam_gap` short of its start (Bambu clips the
@@ -355,6 +359,13 @@ pub(crate) fn split_walls(
                 m += 1;
             }
             k = m;
+            let degree = match class {
+                Class::Wall(d) => d,
+                Class::Over => 5.0,
+            };
+            if degree > 0.0 {
+                any_degree = true;
+            }
             let (role, width, cap) = match class {
                 Class::Wall(d) => {
                     let cap = if cfg.enable_overhang_speed && d > 0.0 {
@@ -390,12 +401,16 @@ pub(crate) fn split_walls(
                 height: p.height,
             });
             caps.push(cap);
+            degrees.push(degree);
         }
     }
     if !any_cap {
         caps.clear();
     }
-    (out, caps)
+    if !any_degree {
+        degrees.clear();
+    }
+    (out, caps, degrees)
 }
 
 #[cfg(test)]
@@ -448,7 +463,7 @@ mod tests {
             width: 0.42,
             height: 0.2,
         };
-        let (paths, caps) = split_walls(vec![wall], &square(10.0), &lower, &c);
+        let (paths, caps, _) = split_walls(vec![wall], &square(10.0), &lower, &c);
         assert!(paths.len() >= 2);
         let over: f64 = paths
             .iter()

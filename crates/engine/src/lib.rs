@@ -226,8 +226,8 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .enumerate()
         .map(|(i, (islands, fills))| {
             let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0), &seams, i);
-            let (mut paths, mut speed_caps) = if i == 0 {
-                (ordered, Vec::new())
+            let (mut paths, mut speed_caps, mut overhang_degrees) = if i == 0 {
+                (ordered, Vec::new(), Vec::new())
             } else {
                 overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg)
             };
@@ -238,11 +238,8 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
                 let mut chained = Vec::with_capacity(support_paths.len() + paths.len());
                 ordering::chain_nearest(support_paths, Point::new(0, 0), &mut chained);
                 let n = chained.len();
-                if !speed_caps.is_empty() {
-                    let mut caps = vec![0.0; n];
-                    caps.append(&mut speed_caps);
-                    speed_caps = caps;
-                }
+                pad_front(&mut speed_caps, n);
+                pad_front(&mut overhang_degrees, n);
                 chained.append(&mut paths);
                 paths = chained;
                 support_islands = support[i].islands();
@@ -255,6 +252,7 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
                 internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
                 overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
                 speed_caps,
+                overhang_degrees,
                 support_islands,
             }
         })
@@ -326,12 +324,9 @@ fn add_skirt_and_brim(
             let brim_paths = brim::brim_paths(&brim, cfg);
             if !brim_paths.is_empty() {
                 let rest = layer.paths.split_off(k);
-                let caps_rest = if layer.speed_caps.len() > k { layer.speed_caps.split_off(k) } else { Vec::new() };
+                insert_zeros(&mut layer.speed_caps, k, brim_paths.len());
+                insert_zeros(&mut layer.overhang_degrees, k, brim_paths.len());
                 layer.paths.extend(brim_paths.iter().cloned());
-                if !layer.speed_caps.is_empty() || !caps_rest.is_empty() {
-                    layer.speed_caps.resize(k + brim_paths.len(), 0.0);
-                    layer.speed_caps.extend(caps_rest);
-                }
                 layer.paths.extend(rest);
             }
         }
@@ -339,13 +334,24 @@ fn add_skirt_and_brim(
             continue;
         }
         let n = head.len();
-        if !layer.speed_caps.is_empty() {
-            let mut caps = vec![0.0; n];
-            caps.append(&mut layer.speed_caps);
-            layer.speed_caps = caps;
-        }
+        pad_front(&mut layer.speed_caps, n);
+        pad_front(&mut layer.overhang_degrees, n);
         head.append(&mut layer.paths);
         layer.paths = head;
+    }
+}
+
+/// `n` zeros in front of a per-path list (kept empty when empty).
+fn pad_front(v: &mut Vec<f64>, n: usize) {
+    if !v.is_empty() {
+        v.splice(0..0, std::iter::repeat_n(0.0, n));
+    }
+}
+
+/// `n` zeros at index `at` of a per-path list (kept empty when empty).
+fn insert_zeros(v: &mut Vec<f64>, at: usize, n: usize) {
+    if v.len() > at {
+        v.splice(at..at, std::iter::repeat_n(0.0, n));
     }
 }
 

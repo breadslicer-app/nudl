@@ -194,6 +194,11 @@ struct Ctx<'a> {
     /// Printable area bounds `[min x, min y, max x, max y]`, mm.
     bed: [f64; 4],
     overhang_fan: f64,
+    /// `enable_overhang_bridge_fan`.
+    overhang_fan_on: bool,
+    /// Walls whose overhang degree is above this get the overhang fan
+    /// (from `overhang_fan_threshold`; negative: every outer wall too).
+    overhang_fan_degree: f64,
     slow_down: bool,
     layer_change: Template,
     timelapse: Option<Template>,
@@ -234,6 +239,8 @@ struct LayerBuilder<'c, 'a, 'p> {
     /// Speed limit of the path being extruded (overhang degree), mm/s; 0 =
     /// none.
     speed_cap: f64,
+    /// The overhang degree of the path being written (0 to 5).
+    overhang_degree: f64,
 }
 
 impl Ctx<'_> {
@@ -542,16 +549,22 @@ impl LayerBuilder<'_, '_, '_> {
             self.feature = Some(path.role);
             self.ops.push(Op::Feature(path.role));
             self.width = f64::NAN;
-            if matches!(path.role, Role::Bridge | Role::OverhangWall) {
-                if !self.bridge_fan && c.overhang_fan > layer_fan {
-                    self.ops.push(Op::Fan(c.overhang_fan));
-                    self.bridge_fan = true;
-                }
-            } else if self.bridge_fan {
-                // Back from a bridge: restore the layer's fan (patched later).
-                self.ops.push(Op::Fan(f64::NAN));
-                self.bridge_fan = false;
+        }
+        // Bambu's overhang fan (`_OVERHANG_FAN_START`): bridges, and walls
+        // hanging past `overhang_fan_threshold` (all outer walls at 0%).
+        let overhang_fan = c.overhang_fan_on
+            && (matches!(path.role, Role::Bridge | Role::OverhangWall)
+                || self.overhang_degree > c.overhang_fan_degree
+                || (c.overhang_fan_degree < 0.0 && path.role == Role::OuterWall));
+        if overhang_fan {
+            if !self.bridge_fan && c.overhang_fan > layer_fan {
+                self.ops.push(Op::Fan(c.overhang_fan));
+                self.bridge_fan = true;
             }
+        } else if self.bridge_fan {
+            // Back from an overhang: restore the layer's fan (patched later).
+            self.ops.push(Op::Fan(f64::NAN));
+            self.bridge_fan = false;
         }
         if self.width.is_nan() || (path.width - self.width).abs() > 1e-6 {
             self.width = path.width;
@@ -1183,6 +1196,17 @@ fn write_gcode_inner(
         },
         bed: bed_bounds(&cfg.bed_shape),
         overhang_fan: raw.f64_or("overhang_fan_speed", 100.0) * 2.55,
+        overhang_fan_on: raw.bool_or("enable_overhang_bridge_fan", true),
+        // "0%" (none), "10%", "25%", "50%", "75%", "95%" (bridges only)
+        // are thresholds 0..5; a wall needs a degree above threshold - 1.
+        overhang_fan_degree: match raw.str("overhang_fan_threshold").unwrap_or("50%") {
+            "0%" => -1.0,
+            "10%" => 0.0,
+            "25%" => 1.0,
+            "75%" => 3.0,
+            "95%" => 4.0,
+            _ => 2.0,
+        },
         slow_down: raw.bool_or("slow_down_for_layer_cooling", true),
         layer_change: parse(raw, "layer_change_gcode")?.unwrap_or_default(),
         timelapse: if opts.timelapse { parse(raw, "time_lapse_gcode")? } else { None },
@@ -1355,6 +1379,7 @@ fn write_gcode_inner(
             fan_idx: 0,
             bridge_fan: false,
             speed_cap: 0.0,
+            overhang_degree: 0.0,
         };
         // Layer change.
         let mut head = String::with_capacity(160);
@@ -1410,6 +1435,7 @@ fn write_gcode_inner(
                 timelapse_done = true;
             }
             b.speed_cap = layer.speed_caps.get(pi).copied().unwrap_or(0.0);
+            b.overhang_degree = layer.overhang_degrees.get(pi).copied().unwrap_or(0.0);
             let fit = fitted.get(li).and_then(|f| f.get(pi));
             b.extrude(path, fit, layer.print_z, first, fan_floor);
         }

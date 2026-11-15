@@ -136,6 +136,11 @@ pub struct LayerToolpaths {
     /// limit): the overhang speeds of walls over the edge of the layer below
     /// (Bambu's overhang degrees). Empty when no path is limited.
     pub speed_caps: Vec<f64>,
+    /// Overhang degree of each wall path (0 to 5, Bambu's scale: how far
+    /// it hangs past the layer below), parallel to `paths` like
+    /// `speed_caps`; empty when none overhangs. Decides the overhang fan
+    /// (`overhang_fan_threshold`).
+    pub overhang_degrees: Vec<f64>,
     /// What the support covers on this layer (Bambu's `support_islands`): a
     /// travel to a support path that stays inside one of them needs no
     /// retraction.
