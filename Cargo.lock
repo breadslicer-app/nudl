@@ -3354,6 +3354,7 @@ dependencies = [
  "nudl-gcode",
  "nudl-model",
  "nudl-profile",
+ "nudl-send",
  "sc-mesh-core",
  "serde_json",
 ]

@@ -22,6 +22,8 @@ macro_rules! outln {
     }};
 }
 
+mod printers;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,7 @@ USAGE:
   nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]
   nudl check <file.gcode.3mf|.gcode>...
   nudl compare <reference> <candidate> [--strict]
+  nudl printers | send | status    Print over the LAN (`nudl printers` for help)
 
 CHECK / COMPARE:
   Checks what would make a print fail (package integrity, MD5, extrusion
@@ -78,6 +81,9 @@ fn run() -> Result<()> {
         }
         Some("check") => check_cmd(&args[1..]),
         Some("compare") => compare_cmd(&args[1..]),
+        Some("printers") => printers::printers_cmd(&args[1..]),
+        Some("send") => printers::send_cmd(&args[1..]),
+        Some("status") => printers::status_cmd(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             out!("{USAGE}");
             Ok(())
