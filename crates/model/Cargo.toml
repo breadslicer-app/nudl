@@ -11,11 +11,10 @@ workspace = true
 
 [dependencies]
 nudl-geom.workspace = true
+quick-xml.workspace = true
 rayon.workspace = true
 sc-mesh-core.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true
 sc-sl1cer.workspace = true
-
-[dev-dependencies]
 zip.workspace = true

@@ -60,6 +60,10 @@ pub struct Object {
     /// The mesh, centred on its bounding box (object space).
     pub mesh: Arc<IndexedMesh>,
     pub placement: Placement,
+    /// Which filament slot (0-based) prints which faces: `(first face,
+    /// slot)` runs in face order, from face 0. One run for a one-filament
+    /// object.
+    pub filaments: Vec<(usize, usize)>,
 }
 
 /// The mesh of an object in bed space, and its bounds.
@@ -90,7 +94,74 @@ impl Object {
                 position,
                 ..Placement::default()
             },
+            filaments: vec![(0, 0)],
         }
+    }
+
+    /// Prints the whole object with slot `slot`.
+    pub fn set_filament(&mut self, slot: usize) {
+        self.filaments = vec![(0, slot)];
+    }
+
+    /// The slots the object uses, ascending.
+    #[must_use]
+    pub fn slots(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.filaments.iter().map(|&(_, s)| s).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The object's slot: its first part's.
+    #[must_use]
+    pub fn slot(&self) -> usize {
+        self.filaments.first().map_or(0, |&(_, s)| s)
+    }
+
+    /// Slots past `count` fall back to the last one (a project with more
+    /// filaments than the user has slots).
+    pub fn clamp_slots(&mut self, count: usize) {
+        let max = count.max(1) - 1;
+        for r in &mut self.filaments {
+            r.1 = r.1.min(max);
+        }
+    }
+
+    /// The bed-space mesh of each slot the object uses.
+    #[must_use]
+    pub fn world_meshes_by_slot(&self) -> Vec<(usize, IndexedMesh)> {
+        let world = self.world_mesh().mesh;
+        if self.filaments.len() <= 1 {
+            return vec![(self.slot(), world)];
+        }
+        let faces = world.faces();
+        let mut out: Vec<(usize, IndexedMesh)> = Vec::new();
+        for slot in self.slots() {
+            let mut remap = vec![u32::MAX; world.vertices().len()];
+            let mut vertices = Vec::new();
+            let mut tris = Vec::new();
+            for (k, &(start, s)) in self.filaments.iter().enumerate() {
+                if s != slot {
+                    continue;
+                }
+                let end = self.filaments.get(k + 1).map_or(faces.len(), |r| r.0).min(faces.len());
+                for t in &faces[start.min(end)..end] {
+                    let idx = t.vertices.map(|v| {
+                        let v = usize::from(v);
+                        if remap[v] == u32::MAX {
+                            remap[v] = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+                            vertices.push(world.vertices()[v]);
+                        }
+                        remap[v]
+                    });
+                    tris.push(IndexedTriangle::from_raw_indices(idx));
+                }
+            }
+            if !tris.is_empty() {
+                out.push((slot, IndexedMesh::new(None, vertices, tris)));
+            }
+        }
+        out
     }
 
     /// The vertices turned and scaled (object centre at the origin), in f64.
@@ -301,12 +372,21 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
     }
 
     let many = groups.len() > 1;
+    let file_filaments = if crate::is_project_file(path) {
+        crate::filaments::read_3mf_filaments(path)
+    } else {
+        None
+    };
     let mut objects = Vec::new();
     for (i, (name, ids)) in groups.into_iter().enumerate() {
         let mut parts = Vec::new();
         for leaf in ids {
             parts.push(sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?);
         }
+        let runs = file_filaments
+            .as_ref()
+            .and_then(|f| f.get(i))
+            .map(|f| filament_runs(f, &parts));
         let mesh = merge(&parts);
         if mesh.vertices().is_empty() {
             continue;
@@ -320,7 +400,11 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
             f64::from(lo[0] + hi[0]) / 2.0,
             f64::from(lo[1] + hi[1]) / 2.0,
         ];
-        objects.push(Object::new(name, mesh, at));
+        let mut object = Object::new(name, mesh, at);
+        if let Some(runs) = runs {
+            object.filaments = runs;
+        }
+        objects.push(object);
     }
     if objects.is_empty() {
         return Err(err(&"no triangles"));
@@ -340,6 +424,58 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
         o.placement.position[1] += shift[1];
     }
     Ok(objects)
+}
+
+/// The face runs of an object from its 3MF filaments: by triangle range
+/// when the file gives ranges for a one-mesh object, else part by part.
+fn filament_runs(f: &crate::filaments::ObjectFilaments, parts: &[IndexedMesh]) -> Vec<(usize, usize)> {
+    let slot = |e: usize| if e == 0 { f.extruder.max(1) - 1 } else { e - 1 };
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut push = |start: usize, s: usize| {
+        if runs.last().is_none_or(|r| r.1 != s) {
+            runs.push((start, s));
+        }
+    };
+    if parts.len() == 1 && !f.parts.is_empty() && f.parts.iter().all(|p| p.triangles.is_some()) {
+        let mut ranges: Vec<(usize, usize)> = f
+            .parts
+            .iter()
+            .filter_map(|p| p.triangles.map(|(a, _)| (a, slot(p.extruder))))
+            .collect();
+        ranges.sort_unstable();
+        for (a, s) in ranges {
+            push(a, s);
+        }
+    } else if f.parts.len() == parts.len() && !parts.is_empty() {
+        let mut start = 0;
+        for (p, mesh) in f.parts.iter().zip(parts) {
+            push(start, slot(p.extruder));
+            start += mesh.faces().len();
+        }
+    } else {
+        push(0, slot(0));
+    }
+    if let Some(r) = runs.first_mut() {
+        r.0 = 0;
+    }
+    if runs.is_empty() {
+        runs.push((0, 0));
+    }
+    runs
+}
+
+/// The bed-space meshes of `objects` merged per filament slot, ascending:
+/// what each filament prints.
+#[must_use]
+pub fn merge_by_slot(objects: &[Object]) -> Vec<(usize, IndexedMesh)> {
+    let per: Vec<Vec<(usize, IndexedMesh)>> = objects.par_iter().map(Object::world_meshes_by_slot).collect();
+    let mut slots: Vec<usize> = per.iter().flatten().map(|(s, _)| *s).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .into_iter()
+        .map(|s| (s, merge(per.iter().flatten().filter(|(k, _)| *k == s).map(|(_, m)| m))))
+        .collect()
 }
 
 fn collect_leaves(

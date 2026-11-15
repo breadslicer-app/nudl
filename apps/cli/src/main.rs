@@ -62,6 +62,13 @@ SLICE OPTIONS:
       --no-check         Skip the printer-safety check of the output
                          (on by default; exit code 1 when it fails)
       --center X,Y       Where to place the model on the bed, mm (default: bed centre)
+      --filaments <list> AMS slots, comma-separated: a colour (#RRGGBB, the
+                         profile's filament in that colour), a filament
+                         .json, or file.json@#RRGGBB. Two or more slots slice
+                         each object with its filament (a 3MF's own
+                         assignment, mapped onto these slots), with filament
+                         changes and a prime tower.
+      --object-filaments 1,2,..  Slot of each object of the model, in file order
 ";
 
 fn main() {
@@ -104,6 +111,8 @@ struct SliceArgs {
     center: Option<(f64, f64)>,
     runs: usize,
     check: bool,
+    filaments: Vec<String>,
+    object_filaments: Vec<usize>,
 }
 
 fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
@@ -118,6 +127,8 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         center: None,
         runs: 5,
         check: true,
+        filaments: Vec::new(),
+        object_filaments: Vec::new(),
     };
     let mut it = args.iter();
     let mut model = None;
@@ -153,6 +164,18 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
                 out.center = Some((x.trim().parse()?, y.trim().parse()?));
             }
             "--runs" => out.runs = value(a)?.parse()?,
+            "--filaments" => {
+                out.filaments = value(a)?.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+                if out.filaments.len() > nudl_profile::MAX_SLOTS {
+                    bail!("the A1 takes up to {} filaments (one AMS Lite)", nudl_profile::MAX_SLOTS);
+                }
+            }
+            "--object-filaments" => {
+                out.object_filaments = value(a)?
+                    .split(',')
+                    .map(|s| s.trim().parse::<usize>().context("--object-filaments takes slot numbers, 1-4"))
+                    .collect::<Result<_>>()?;
+            }
             s if s.starts_with('-') => bail!("unknown option {s:?}\n\n{USAGE}"),
             s => {
                 if model.is_some() {
@@ -188,6 +211,9 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         Some(dir) => ProfileSet::read_dir(dir)?,
         None => nudl_profile::bundled::a1_standard_pla()?,
     };
+    if a.filaments.len() > 1 && !bench {
+        return slice_multi(&a, &set, t_total);
+    }
     let mut raw = set.merged();
     apply_sets(&mut raw, &a.sets);
     let cfg = PrintConfig::from_raw(&raw, a.bed)?;
@@ -265,6 +291,107 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
                 nudl_check::compare::render_check(&output.display().to_string(), &report)
             );
             bail!("the output failed the printer-safety check ({errors} errors); do not print it");
+        }
+    }
+    Ok(())
+}
+
+/// A slot from `--filaments`: a colour, a filament profile, or both.
+fn parse_slot(spec: &str, set: &ProfileSet) -> Result<nudl_profile::Slot> {
+    let (file, colour) = match spec.rsplit_once('@') {
+        Some((f, c)) => (Some(f), c.to_owned()),
+        None if spec.starts_with('#') => (None, spec.to_owned()),
+        None => (Some(spec), String::new()),
+    };
+    let filament = match file {
+        Some(f) => nudl_profile::RawConfig::read(Path::new(f))?,
+        None => set.filament.clone(),
+    };
+    if !colour.is_empty() && nudl_profile::flush::parse_colour(&colour).is_none() {
+        bail!("{colour:?} is not a colour (#RRGGBB)");
+    }
+    Ok(nudl_profile::Slot { filament, colour })
+}
+
+/// `nudl slice --filaments a,b,...`: each filament's objects sliced on their
+/// own, laid together with filament changes and the prime tower.
+fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> {
+    use rayon::prelude::*;
+    let slots: Vec<nudl_profile::Slot> = a.filaments.iter().map(|s| parse_slot(s, set)).collect::<Result<_>>()?;
+    let mut raw = set.merged_slots(&slots);
+    apply_sets(&mut raw, &a.sets);
+    let per_slot: Vec<nudl_profile::RawConfig> = slots
+        .iter()
+        .map(|s| {
+            let mut r = set.merged_with(&s.filament);
+            apply_sets(&mut r, &a.sets);
+            r
+        })
+        .collect();
+    let cfg = PrintConfig::from_raw(&raw, a.bed)?;
+    let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
+    let mut objects = nudl_model::load_objects(&a.model, [center.0, center.1])?;
+    for (o, &f) in objects.iter_mut().zip(&a.object_filaments) {
+        o.set_filament(f.max(1) - 1);
+    }
+    let clamped = objects.iter().any(|o| o.slots().iter().any(|&s| s >= slots.len()));
+    for o in &mut objects {
+        o.clamp_slots(slots.len());
+    }
+    if clamped {
+        eprintln!("note: the model asks for more filaments than the {} given; the extra ones print with the last", slots.len());
+    }
+    let t = Instant::now();
+    let by_slot = nudl_model::merge_by_slot(&objects);
+    let prints: Vec<(usize, nudl_engine::SlicedPrint)> = by_slot
+        .par_iter()
+        .map(|(slot, mesh)| nudl_engine::slice(mesh, &cfg).map(|p| (*slot, p)))
+        .collect::<Result<_, _>>()?;
+    let flush = set.flush_matrix(&slots);
+    let (print, plan) = nudl_gcode::multi::merge(prints, &flush, slots.len());
+    let t_slice = t.elapsed();
+    let name = a.model.file_name().and_then(|n| n.to_str()).unwrap_or("model").to_owned();
+    let options = WriterOptions { timelapse: a.timelapse };
+    let t = Instant::now();
+    let multi = nudl_gcode::MultiFilament {
+        plan: &plan,
+        slots: &per_slot,
+        flush: &flush,
+    };
+    let exported = nudl_gcode::export_gcode_3mf_multi(&print, &cfg, &raw, &options, &name, &multi)?;
+    let t_export = t.elapsed();
+    let output = a.output.clone().unwrap_or_else(|| default_output(&a.model));
+    std::fs::write(&output, &exported.package).with_context(|| format!("cannot write {}", output.display()))?;
+    if let Some(g) = &a.gcode {
+        std::fs::write(g, &exported.gcode.gcode).with_context(|| format!("cannot write {}", g.display()))?;
+    }
+    let s = &exported.gcode.stats;
+    outln!("{}", output.display());
+    let grams: Vec<String> = plan
+        .used()
+        .iter()
+        .map(|&i| format!("{}: {:.2} g", i + 1, s.filament_weights_g.get(i).copied().unwrap_or(0.0)))
+        .collect();
+    outln!(
+        "  {} layers, {} filament changes, {} ({:.2} g), {} estimated, {} KB",
+        s.layer_count,
+        s.tool_changes,
+        grams.join(", "),
+        s.filament_weight_g,
+        hms(s.total_time_s),
+        exported.package.len() / 1024
+    );
+    outln!("  slice {}  export {}  total {}", ms(t_slice), ms(t_export), ms(t_total.elapsed()));
+    if a.check {
+        let report = nudl_check::check_bytes(&exported.package)?;
+        if report.passes() {
+            outln!("  check: OK to print ({} warnings)", report.count(nudl_check::Severity::Warning));
+        } else {
+            out!("{}", nudl_check::compare::render_check(&output.display().to_string(), &report));
+            bail!(
+                "the output failed the printer-safety check ({} errors); do not print it",
+                report.count(nudl_check::Severity::Error)
+            );
         }
     }
     Ok(())

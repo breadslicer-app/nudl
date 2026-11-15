@@ -4,16 +4,24 @@
 //!   layout, with the time and filament estimate ([`PrintStats`]).
 //! - [`thumbnail`]: the plate pictures the printer shows.
 //! - [`export`]: both packed into the `.gcode.3mf` the printer prints.
+//! - [`multi`], [`toolchange`], [`tower`]: several filaments (an AMS):
+//!   per-filament slices laid together in Bambu's order, the A1's filament
+//!   change G-code and the prime tower.
 
 mod arc;
+pub mod multi;
 mod num;
 mod planner;
 mod travel;
 pub mod thumbnail;
+pub mod toolchange;
+pub mod tower;
 mod writer;
 
+pub use export::export_gcode_3mf_multi;
 pub use writer::{
-    GcodeError, GcodeOutput, PrintStats, WriterOptions, estimate_gcode_time, mm3_per_mm, write_gcode,
+    GcodeError, GcodeOutput, MultiFilament, PrintStats, WriterOptions, estimate_gcode_time, mm3_per_mm, write_gcode,
+    write_gcode_multi,
 };
 
 pub mod export;

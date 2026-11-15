@@ -69,6 +69,30 @@ pub struct SliceInfo {
     pub layer_height: f64,
     /// Bambu's plate name ("Textured PEI Plate", "Cool Plate", ...).
     pub curr_bed_type: String,
+    /// Multi-filament prints: what each used slot takes (empty with one
+    /// filament: the totals above are its).
+    pub filaments: Vec<FilamentUse>,
+    /// Multi-filament prints: the slots of each run of layers, `(slots,
+    /// first layer, last layer)`, as Bambu's `layer_filament_lists`.
+    pub layer_filaments: Vec<(Vec<usize>, usize, usize)>,
+}
+
+/// What one filament slot takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilamentUse {
+    /// 0-based slot.
+    pub slot: usize,
+    pub used_m: f64,
+    pub used_g: f64,
+}
+
+/// Entry `i` of a per-filament option (its first when shorter).
+fn at<'a>(config: &'a RawConfig, key: &str, i: usize) -> Option<&'a str> {
+    match config.get(key)? {
+        serde_json::Value::Array(a) => a.get(i).or(a.first())?.as_str(),
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    }
 }
 
 /// Everything that goes into the package.
@@ -160,15 +184,17 @@ fn model_xml() -> String {
     )
 }
 
-fn model_settings_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8"?>
+fn model_settings_xml(info: &SliceInfo) -> String {
+    let maps = filament_maps(info);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <config>
   <plate>
     <metadata key="plater_id" value="1"/>
     <metadata key="plater_name" value=""/>
     <metadata key="locked" value="false"/>
     <metadata key="filament_map_mode" value="Auto For Flush"/>
-    <metadata key="filament_maps" value="1"/>
+    <metadata key="filament_maps" value="{maps}"/>
     <metadata key="gcode_file" value="Metadata/plate_1.gcode"/>
     <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>
     <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_1.png"/>
@@ -177,7 +203,13 @@ fn model_settings_xml() -> String {
   </assemble>
 </config>
 "#
-    .to_owned()
+    )
+}
+
+/// `filament_maps`: every filament on the one extruder ("1 1" for two).
+fn filament_maps(info: &SliceInfo) -> String {
+    let n = info.filaments.iter().map(|f| f.slot + 1).max().unwrap_or(1).max(1);
+    vec!["1"; n].join(" ")
 }
 
 fn slice_info_xml(config: &RawConfig, info: &SliceInfo) -> String {
@@ -189,6 +221,48 @@ fn slice_info_xml(config: &RawConfig, info: &SliceInfo) -> String {
         .or_else(|| config.str("default_filament_colour"))
         .filter(|c| !c.is_empty())
         .unwrap_or("#00AE42");
+    let maps = filament_maps(info);
+    let limits = vec!["0"; maps.split(' ').count()].join(" ");
+    let line = |id: usize, fid: &str, ftype: &str, color: &str, used_m: f64, used_g: f64| {
+        format!(
+            "    <filament id=\"{id}\" tray_info_idx=\"{}\" type=\"{}\" color=\"{}\" used_m=\"{used_m:.2}\" used_g=\"{used_g:.2}\" group_id=\"0\" nozzle_diameter=\"{nozzle:.2}\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>\n",
+            xml_escape(fid),
+            xml_escape(ftype),
+            xml_escape(color)
+        )
+    };
+    let filament_lines = if info.filaments.is_empty() {
+        line(1, fid, ftype, color, info.filament_used_m, info.weight_g)
+    } else {
+        info.filaments
+            .iter()
+            .map(|f| {
+                line(
+                    f.slot + 1,
+                    at(config, "filament_ids", f.slot).or_else(|| at(config, "filament_id", f.slot)).unwrap_or(""),
+                    at(config, "filament_type", f.slot).unwrap_or("PLA"),
+                    at(config, "filament_colour", f.slot).unwrap_or("#00AE42"),
+                    f.used_m,
+                    f.used_g,
+                )
+            })
+            .collect()
+    };
+    let layer_lists = if info.layer_filaments.is_empty() {
+        String::new()
+    } else {
+        let mut l = String::from("    <layer_filament_lists>\n");
+        for (slots, a, b) in &info.layer_filaments {
+            let ids: Vec<String> = slots.iter().map(ToString::to_string).collect();
+            let _ = writeln!(
+                l,
+                "      <layer_filament_list filament_list=\"{}\" layer_ranges=\"{a} {b}\" />",
+                ids.join(" ")
+            );
+        }
+        l.push_str("    </layer_filament_lists>\n");
+        l
+    };
     let mut s = String::with_capacity(2048);
     let _ = write!(
         s,
@@ -213,19 +287,14 @@ fn slice_info_xml(config: &RawConfig, info: &SliceInfo) -> String {
     <metadata key="label_object_enabled" value="false"/>
     <metadata key="enable_filament_dynamic_map" value="false"/>
     <metadata key="has_filament_switcher" value="false"/>
-    <metadata key="filament_maps" value="1"/>
-    <metadata key="limit_filament_maps" value="0"/>
-    <filament id="1" tray_info_idx="{fid}" type="{ftype}" color="{color}" used_m="{used_m:.2}" used_g="{weight:.2}" group_id="0" nozzle_diameter="{nozzle:.2}" volume_type="Standard" used_for_object="true" used_for_support="false"/>
-    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle}" volume_type="Standard"/>
-  </plate>
+    <metadata key="filament_maps" value="{maps}"/>
+    <metadata key="limit_filament_maps" value="{limits}"/>
+{filament_lines}    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle}" volume_type="Standard"/>
+{layer_lists}  </plate>
 </config>
 "#,
         prediction = info.prediction_s.round() as i64,
         weight = info.weight_g,
-        used_m = info.filament_used_m,
-        fid = xml_escape(fid),
-        ftype = xml_escape(ftype),
-        color = xml_escape(color),
     );
     s
 }
@@ -236,6 +305,14 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
         .or_else(|| config.str("default_filament_colour"))
         .filter(|c| !c.is_empty())
         .unwrap_or("#00AE42");
+    let (colors, ids): (Vec<String>, Vec<usize>) = if info.filaments.is_empty() {
+        (vec![color.to_owned()], vec![0])
+    } else {
+        info.filaments
+            .iter()
+            .map(|f| (at(config, "filament_colour", f.slot).unwrap_or(color).to_owned(), f.slot))
+            .unzip()
+    };
     let b = info.first_layer_bbox;
     let v = serde_json::json!({
         "bbox_all": b,
@@ -247,8 +324,8 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
             "name": info.object_name,
         }],
         "bed_type": bed_type_short(&info.curr_bed_type),
-        "filament_colors": [color],
-        "filament_ids": [0],
+        "filament_colors": colors,
+        "filament_ids": ids,
         "first_extruder": 0,
         "first_layer_time": 0.0,
         "is_seq_print": false,
@@ -307,7 +384,7 @@ pub fn write_gcode_3mf<W: Write + Seek>(w: W, input: &PackageInput<'_>) -> Resul
         &project_settings(input.config, input.info),
         deflate,
     )?;
-    put("Metadata/model_settings.config", model_settings_xml().as_bytes(), deflate)?;
+    put("Metadata/model_settings.config", model_settings_xml(input.info).as_bytes(), deflate)?;
     put(
         "Metadata/_rels/model_settings.config.rels",
         MODEL_SETTINGS_RELS.as_bytes(),
@@ -361,6 +438,8 @@ mod tests {
             first_layer_area: 4.0,
             layer_height: 0.2,
             curr_bed_type: "Textured PEI Plate".into(),
+            filaments: Vec::new(),
+            layer_filaments: Vec::new(),
         };
         let png = [0x89, b'P', b'N', b'G'];
         let bytes = gcode_3mf_bytes(&PackageInput {

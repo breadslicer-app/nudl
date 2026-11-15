@@ -23,6 +23,9 @@ use nudl_geom::{Paths, Point};
 use nudl_profile::{PrintConfig, RawConfig};
 
 use crate::arc;
+
+mod multi_state;
+use multi_state::{MultiState, add_e};
 use crate::num::{push_comment_num, push_fixed, push_nm};
 use crate::planner::{Block, Limits, plan};
 use crate::travel::{
@@ -107,6 +110,25 @@ pub struct PrintStats {
     pub max_z: f64,
     /// Lines of G-code.
     pub line_count: usize,
+    /// Filament per slot, mm (one entry with a single filament): the part,
+    /// the purges into the chute and the prime tower.
+    pub filament_lengths_mm: Vec<f64>,
+    /// Weight per slot, g.
+    pub filament_weights_g: Vec<f64>,
+    /// Filament changes.
+    pub tool_changes: usize,
+}
+
+/// A multi-filament print: the filament runs of each layer and each slot's
+/// own configuration (machine, process and that filament merged). The
+/// `raw` given to the writer is the print's (all slots, as
+/// [`nudl_profile::ProfileSet::merged_slots`] writes it).
+#[derive(Clone, Copy, Debug)]
+pub struct MultiFilament<'a> {
+    pub plan: &'a crate::multi::ToolPlan,
+    pub slots: &'a [RawConfig],
+    /// The slots' flush matrix, mm³ (row = from).
+    pub flush: &'a [f64],
 }
 
 /// The G-code text and its statistics.
@@ -132,6 +154,10 @@ enum Op {
     Move(Move),
     /// Time of the custom G-code just written, s.
     CustomTime(f64),
+    /// From here on the filament of this slot prints.
+    Tool(usize),
+    /// Filament extruded by custom G-code just written (purge, tower), mm.
+    ExtraE(f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -928,12 +954,39 @@ fn config_value(v: &serde_json::Value, out: &mut String) {
 ///
 /// [`GcodeError::Empty`] when there is nothing to print, and template errors
 /// from the profile's custom G-code.
-#[allow(clippy::too_many_lines)]
 pub fn write_gcode(
     print: &SlicedPrint,
     cfg: &PrintConfig,
     raw: &RawConfig,
     opts: &WriterOptions,
+) -> Result<GcodeOutput, GcodeError> {
+    write_gcode_inner(print, cfg, raw, opts, None)
+}
+
+/// [`write_gcode`] for several filaments: filament changes (the machine's
+/// `change_filament_gcode`) where `multi.plan` switches filament, and the
+/// prime tower.
+///
+/// # Errors
+///
+/// As [`write_gcode`].
+pub fn write_gcode_multi(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+    multi: &MultiFilament<'_>,
+) -> Result<GcodeOutput, GcodeError> {
+    write_gcode_inner(print, cfg, raw, opts, Some(multi))
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_gcode_inner(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+    multi: Option<&MultiFilament<'_>>,
 ) -> Result<GcodeOutput, GcodeError> {
     if print.layers.is_empty() {
         return Err(GcodeError::Empty);
@@ -984,6 +1037,24 @@ pub fn write_gcode(
     let mut vars = start_vars(raw, &plate);
     vars.set_int("filament_extruder_id", 0);
     vars.set_int("current_filament_id", 0);
+    let mut mf = multi.and_then(|m| MultiState::new(m, raw, print));
+    if let Some(m) = &mf {
+        m.changer.set_filament_vars(&mut vars);
+        for k in [
+            "initial_extruder",
+            "initial_tool",
+            "initial_no_support_extruder",
+            "initial_no_support_tool",
+            "initial_extruder_id",
+            "initial_no_support_extruder_id",
+            "initial_no_support_filament_id",
+            "current_extruder",
+        ] {
+            vars.set_int(k, m.current as i64);
+        }
+        vars.set_bool("has_wipe_tower", m.tower.is_some());
+        vars.set_int("total_toolchanges", m.plan.change_count() as i64);
+    }
 
     let mut timer = Timer {
         limits,
@@ -1060,6 +1131,8 @@ pub fn write_gcode(
     let mut cur_f = f64::NAN;
     let mut wipe_path: Vec<Point> = Vec::new();
     let last = print.layers.len() - 1;
+    // The slot printing, for the per-filament totals.
+    let mut tool = mf.as_ref().map_or(0, |m| m.current);
 
     // The retraction rule's per-layer indexes, built in parallel up front.
     let mut indexes: Vec<LayerIndex> = print
@@ -1146,10 +1219,22 @@ pub fn write_gcode(
         // The layer's fan is decided after timing; bridges compare against
         // the minimum so they always get the overhang fan.
         let fan_floor = cfg.fan_min_speed * 2.55;
+        let mut tower_done = false;
+        if let Some(m) = &mf {
+            b.ops.push(Op::Tool(m.current));
+        }
         for (pi, path) in layer.paths.iter().enumerate() {
+            if let Some(m) = &mut mf {
+                m.before_path(&mut b, &mut vars, li, pi, layer, top, &limits, &mut tower_done)?;
+            }
             b.speed_cap = layer.speed_caps.get(pi).copied().unwrap_or(0.0);
             let fit = fitted.get(li).and_then(|f| f.get(pi));
             b.extrude(path, fit, layer.print_z, first, fan_floor);
+        }
+        if let Some(m) = &mut mf
+            && !tower_done
+        {
+            m.tower_only(&mut b, li, layer);
         }
         if li == last {
             b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
@@ -1271,6 +1356,7 @@ pub fn write_gcode(
                         body.extend_from_slice(b" E");
                         push_fixed(&mut body, e, 5);
                         stats.filament_length_mm += e;
+                        add_e(&mut stats, tool, e);
                     }
                     body.push(b'\n');
                     let t = timer.times[mi];
@@ -1318,6 +1404,7 @@ pub fn write_gcode(
                         push_fixed(&mut body, e, 5);
                         if m.role.is_some() {
                             stats.filament_length_mm += e;
+                            add_e(&mut stats, tool, e);
                         }
                     }
                     if let Some(f) = m.f {
@@ -1339,6 +1426,13 @@ pub fn write_gcode(
                     now += t;
                     stats.custom_time_s += t;
                     timeline.push((body.len(), now as f32));
+                }
+                Op::Tool(f) => {
+                    tool = *f;
+                }
+                Op::ExtraE(e) => {
+                    stats.filament_length_mm += e;
+                    add_e(&mut stats, tool, *e);
                 }
             }
         }
@@ -1385,6 +1479,19 @@ pub fn write_gcode(
         .map(|(r, t)| (*r, t))
         .collect();
     stats.filament_volume_mm3 = stats.filament_length_mm * cfg.filament_area();
+    if stats.filament_lengths_mm.is_empty() {
+        stats.filament_lengths_mm.push(stats.filament_length_mm);
+    }
+    stats.filament_weights_g = match &mf {
+        Some(m) => stats
+            .filament_lengths_mm
+            .iter()
+            .enumerate()
+            .map(|(i, l)| l * cfg.filament_area() * m.density(i) / 1000.0)
+            .collect(),
+        None => vec![stats.filament_length_mm * cfg.filament_area() * cfg.filament_density / 1000.0],
+    };
+    stats.tool_changes = mf.as_ref().map_or(0, |m| m.changes);
     stats.filament_weight_g = stats.filament_volume_mm3 * cfg.filament_density / 1000.0;
     stats.filament_cost = stats.filament_weight_g / 1000.0 * cfg.filament_cost_per_kg;
 
@@ -1408,6 +1515,9 @@ pub fn write_gcode(
             g(cfg.filament_diameter),
             top,
         );
+        if let Some(m) = &mf {
+            m.header_lists(&mut h, &stats, cfg);
+        }
         for (k, v) in raw.iter() {
             h.push_str("; ");
             h.push_str(k);

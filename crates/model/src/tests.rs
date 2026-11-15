@@ -212,3 +212,27 @@ fn a_3mf_brings_every_object() {
     let (_, hi) = objects[2].world_bounds();
     assert!(((lo[0] + hi[0]) / 2.0 - 128.0).abs() < 1e-3);
 }
+
+#[test]
+fn a_3mf_keeps_bambus_filament_of_each_object_and_part() {
+    let dir = std::env::temp_dir().join(format!("nudl-model-filaments-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/make_multi_models.py");
+    let ok = std::process::Command::new("python")
+        .args(["-I", script, dir.to_str().unwrap()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("python not available: skipped");
+        return;
+    }
+    let two = load_objects(&dir.join("two-cubes.3mf"), [128.0, 128.0]).unwrap();
+    assert_eq!(two.iter().map(Object::slot).collect::<Vec<_>>(), [0, 1]);
+    let capped = load_objects(&dir.join("capped-cube.3mf"), [128.0, 128.0]).unwrap();
+    assert_eq!(capped.len(), 1);
+    assert_eq!(capped[0].filaments, [(0, 0), (12, 1)]);
+    let by_slot = merge_by_slot(&capped);
+    assert_eq!(by_slot.len(), 2);
+    assert_eq!(by_slot[1].1.faces().len(), 12);
+    let _ = std::fs::remove_dir_all(&dir);
+}

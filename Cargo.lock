@@ -3355,6 +3355,7 @@ dependencies = [
  "nudl-model",
  "nudl-profile",
  "nudl-send",
+ "rayon",
  "sc-mesh-core",
  "serde_json",
 ]
@@ -3431,6 +3432,7 @@ name = "nudl-model"
 version = "0.1.0"
 dependencies = [
  "nudl-geom",
+ "quick-xml",
  "rayon",
  "sc-mesh-core",
  "sc-mesh-formats",

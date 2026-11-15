@@ -1,12 +1,12 @@
 //! From toolpaths to the `.gcode.3mf` file in one call: G-code, thumbnails,
 //! metadata, package.
 
-use nudl_bambu::package::{PackageError, PackageInput, SliceInfo, gcode_3mf_bytes};
+use nudl_bambu::package::{FilamentUse, PackageError, PackageInput, SliceInfo, gcode_3mf_bytes};
 use nudl_engine::SlicedPrint;
 use nudl_profile::{PrintConfig, RawConfig};
 
 use crate::thumbnail;
-use crate::writer::{GcodeError, GcodeOutput, WriterOptions, write_gcode};
+use crate::writer::{GcodeError, GcodeOutput, MultiFilament, WriterOptions, write_gcode, write_gcode_multi};
 
 /// Why the export failed.
 #[derive(Debug)]
@@ -49,6 +49,35 @@ pub fn export_gcode_3mf(
     opts: &WriterOptions,
     object_name: &str,
 ) -> Result<Exported, ExportError> {
+    export_inner(print, cfg, raw, opts, object_name, None)
+}
+
+/// [`export_gcode_3mf`] for several filaments (see
+/// [`crate::write_gcode_multi`]): the package lists each filament's use
+/// and the filaments of each layer, as Bambu's.
+///
+/// # Errors
+///
+/// See [`ExportError`].
+pub fn export_gcode_3mf_multi(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+    object_name: &str,
+    multi: &MultiFilament<'_>,
+) -> Result<Exported, ExportError> {
+    export_inner(print, cfg, raw, opts, object_name, Some(multi))
+}
+
+fn export_inner(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+    object_name: &str,
+    multi: Option<&MultiFilament<'_>>,
+) -> Result<Exported, ExportError> {
     let mut timings = Vec::new();
     let mut clock = std::time::Instant::now();
     let mut lap = |name: &'static str, timings: &mut Vec<_>| {
@@ -56,7 +85,11 @@ pub fn export_gcode_3mf(
         clock = std::time::Instant::now();
     };
 
-    let gcode = write_gcode(print, cfg, raw, opts).map_err(ExportError::Gcode)?;
+    let gcode = match multi {
+        Some(m) => write_gcode_multi(print, cfg, raw, opts, m),
+        None => write_gcode(print, cfg, raw, opts),
+    }
+    .map_err(ExportError::Gcode)?;
     lap("gcode", &mut timings);
 
     let color = thumbnail::parse_color(
@@ -86,7 +119,30 @@ pub fn export_gcode_3mf(
         first_layer_area,
         layer_height: cfg.layer_height,
         curr_bed_type: cfg.bed_type.bambu_name().to_owned(),
+        filaments: Vec::new(),
+        layer_filaments: Vec::new(),
     };
+    let mut info = info;
+    if let Some(m) = multi {
+        for slot in m.plan.used() {
+            let len = s.filament_lengths_mm.get(slot).copied().unwrap_or(0.0);
+            info.filaments.push(FilamentUse {
+                slot,
+                used_m: len / 1000.0,
+                used_g: s.filament_weights_g.get(slot).copied().unwrap_or(0.0),
+            });
+        }
+        // Runs of layers with the same filaments.
+        for (li, layer) in m.plan.runs.iter().enumerate() {
+            let mut slots: Vec<usize> = layer.iter().map(|&(_, f)| f).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            match info.layer_filaments.last_mut() {
+                Some((prev, _, end)) if *prev == slots && *end + 1 == li => *end = li,
+                _ => info.layer_filaments.push((slots, li, li)),
+            }
+        }
+    }
     let package = gcode_3mf_bytes(&PackageInput {
         gcode: &gcode.gcode,
         thumbnail_png: &big,
