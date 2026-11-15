@@ -540,6 +540,52 @@ pub struct PrintConfig {
     pub seam_gap: f64,
     /// `seam_placement_away_from_overhangs`.
     pub seam_away_from_overhangs: bool,
+    /// `role_base_wipe_speed`: wipe at the speed of the extrusion just
+    /// printed (Bambu's default), else at `wipe_speed`.
+    pub role_based_wipe_speed: bool,
+    /// `wipe_speed`, mm/s (a percentage of the travel speed; 80%).
+    pub wipe_speed: f64,
+    /// Variable-width walls (`wall_generator = arachne`).
+    pub arachne: ArachneConfig,
+}
+
+/// Arachne options (`wall_generator` and its `min_bead_width` family; Bambu's
+/// names and defaults). Percentages are of the nozzle diameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArachneConfig {
+    /// `wall_generator = arachne` (the A1 profiles use `classic`).
+    pub enabled: bool,
+    /// `min_bead_width`, % of the nozzle.
+    pub min_bead_width: f64,
+    /// `min_feature_size`, % of the nozzle.
+    pub min_feature_size: f64,
+    /// `wall_transition_length`, % of the nozzle.
+    pub wall_transition_length: f64,
+    /// `wall_transition_angle`, degrees.
+    pub wall_transition_angle: f64,
+    /// `wall_transition_filter_deviation`, % of the nozzle.
+    pub wall_transition_filter_deviation: f64,
+    pub wall_distribution_count: i32,
+    /// `only_one_wall_first_layer`.
+    pub only_one_wall_first_layer: bool,
+    /// `enable_arc_fitting`: Arachne simplifies its outline less with it.
+    pub arc_fitting: bool,
+}
+
+impl ArachneConfig {
+    fn from_raw(raw: &RawConfig) -> Self {
+        Self {
+            enabled: raw.str("wall_generator") == Some("arachne"),
+            min_bead_width: raw.f64_or("min_bead_width", 85.0),
+            min_feature_size: raw.f64_or("min_feature_size", 25.0),
+            wall_transition_length: raw.f64_or("wall_transition_length", 100.0),
+            wall_transition_angle: raw.f64_or("wall_transition_angle", 10.0),
+            wall_transition_filter_deviation: raw.f64_or("wall_transition_filter_deviation", 25.0),
+            wall_distribution_count: raw.f64_or("wall_distribution_count", 1.0) as i32,
+            only_one_wall_first_layer: raw.bool_or("only_one_wall_first_layer", false),
+            arc_fitting: raw.bool_or("enable_arc_fitting", true),
+        }
+    }
 }
 
 /// Support options (Bambu's names and defaults).
@@ -774,6 +820,9 @@ impl PrintConfig {
             line_width,
             seam_gap: nozzle * raw.f64_or("seam_gap", 15.0) / 100.0,
             seam_away_from_overhangs: raw.bool_or("seam_placement_away_from_overhangs", false),
+            role_based_wipe_speed: raw.bool_or("role_base_wipe_speed", true),
+            wipe_speed: raw.f64_or("travel_speed", 500.0) * raw.f64_or("wipe_speed", 80.0) / 100.0,
+            arachne: ArachneConfig::from_raw(raw),
         })
     }
 

@@ -203,6 +203,8 @@ pub(crate) fn order_layer(
     li: usize,
 ) -> Vec<ExtrusionPath> {
     struct Island {
+        /// Arachne walls, already in Bambu's print order.
+        arachne: Vec<ExtrusionPath>,
         walls: Walls,
         gap: Vec<ExtrusionPath>,
         fill: Vec<ExtrusionPath>,
@@ -211,8 +213,20 @@ pub(crate) fn order_layer(
         .iter()
         .zip(fills)
         .map(|(walls, fill)| {
-            let kept: Vec<&crate::perimeters::WallLoop> =
-                walls.loops.iter().filter(|lp| lp.path.len() >= 3).collect();
+            // Arachne islands print their own walls (`loops` only mirrors
+            // them for the seam placer).
+            let arachne = if walls.arachne.is_empty() {
+                Vec::new()
+            } else {
+                crate::perimeters::arachne::wall_paths(&walls.arachne, height, &|p, inner| {
+                    if seams.nearest() { p.clone() } else { seams.place_loop(li, p, inner, start) }
+                })
+            };
+            let kept: Vec<&crate::perimeters::WallLoop> = if walls.arachne.is_empty() {
+                walls.loops.iter().filter(|lp| lp.path.len() >= 3).collect()
+            } else {
+                Vec::new()
+            };
             let loops: Vec<(ExtrusionPath, bool)> = kept
                 .iter()
                 .map(|lp| {
@@ -238,12 +252,13 @@ pub(crate) fn order_layer(
             let contour: Vec<bool> = kept.iter().map(|lp| nudl_geom::area(&lp.path) > 0.0).collect();
             let polys: Vec<&[Point]> = kept.iter().map(|lp| lp.path.as_slice()).collect();
             Island {
+                arachne,
                 walls: Walls::new(loops, &depths, contour, &polys),
                 gap: walls.gap_fill.clone(),
                 fill,
             }
         })
-        .filter(|i| !(i.walls.roots.is_empty() && i.gap.is_empty() && i.fill.is_empty()))
+        .filter(|i| !(i.arachne.is_empty() && i.walls.roots.is_empty() && i.gap.is_empty() && i.fill.is_empty()))
         .collect();
 
     let mut out = Vec::new();
@@ -253,7 +268,9 @@ pub(crate) fn order_layer(
         let mut best = 0usize;
         let mut best_d = f64::MAX;
         for (i, isl) in pending.iter().enumerate() {
-            let firsts: Vec<Point> = if !isl.walls.roots.is_empty() {
+            let firsts: Vec<Point> = if !isl.arachne.is_empty() {
+                vec![isl.arachne[0].first_point()]
+            } else if !isl.walls.roots.is_empty() {
                 isl.walls.first_points()
             } else if !isl.gap.is_empty() {
                 isl.gap.iter().map(ExtrusionPath::first_point).collect()
@@ -269,6 +286,10 @@ pub(crate) fn order_layer(
             }
         }
         let mut isl = pending.swap_remove(best);
+        for p in std::mem::take(&mut isl.arachne) {
+            pos = p.last_point();
+            out.push(p);
+        }
         let roots = std::mem::take(&mut isl.walls.roots);
         isl.walls.emit(roots, &mut pos, seams, li, &mut out);
         // Bambu prints an island's gap fill right after its walls.

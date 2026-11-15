@@ -25,6 +25,11 @@
 // narrower outer wall for small islands.
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, scaled};
+
+// Arachne lives beside the classic generator (src/arachne/), declared here
+// so the walls stay one module tree.
+#[path = "arachne/mod.rs"]
+pub(crate) mod arachne;
 use nudl_profile::PrintConfig;
 
 use crate::gap_fill::{GapParams, make_gap_fill};
@@ -64,6 +69,10 @@ pub(crate) struct IslandWalls {
     pub(crate) fill_base: ExPolygons,
     /// Gap fill between and inside the walls, printed after the walls.
     pub(crate) gap_fill: Vec<ExtrusionPath>,
+    /// Arachne's variable-width walls, in print order (`wall_generator =
+    /// arachne`); empty for classic walls. `loops` then mirrors the closed
+    /// ones, for the seam placer only.
+    pub(crate) arachne: Vec<arachne::ArachneWall>,
 }
 
 /// Line widths of the walls and infill on a layer, mm.
@@ -131,7 +140,16 @@ pub(crate) fn make_walls(
     };
     slices
         .iter()
-        .map(|island| island_walls(island, height, widths, cfg, nb, upper_grown.as_ref()))
+        .map(|island| {
+            if cfg.arachne.enabled {
+                // Bambu's `process_arachne`; classic where Arachne cannot
+                // build its Voronoi diagram.
+                if let Some(w) = arachne::island_walls(island, height, widths, cfg, nb, nb.lower.is_none()) {
+                    return w;
+                }
+            }
+            island_walls(island, height, widths, cfg, nb, upper_grown.as_ref())
+        })
         .collect()
 }
 
@@ -337,6 +355,7 @@ fn island_walls(
         loops,
         fill_base,
         gap_fill,
+        arachne: Vec::new(),
     }
 }
 

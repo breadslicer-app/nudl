@@ -10,6 +10,8 @@ description = "The FDM slicing engine: layers, walls, surface classification, in
 workspace = true
 
 [dependencies]
+boostvoronoi = "0.12.1"
+clipper2-rust.workspace = true
 nudl-geom.workspace = true
 nudl-profile.workspace = true
 rayon.workspace = true
@@ -22,3 +24,4 @@ anyhow.workspace = true
 sc-mesh-fixtures.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true
+serde_json.workspace = true
