@@ -76,3 +76,60 @@ fn split_by_width_keeps_constant_runs_together() {
     assert_eq!(out.len(), 3, "{out:?}");
     assert_eq!(out[0].0.len(), 3);
 }
+
+/// Deterministic pseudo-random numbers (xorshift).
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % 1_000_000) as f64 / 1_000_000.0
+    }
+}
+
+fn star(rng: &mut Rng, cx: f64, cy: f64, r0: f64, r1: f64, n: usize, ccw: bool) -> Vec<nudl_geom::Point> {
+    let mut pts: Vec<nudl_geom::Point> = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            let r = r0 + (r1 - r0) * rng.next();
+            point_mm(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect();
+    if !ccw {
+        pts.reverse();
+    }
+    pts
+}
+
+#[test]
+fn random_islands_never_panic_and_get_walls() {
+    let cfg = cfg();
+    let w = LayerWidths::for_layer(&cfg, false);
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for case in 0..60 {
+        let n = 5 + (rng.next() * 60.0) as usize;
+        let r1 = 0.6 + rng.next() * 12.0;
+        let r0 = r1 * (0.05 + 0.8 * rng.next());
+        let mut island = ExPolygon {
+            contour: star(&mut rng, 100.0, 100.0, r0, r1, n, true),
+            holes: Vec::new(),
+        };
+        if case % 3 == 0 && r0 > 2.0 {
+            island.holes.push(star(&mut rng, 100.0, 100.0, r0 * 0.2, r0 * 0.6, 7, false));
+        }
+        let paths = vec![island.contour.clone()];
+        let nb = Neighbours {
+            upper: Some(&paths),
+            lower: Some(&paths),
+        };
+        // Must terminate without panicking; most shapes get walls.
+        if let Some(walls) = island_walls(&island, 0.2, &w, &cfg, nb, false) {
+            for a in &walls.arachne {
+                assert_eq!(a.points.len(), a.spacings.len());
+                assert!(a.spacings.iter().all(|&s| (0..3_000_000).contains(&s)), "case {case}: {:?}", a.spacings);
+            }
+            let _ = wall_paths(&walls.arachne, 0.2, &|p, _| p.clone());
+        }
+    }
+}

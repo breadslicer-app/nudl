@@ -20,8 +20,13 @@ arch-sup|arch.stl|enable_support=1
 mushroom-sup|mushroom.stl|enable_support=1
 ledge-sup|ledge.stl|enable_support=1
 benchy-sup|3DBenchy.stl|enable_support=1
+benchy-arachne|3DBenchy.stl|wall_generator=arachne
+wedge-arachne|wedge.stl|wall_generator=arachne
+thin-arachne|thin.stl|wall_generator=arachne
+shelf-arachne|shelf.stl|wall_generator=arachne
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
+[ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
 echo "$suite" | while IFS='|' read -r name model sets; do
   [ -n "$name" ] || continue
   if [ "$make_oracles" = "--make-oracles" ] || [ ! -f "$O/$name/oracle.gcode.3mf" ]; then
@@ -32,5 +37,5 @@ echo "$suite" | while IFS='|' read -r name model sets; do
   for kv in $sets; do args+=(--set "$kv"); done
   t=$( { "$nudl" slice "$M/$model" -o "$OUT/$name.gcode.3mf" --bed cool "${args[@]}" | grep -o "total [0-9.]* ms"; } 2>&1 )
   echo "== $name ($t)"
-  "$nudl" compare "$O/$name/oracle.gcode.3mf" "$OUT/$name.gcode.3mf" | grep -E "verdict|filament g|retractions|Support|Brim|Skirt" | sed 's/^/  /'
+  "$nudl" compare "$O/$name/oracle.gcode.3mf" "$OUT/$name.gcode.3mf" | grep -E "verdict|filament g|retractions|Support|Brim|Skirt|wall mm" | sed 's/^/  /'
 done

@@ -12,6 +12,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Whole suite (Benchy, auto brim, brim+skirt, supports on 5 models) vs Bambu:
   `scripts/oracle_suite.sh [nudl.exe] [--make-oracles]`; test models come from `scripts/make_test_models.py`.
 - Bambu's source (02.07.01.62, the installed version) for porting: `.local/BambuStudio/src` (sparse clone of `src/`).
+- Arachne (`--set wall_generator=arachne`; classic is the A1 default): `crates/engine/src/arachne/`, declared from
+  `perimeters.rs`. Thin-wall test models: `scripts/make_arachne_models.py` (wedge 0.2→3 mm, strokes); their oracles
+  are in `oracle_suite.sh`. Keep it a line-by-line port: several passes depend on libslic3r's `std::list` order
+  (`emplace_front`) and `ankerl` set order, which the arenas mirror; don't "simplify" those away. The Voronoi is
+  `boostvoronoi` (Boost.Polygon port) with Bambu's repair by rotation; an island it can't build falls back to classic.
 - Support debug timings: `NUDL_SUPPORT_DEBUG=1 nudl slice ... --set enable_support=1`.
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...`;
