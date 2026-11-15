@@ -60,6 +60,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Compare against the Bambu oracle (filament grams, estimated time, per-layer paths) before calling a change done.
 - `libs/` are Breadslicer crates: change them freely, and list each change in `libs/README.md`.
 - Bambu Studio's CLI accepts our flattened profiles only with `"from": "system"` and `"type"` set (the oracle script does it).
+- The user's own Bambu Studio presets live in `%APPDATA%/BambuStudio/user/<account id>/{machine,process,filament}`;
+  `VendorDir::installed()` reads them before the system profiles (a user preset `inherits` a system one, never another
+  preset) and compatibility follows the inherited system profile. Slice with them: `nudl slice <model> --process "<name>"
+  --filament "<name>" [--machine "<name>"]`; the GUI pickers list the compatible ones from the start.
 - Machine limits: Bambu's GUI writes the profile's (A1: `M201 X12000 Y12000`, `GCode.cpp` `print_machine_envelope`);
   its CLI clamps x/y/travel to 6000 from `resources/profiles/BBL/cli_config.json` (`cli_safe_acceleration_*`), so every
   `bambu_oracle.sh` oracle has 6000 by design. nudl follows the GUI; to compare times with a CLI oracle slice with

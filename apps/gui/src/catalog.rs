@@ -3,7 +3,8 @@
 //! The pickers show the profiles the user has used (the bundled A1 set the
 //! first time) and "Ver todos…", which lists every compatible profile of an
 //! installed Bambu Studio. Choosing one adds it to the used list, saved in
-//! `%APPDATA%\nudl\used_profiles.json`.
+//! `%APPDATA%\nudl\used_profiles.json`. The user's own Bambu Studio presets
+//! (`%APPDATA%\BambuStudio\user\<id>`) are offered too, from the start.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -48,23 +49,25 @@ impl Catalog {
         let bundled = nudl_profile::bundled::a1_standard_pla()?;
         let name = |r: &RawConfig| r.str("name").unwrap_or_default().to_owned();
         let bundled_names = [name(&bundled.machine), name(&bundled.process), name(&bundled.filament)];
-        let vendor_root = std::env::var_os("APPDATA")
-            .map(|d| PathBuf::from(d).join("BambuStudio").join("system").join("BBL"))
-            .filter(|p| p.join("machine").is_dir());
+        let vendor = VendorDir::installed();
+        let vendor_root = vendor.as_ref().map(|v| v.root().to_path_buf());
         let mut all: [Vec<String>; 3] = Default::default();
-        if let Some(root) = &vendor_root {
+        if let Some(v) = &vendor {
             for (i, kind) in KINDS.iter().enumerate() {
-                let Ok(dir) = std::fs::read_dir(root.join(kind.folder())) else { continue };
-                all[i] = dir
-                    .filter_map(|e| {
-                        let p = e.ok()?.path();
-                        if p.extension()?.to_str()? != "json" {
-                            return None;
-                        }
-                        Some(p.file_stem()?.to_str()?.to_owned())
-                    })
-                    .collect();
+                if let Ok(dir) = std::fs::read_dir(v.root().join(kind.folder())) {
+                    all[i] = dir
+                        .filter_map(|e| {
+                            let p = e.ok()?.path();
+                            if p.extension()?.to_str()? != "json" {
+                                return None;
+                            }
+                            Some(p.file_stem()?.to_str()?.to_owned())
+                        })
+                        .collect();
+                }
+                all[i].extend(v.user_presets(*kind));
                 all[i].sort();
+                all[i].dedup();
             }
         }
         let mut used = bundled_names.clone().map(|n| vec![n]);
@@ -81,15 +84,48 @@ impl Catalog {
                 }
             }
         }
-        Ok(Self {
+        let mut cat = Self {
             bundled,
             bundled_names,
-            vendor: vendor_root.clone().map(VendorDir::new),
+            vendor,
             vendor_root,
             compat: RefCell::new(HashMap::new()),
             all,
             used,
-        })
+        };
+        cat.offer_user_presets();
+        Ok(cat)
+    }
+
+    /// Adds the user's own Bambu Studio presets that fit the current machine
+    /// to the pickers (after what was used), so they show without browsing.
+    fn offer_user_presets(&mut self) {
+        let Some(v) = &self.vendor else { return };
+        let machine = self.used[0].first().cloned().unwrap_or_default();
+        for (i, kind) in KINDS.iter().enumerate() {
+            let mine: Vec<String> = v
+                .user_presets(*kind)
+                .into_iter()
+                .filter(|n| !self.used[i].contains(n) && self.base_name(*kind, n).is_some())
+                .collect();
+            for n in mine {
+                if self.compatible(*kind, &n, &machine) {
+                    self.used[i].push(n);
+                }
+            }
+        }
+    }
+
+    /// The system profile a profile stands for: itself, or for a user preset
+    /// the system profile it inherits. `None` when it inherits nothing.
+    fn base_name(&self, kind: Kind, name: &str) -> Option<String> {
+        match &self.vendor {
+            Some(v) if v.is_user_preset(kind, name) => v
+                .inherited_value(kind, name, "inherits")
+                .and_then(|p| p.as_str().map(str::to_owned))
+                .filter(|p| !p.is_empty()),
+            _ => Some(name.to_owned()),
+        }
     }
 
     /// Profiles of `kind` that fit the machine `machine`, filtered by `query`.
@@ -100,9 +136,15 @@ impl Catalog {
         if !self.all[i].contains(&self.bundled_names[i]) {
             out.push(self.bundled_names[i].clone());
         }
-        out.extend(self.all[i].iter().filter(|n| match kind {
-            Kind::Machine => n.starts_with("Bambu Lab A1 ") && n.ends_with("nozzle") && !n.contains("mini"),
-            Kind::Process | Kind::Filament => n.contains("@BBL A1") && !n.contains("@BBL A1M"),
+        out.extend(self.all[i].iter().filter(|n| {
+            let Some(base) = self.base_name(kind, n) else { return false };
+            match kind {
+                Kind::Machine => base.starts_with("Bambu Lab A1 ") && base.ends_with("nozzle") && !base.contains("mini"),
+                // A user preset is offered when it fits, whatever its name.
+                Kind::Process | Kind::Filament => {
+                    base != **n || (n.contains("@BBL A1") && !n.contains("@BBL A1M"))
+                }
+            }
         }).cloned());
         out.retain(|n| (q.is_empty() || n.to_lowercase().contains(&q)) && self.compatible(kind, n, machine));
         out
@@ -128,6 +170,9 @@ impl Catalog {
                 Kind::Filament => &self.bundled.filament,
             };
             raw.get("compatible_printers").and_then(list)
+        } else if let Some(v) = self.vendor.as_ref().filter(|v| v.is_user_preset(kind, name)) {
+            // A user preset keeps the list of the system profile it inherits.
+            v.inherited_value(kind, name, "compatible_printers").as_ref().and_then(list)
         } else {
             self.vendor_root
                 .as_ref()
@@ -145,9 +190,12 @@ impl Catalog {
         if kind == Kind::Machine {
             return true;
         }
+        // A user printer preset is compatible with what its system printer is.
+        let machine = self.base_name(Kind::Machine, machine).unwrap_or_else(|| machine.to_owned());
+        let Some(base) = self.base_name(kind, name) else { return false };
         match self.compatible_printers(kind, name) {
-            Some(list) => list.iter().any(|m| m == machine),
-            None => name.ends_with(&compat_suffix(machine)),
+            Some(list) => list.contains(&machine),
+            None => base.ends_with(&compat_suffix(&machine)),
         }
     }
 

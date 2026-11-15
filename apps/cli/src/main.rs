@@ -56,6 +56,9 @@ SLICE OPTIONS:
       --gcode <file>     Also write the plain G-code
       --profiles <dir>   Flattened machine.json/process.json/filament.json
                          (default: bundled A1 0.4 / 0.20mm Standard / PLA Basic)
+      --machine <name>   A profile by name from the installed Bambu Studio,
+      --process <name>   your own presets included (replaces that one of
+      --filament <name>  the bundled or --profiles set)
       --bed <plate>      textured (default), smooth, cool, engineering
       --set key=value    Override a profile option (repeatable), e.g. --set sparse_infill_density=20%
       --no-timelapse     Leave out the timelapse moves
@@ -105,6 +108,8 @@ struct SliceArgs {
     output: Option<PathBuf>,
     gcode: Option<PathBuf>,
     profiles: Option<PathBuf>,
+    /// `--machine`, `--process`, `--filament`: profiles by name from the installed Bambu Studio.
+    named: [Option<String>; 3],
     bed: BedType,
     sets: Vec<(String, String)>,
     timelapse: bool,
@@ -121,6 +126,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         output: None,
         gcode: None,
         profiles: None,
+        named: [None, None, None],
         bed: BedType::TexturedPei,
         sets: Vec::new(),
         timelapse: true,
@@ -142,6 +148,9 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
             "-o" | "--output" => out.output = Some(value(a)?.into()),
             "--gcode" => out.gcode = Some(value(a)?.into()),
             "--profiles" => out.profiles = Some(value(a)?.into()),
+            "--machine" => out.named[0] = Some(value(a)?),
+            "--process" => out.named[1] = Some(value(a)?),
+            "--filament" => out.named[2] = Some(value(a)?),
             "--bed" => {
                 out.bed = match value(a)?.as_str() {
                     "textured" => BedType::TexturedPei,
@@ -240,10 +249,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let t_total = Instant::now();
 
     let t = Instant::now();
-    let set = match &a.profiles {
+    let mut set = match &a.profiles {
         Some(dir) => ProfileSet::read_dir(dir)?,
         None => nudl_profile::bundled::a1_standard_pla()?,
     };
+    apply_named_profiles(&mut set, &a.named)?;
     if a.filaments.len() > 1 && !bench {
         return slice_multi(&a, &set, t_total);
     }
@@ -509,6 +519,25 @@ fn bench_runs(
     Ok(())
 }
 
+/// `--machine`, `--process`, `--filament`: profiles by name from the
+/// installed Bambu Studio, the user's own presets included.
+fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Result<()> {
+    if named.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let vendor = VendorDir::installed()
+        .context("--machine/--process/--filament need Bambu Studio installed (its profiles are read from it)")?;
+    let slots = [(Kind::Machine, &mut set.machine), (Kind::Process, &mut set.process), (Kind::Filament, &mut set.filament)];
+    for ((kind, raw), name) in slots.into_iter().zip(named) {
+        if let Some(name) = name {
+            *raw = vendor
+                .flatten(kind, name)
+                .with_context(|| format!("profile {name:?} not found in Bambu Studio's {} profiles or your presets", kind.folder()))?;
+        }
+    }
+    Ok(())
+}
+
 fn profiles_import(args: &[String]) -> Result<()> {
     let [vendor, out, rest @ ..] = args else {
         bail!("usage: nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]");
@@ -518,7 +547,7 @@ fn profiles_import(args: &[String]) -> Result<()> {
         rest.get(1).map_or("0.20mm Standard @BBL A1", String::as_str),
         rest.get(2).map_or("Bambu PLA Basic @BBL A1", String::as_str),
     ];
-    let vendor = VendorDir::new(vendor);
+    let vendor = VendorDir::new(vendor).with_user(nudl_profile::bambu_user_dirs(&nudl_profile::bambu_user_root()));
     let set = ProfileSet {
         machine: vendor.flatten(Kind::Machine, names[0])?,
         process: vendor.flatten(Kind::Process, names[1])?,

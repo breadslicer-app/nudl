@@ -239,40 +239,142 @@ fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// A vendor folder of Bambu Studio profiles, such as
-/// `%APPDATA%\BambuStudio\system\BBL` or `resources\profiles\BBL`.
+/// `%APPDATA%\BambuStudio\system\BBL` or `resources\profiles\BBL`, and
+/// optionally the user's own presets on top ([`VendorDir::with_user`]).
 #[derive(Clone, Debug)]
 pub struct VendorDir {
     root: PathBuf,
+    /// User preset folders (`%APPDATA%\BambuStudio\user\<id>`), looked at
+    /// before `root`.
+    user: Vec<PathBuf>,
 }
 
 impl VendorDir {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            user: Vec::new(),
+        }
+    }
+
+    /// Also finds the user presets in `dirs` (each with `machine`,
+    /// `process` and `filament` folders, as Bambu Studio keeps them). A user
+    /// preset `inherits` a system profile by name, as in Bambu Studio.
+    #[must_use]
+    pub fn with_user(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.user = dirs;
+        self
+    }
+
+    /// The installed Bambu Studio's system profiles
+    /// (`%APPDATA%\BambuStudio\system\BBL`), with the user's presets.
+    #[must_use]
+    pub fn installed() -> Option<Self> {
+        let base = PathBuf::from(std::env::var_os("APPDATA")?).join("BambuStudio");
+        let root = base.join("system").join("BBL");
+        root.join("machine")
+            .is_dir()
+            .then(|| Self::new(root).with_user(bambu_user_dirs(&base.join("user"))))
+    }
+
+    /// The system folder.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     fn file(&self, kind: Kind, name: &str) -> PathBuf {
+        self.user_file(kind, name).unwrap_or_else(|| self.system_file(kind, name))
+    }
+
+    fn system_file(&self, kind: Kind, name: &str) -> PathBuf {
         self.root.join(kind.folder()).join(format!("{name}.json"))
+    }
+
+    fn user_file(&self, kind: Kind, name: &str) -> Option<PathBuf> {
+        self.user
+            .iter()
+            .map(|d| d.join(kind.folder()).join(format!("{name}.json")))
+            .find(|p| p.is_file())
+    }
+
+    /// The user presets of `kind`, by name, sorted.
+    #[must_use]
+    pub fn user_presets(&self, kind: Kind) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .user
+            .iter()
+            .filter_map(|d| std::fs::read_dir(d.join(kind.folder())).ok())
+            .flatten()
+            .filter_map(|e| {
+                let p = e.ok()?.path();
+                if p.extension()? != "json" {
+                    return None;
+                }
+                p.file_stem()?.to_str().map(str::to_owned)
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Whether `name` is one of the user's presets.
+    #[must_use]
+    pub fn is_user_preset(&self, kind: Kind, name: &str) -> bool {
+        self.user_file(kind, name).is_some()
+    }
+
+    /// The first value of `key` along `name`'s `inherits` chain, as written
+    /// in the files (not flattened): the leaf's, else its parent's, etc.
+    #[must_use]
+    pub fn inherited_value(&self, kind: Kind, name: &str, key: &str) -> Option<Value> {
+        let mut name = name.to_owned();
+        let mut user_ok = true;
+        for _ in 0..32 {
+            let path = if user_ok {
+                self.file(kind, &name)
+            } else {
+                self.system_file(kind, &name)
+            };
+            let raw = RawConfig::read(&path).ok()?;
+            if let Some(v) = raw.get(key) {
+                return Some(v.clone());
+            }
+            name = raw.str("inherits").filter(|p| !p.is_empty())?.to_owned();
+            // A user preset inherits a system profile, never another preset.
+            user_ok = false;
+        }
+        None
     }
 
     /// Loads profile `name` of `kind` with its `inherits` chain and `include`
     /// files resolved. The result keeps `name` and drops the file metadata.
     pub fn flatten(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
-        self.flatten_inner(kind, name, 0)
+        self.flatten_inner(kind, name, 0, true)
     }
 
-    fn flatten_inner(&self, kind: Kind, name: &str, depth: u32) -> Result<RawConfig, ProfileError> {
+    /// `user_ok`: whether `name` may be a user preset. Only the leaf can be:
+    /// a user preset inherits a system profile, as in Bambu Studio, and the
+    /// system profiles inherit system profiles.
+    fn flatten_inner(&self, kind: Kind, name: &str, depth: u32, user_ok: bool) -> Result<RawConfig, ProfileError> {
         if depth > 32 {
             return Err(ProfileError::InheritanceCycle { name: name.to_owned() });
         }
-        let own = RawConfig::read(&self.file(kind, name))?;
+        let path = if user_ok {
+            self.file(kind, name)
+        } else {
+            self.system_file(kind, name)
+        };
+        let own = RawConfig::read(&path)?;
         let mut out = match own.str("inherits") {
-            Some(parent) if !parent.is_empty() => self.flatten_inner(kind, parent, depth + 1)?,
+            Some(parent) if !parent.is_empty() => self.flatten_inner(kind, parent, depth + 1, false)?,
             _ => RawConfig::default(),
         };
         if let Some(Value::Array(includes)) = own.get("include") {
             for inc in includes.iter().filter_map(Value::as_str) {
-                let mut part = RawConfig::read(&self.file(kind, inc))?;
+                let mut part = RawConfig::read(&self.system_file(kind, inc))?;
                 part.map.remove("name");
                 out.merge(&part);
             }
@@ -283,6 +385,32 @@ impl VendorDir {
         }
         Ok(out)
     }
+}
+
+/// Bambu Studio's folder of user presets, `%APPDATA%/BambuStudio/user`
+/// (empty when `APPDATA` is not set: nothing is found there).
+#[must_use]
+pub fn bambu_user_root() -> PathBuf {
+    std::env::var_os("APPDATA").map_or_else(PathBuf::new, |d| PathBuf::from(d).join("BambuStudio").join("user"))
+}
+
+/// The user preset folders under Bambu Studio's `user` folder (one per
+/// account id, or `default` when signed out), most recently changed first.
+#[must_use]
+pub fn bambu_user_dirs(user_root: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(user_root) else { return Vec::new() };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = dir
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            let newest = ["machine", "process", "filament"]
+                .iter()
+                .filter_map(|k| std::fs::metadata(p.join(k)).and_then(|m| m.modified()).ok())
+                .max()?;
+            Some((newest, p))
+        })
+        .collect();
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
+    dirs.into_iter().map(|(_, p)| p).collect()
 }
 
 /// Loads machine, process and filament by name from `vendor` and merges them
