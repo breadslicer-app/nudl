@@ -76,12 +76,34 @@ impl std::fmt::Display for SliceError {
 
 impl std::error::Error for SliceError {}
 
-/// Slices `mesh` (bed coordinates, mm, resting on Z = 0) into toolpaths.
+/// One object on the plate, for what Bambu decides per object: the auto
+/// brim's width and the area the A1 levels before printing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlateObject {
+    /// Its footprint on the bed (the XY convex hull of its mesh), mm.
+    pub footprint: Vec<[f64; 2]>,
+    /// Its bounding box on the bed, mm: `(min, max)`.
+    pub bounds: ([f64; 3], [f64; 3]),
+}
+
+/// Slices `mesh` (bed coordinates, mm, resting on Z = 0) into toolpaths, as
+/// one object.
 ///
 /// # Errors
 ///
 /// See [`SliceError`].
 pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, SliceError> {
+    slice_plate(mesh, &[], cfg)
+}
+
+/// Slices `mesh`, the plate's objects merged, knowing which `objects` it
+/// holds (empty: the whole mesh is one object). Each first-layer island
+/// belongs to the object whose footprint covers most of it.
+///
+/// # Errors
+///
+/// See [`SliceError`].
+pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfig) -> Result<SlicedPrint, SliceError> {
     let mut timings = Vec::new();
     let mut clock = Instant::now();
     let mut lap = |name: &'static str, timings: &mut Vec<(&'static str, Duration)>| {
@@ -267,12 +289,32 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .collect();
     lap("ordering", &mut timings);
 
-    add_skirt_and_brim(&mut layers, &slices, &first_uncompensated, max_z, cfg);
+    let groups = brim_objects(&first_uncompensated, objects, max_z);
+    let mut hull = add_skirt_and_brim(&mut layers, &slices, &first_uncompensated, &groups, cfg);
     lap("brim", &mut timings);
 
+    // Bambu's `first_layer_projection`: every object's bounding box and the
+    // first layer's convex hull (islands, support, brim, skirt).
+    if let Some(first) = slices.first() {
+        hull.extend(first.iter().flat_map(|p| p.contour.iter().copied()));
+    }
+    if let Some(l) = layers.first() {
+        hull.extend(l.support_islands.iter().flat_map(|p| p.contour.iter().copied()));
+    }
+    let mut leveling_bounds = points_bounds(&hull);
+    let object_boxes: Vec<((f64, f64), (f64, f64))> = if objects.is_empty() {
+        mesh_xy_bounds(mesh).into_iter().collect()
+    } else {
+        objects.iter().map(|o| ((o.bounds.0[0], o.bounds.0[1]), (o.bounds.1[0], o.bounds.1[1]))).collect()
+    };
     let first_layer_bounds = layers
         .first()
         .map_or(((0.0, 0.0), (0.0, 0.0)), |l| xy_bounds(&l.paths));
+    for (lo, hi) in object_boxes {
+        let (flo, fhi) = &mut leveling_bounds;
+        *flo = (flo.0.min(lo.0), flo.1.min(lo.1));
+        *fhi = (fhi.0.max(hi.0), fhi.1.max(hi.1));
+    }
     let all = layers.iter().map(|l| xy_bounds(&l.paths)).fold(
         ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)),
         |(lo, hi), (a, b)| ((lo.0.min(a.0), lo.1.min(a.1)), (hi.0.max(b.0), hi.1.max(b.1))),
@@ -281,25 +323,103 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     Ok(SlicedPrint {
         layers,
         first_layer_bounds,
+        leveling_bounds,
         bounds: ((all.0.0, all.0.1, 0.0), (all.1.0, all.1.1, top)),
         timings,
     })
 }
 
+/// The first layer's islands per object, with each object's height, for the
+/// brim (Bambu's volume groups, one per object here).
+fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f64) -> Vec<brim::BrimObject> {
+    if objects.len() <= 1 {
+        let height = objects.first().map_or(max_z, |o| o.bounds.1[2] - o.bounds.0[2]);
+        return vec![brim::BrimObject {
+            islands: first.clone(),
+            height,
+        }];
+    }
+    let footprints: Vec<Paths> = objects
+        .iter()
+        .map(|o| vec![o.footprint.iter().map(|p| nudl_geom::point_mm(p[0], p[1])).collect()])
+        .collect();
+    let mut groups: Vec<brim::BrimObject> = objects
+        .iter()
+        .map(|o| brim::BrimObject {
+            islands: Vec::new(),
+            height: o.bounds.1[2] - o.bounds.0[2],
+        })
+        .collect();
+    for island in first {
+        let paths = island.to_paths();
+        let overlap = |k: usize| -> f64 {
+            nudl_geom::intersection(&paths, &footprints[k]).iter().map(|p| nudl_geom::area(p).abs()).sum()
+        };
+        let (cx, cy) = {
+            let (lo, hi) = island.bounds();
+            (nudl_geom::unscaled(lo.x + hi.x) / 2.0, nudl_geom::unscaled(lo.y + hi.y) / 2.0)
+        };
+        let centre_dist = |k: usize| -> f64 {
+            let (lo, hi) = objects[k].bounds;
+            ((lo[0] + hi[0]) / 2.0 - cx).hypot((lo[1] + hi[1]) / 2.0 - cy)
+        };
+        let areas: Vec<f64> = (0..objects.len()).map(overlap).collect();
+        let best = if areas.iter().any(|&a| a > 0.0) {
+            (0..objects.len()).fold(0, |b, k| if areas[k] > areas[b] { k } else { b })
+        } else {
+            (0..objects.len()).fold(0, |b, k| if centre_dist(k) < centre_dist(b) { k } else { b })
+        };
+        groups[best].islands.push(island.clone());
+    }
+    groups
+}
+
+/// The mesh's XY bounds, mm (`None` when it has no vertex).
+fn mesh_xy_bounds(mesh: &IndexedMesh) -> Option<((f64, f64), (f64, f64))> {
+    let v = mesh.vertices();
+    if v.is_empty() {
+        return None;
+    }
+    let mut lo = (f64::MAX, f64::MAX);
+    let mut hi = (f64::MIN, f64::MIN);
+    for p in v {
+        let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    Some((lo, hi))
+}
+
+/// Bounds of `points`, mm: `(min, max)`.
+fn points_bounds(points: &[Point]) -> ((f64, f64), (f64, f64)) {
+    let mut lo = (f64::MAX, f64::MAX);
+    let mut hi = (f64::MIN, f64::MIN);
+    for p in points {
+        let (x, y) = (nudl_geom::unscaled(p.x), nudl_geom::unscaled(p.y));
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    (lo, hi)
+}
+
 /// Puts Bambu's skirt and brim at the start of the first layers: skirt, then
-/// brim, then the object (Bambu's `GCode::process_layer` order).
+/// brim, then the object (Bambu's `GCode::process_layer` order). Returns the
+/// points they add to the first layer's convex hull: the brim's area and the
+/// skirt's outer edge.
 fn add_skirt_and_brim(
     layers: &mut [LayerToolpaths],
     slices: &[nudl_geom::ExPolygons],
     first_uncompensated: &nudl_geom::ExPolygons,
-    object_height: f64,
+    objects: &[brim::BrimObject],
     cfg: &PrintConfig,
-) {
+) -> Vec<Point> {
+    let mut hull = Vec::new();
     if layers.is_empty() {
-        return;
+        return hull;
     }
     let support_islands = layers[0].support_islands.clone();
-    let brim = brim::make_brim(first_uncompensated, &support_islands, object_height, cfg);
+    let brim = brim::make_brim(objects, &support_islands, cfg);
+    hull.extend(brim.area.iter().flat_map(|p| p.contour.iter().copied()));
     // The skirt goes around everything printed up to its height, and the
     // brim (Bambu's first layer convex hull, which only exists with a brim).
     let skirt_layers = (cfg.skirt_height as usize).min(layers.len());
@@ -319,6 +439,9 @@ fn add_skirt_and_brim(
             points.extend(support_islands.iter().flat_map(|p| p.contour.iter().copied()));
         }
         skirt = brim::make_skirt(&points, cfg);
+        // Bambu's `m_skirt_convex_hull`: the skirt's outer edge.
+        let half = nudl_geom::scaled(0.5 * brim::brim_spacing(cfg)) as f64;
+        hull.extend(nudl_geom::offset(&skirt, half, nudl_geom::Join::Round).into_iter().flatten());
     }
     for (i, layer) in layers.iter_mut().enumerate().take(skirt_layers.max(1)) {
         let mut head = if i < skirt_layers {
@@ -347,6 +470,7 @@ fn add_skirt_and_brim(
         head.append(&mut layer.paths);
         layer.paths = head;
     }
+    hull
 }
 
 /// `n` zeros in front of a per-path list (kept empty when empty).

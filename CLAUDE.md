@@ -100,6 +100,13 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   are generated already along Y, or the oracle and nudl see different orientations.
 - `tree(auto)` + style `default` is Bambu's *organic* tree support (`TreeSupport3D.cpp`), not `TreeSupport.cpp`'s
   hybrid; `crates/engine/src/support/` follows it (simplifications listed in its module doc).
+- Support speed work must not change output: compare `md5sum` of `nudl slice ... --gcode` before/after on the
+  support models, built from the same base commit. Volumes are precalculated per radius only up to Bambu's
+  `radius_until_layer`; anything else is built lazily per layer (`OnceLock`), so results never depend on what was
+  precalculated.
+- Known tree-support gap (body +13–33% vs Bambu, all above layer 1): Bambu's top support layer already holds ~3–5×
+  fewer, merged islands (shelf: 39 vs ~180 tips). The organic smoothing is a line-by-line port and is not the cause;
+  look at tip sampling / the first propagation step.
 - `nudl-check` flags `support-floating` (support with nothing within 2 mm on the 2 layers below; G2/G3 sampled along the
   arc). Bambu's own trees pass it; keep it that way when changing the check.
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.

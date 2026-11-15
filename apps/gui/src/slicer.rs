@@ -115,9 +115,22 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
         let parts = by_slot(&job);
         let merge_ms = ms(t);
         let t = Instant::now();
+        // Every object, for what the engine decides per object (the auto
+        // brim); one object needs nothing.
+        let plate: Vec<nudl_engine::PlateObject> = if job.meshes.len() > 1 {
+            job.meshes
+                .par_iter()
+                .map(|w| nudl_engine::PlateObject {
+                    footprint: nudl_model::footprint_of(&w.mesh).hull,
+                    bounds: (w.min, w.max),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let sliced: Result<Vec<(usize, nudl_engine::SlicedPrint)>, _> = parts
             .par_iter()
-            .map(|(slot, mesh)| nudl_engine::slice(mesh, &cfg).map(|p| (*slot, p)))
+            .map(|(slot, mesh)| nudl_engine::slice_plate(mesh, &plate, &cfg).map(|p| (*slot, p)))
             .collect();
         let sliced = match sliced {
             Ok(p) => p,

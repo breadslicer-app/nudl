@@ -56,6 +56,7 @@ fn squares_of(layers: usize, h: f64, size: f64) -> SlicedPrint {
     SlicedPrint {
         layers,
         first_layer_bounds: ((x0, x0), (x1, x1)),
+        leveling_bounds: ((x0, x0), (x1, x1)),
         bounds: ((x0, x0, 0.0), (x1, x1, top)),
         timings: Vec::new(),
     }

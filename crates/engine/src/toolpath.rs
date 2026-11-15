@@ -154,6 +154,11 @@ pub struct SlicedPrint {
     /// Bounds of everything printed on the first layer, mm: `(min, max)`.
     /// The A1 start G-code levels the bed only over this area.
     pub first_layer_bounds: ((f64, f64), (f64, f64)),
+    /// The area the A1 levels before printing, mm: `(min, max)`. Bambu's
+    /// `first_layer_projection`: every object's bounding box and the first
+    /// layer's convex hull (islands, support, brim, skirt). All zero when
+    /// unknown; the writer then uses the print's bounds.
+    pub leveling_bounds: ((f64, f64), (f64, f64)),
     /// Bounds of the whole print, mm: `((min x, min y, min z), (max ...))`.
     pub bounds: ((f64, f64, f64), (f64, f64, f64)),
     /// How long each stage took, for `nudl bench`.

@@ -85,15 +85,49 @@ pub fn bounds(mesh: &IndexedMesh) -> ([f32; 3], [f32; 3]) {
 ///
 /// When the file cannot be read or parsed, or holds no triangles.
 pub fn load_on_bed(path: &Path, center: (f64, f64)) -> Result<IndexedMesh, LoadError> {
+    load_on_bed_parts(path, center).map(|(mesh, _)| mesh)
+}
+
+/// Where a part sits on the bed: its footprint (XY convex hull,
+/// counter-clockwise) and its bounds, mm.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Footprint {
+    pub hull: Vec<[f64; 2]>,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+/// The footprint of a mesh already in bed space.
+#[must_use]
+pub fn footprint_of(mesh: &IndexedMesh) -> Footprint {
+    let (lo, hi) = bounds(mesh);
+    let pts: Vec<[f64; 2]> = mesh.vertices().iter().map(|v| [f64::from(v[0]), f64::from(v[1])]).collect();
+    Footprint {
+        hull: hull::hull_2d(pts),
+        min: lo.map(f64::from),
+        max: hi.map(f64::from),
+    }
+}
+
+/// [`load_on_bed`], also giving each part's footprint on the bed (the parts
+/// the slicer decides per object for, such as the auto brim).
+///
+/// # Errors
+///
+/// When the file cannot be read or parsed, or holds no triangles.
+pub fn load_on_bed_parts(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh, Vec<Footprint>), LoadError> {
     let err = |e: &dyn fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
     let leaves = sc_sl1cer::sliceable_leaves(&loaded.graph).map_err(|e| err(&e))?;
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
+    // Each part's range of vertices.
+    let mut ranges = Vec::new();
     for leaf in leaves {
         let m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
         let base = u32::try_from(vertices.len()).map_err(|_| err(&"model too large"))?;
         vertices.extend_from_slice(m.vertices());
+        ranges.push(base as usize..vertices.len());
         for t in m.faces() {
             let [a, b, c] = t.vertices;
             let shift = |v| u32::try_from(usize::from(v)).unwrap_or(u32::MAX).saturating_add(base);
@@ -105,7 +139,27 @@ pub fn load_on_bed(path: &Path, center: (f64, f64)) -> Result<IndexedMesh, LoadE
     }
     let mut mesh = IndexedMesh::new(None, vertices, faces);
     place(&mut mesh, center);
-    Ok(mesh)
+    let placed = mesh.vertices();
+    let parts = ranges
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            let vs = &placed[r];
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for v in vs {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(f64::from(v[i]));
+                    hi[i] = hi[i].max(f64::from(v[i]));
+                }
+            }
+            Footprint {
+                hull: hull::hull_2d(vs.iter().map(|v| [f64::from(v[0]), f64::from(v[1])]).collect()),
+                min: lo,
+                max: hi,
+            }
+        })
+        .collect();
+    Ok((mesh, parts))
 }
 
 /// Moves `mesh` so its footprint is centred on `center` and it rests on Z = 0.

@@ -268,6 +268,18 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
         .fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(lo, hi), (a, b)| {
             ((lo.0.min(a.0), lo.1.min(a.1)), (hi.0.max(b.0), hi.1.max(b.1)))
         });
+    let leveling_bounds = prints
+        .iter()
+        .map(|(_, p)| p.leveling_bounds)
+        .filter(|b| b.1.0 > b.0.0)
+        .fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(lo, hi), (a, b)| {
+            ((lo.0.min(a.0), lo.1.min(a.1)), (hi.0.max(b.0), hi.1.max(b.1)))
+        });
+    let leveling_bounds = if leveling_bounds.1.0 > leveling_bounds.0.0 {
+        leveling_bounds
+    } else {
+        ((0.0, 0.0), (0.0, 0.0))
+    };
     let mut timings = Vec::new();
     for (_, p) in &prints {
         for &(name, d) in &p.timings {
@@ -281,6 +293,7 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
         SlicedPrint {
             layers,
             first_layer_bounds,
+            leveling_bounds,
             bounds,
             timings,
         },

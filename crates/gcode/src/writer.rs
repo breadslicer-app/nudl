@@ -1248,9 +1248,16 @@ fn write_gcode_inner(
 
     let ((bx0, by0, _), (bx1, by1, top)) = print.bounds;
     let ((fx0, fy0), (fx1, fy1)) = print.first_layer_bounds;
+    // The leveled area: Bambu's `first_layer_projection` when the engine
+    // gave it.
+    let ((lx0, ly0), (lx1, ly1)) = if print.leveling_bounds.1.0 > print.leveling_bounds.0.0 {
+        print.leveling_bounds
+    } else {
+        ((bx0, by0), (bx1, by1))
+    };
     let plate = PlateInfo {
-        print_min: (bx0, by0),
-        print_max: (bx1, by1),
+        print_min: (lx0, ly0),
+        print_max: (lx1, ly1),
         first_layer_min: (fx0, fy0),
         first_layer_max: (fx1, fy1),
         total_layer_count: print.layers.len(),
