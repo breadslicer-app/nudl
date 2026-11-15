@@ -270,6 +270,15 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
             } else {
                 overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg)
             };
+            // Paths with their own limit (the zonal pre-roof).
+            if paths.iter().any(|p| p.speed_cap > 0.0) {
+                speed_caps.resize(paths.len(), 0.0);
+                for (c, p) in speed_caps.iter_mut().zip(&paths) {
+                    if p.speed_cap > 0.0 {
+                        *c = if *c > 0.0 { c.min(p.speed_cap) } else { p.speed_cap };
+                    }
+                }
+            }
             // The support prints first (Bambu: support, then the islands).
             let support_paths = support::layer_paths(&support, i, support_heights[i], cfg);
             let mut support_islands = nudl_geom::ExPolygons::new();

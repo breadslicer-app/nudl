@@ -100,6 +100,8 @@ struct State {
 struct Shots {
     dir: PathBuf,
     step: u32,
+    /// The last layer the toolpath shot shows (`--layer`).
+    layer: Option<i32>,
 }
 
 pub(crate) struct App {
@@ -124,8 +126,10 @@ impl App {
         renderer: Renderer,
         catalog: Catalog,
         started: Instant,
-        screenshot_dir: Option<PathBuf>,
+        screenshot: Option<(PathBuf, Option<i32>)>,
+        sets: &[(String, String)],
     ) -> Rc<Self> {
+        let screenshot_dir = screenshot.as_ref().map(|(d, _)| d.clone());
         let latest = Arc::new(AtomicU64::new(0));
         let jobs = slicer::spawn(latest.clone(), |outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
@@ -134,9 +138,14 @@ impl App {
         let profiles = [0, 1, 2].map(|i| catalog.profile(KINDS[i], &names[i]).unwrap_or_default());
         // A screenshot run starts from the defaults, whatever was saved.
         let saved = if screenshot_dir.is_some() { Saved::default() } else { Saved::load() };
-        let overrides = Overrides {
+        let mut overrides = Overrides {
             map: saved.overrides.get(&names[1]).cloned().unwrap_or_default(),
         };
+        for (k, v) in sets {
+            overrides.set(k, v.clone());
+        }
+        // A screenshot of the Avanzado list shows the option set first.
+        let search = if screenshot_dir.is_some() { sets.first().map(|(k, _)| k.clone()).unwrap_or_default() } else { String::new() };
         let printers = printer::load();
         let app = Rc::new(Self {
             ui,
@@ -152,7 +161,7 @@ impl App {
                 overrides,
                 bed: PLATES[saved.plate.min(3)],
                 saved,
-                search: String::new(),
+                search,
                 browse_kind: 0,
                 drag: None,
                 package: None,
@@ -176,7 +185,7 @@ impl App {
             status_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
-            shots: RefCell::new(screenshot_dir.map(|dir| Shots { dir, step: 0 })),
+            shots: RefCell::new(screenshot.map(|(dir, layer)| Shots { dir, step: 0, layer })),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
         {
@@ -238,6 +247,11 @@ impl App {
             app.set_override("brim_type", v);
         });
         cb!(on_option_edited, |app, key: SharedString, value: SharedString| app.option_edited(&key, &value));
+        cb!(on_option_picked, |app, key: SharedString, index: i32| {
+            if let Some(v) = usize::try_from(index).ok().and_then(|i| settings::choice_value(&key, i)) {
+                app.option_edited(&key, v);
+            }
+        });
         cb!(on_option_reset, |app, key: SharedString| {
             app.st.borrow_mut().overrides.reset(&key);
             app.overrides_changed();
@@ -1011,11 +1025,15 @@ impl App {
             let rows: Vec<OptionRow> = settings::process_keys(&st.profiles[1])
                 .into_iter()
                 .filter(|k| q.is_empty() || k.to_lowercase().contains(&q) || settings::label(k).contains(&q))
-                .map(|k| OptionRow {
-                    label: settings::label(&k).into(),
-                    value: raw.get(&k).map(settings::display).unwrap_or_default().into(),
-                    changed: ov.contains_key(&k),
-                    key: k.into(),
+                .map(|k| {
+                    let value = raw.get(&k).map(settings::display).unwrap_or_default();
+                    OptionRow {
+                        label: settings::label(&k).into(),
+                        choice: settings::choice(&k, &value).and_then(|i| i32::try_from(i).ok()).unwrap_or(-1),
+                        value: value.into(),
+                        changed: ov.contains_key(&k),
+                        key: k.into(),
+                    }
                 })
                 .collect();
             self.ui.set_options(ModelRc::new(VecModel::from(rows)));
@@ -1628,7 +1646,7 @@ impl App {
     }
 
     fn shot_step(self: &Rc<Self>) {
-        let Some((dir, step)) = self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step)) else {
+        let Some((dir, step, shot_layer)) = self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.layer)) else {
             return;
         };
         let save = |name: &str| match self.ui.window().take_snapshot() {
@@ -1661,7 +1679,7 @@ impl App {
                 let n = self.ui.get_layer_count();
                 self.ui.set_show_paths(true);
                 self.ui.set_layer_lo(0);
-                self.ui.set_layer_hi((n / 2).max(0));
+                self.ui.set_layer_hi(shot_layer.map_or(n / 2, |l| l.clamp(0, (n - 1).max(0))).max(0));
                 self.update_layer_label();
                 self.request_render();
             }

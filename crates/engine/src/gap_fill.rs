@@ -212,6 +212,7 @@ fn variable_width(pl: &ThickPolyline, height: f64, out: &mut Vec<ExtrusionPath>)
                 closed: false,
                 width: w + height * (1.0 - std::f64::consts::FRAC_PI_4),
                 height,
+                speed_cap: 0.0,
             });
         }
     };

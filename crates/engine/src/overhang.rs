@@ -408,6 +408,7 @@ pub(crate) fn split_walls(
                 closed: false,
                 width,
                 height: p.height,
+                speed_cap: 0.0,
             });
             caps.push(cap);
             degrees.push(degree);
@@ -471,6 +472,7 @@ mod tests {
             closed: true,
             width: 0.42,
             height: 0.2,
+            speed_cap: 0.0,
         };
         let (paths, caps, _) = split_walls(vec![wall], &square(10.0), &lower, &c);
         assert!(paths.len() >= 2);

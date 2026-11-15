@@ -34,8 +34,8 @@ fn squares_of(layers: usize, h: f64, size: f64) -> SlicedPrint {
     let layers = (0..layers)
         .map(|i| {
             let mut paths = vec![
-                ExtrusionPath { role: Role::InnerWall, points: sq(0.62, size), closed: true, width: 0.45, height: h },
-                ExtrusionPath { role: Role::OuterWall, points: sq(0.21, size), closed: true, width: 0.42, height: h },
+                ExtrusionPath { role: Role::InnerWall, points: sq(0.62, size), closed: true, width: 0.45, height: h, speed_cap: 0.0 },
+                ExtrusionPath { role: Role::OuterWall, points: sq(0.21, size), closed: true, width: 0.42, height: h, speed_cap: 0.0 },
             ];
             let lines = ((size - 4.0) / 2.0) as u32;
             for k in 0..lines {
@@ -46,6 +46,7 @@ fn squares_of(layers: usize, h: f64, size: f64) -> SlicedPrint {
                     closed: false,
                     width: 0.45,
                     height: h,
+                    speed_cap: 0.0,
                 });
             }
             LayerToolpaths { index: i, print_z: h * (i + 1) as f64, height: h, paths, ..LayerToolpaths::default() }

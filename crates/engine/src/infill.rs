@@ -195,6 +195,13 @@ pub(crate) fn connect(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f6
     infill_connect::connect_infill(lines, boundary, scaled(spacing) as f64, scaled(anchor) as f64, scaled(anchor_max) as f64)
 }
 
+/// [`connect`] with a longer clip at the line ends (in spacings): lines
+/// that meet the boundary at a shallow angle do not block the arcs next to
+/// them (the zonal core, whose 3 families always have one such line).
+pub(crate) fn connect_clipped(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64, clip: f64) -> Vec<Path> {
+    infill_connect::connect_infill_clipped(lines, boundary, scaled(spacing) as f64, scaled(anchor) as f64, scaled(anchor_max) as f64, clip)
+}
+
 /// `plain` (a kind's region inside the island) with the walls' `overlap`
 /// added where it meets the walls: Bambu's fill surfaces reach into the
 /// inner wall by `infill_wall_overlap` / `top_bottom_infill_wall_overlap`,
@@ -247,6 +254,7 @@ pub(crate) fn make_fills(
         anchor_max: 1000.0,
         multiline: 1,
         lattice: (0.0, 0.0),
+        speed_cap: 0.0,
     };
     // (region, overlap, spec)
     let mut kinds: Vec<(&Paths, f64, Spec<'static>)> = vec![(
@@ -297,8 +305,18 @@ pub(crate) fn make_fills(
         tb_overlap,
         solid(static_pattern(crate::fill::effective_solid_pattern(&pat.top)), Role::TopSurface, widths.top, pat.top_density),
     ));
-    if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
-        kinds.push((&surfaces.sparse, in_overlap, sparse_spec(height, widths, cfg)));
+    let sparse = sparse_spec(height, widths, cfg);
+    let zonal = if sparse.pattern == crate::fill::zonal::PATTERN && cfg.sparse_infill_density > 0.0 {
+        zonal_kinds(&surfaces.sparse, &surfaces.preroof_t1, &surfaces.preroof_t2, &sparse, layer_index, cfg)
+    } else {
+        Vec::new()
+    };
+    if !zonal.is_empty() {
+        for (region, spec) in &zonal {
+            kinds.push((region, in_overlap, *spec));
+        }
+    } else if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
+        kinds.push((&surfaces.sparse, in_overlap, sparse));
     }
     let gap = crate::gap_fill::GapParams {
         perimeter_width: widths.top,
@@ -397,7 +415,36 @@ pub(crate) fn sparse_spec(height: f64, widths: &LayerWidths, cfg: &PrintConfig) 
         anchor_max,
         multiline: cfg.patterns.multiline as usize,
         lattice: (cfg.patterns.lattice_angle_1, cfg.patterns.lattice_angle_2),
+        speed_cap: 0.0,
     }
+}
+
+/// The zonal infill's regions of a layer's `sparse` area and how each is
+/// filled: the core (all but T-1), T-2's extra lines and T-1's lines.
+pub(crate) fn zonal_kinds(sparse: &Paths, t1: &Paths, t2: &Paths, core: &Spec<'static>, layer: usize, cfg: &PrintConfig) -> Vec<(Paths, Spec<'static>)> {
+    use crate::fill::zonal;
+    if sparse.is_empty() {
+        return Vec::new();
+    }
+    let core_region = if t1.is_empty() { sparse.clone() } else { nudl_geom::difference(sparse, t1) };
+    let preroof = |pattern: &'static str, step: f64, speed: f64| Spec {
+        pattern,
+        density: (core.spacing / step).min(1.0),
+        angle_deg: zonal::preroof_direction_deg(cfg.solid_infill_direction_deg, layer),
+        alternate: false,
+        multiline: 1,
+        speed_cap: speed,
+        ..*core
+    };
+    let mut out = vec![(core_region, *core)];
+    if !t2.is_empty() {
+        out.push((t2.clone(), preroof(zonal::T2_PATTERN, zonal::T2_SPACING, zonal::T2_SPEED)));
+    }
+    if !t1.is_empty() {
+        out.push((t1.clone(), preroof(zonal::T1_PATTERN, zonal::T1_SPACING, zonal::T1_SPEED)));
+    }
+    out.retain(|(r, _)| !r.is_empty());
+    out
 }
 
 /// The `&'static str` of a known pattern name.

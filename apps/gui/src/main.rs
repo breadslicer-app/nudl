@@ -1,9 +1,11 @@
 //! nudl's desktop app.
 //!
-//! `nudl-gui [--open <model>]... [--screenshot <dir>]`: with `--screenshot`
-//! the app opens the model, takes screenshots of the Lite panel, the
-//! Avanzado list, the toolpath preview, a plate of several objects and the
-//! printer dialog into `<dir>`, and quits.
+//! `nudl-gui [--open <model>]... [--set key=value]... [--screenshot <dir>
+//! [--layer <n>]]`: `--set` changes an option as the Avanzado list does.
+//! With `--screenshot` the app opens the model, takes screenshots of the Lite
+//! panel, the Avanzado list (filtered to the first `--set` option), the
+//! toolpath preview (up to layer `n`, else half the layers), a plate of
+//! several objects and the printer dialog into `<dir>`, and quits.
 
 #![windows_subsystem = "windows"]
 
@@ -72,11 +74,24 @@ fn run() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let mut open = Vec::new();
     let mut screenshot = None;
+    let mut sets: Vec<(String, String)> = Vec::new();
+    let mut shot_layer = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--open" => open.extend(args.next().map(PathBuf::from)),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
+            "--set" => {
+                let kv = args.next().unwrap_or_default();
+                let Some((k, v)) = kv.split_once('=') else {
+                    return Err(format!("--set wants key=value, got {kv:?}").into());
+                };
+                sets.push((k.trim().to_owned(), v.trim().to_owned()));
+            }
+            "--layer" => {
+                let n = args.next().unwrap_or_default();
+                shot_layer = Some(n.parse::<i32>().map_err(|_| format!("--layer wants a layer number, got {n:?}"))?);
+            }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),
             other => return Err(format!("unknown option {other:?}").into()),
         }
@@ -129,7 +144,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(device, queue, &bed);
     let shots = screenshot.is_some();
-    let app = app::App::install(ui, renderer, catalog, started, screenshot);
+    let app = app::App::install(ui, renderer, catalog, started, screenshot.map(|dir| (dir, shot_layer)), &sets);
     if !shots && let Some((w, h)) = app.saved_window() {
         app.ui().window().set_size(slint::PhysicalSize::new(w, h));
     }

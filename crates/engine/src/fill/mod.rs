@@ -12,6 +12,7 @@
 
 pub(crate) mod gyroid;
 pub(crate) mod rectilinear;
+pub(crate) mod zonal;
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, Point, scaled};
 
@@ -56,6 +57,8 @@ pub const SPARSE_PATTERNS: &[&str] = &[
     "honeycomb",
     "concentric",
     "monotonic",
+    // nudl's own (no Bambu oracle): kagome core + pre-roof, `zonal.rs`.
+    zonal::PATTERN,
 ];
 
 /// The pattern actually used for `requested` sparse infill: itself when
@@ -152,6 +155,8 @@ pub(crate) struct Spec<'a> {
     pub(crate) anchor_max: f64,
     pub(crate) multiline: usize,
     pub(crate) lattice: (f64, f64),
+    /// Speed limit of the paths, mm/s (0: none; the zonal pre-roof).
+    pub(crate) speed_cap: f64,
 }
 
 fn path(role: Role, points: Path, width: f64, height: f64) -> ExtrusionPath {
@@ -161,6 +166,7 @@ fn path(role: Role, points: Path, width: f64, height: f64) -> ExtrusionPath {
         closed: false,
         width,
         height,
+        speed_cap: 0.0,
     }
 }
 
@@ -255,6 +261,18 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
                     paths: lines.into_iter().map(|l| path(spec.role, l, spec.width, spec.height)).collect(),
                     keep_order: false,
                 });
+            }
+        }
+        zonal::PATTERN | zonal::T1_PATTERN | zonal::T2_PATTERN => {
+            for ex in regions {
+                let lines = zonal::fill_region(ex, spec, ctx);
+                let mut paths: Vec<ExtrusionPath> = lines.into_iter().map(|l| path(spec.role, l, spec.width, spec.height)).collect();
+                for p in &mut paths {
+                    p.speed_cap = spec.speed_cap;
+                }
+                // Several pieces keep the order `zonal` chose for them.
+                let keep_order = paths.len() > 1;
+                out.push(FillGroup { paths, keep_order });
             }
         }
         "gyroid" => {
@@ -719,6 +737,7 @@ mod tests {
                 anchor_max: 20.0,
                 multiline: 1,
                 lattice: (-45.0, 45.0),
+                speed_cap: 0.0,
             };
             let groups = fill(&square(20.0), &square(20.0), &spec, &ctx, &gap);
             let len: f64 = groups.iter().flat_map(|g| g.paths.iter()).map(ExtrusionPath::length_mm).sum();

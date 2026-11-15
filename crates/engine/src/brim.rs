@@ -376,6 +376,7 @@ pub(crate) fn brim_paths(brim: &Brim, cfg: &PrintConfig) -> Vec<ExtrusionPath> {
             closed: true,
             width: cfg.first_layer_line_width,
             height: cfg.first_layer_height,
+            speed_cap: 0.0,
         })
         .collect()
 }
@@ -417,6 +418,7 @@ pub(crate) fn skirt_paths(loops: &Paths, height: f64, cfg: &PrintConfig) -> Vec<
             closed: true,
             width: cfg.first_layer_line_width,
             height,
+            speed_cap: 0.0,
         })
         .collect()
 }

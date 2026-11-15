@@ -63,6 +63,7 @@ pub(crate) fn concentric(
                         closed: true,
                         width,
                         height,
+                        speed_cap: 0.0,
                     });
                 }
             }

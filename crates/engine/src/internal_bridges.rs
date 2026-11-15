@@ -44,7 +44,7 @@ fn area_of(p: &[Path]) -> f64 {
 }
 
 /// Everything of a layer that is not sparse infill.
-fn non_sparse(l: &LayerSurfaces) -> Paths {
+pub(crate) fn non_sparse(l: &LayerSurfaces) -> Paths {
     let mut out = l.top.clone();
     out.extend(l.bottom.iter().cloned());
     out.extend(l.solid.iter().cloned());
@@ -147,7 +147,9 @@ fn candidates(
 /// The sparse infill lines of a layer, drawn by the infill stage's own
 /// pattern generator (Bambu's `generate_sparse_infill_polylines_for_anchoring`),
 /// clipped to `clip`: what a bridge above can anchor on.
-fn sparse_lines(region: &Paths, clip: &Paths, w: &LayerWidths, layer_index: usize, info: &LayerInfo, cfg: &PrintConfig) -> Vec<Line> {
+/// With the zonal pattern, `zones` are the layer's pre-roof zones: the lines
+/// are the real ones, T-1's included, so the bridge runs across them.
+fn sparse_lines(region: &Paths, zones: Option<&(Paths, Paths)>, clip: &Paths, w: &LayerWidths, layer_index: usize, info: &LayerInfo, cfg: &PrintConfig) -> Vec<Line> {
     if region.is_empty() || clip.is_empty() || cfg.sparse_infill_density <= 0.0 {
         return Vec::new();
     }
@@ -165,11 +167,27 @@ fn sparse_lines(region: &Paths, clip: &Paths, w: &LayerWidths, layer_index: usiz
         resolution: cfg.resolution,
         filter_length: 0.0,
     };
-    let area = nudl_geom::union_ex(region);
-    let lines: Paths = crate::fill::fill(&area, &area, &spec, &ctx, &gap)
-        .into_iter()
-        .flat_map(|g| g.paths.into_iter().map(|p| p.points))
-        .collect();
+    let kinds = match zones {
+        Some((t1, t2)) => crate::infill::zonal_kinds(region, t1, t2, &spec, layer_index, cfg),
+        None => vec![(region.clone(), spec)],
+    };
+    let mut lines = Paths::new();
+    for (r, spec) in &kinds {
+        let area = nudl_geom::union_ex(r);
+        if zones.is_some() {
+            // The zonal lines as they are printed, without the chaining
+            // along the walls (the walls are anchors already).
+            for ex in &area {
+                lines.extend(crate::fill::zonal::lines(ex, spec, &ctx).0);
+            }
+            continue;
+        }
+        lines.extend(
+            crate::fill::fill(&area, &area, spec, &ctx, &gap)
+                .into_iter()
+                .flat_map(|g| g.paths.into_iter().map(|p| p.points)),
+        );
+    }
     let clipped = nudl_geom::clip_polylines(&lines, clip);
     let mut out = Vec::new();
     for pl in clipped {
@@ -411,6 +429,7 @@ pub(crate) fn bridge_over_infill(
         return layers;
     }
 
+    let zonal = crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern) == crate::fill::zonal::PATTERN;
     // Thick bridging flow: round threads of the nozzle's diameter.
     let d = cfg.nozzle_diameter * cfg.bridge_flow.max(0.0).sqrt();
     let bspacing = scaled(d + BRIDGE_EXTRA_SPACING) as f64;
@@ -460,7 +479,8 @@ pub(crate) fn bridge_over_infill(
         let total_fill = closing(&fills[i], SCALED_EPSILON);
         let top_area = layer.top.clone();
         let anchor_clip = nudl_geom::offset(&expansion_area, -bspacing, Join::Miter);
-        let anchors = sparse_lines(&layers[i - 1].sparse, &anchor_clip, &widths[i - 1], i - 1, &info[i - 1], cfg);
+        let zones = zonal.then(|| crate::surfaces::preroof_zones(&layers, i - 1));
+        let anchors = sparse_lines(&layers[i - 1].sparse, zones.as_ref(), &anchor_clip, &widths[i - 1], i - 1, &info[i - 1], cfg);
         let internal_unsupported = nudl_geom::offset(&deep, -4.5 * bspacing, Join::Miter);
         let boundary = ring_edges(&grow(&total_fill, 1.3 * bspacing));
 

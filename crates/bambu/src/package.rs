@@ -340,6 +340,11 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
 /// (`scripts/make_project_defaults.py`).
 const PROJECT_DEFAULTS: &str = include_str!("../data/project_defaults.json");
 
+/// Values only nudl knows, and the Bambu value the package says instead so
+/// Bambu Studio and Bambu Connect read it: `(option, nudl's, Bambu's)`. The
+/// zonal infill's core is Bambu's tri-hexagon.
+const NUDL_ONLY_VALUES: [(&str, &str, &str); 1] = [("sparse_infill_pattern", "zonal", "tri-hexagon")];
+
 /// `project_settings.config` as Bambu Studio writes it: every option, typed
 /// as Bambu types it (Bambu Connect does not import a package whose
 /// settings lack options or have a list as plain text).
@@ -360,6 +365,10 @@ fn project_settings(config: &RawConfig, info: &SliceInfo) -> Vec<u8> {
             (_, Value::String(s)) if LISTS.contains(&k.as_str()) => Value::Array(vec![Value::String(s.clone())]),
             // A point is `x,y` in Bambu's file, `XxY` in the profiles.
             (_, Value::String(s)) if POINTS.contains(&k.as_str()) && is_point(s) => Value::String(s.replacen('x', ",", 1)),
+            (_, Value::String(s)) => match NUDL_ONLY_VALUES.iter().find(|(key, ours, _)| key == k && ours == s) {
+                Some((_, _, bambu)) => Value::String((*bambu).to_owned()),
+                None => v.clone(),
+            },
             _ => v.clone(),
         };
         obj.insert(k.clone(), v);
@@ -503,6 +512,11 @@ mod tests {
         for k in defaults.as_object().unwrap().keys() {
             assert!(v.get(k).is_some(), "{k} missing");
         }
+        // nudl's own zonal infill is written as Bambu's closest pattern.
+        let mut zonal = config.clone();
+        zonal.set_text("sparse_infill_pattern", "zonal");
+        let v: serde_json::Value = serde_json::from_slice(&project_settings(&zonal, &info)).unwrap();
+        assert_eq!(v["sparse_infill_pattern"], "tri-hexagon");
     }
 
     #[test]

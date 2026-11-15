@@ -408,6 +408,7 @@ mod tests {
                 closed: false,
                 width: 0.42,
                 height: 0.2,
+                speed_cap: 0.0,
             }],
             ..LayerToolpaths::default()
         };

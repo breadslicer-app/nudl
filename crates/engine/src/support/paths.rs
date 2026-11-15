@@ -28,7 +28,7 @@ fn closing(polys: &[Path], shrink: f64) -> ExPolygons {
 }
 
 fn path(role: Role, points: Path, closed: bool, width: f64, height: f64) -> ExtrusionPath {
-    ExtrusionPath { role, points, closed, width, height }
+    ExtrusionPath { role, points, closed, width, height, speed_cap: 0.0 }
 }
 
 /// The rings of `poly` as open loops (back to their start), the end clipped

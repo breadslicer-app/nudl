@@ -317,7 +317,7 @@ fn liang_barsky(p: [f64; 2], d: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> Option<
 
 /// Projects the line ends on the boundary, inserts them as T-joints and
 /// links the joints along each contour (`create_boundary_infill_graph`).
-fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64) -> Graph {
+fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64, clip: f64) -> Graph {
     let src_grid = SegGrid::new(boundary, SNAP);
     // (contour, segment, t, joint index)
     let mut hits: Vec<(usize, usize, f64, usize)> = Vec::with_capacity(lines.len() * 2);
@@ -407,7 +407,7 @@ fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64) -> Graph {
             }
         }
     }
-    mark_touching(&mut g, lines, 1.7 * spacing, 0.8 * spacing);
+    mark_touching(&mut g, lines, clip * spacing, 0.8 * spacing);
     g
 }
 
@@ -716,13 +716,23 @@ fn root(merged: &mut [usize], i: usize) -> usize {
 /// along the boundary. `spacing` is the infill line spacing (flow spacing),
 /// `anchor` and `anchor_max` libslic3r's anchor lengths; all in units.
 pub(crate) fn connect_infill(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64) -> Vec<Path> {
+    connect_infill_clipped(lines, boundary, spacing, anchor, anchor_max, LINE_END_CLIP)
+}
+
+/// libslic3r's clip at each line end, in spacings, before a line counts as
+/// running along the boundary (a line meeting the boundary at under ~28°
+/// then blocks the arcs next to it).
+pub(crate) const LINE_END_CLIP: f64 = 1.7;
+
+/// [`connect_infill`] with its own line end clip (in spacings).
+pub(crate) fn connect_infill_clipped(lines: &[Path], boundary: &Paths, spacing: f64, anchor: f64, anchor_max: f64, clip: f64) -> Vec<Path> {
     if lines.is_empty() {
         return Vec::new();
     }
     if lines.len() == 1 || anchor_max < 0.05 * nudl_geom::SCALE {
         return lines.to_vec();
     }
-    let mut g = build_graph(lines, boundary, spacing);
+    let mut g = build_graph(lines, boundary, spacing, clip);
     let mut infill: Vec<Path> = lines.to_vec();
     let mut merged: Vec<usize> = (0..infill.len()).collect();
     let half_width = 0.5 * spacing;

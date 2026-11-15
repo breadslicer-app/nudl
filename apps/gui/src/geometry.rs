@@ -28,6 +28,15 @@ pub(crate) fn role_color(role: Role) -> [u8; 4] {
     }
 }
 
+/// The zonal infill's pre-roof lines (sparse infill with its own speed
+/// limit): a lighter red than the core, so they read as part of the infill.
+const PREROOF_COLOR: [u8; 4] = [236, 128, 96, 255];
+
+/// A path's colour by feature.
+fn path_color(path: &nudl_engine::ExtrusionPath) -> [u8; 4] {
+    if path.role == Role::SparseInfill && path.speed_cap > 0.0 { PREROOF_COLOR } else { role_color(path.role) }
+}
+
 /// Flag of a selected object, taken off the vertex alpha (see `fs_lit`).
 pub(crate) const FLAG_SELECTED: u8 = 64;
 /// Flag of an object off the printable area.
@@ -91,6 +100,7 @@ pub(crate) fn toolpath_mesh(
                     closed: true,
                     width: 0.5,
                     height: layer.height,
+                    speed_cap: 0.0,
                 });
             }
             for (pi, path) in layer.paths.iter().chain(&tower_paths).enumerate() {
@@ -103,7 +113,7 @@ pub(crate) fn toolpath_mesh(
                         .copied()
                         .unwrap_or_else(|| role_color(path.role)),
                     _ if pi >= layer.paths.len() => TOWER_COLOR,
-                    _ => role_color(path.role),
+                    _ => path_color(path),
                 };
                 let half = (path.width as f32 * 0.5).max(0.05);
                 let pts = &path.points;

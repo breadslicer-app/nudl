@@ -96,7 +96,7 @@ pub(crate) fn make(l: &LayerIroning<'_>, cfg: &PrintConfig) -> Vec<FillGroup> {
             let paths: Vec<ExtrusionPath> = lines
                 .into_iter()
                 .filter(|p| p.len() >= 2)
-                .map(|points| ExtrusionPath { role: Role::Ironing, points, closed: false, width, height })
+                .map(|points| ExtrusionPath { role: Role::Ironing, points, closed: false, width, height, speed_cap: 0.0 })
                 .collect();
             (!paths.is_empty()).then_some(FillGroup { paths, keep_order: true })
         })

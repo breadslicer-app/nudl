@@ -124,6 +124,7 @@ pub(crate) fn smooth_layer(
                         closed: false,
                         width: p.width,
                         height: p.height,
+                        speed_cap: 0.0,
                     },
                     p.speed,
                 ));

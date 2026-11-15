@@ -19,6 +19,8 @@ export struct OptionRow {
     label: string,
     value: string,
     changed: bool,
+    // Index in the option's list of values (a combo), or -1 (a text field).
+    choice: int,
 }
 
 // One object of the plate, as the scene list shows it.
@@ -251,6 +253,7 @@ export component MainWindow inherits Window {
     callback supports-toggled(bool);
     callback brim-picked(int);
     callback option-edited(string, string);
+    callback option-picked(string, int);
     callback option-reset(string);
     callback search-options(string);
     callback mode-changed();
@@ -1475,7 +1478,15 @@ export component MainWindow inherits Window {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                 }
-                                ScLineEdit {
+                                if row.choice >= 0: ScComboBox {
+                                    width: 150px;
+                                    horizontal-stretch: 0;
+                                    y: (parent.height - self.height) / 2;
+                                    model: Strings.infill-patterns;
+                                    current-index: row.choice;
+                                    selected(v) => { root.option-picked(row.key, self.current-index); }
+                                }
+                                if row.choice < 0: ScLineEdit {
                                     width: 96px;
                                     horizontal-stretch: 0;
                                     y: (parent.height - self.height) / 2;

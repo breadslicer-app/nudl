@@ -84,6 +84,10 @@ pub struct ExtrusionPath {
     /// which that formula turns into the circle's area. This is the flow
     /// height only: the nozzle prints at the layer's `print_z`.
     pub height: f64,
+    /// Speed limit of this path, mm/s (0: none). Only the zonal infill's
+    /// pre-roof lines set it; the engine moves it into
+    /// [`LayerToolpaths::speed_caps`], which is what the writer reads.
+    pub speed_cap: f64,
 }
 
 impl ExtrusionPath {

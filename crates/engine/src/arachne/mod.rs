@@ -452,6 +452,7 @@ pub(crate) fn wall_paths(walls: &[ArachneWall], height: f64, seam: &dyn Fn(&Path
                     closed: true,
                     width,
                     height,
+                    speed_cap: 0.0,
                 });
                 continue;
             }
@@ -465,6 +466,7 @@ pub(crate) fn wall_paths(walls: &[ArachneWall], height: f64, seam: &dyn Fn(&Path
                 closed: false,
                 width,
                 height,
+                speed_cap: 0.0,
             });
         }
     }

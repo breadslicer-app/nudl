@@ -69,6 +69,10 @@ pub(crate) struct LayerSurfaces {
     /// vertical shell".
     pub(crate) floating: Paths,
     pub(crate) sparse: Paths,
+    /// The zonal infill's pre-roof zones inside `sparse` (empty for every
+    /// other pattern): solid 1 layer above (T-1) and 2 layers above (T-2).
+    pub(crate) preroof_t1: Paths,
+    pub(crate) preroof_t2: Paths,
 }
 
 /// What [`classify`] needs to know about each layer.
@@ -832,6 +836,8 @@ fn external_surfaces(
         narrow_solid: Paths::new(),
         floating: Paths::new(),
         sparse,
+        preroof_t1: Paths::new(),
+        preroof_t2: Paths::new(),
     }
 }
 
@@ -942,7 +948,25 @@ pub(crate) fn classify(
         .par_iter_mut()
         .zip(lower_sparse.par_iter())
         .for_each(|(layer, below)| split_narrow(layer, below, cfg));
+    if crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern) == crate::fill::zonal::PATTERN && cfg.sparse_infill_density < 0.9999 {
+        let solid: Vec<Paths> = layers.par_iter().map(crate::internal_bridges::non_sparse).collect();
+        let none = Paths::new();
+        let zones: Vec<(Paths, Paths)> = (0..n)
+            .into_par_iter()
+            .map(|i| crate::fill::zonal::zones(&layers[i].sparse, solid.get(i + 1).unwrap_or(&none), solid.get(i + 2).unwrap_or(&none)))
+            .collect();
+        for (layer, (t1, t2)) in layers.iter_mut().zip(zones) {
+            layer.preroof_t1 = t1;
+            layer.preroof_t2 = t2;
+        }
+    }
     layers
+}
+
+/// The zonal pre-roof zones of layer `i` (see [`crate::fill::zonal::zones`]).
+pub(crate) fn preroof_zones(layers: &[LayerSurfaces], i: usize) -> (Paths, Paths) {
+    let above = |k: usize| layers.get(i + k).map(crate::internal_bridges::non_sparse).unwrap_or_default();
+    crate::fill::zonal::zones(&layers[i].sparse, &above(1), &above(2))
 }
 
 /// Total area of `p`, mm² (for tests and diagnostics).

@@ -64,6 +64,11 @@ export global Strings {
     out property <[string]> colour-modes: ["Función", "Filamento"];
     out property <string> brim: "Brim";
     out property <[string]> brims: ["Automático", "Sin brim", "Exterior", "Interior", "Ambos"];
+    // The sparse infill patterns, in the order of `settings::INFILL_PATTERNS`.
+    out property <[string]> infill-patterns: [
+        "Rejilla (grid)", "Rectilíneo", "Zigzag", "Rectilíneo alineado", "Líneas", "Triángulos",
+        "Tri-hexágono", "Cúbico", "Retícula 2D", "Giroide", "Panal", "Concéntrico", "Zonal (nudl)"
+    ];
     out property <string> infill: "Relleno";
     out property <string> walls: "Paredes";
     out property <string> top-layers: "Capas sólidas arriba";

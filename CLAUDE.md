@@ -23,8 +23,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   scripts/bambu_oracle.sh model.3mf <out>`; test projects from `scripts/make_multi_models.py` (Bambu's CLI ignores the
   triangle-range parts of `capped-cube.3mf`: no oracle for per-part filaments yet).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
-- GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...`;
-  `--screenshot <dir>` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
+- GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...
+  [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
   the printer dialog, logs open/change→preview timings, and quits (look at them after UI changes). It ignores the
   saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
@@ -57,6 +57,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 ## Rules
 
 - Geometry is integer nanometres (`nudl_geom::SCALE`); convert to mm only at the G-code writer.
+- Clipper2's `offset` takes its orientation from the lowest ring: a zero-area sliver there (intersections leave them)
+  turns an opening inside out and empties it. Drop tiny rings before offsetting a boolean's result.
 - Compare against the Bambu oracle (filament grams, estimated time, per-layer paths) before calling a change done.
 - `libs/` are Breadslicer crates: change them freely, and list each change in `libs/README.md`.
 - Bambu Studio's CLI accepts our flattened profiles only with `"from": "system"` and `"type"` set (the oracle script does it).
@@ -88,6 +90,14 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   the infill (Bambu's `thin_fills`). A pattern nudl lacks is never silent: `nudl_engine::substitutions` warns (CLI,
   app note) and `record_substitutions` writes the pattern used into the package. Check patterns against the oracles
   in `.local/research/infill/oracle/box80-<pattern>-15` with `nudl slice ... --set sparse_infill_pattern=<p>`.
+- `sparse_infill_pattern=zonal` is nudl's own pattern (no Bambu oracle; design in
+  `.local/research/infill-perfecto/REPORT.md` §4): `crates/engine/src/fill/zonal.rs`. Kagome core (tri-hexagon's lines,
+  same trace every layer) + pre-roof: T-1 (solid 1 layer up) only lines every 2 mm at 150 mm/s, T-2 core + lines every
+  4 mm at 100 mm/s, both along the layer's internal solid direction, so the bridge above runs across them. Zones are
+  `LayerSurfaces::preroof_t1/t2` (`surfaces::classify`); `internal_bridges` anchors on the real zonal lines. Its speed
+  limit rides `ExtrusionPath::speed_cap` into `speed_caps`; the package writes it as `tri-hexagon` for Bambu. Other
+  patterns must stay byte-identical (`--gcode` cmp on Benchy + suite). Measure with
+  `.local/research/infill-perfecto/scripts/gcode_metrics.py` (`roof_span_max_mm`, last sparse layer only).
 - Ironing (`ironing.rs`) is appended to its island's fill and `order_layer` prints it last; `adaptive_layer_height=1`
   uses `layers::plan_adaptive` (Bambu's variable layer height tool; Bambu's own CLI ignores the option).
 - The engine works per object where Bambu does: callers that merge a plate pass its objects to

@@ -362,6 +362,7 @@ pub(crate) fn order_layer(
                         closed: true,
                         width: lp.width,
                         height,
+                        speed_cap: 0.0,
                     };
                     (path, lp.depth > 0)
                 })

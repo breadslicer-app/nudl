@@ -19,6 +19,42 @@ pub(crate) const LITE_KEYS: &[&str] = &[
     "brim_type",
 ];
 
+/// The sparse infill patterns the Avanzado list offers for
+/// `sparse_infill_pattern`, in the order of `Strings.infill-patterns`: the
+/// ones nudl prints (Bambu's names) and nudl's own `zonal`.
+pub(crate) const INFILL_PATTERNS: &[&str] = &[
+    "grid",
+    "zig-zag",
+    "zigzag",
+    "alignedrectilinear",
+    "line",
+    "triangles",
+    "tri-hexagon",
+    "cubic",
+    "2dlattice",
+    "gyroid",
+    "honeycomb",
+    "concentric",
+    "zonal",
+];
+
+/// The index of `value` in the list of values of option `key`, when the
+/// Avanzado list shows it as a combo.
+pub(crate) fn choice(key: &str, value: &str) -> Option<usize> {
+    match key {
+        "sparse_infill_pattern" => INFILL_PATTERNS.iter().position(|p| *p == value),
+        _ => None,
+    }
+}
+
+/// The value at `index` of option `key`'s list.
+pub(crate) fn choice_value(key: &str, index: usize) -> Option<&'static str> {
+    match key {
+        "sparse_infill_pattern" => INFILL_PATTERNS.get(index).copied(),
+        _ => None,
+    }
+}
+
 /// Keys of the process profile the Avanzado list leaves out: names and
 /// bookkeeping, not print options.
 const HIDDEN: &[&str] = &[
@@ -88,4 +124,29 @@ pub(crate) fn process_keys(process: &RawConfig) -> Vec<String> {
 /// An option name as a label: `sparse_infill_density` → `sparse infill density`.
 pub(crate) fn label(key: &str) -> String {
     key.replace('_', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_infill_pattern_is_printed_as_itself() {
+        for p in INFILL_PATTERNS {
+            assert!(nudl_engine::SPARSE_PATTERNS.contains(p), "{p}");
+        }
+        let zonal = choice("sparse_infill_pattern", "zonal").expect("zonal is listed");
+        assert_eq!(choice_value("sparse_infill_pattern", zonal), Some("zonal"));
+        // A pattern nudl lacks stays a text field, as every other option.
+        assert_eq!(choice("sparse_infill_pattern", "lightning"), None);
+        assert_eq!(choice("wall_loops", "2"), None);
+    }
+
+    #[test]
+    fn the_combo_labels_match_the_values() {
+        let src = include_str!("../ui/strings.slint");
+        let start = src.find("infill-patterns: [").expect("infill-patterns");
+        let end = start + src[start..].find("];").expect("end of the list");
+        assert_eq!(src[start..end].matches('"').count() / 2, INFILL_PATTERNS.len());
+    }
 }

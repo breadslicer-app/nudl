@@ -278,3 +278,76 @@ fn legacy_wall_order_and_outer_only_brim() {
     assert_eq!(wall_depths(&print, 0), [0, 1]);
     assert_eq!(wall_depths(&print, 25), [1, 0]);
 }
+
+/// Direction of the segments of `paths` longer than `min_mm`, degrees in
+/// 0..180, with their lengths.
+fn long_dirs(paths: &[&ExtrusionPath], min_mm: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    for p in paths {
+        for w in p.points.windows(2) {
+            let (dx, dy) = ((w[1].x - w[0].x) as f64, (w[1].y - w[0].y) as f64);
+            if dx.hypot(dy) / nudl_geom::SCALE >= min_mm {
+                out.push(dy.atan2(dx).to_degrees().rem_euclid(180.0));
+            }
+        }
+    }
+    out
+}
+
+fn angle_gap(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(180.0);
+    d.min(180.0 - d)
+}
+
+#[test]
+fn zonal_prepares_the_roof_with_crossed_lines() {
+    use crate::fill::zonal::{T1_SPEED, T2_SPEED};
+    let print = slice(&cuboid([100.0, 100.0, 0.0], [130.0, 130.0, 6.0]), &config_with(&[("sparse_infill_pattern", "zonal")])).unwrap();
+    let sparse = |i: usize| -> Vec<&ExtrusionPath> { print.layers[i].paths.iter().filter(|p| p.role == Role::SparseInfill).collect() };
+    // The roof's first layer: the internal bridge over the sparse infill.
+    let roof = (5..print.layers.len()).find(|&i| count(&print, i, Role::Bridge) > 0).expect("an internal bridge");
+    let bridge: Vec<&ExtrusionPath> = print.layers[roof].paths.iter().filter(|p| p.role == Role::Bridge).collect();
+    let b = long_dirs(&bridge, 10.0);
+    assert!(!b.is_empty());
+
+    // T-1: only lines across the bridge, at their own speed.
+    let t1 = sparse(roof - 1);
+    assert!(!t1.is_empty() && t1.iter().all(|p| p.speed_cap == T1_SPEED));
+    let d1 = long_dirs(&t1, 5.0);
+    assert!(d1.len() >= 10, "{d1:?}");
+    assert!(d1.iter().all(|&d| (angle_gap(d, b[0]) - 90.0).abs() < 1.0), "T-1 {d1:?} bridge {b:?}");
+    // One line every 2 mm across the infill's 40 mm diagonal (the lines
+    // run at 45°), short corner lines left out.
+    assert!((15..=20).contains(&d1.len()), "{} lines", d1.len());
+    assert!(print.layers[roof - 1].speed_caps.contains(&T1_SPEED));
+
+    // T-2: the core plus slower lines along the bridge.
+    let t2 = sparse(roof - 2);
+    let extra: Vec<&ExtrusionPath> = t2.iter().copied().filter(|p| p.speed_cap == T2_SPEED).collect();
+    let core: Vec<&ExtrusionPath> = t2.iter().copied().filter(|p| p.speed_cap == 0.0).collect();
+    assert!(!extra.is_empty() && !core.is_empty());
+    // (Links along the walls between them are 4·√2 mm.)
+    let d2 = long_dirs(&extra, 8.0);
+    assert!(!d2.is_empty() && d2.iter().all(|&d| angle_gap(d, b[0]) < 1.0), "T-2 {d2:?} bridge {b:?}");
+
+    // The core: the same 3 families on every layer, chained into at most 2
+    // pieces, at the normal speed.
+    let mid = roof - 6;
+    let core = sparse(mid);
+    assert!(core.len() <= 2, "{} pieces", core.len());
+    assert!(print.layers[mid].speed_caps.is_empty());
+    let mut fams: Vec<i64> = long_dirs(&core, 5.0).iter().map(|d| d.round() as i64).collect();
+    fams.sort_unstable();
+    fams.dedup();
+    assert_eq!(fams.len(), 3, "{fams:?}");
+    let segments = |paths: &[&ExtrusionPath]| {
+        let mut v: Vec<((i64, i64), (i64, i64))> = paths
+            .iter()
+            .flat_map(|p| p.points.windows(2).map(|w| ((w[0].x, w[0].y), (w[1].x, w[1].y))))
+            .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(segments(&core), segments(&sparse(mid - 1)), "the same trace on every layer");
+}
