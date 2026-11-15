@@ -11,15 +11,17 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use nudl_gcode::WriterOptions;
+use nudl_model::WorldMesh;
 use nudl_profile::{BedType, PrintConfig, RawConfig};
-use sc_mesh_core::IndexedMesh;
 
 use crate::geometry;
 use crate::render::Vertex;
 
 pub(crate) struct Job {
     pub(crate) generation: u64,
-    pub(crate) mesh: Arc<IndexedMesh>,
+    /// The plate's objects in bed space, merged into one mesh for the
+    /// engine on the worker.
+    pub(crate) meshes: Vec<Arc<WorldMesh>>,
     pub(crate) raw: RawConfig,
     pub(crate) bed: BedType,
     pub(crate) name: String,
@@ -33,6 +35,7 @@ pub(crate) struct Preview {
     pub(crate) indices: Vec<u32>,
     pub(crate) layer_starts: Vec<u32>,
     pub(crate) layer_z: Vec<f64>,
+    pub(crate) merge_ms: f64,
     pub(crate) slice_ms: f64,
     pub(crate) build_ms: f64,
     pub(crate) changed_at: Instant,
@@ -86,7 +89,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             }
         };
         let t = Instant::now();
-        let print = match nudl_engine::slice(&job.mesh, &cfg) {
+        let mesh = nudl_model::merge(job.meshes.iter().map(|m| &m.mesh));
+        let merge_ms = ms(t);
+        let t = Instant::now();
+        let print = match nudl_engine::slice(&mesh, &cfg) {
             Ok(p) => p,
             Err(e) => {
                 post(Outcome::Failed { generation: g, message: e.to_string() });
@@ -106,6 +112,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             indices,
             layer_starts,
             layer_z,
+            merge_ms,
             slice_ms,
             build_ms: ms(t),
             changed_at: job.changed_at,

@@ -1,0 +1,76 @@
+//! What the app remembers between sessions, in `%APPDATA%\nudl\state.json`:
+//! the Lite/Avanzado mode, the plate type, the window size and the user's
+//! overrides for each process profile. The profiles last used are kept by
+//! the catalog (`used_profiles.json`).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Saved {
+    pub(crate) advanced: bool,
+    pub(crate) plate: usize,
+    /// Physical pixels.
+    pub(crate) window: Option<(u32, u32)>,
+    /// Overrides by process profile name.
+    pub(crate) overrides: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl").join("state.json"))
+}
+
+impl Saved {
+    pub(crate) fn load() -> Self {
+        let Some(text) = file().and_then(|p| std::fs::read_to_string(p).ok()) else {
+            return Self::default();
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            return Self::default();
+        };
+        let window = v["window"].as_array().and_then(|a| {
+            let w = u32::try_from(a.first()?.as_u64()?).ok()?;
+            let h = u32::try_from(a.get(1)?.as_u64()?).ok()?;
+            (w >= 400 && h >= 300).then_some((w, h))
+        });
+        let mut overrides = BTreeMap::new();
+        if let Some(map) = v["overrides"].as_object() {
+            for (process, keys) in map {
+                let Some(keys) = keys.as_object() else { continue };
+                let kv: BTreeMap<String, String> = keys
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect();
+                if !kv.is_empty() {
+                    overrides.insert(process.clone(), kv);
+                }
+            }
+        }
+        Self {
+            advanced: v["advanced"].as_bool().unwrap_or(false),
+            plate: v["plate"]
+                .as_u64()
+                .and_then(|p| usize::try_from(p).ok())
+                .unwrap_or(0)
+                .min(3),
+            window,
+            overrides,
+        }
+    }
+
+    pub(crate) fn save(&self) {
+        let Some(path) = file() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let v = json!({
+            "advanced": self.advanced,
+            "plate": self.plate,
+            "window": self.window.map(|(w, h)| vec![w, h]),
+            "overrides": self.overrides,
+        });
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+}

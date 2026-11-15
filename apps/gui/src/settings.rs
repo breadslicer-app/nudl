@@ -15,6 +15,8 @@ pub(crate) const LITE_KEYS: &[&str] = &[
     "bottom_shell_layers",
     "top_shell_thickness",
     "bottom_shell_thickness",
+    "enable_support",
+    "brim_type",
 ];
 
 /// Keys of the process profile the Avanzado list leaves out: names and

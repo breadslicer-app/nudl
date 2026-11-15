@@ -1,8 +1,9 @@
 //! nudl's desktop app.
 //!
-//! `nudl-gui [--open <model>] [--screenshot <dir>]`: with `--screenshot` the
-//! app opens the model, takes screenshots of the Lite panel, the Avanzado
-//! list and the toolpath preview into `<dir>`, and quits.
+//! `nudl-gui [--open <model>]... [--screenshot <dir>]`: with `--screenshot`
+//! the app opens the model, takes screenshots of the Lite panel, the
+//! Avanzado list, the toolpath preview, a plate of several objects and the
+//! printer dialog into `<dir>`, and quits.
 
 #![windows_subsystem = "windows"]
 
@@ -16,9 +17,12 @@ mod app;
 mod camera;
 mod catalog;
 mod geometry;
+mod pick;
+mod printer;
 mod render;
 mod settings;
 mod slicer;
+mod state;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -38,7 +42,7 @@ use slint::wgpu_30::wgpu;
 mod ui {
     slint::include_modules!();
 }
-use ui::{MainWindow, OptionRow};
+use ui::{MainWindow, ObjectRow, OptionRow, PrinterRow};
 
 fn main() {
     attach_console();
@@ -66,14 +70,14 @@ fn attach_console() {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
-    let mut open = None;
+    let mut open = Vec::new();
     let mut screenshot = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--open" => open = args.next().map(PathBuf::from),
+            "--open" => open.extend(args.next().map(PathBuf::from)),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
-            other if !other.starts_with('-') => open = Some(PathBuf::from(other)),
+            other if !other.starts_with('-') => open.push(PathBuf::from(other)),
             other => return Err(format!("unknown option {other:?}").into()),
         }
     }
@@ -124,11 +128,19 @@ fn run() -> Result<(), Box<dyn Error>> {
     let ui = MainWindow::new()?;
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(device, queue, &bed);
+    let shots = screenshot.is_some();
     let app = app::App::install(ui, renderer, catalog, started, screenshot);
-    if let Some(path) = open {
-        app.open(path);
+    if !shots && let Some((w, h)) = app.saved_window() {
+        app.ui().window().set_size(slint::PhysicalSize::new(w, h));
+    }
+    for (i, path) in open.into_iter().enumerate() {
+        app.open(path, i == 0);
     }
     app.request_render();
     app.ui().run()?;
+    if !shots {
+        let size = app.ui().window().size();
+        app.remember_window((size.width, size.height));
+    }
     Ok(())
 }

@@ -28,22 +28,31 @@ pub(crate) fn role_color(role: Role) -> [u8; 4] {
     }
 }
 
-/// The model's triangles.
+/// Flag of a selected object, taken off the vertex alpha (see `fs_lit`).
+pub(crate) const FLAG_SELECTED: u8 = 64;
+/// Flag of an object off the printable area.
+pub(crate) const FLAG_OUTSIDE: u8 = 128;
+
+/// The plate's objects as one triangle list, each with its flags.
 #[must_use]
-pub(crate) fn model_mesh(mesh: &IndexedMesh) -> (Vec<Vertex>, Vec<u32>) {
-    let vertices = mesh
-        .vertices()
-        .iter()
-        .map(|v| Vertex {
+pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8)]) -> (Vec<Vertex>, Vec<u32>) {
+    let nv: usize = objects.iter().map(|(m, _)| m.vertices().len()).sum();
+    let nf: usize = objects.iter().map(|(m, _)| m.faces().len()).sum();
+    let mut vertices = Vec::with_capacity(nv);
+    let mut indices = Vec::with_capacity(nf * 3);
+    for (mesh, flags) in objects {
+        let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+        let mut color = MODEL_COLOR;
+        color[3] = 255 - flags;
+        vertices.par_extend(mesh.vertices().par_iter().map(|v| Vertex {
             pos: [v[0], v[1], v[2]],
-            color: MODEL_COLOR,
-        })
-        .collect();
-    let mut indices = Vec::with_capacity(mesh.faces().len() * 3);
-    for t in mesh.faces() {
-        for v in t.vertices {
-            indices.push(u32::try_from(usize::from(v)).unwrap_or(0));
-        }
+            color,
+        }));
+        indices.par_extend(
+            mesh.faces()
+                .par_iter()
+                .flat_map_iter(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0) + base)),
+        );
     }
     (vertices, indices)
 }

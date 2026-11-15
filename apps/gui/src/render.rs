@@ -62,7 +62,21 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.20;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
-    return vec4<f32>(i.color.rgb * min(hemi + 0.72 * key + fill, 1.0) + vec3<f32>(spec + rim), 1.0);
+    var c = i.color.rgb * min(hemi + 0.72 * key + fill, 1.0) + vec3<f32>(spec + rim);
+    // The model's flags ride in the alpha: 255 minus 64 when selected, minus
+    // 128 when off the printable area (`geometry::FLAG_*`).
+    let code = u32(round((1.0 - i.color.a) * 255.0));
+    if ((code & 128u) != 0u) {
+        // Breadslicer's `warning` #e9c85a.
+        c = mix(c, vec3<f32>(0.914, 0.784, 0.353), 0.45);
+    }
+    if ((code & 64u) != 0u) {
+        // The selection's amber #e2a750 along the silhouette and a warm
+        // wash, as Breadslicer marks what is selected.
+        let edge = pow(1.0 - max(dot(n, v), 0.0), 2.5);
+        c = mix(c, vec3<f32>(0.886, 0.655, 0.314), clamp(0.07 + edge * 1.4, 0.0, 0.9));
+    }
+    return vec4<f32>(c, 1.0);
 }
 
 // Breadslicer's plate (`plate.wgsl`), drawn as a technical plan: a floor a
@@ -235,24 +249,8 @@ impl Renderer {
         let lit = make("fs_lit", "nudl lit");
         let bed_pipeline = make("fs_bed", "nudl bed");
 
-        let (mut lo, mut hi) = ((0.0_f32, 0.0_f32), (256.0_f32, 256.0_f32));
-        if bed.len() >= 3 {
-            lo = (f32::MAX, f32::MAX);
-            hi = (f32::MIN, f32::MIN);
-            for &(x, y) in bed {
-                lo = (lo.0.min(x as f32), lo.1.min(y as f32));
-                hi = (hi.0.max(x as f32), hi.1.max(y as f32));
-            }
-        }
-        let z = -0.06;
-        let c = [0, 0, 0, 255];
-        let bed_vertices = [
-            Vertex { pos: [lo.0, lo.1, z], color: c },
-            Vertex { pos: [hi.0, lo.1, z], color: c },
-            Vertex { pos: [hi.0, hi.1, z], color: c },
-            Vertex { pos: [lo.0, hi.1, z], color: c },
-        ];
-        let bed = upload(&device, &bed_vertices, &[0, 1, 2, 0, 2, 3], "bed");
+        let (lo, hi) = bed_rect(bed);
+        let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
         Self {
             device,
             queue,
@@ -266,6 +264,18 @@ impl Renderer {
             paths: None,
             targets: None,
         }
+    }
+
+    /// Reshapes the bed to the printable area `bed` (the machine's
+    /// `printable_area` polygon), drawn as its bounding rectangle.
+    pub(crate) fn set_bed(&mut self, bed: &[(f64, f64)]) {
+        let (lo, hi) = bed_rect(bed);
+        self.bed = upload(&self.device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
+        self.bed_rect = [lo.0, lo.1, hi.0, hi.1];
+    }
+
+    pub(crate) fn clear_model(&mut self) {
+        self.model = None;
     }
 
     pub(crate) fn set_model(&mut self, vertices: &[Vertex], indices: &[u32]) {
@@ -406,6 +416,32 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         out
     }
+}
+
+/// The bounding rectangle of the printable area (the A1's 256 x 256 when
+/// there is none).
+fn bed_rect(bed: &[(f64, f64)]) -> ((f32, f32), (f32, f32)) {
+    if bed.len() < 3 {
+        return ((0.0, 0.0), (256.0, 256.0));
+    }
+    let mut lo = (f32::MAX, f32::MAX);
+    let mut hi = (f32::MIN, f32::MIN);
+    for &(x, y) in bed {
+        lo = (lo.0.min(x as f32), lo.1.min(y as f32));
+        hi = (hi.0.max(x as f32), hi.1.max(y as f32));
+    }
+    (lo, hi)
+}
+
+fn bed_vertices(lo: (f32, f32), hi: (f32, f32)) -> [Vertex; 4] {
+    let z = -0.06;
+    let c = [0, 0, 0, 255];
+    [
+        Vertex { pos: [lo.0, lo.1, z], color: c },
+        Vertex { pos: [hi.0, lo.1, z], color: c },
+        Vertex { pos: [hi.0, hi.1, z], color: c },
+        Vertex { pos: [lo.0, hi.1, z], color: c },
+    ]
 }
 
 fn upload(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], label: &str) -> GpuMesh {

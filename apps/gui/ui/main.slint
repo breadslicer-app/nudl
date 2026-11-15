@@ -21,9 +21,27 @@ export struct OptionRow {
     changed: bool,
 }
 
+// One object of the plate, as the scene list shows it.
+export struct ObjectRow {
+    name: string,
+    selected: bool,
+    // Partly or wholly off the printable area.
+    outside: bool,
+}
+
+// One printer of the send dialog.
+export struct PrinterRow {
+    name: string,
+    detail: string,
+}
+
 // nudl's mark: three noodles, on the 24 x 24 grid of the kit's icons.
 global Mark {
     out property <string> noodles: "M3 7.5 C6 4.5 9 10.5 12 7.5 C15 4.5 18 10.5 21 7.5 M3 12.5 C6 9.5 9 15.5 12 12.5 C15 9.5 18 15.5 21 12.5 M3 17.5 C6 14.5 9 20.5 12 17.5 C15 14.5 18 20.5 21 17.5";
+    // A face with the bed under it: lay on face.
+    out property <string> lay-face: "M5 14 L12 8 L19 14 L12 20 Z M3 22 L21 22 M12 2 L12 6";
+    // Two boxes, one behind the other: duplicate.
+    out property <string> duplicate: "M8 8 L20 8 L20 20 L8 20 Z M4 16 L4 4 L16 4";
 }
 
 // A setting that differs from its profile: the amber dot Breadslicer puts
@@ -102,6 +120,12 @@ component LiteRow inherits HorizontalLayout {
     }
 }
 
+// A number of the transform section: label, field and unit.
+component TransformRow inherits NumberField {
+    field-width: 92px;
+    decimals: 2;
+}
+
 export component MainWindow inherits Window {
     title: Strings.app-title;
     preferred-width: 1600px;
@@ -117,6 +141,22 @@ export component MainWindow inherits Window {
     in property <bool> has-model;
     in property <string> model-name;
     in property <string> note;
+    in property <string> hint;
+
+    // The plate.
+    in property <[ObjectRow]> objects;
+    in property <int> selected-index: -1;
+    in property <int> outside-count;
+    in-out property <bool> lay-mode;
+    in property <float> pos-x;
+    in property <float> pos-y;
+    in property <float> rot-x;
+    in property <float> rot-y;
+    in property <float> rot-z;
+    in property <float> size-x;
+    in property <float> size-y;
+    in property <float> size-z;
+    in property <float> scale-pct;
 
     // Profiles.
     in property <[string]> machine-names;
@@ -136,10 +176,14 @@ export component MainWindow inherits Window {
     in-out property <int> walls;
     in-out property <int> top-layers;
     in-out property <int> bottom-layers;
+    in-out property <bool> supports;
+    in-out property <int> brim-index;
     in property <bool> infill-changed;
     in property <bool> walls-changed;
     in property <bool> top-changed;
     in property <bool> bottom-changed;
+    in property <bool> supports-changed;
+    in property <bool> brim-changed;
     in property <int> hidden-changed;
     in property <[OptionRow]> options;
 
@@ -160,7 +204,18 @@ export component MainWindow inherits Window {
     in property <string> verdict-detail;
     in property <bool> can-export;
 
+    // The printer (sending).
+    in property <bool> send-available;
+    in property <[PrinterRow]> printers;
+    in-out property <int> printer-index;
+    in property <bool> send-busy;
+    in property <float> send-progress;
+    in property <string> send-status;
+    in property <string> printer-line;
+    in property <bool> discovering;
+
     callback open-model();
+    callback add-model();
     callback export-package();
     callback profile-picked(int, int);
     callback browse(int);
@@ -168,6 +223,8 @@ export component MainWindow inherits Window {
     callback browse-pick(string);
     callback plate-picked(int);
     callback lite-edited(string, int);
+    callback supports-toggled(bool);
+    callback brim-picked(int);
     callback option-edited(string, string);
     callback option-reset(string);
     callback search-options(string);
@@ -178,10 +235,43 @@ export component MainWindow inherits Window {
     callback pointer(int, int, length, length);
     callback scroll(length);
     callback dismiss-note();
+    callback object-clicked(int);
+    callback delete-object();
+    callback duplicate-object();
+    callback arrange();
+    callback orient();
+    callback center-object();
+    callback drop-object();
+    callback transform-edited(string, float);
+    callback lay-mode-changed();
+    callback escape();
+    callback printer-dialog-opened();
+    callback printer-picked(int);
+    callback printer-discover();
+    callback printer-save(string, string, string, string);
+    callback printer-forget(int);
+    callback send-to-printer();
 
     /// Opens the "Ver todos…" list (for the screenshot run).
     public function show-browse() {
         browse-popup.show();
+    }
+
+    /// Closes the popups (for the screenshot run).
+    public function close-popups() {
+        browse-popup.close();
+        printer-popup.close();
+    }
+
+    /// Opens the printer dialog.
+    public function show-printer() {
+        root.printer-dialog-opened();
+        printer-popup.show();
+    }
+
+    /// Gives the keyboard to the window's shortcuts.
+    public function take-keys() {
+        keys.focus();
     }
 
     function show-view(paths: bool) {
@@ -208,6 +298,7 @@ export component MainWindow inherits Window {
     property <float> lo-f: root.layer-lo;
     changed layer-hi => { root.hi-f = root.layer-hi; }
     changed layer-lo => { root.lo-f = root.layer-lo; }
+    property <bool> has-selection: root.selected-index >= 0;
 
     browse-popup := PopupWindow {
         x: root.width - Theme.inspector-width - 528px;
@@ -265,559 +356,1054 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        spacing: 0px;
-
-        // Top bar: the mark and the model, the two views as workflow tabs,
-        // the printer in force.
+    // The printer: saved and found printers, adding one, sending.
+    printer-popup := PopupWindow {
+        x: root.width - Theme.inspector-width - 448px;
+        y: Theme.topbar-height + 8px;
+        width: 440px;
+        height: 540px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
-            height: Theme.topbar-height;
-            background: Theme.chrome;
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Theme.border;
-            }
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 16px;
-
+            background: Theme.raised;
+            border-color: Theme.border-strong;
+            border-width: 1px;
+            border-radius: Theme.radius-lg;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
                 HorizontalLayout {
-                    min-width: 280px;
-                    max-width: 280px;
-                    spacing: 10px;
-                    alignment: start;
-                    Icon {
-                        commands: Mark.noodles;
-                        size: 22px;
-                        y: (parent.height - self.height) / 2;
-                        color: Theme.brand;
-                        stroke-width: 2.2px;
-                    }
+                    spacing: 8px;
                     Text {
-                        text: Strings.brand;
+                        text: Strings.printer-title;
+                        font-size: Theme.font-lg;
                         font-weight: 600;
                         color: Theme.text;
                         vertical-alignment: center;
+                        horizontal-stretch: 1;
                     }
-                    if root.model-name != "": Text {
-                        text: "/";
-                        color: Theme.border-strong;
-                        vertical-alignment: center;
-                    }
-                    if root.model-name != "": Text {
-                        text: root.model-name;
-                        color: Theme.text-soft;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        max-width: 200px;
+                    ScButton {
+                        text: root.discovering ? Strings.discovering : Strings.discover;
+                        icon: Icons.search;
+                        enabled: root.send-available && !root.discovering;
+                        clicked => { root.printer-discover(); }
                     }
                 }
-
-                HorizontalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    WorkflowTab {
-                        number: "1";
-                        label: Strings.model-view;
-                        active: !root.show-paths;
-                        enabled: root.has-model;
-                        clicked => { root.show-view(false); }
-                    }
-                    Rectangle {
-                        width: 1px;
-                        height: 20px;
-                        y: (parent.height - self.height) / 2;
-                        background: Theme.border;
-                    }
-                    WorkflowTab {
-                        number: "2";
-                        label: Strings.paths-view;
-                        active: root.show-paths;
-                        enabled: root.layer-count > 0;
-                        dot: !root.has-verdict ? transparent : root.verdict-ok ? Theme.success : Theme.danger;
-                        clicked => { root.show-view(true); }
-                    }
+                if !root.send-available: Text {
+                    text: Strings.send-unavailable;
+                    font-size: Theme.font-sm;
+                    color: Theme.warning;
+                    wrap: word-wrap;
                 }
-
-                HorizontalLayout {
-                    min-width: 280px;
-                    max-width: 280px;
-                    alignment: end;
-                    Text {
-                        text: root.machine-names.length > 0 ? root.machine-names[root.machine-index] : "";
-                        font-size: Theme.font-sm;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
-        }
-
-        HorizontalLayout {
-            spacing: 0px;
-            vertical-stretch: 1;
-
-            // Tool rail.
-            Rectangle {
-                width: Theme.rail-width;
-                background: Theme.chrome;
                 Rectangle {
-                    x: parent.width - 1px;
-                    width: 1px;
-                    background: Theme.border;
-                }
-                VerticalLayout {
-                    padding: 6px;
-                    spacing: 4px;
-                    alignment: start;
-                    ToolButton {
-                        icon: Icons.import;
-                        label: Strings.open;
-                        clicked => { root.open-model(); }
-                    }
-                    Rectangle {
-                        height: 9px;
-                        Rectangle {
-                            x: 6px;
-                            width: parent.width - 12px;
-                            height: 1px;
-                            background: Theme.border;
-                        }
-                    }
-                    ToolButton {
-                        icon: Icons.logo;
-                        label: Strings.model-view;
-                        active: !root.show-paths;
-                        enabled: root.has-model;
-                        clicked => { root.show-view(false); }
-                    }
-                    ToolButton {
-                        icon: Icons.layers;
-                        label: Strings.paths-view;
-                        active: root.show-paths;
-                        enabled: root.layer-count > 0;
-                        clicked => { root.show-view(true); }
-                    }
-                    Rectangle {
-                        height: 9px;
-                        Rectangle {
-                            x: 6px;
-                            width: parent.width - 12px;
-                            height: 1px;
-                            background: Theme.border;
-                        }
-                    }
-                    ToolButton {
-                        icon: Icons.export;
-                        label: Strings.export;
-                        enabled: root.can-export;
-                        clicked => { root.export-package(); }
-                    }
-                    ToolButton {
-                        icon: Icons.printer;
-                        label: Strings.send + " (" + Strings.soon + ")";
-                        enabled: false;
-                    }
-                }
-            }
-
-            // 3D view.
-            vp := Rectangle {
-                horizontal-stretch: 1;
-                background: Theme.ground;
-                Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.viewport;
-                    image-fit: fill;
-                }
-                TouchArea {
-                    width: parent.width;
-                    height: parent.height;
-                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
-                    pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
-                            root.pointer(
-                                ev.kind == PointerEventKind.down ? 0 : 1,
-                                ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.middle ? 1 : 2,
-                                self.mouse-x,
-                                self.mouse-y);
-                        }
-                    }
-                    moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y); }
-                    scroll-event(ev) => {
-                        root.scroll(ev.delta-y);
-                        accept
-                    }
-                }
-                if !root.has-model: Text {
-                    text: Strings.empty;
-                    color: Theme.text-muted;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                // The top layer shown: Breadslicer's layer ruler.
-                if root.show-paths && root.layer-count > 0: Rectangle {
-                    x: parent.width - self.width - 8px;
-                    y: 48px;
-                    width: 92px;
-                    height: parent.height - 96px;
-                    LayerRuler {
-                        width: parent.width;
-                        height: parent.height;
-                        count: root.layer-count;
-                        value <=> root.hi-f;
-                        changed(v) => {
-                            root.layer-hi = Math.round(v);
-                            if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
-                            root.layers-changed();
-                        }
-                    }
-                }
-
-                // The bottom layer shown, as a chip in the corner.
-                if root.show-paths && root.layer-count > 0: Rectangle {
-                    x: 12px;
-                    y: parent.height - self.height - 12px;
-                    width: 300px;
-                    height: 26px;
-                    background: Theme.chrome;
+                    height: 150px;
+                    background: Theme.well;
                     border-width: 1px;
                     border-color: Theme.border;
                     border-radius: Theme.radius;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 10px;
-                        Text {
-                            text: Strings.from;
-                            font-family: Theme.mono;
-                            font-size: Theme.font-xs;
-                            color: Theme.text-soft;
-                            vertical-alignment: center;
-                        }
-                        ScSlider {
-                            y: (parent.height - self.height) / 2;
-                            minimum: 0;
-                            maximum: Math.max(0, root.layer-count - 1);
-                            value <=> root.lo-f;
-                            changed(v) => {
-                                root.layer-lo = Math.round(v);
-                                if (root.layer-hi < root.layer-lo) { root.layer-hi = root.layer-lo; }
-                                root.layers-changed();
-                            }
-                        }
-                        Text {
-                            text: root.layer-lo;
-                            width: 28px;
-                            font-family: Theme.mono;
-                            font-size: Theme.font-xs;
-                            color: Theme.text;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // A note (for example: a 3MF opened as geometry only).
-                if root.note != "": Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: 12px;
-                    width: Math.min(parent.width - 240px, 640px);
-                    height: Math.max(36px, note-text.preferred-height + 16px);
-                    background: Theme.raised;
-                    border-width: 1px;
-                    border-color: Theme.border-strong;
-                    border-radius: Theme.radius;
-                    Icon {
-                        x: 10px;
-                        y: 10px;
-                        size: 16px;
-                        commands: Icons.info;
-                        color: Theme.text-soft;
-                    }
-                    note-text := Text {
-                        x: 34px;
-                        y: 8px;
-                        width: parent.width - 34px - 40px;
-                        text: root.note;
+                    if root.printers.length == 0: Text {
+                        text: Strings.no-printers;
                         font-size: Theme.font-sm;
-                        color: Theme.text-soft;
-                        wrap: word-wrap;
+                        color: Theme.text-faint;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
-                    IconButton {
-                        x: parent.width - self.width - 5px;
-                        y: 5px;
-                        icon: Icons.close;
-                        label: "×";
-                        clicked => { root.dismiss-note(); }
-                    }
-                }
-            }
-
-            // Inspector.
-            Rectangle {
-                width: Theme.inspector-width;
-                background: Theme.panel;
-                Rectangle {
-                    x: 0;
-                    width: 1px;
-                    background: Theme.border;
-                }
-                VerticalLayout {
-                    x: 1px;
-                    width: parent.width - 1px;
-                    padding: 12px;
-                    spacing: 4px;
-
-                    Card {
-                        title: Strings.print-section;
-                        Field {
-                            label: Strings.printer;
-                            ScComboBox {
-                                model: root.machine-names;
-                                current-index <=> root.machine-index;
-                                selected => { root.combo-picked(0, self.current-index, root.machine-names.length); }
+                    ListView {
+                        for p[i] in root.printers: Rectangle {
+                            height: 36px;
+                            background: i == root.printer-index ? Theme.hover : row-touch.has-hover ? Theme.raised : transparent;
+                            if i == root.printer-index: Rectangle {
+                                x: 0;
+                                width: 2px;
+                                background: Theme.selection;
                             }
-                        }
-                        Field {
-                            label: Strings.process;
-                            ScComboBox {
-                                model: root.process-names;
-                                current-index <=> root.process-index;
-                                selected => { root.combo-picked(1, self.current-index, root.process-names.length); }
-                            }
-                        }
-                        Field {
-                            label: Strings.filament;
-                            ScComboBox {
-                                model: root.filament-names;
-                                current-index <=> root.filament-index;
-                                selected => { root.combo-picked(2, self.current-index, root.filament-names.length); }
-                            }
-                        }
-                        Field {
-                            label: Strings.plate;
-                            ScComboBox {
-                                model: Strings.plates;
-                                current-index <=> root.plate-index;
-                                selected => { root.plate-picked(self.current-index); }
-                            }
-                        }
-                    }
-
-                    Card {
-                        title: Strings.settings-section;
-                        Segmented {
-                            options: Strings.modes;
-                            current: root.advanced ? 1 : 0;
-                            picked(i) => {
-                                if ((i == 1) != root.advanced) {
-                                    root.advanced = i == 1;
-                                    root.mode-changed();
+                            row-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.printer-index = i;
+                                    root.printer-picked(i);
                                 }
-                            }
-                        }
-                        if !root.advanced: HorizontalLayout {
-                            spacing: 6px;
-                            ChangedDot { }
-                            ScCheckBox {
-                                text: Strings.supports + " (" + Strings.soon + ")";
-                                enabled: false;
-                                checked: false;
-                            }
-                        }
-                        if !root.advanced: LiteRow {
-                            label: Strings.infill;
-                            unit: "%";
-                            minimum: 0;
-                            maximum: 100;
-                            value: root.infill;
-                            changed: root.infill-changed;
-                            edited(v) => {
-                                root.infill = v;
-                                root.lite-edited("infill", v);
-                            }
-                        }
-                        if !root.advanced: LiteRow {
-                            label: Strings.walls;
-                            minimum: 1;
-                            maximum: 20;
-                            value: root.walls;
-                            changed: root.walls-changed;
-                            edited(v) => {
-                                root.walls = v;
-                                root.lite-edited("walls", v);
-                            }
-                        }
-                        if !root.advanced: LiteRow {
-                            label: Strings.top-layers;
-                            minimum: 0;
-                            maximum: 30;
-                            value: root.top-layers;
-                            changed: root.top-changed;
-                            edited(v) => {
-                                root.top-layers = v;
-                                root.lite-edited("top", v);
-                            }
-                        }
-                        if !root.advanced: LiteRow {
-                            label: Strings.bottom-layers;
-                            minimum: 0;
-                            maximum: 30;
-                            value: root.bottom-layers;
-                            changed: root.bottom-changed;
-                            edited(v) => {
-                                root.bottom-layers = v;
-                                root.lite-edited("bottom", v);
-                            }
-                        }
-                        if !root.advanced && root.hidden-changed > 0: hidden-link := TouchArea {
-                            height: 22px;
-                            mouse-cursor: MouseCursor.pointer;
-                            clicked => {
-                                root.advanced = true;
-                                root.mode-changed();
                             }
                             HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 4px;
                                 spacing: 6px;
-                                ChangedDot { on: true; }
-                                Text {
-                                    text: root.hidden-changed + Strings.hidden-changed + " →";
-                                    font-size: Theme.font-sm;
-                                    color: hidden-link.has-hover ? Theme.text : Theme.text-soft;
-                                    vertical-alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: p.name;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: p.detail;
+                                        font-family: Theme.mono;
+                                        font-size: Theme.font-xs;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                                IconButton {
+                                    y: (parent.height - self.height) / 2;
+                                    icon: Icons.trash;
+                                    label: Strings.forget-printer;
+                                    clicked => { root.printer-forget(i); }
                                 }
                             }
                         }
-                        if root.advanced: ScLineEdit {
-                            placeholder-text: Strings.search-options;
-                            edited(t) => { root.search-options(t); }
-                        }
                     }
-
-                    // Every option, when Avanzado: the list takes what is left.
-                    if root.advanced: ListView {
-                        vertical-stretch: 1;
-                        for row in root.options: HorizontalLayout {
-                            height: 30px;
-                            spacing: 6px;
-                            padding-right: 10px;
-                            ChangedDot { on: row.changed; }
-                            Text {
-                                text: row.label;
-                                font-size: Theme.font-sm;
-                                color: row.changed ? Theme.text : Theme.text-soft;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            ScLineEdit {
-                                width: 96px;
-                                horizontal-stretch: 0;
-                                y: (parent.height - self.height) / 2;
-                                text: row.value;
-                                accepted(t) => { root.option-edited(row.key, t); }
-                            }
-                            IconButton {
-                                y: (parent.height - self.height) / 2;
-                                icon: Icons.undo;
-                                label: Strings.reset;
-                                enabled: row.changed;
-                                clicked => { root.option-reset(row.key); }
-                            }
-                        }
+                }
+                Text {
+                    text: Strings.add-printer;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    letter-spacing: 1px;
+                    color: Theme.text-faint;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    new-name := ScLineEdit { placeholder-text: Strings.printer-name; }
+                    new-ip := ScLineEdit { placeholder-text: Strings.printer-ip; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    new-serial := ScLineEdit { placeholder-text: Strings.printer-serial; }
+                    new-code := ScLineEdit {
+                        placeholder-text: Strings.printer-code;
+                        input-type: InputType.password;
                     }
-                    if !root.advanced: Rectangle { vertical-stretch: 1; }
-
-                    Card {
-                        title: Strings.result-section;
-                        note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
-                        if root.busy: ScProgress { indeterminate: true; }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            StatTile {
-                                value: root.time-text != "" ? root.time-text : "—";
-                                caption: Strings.time;
-                            }
-                            StatTile {
-                                value: root.weight-text != "" ? root.weight-text : "—";
-                                caption: Strings.weight;
-                            }
-                            StatTile {
-                                value: root.layers-text != "" ? root.layers-text : "—";
-                                caption: Strings.layer-count;
-                            }
-                        }
-                        if root.has-verdict: HorizontalLayout {
-                            spacing: 8px;
-                            min-height: 22px;
-                            Dot {
-                                tint: root.verdict-ok ? Theme.success : Theme.danger;
-                                y: (parent.height - self.height) / 2;
-                            }
-                            Text {
-                                text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
-                                    + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
-                                font-size: Theme.font;
-                                font-weight: 600;
-                                color: root.verdict-ok ? Theme.success : Theme.danger;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                        }
-                        ScButton {
-                            text: Strings.export;
-                            icon: Icons.export;
-                            kind: ButtonKind.primary;
-                            button-height: 32px;
-                            enabled: root.can-export;
-                            clicked => { root.export-package(); }
-                        }
-                        ScButton {
-                            text: Strings.send + " (" + Strings.soon + ")";
-                            icon: Icons.printer;
-                            enabled: false;
-                        }
+                }
+                Text {
+                    text: Strings.printer-help;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                ScButton {
+                    text: Strings.save-printer;
+                    icon: Icons.plus;
+                    enabled: new-ip.text != "" && new-serial.text != "" && new-code.text != "";
+                    clicked => {
+                        root.printer-save(new-name.text, new-ip.text, new-serial.text, new-code.text);
+                        new-name.text = "";
+                        new-ip.text = "";
+                        new-serial.text = "";
+                        new-code.text = "";
                     }
+                }
+                Rectangle { vertical-stretch: 1; }
+                if root.send-busy: ScProgress { progress: root.send-progress; }
+                if root.send-status != "": Text {
+                    text: root.send-status;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                ScButton {
+                    text: Strings.send-now;
+                    icon: Icons.printer;
+                    kind: ButtonKind.primary;
+                    button-height: 32px;
+                    enabled: root.send-available && root.can-export && root.printer-index >= 0 && !root.send-busy;
+                    clicked => { root.send-to-printer(); }
                 }
             }
         }
+    }
 
-        // Status bar.
-        Rectangle {
-            height: Theme.statusbar-height;
-            background: Theme.chrome;
-            Rectangle {
-                y: 0;
-                height: 1px;
-                background: Theme.border;
-            }
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 18px;
-                Text {
-                    text: !root.has-model ? Strings.status-empty
-                        : root.show-paths ? Strings.paths-hint : Strings.hint;
-                    font-size: Theme.font-xs;
-                    color: Theme.text-muted;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    overflow: elide;
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.modifiers.control) {
+                if (event.text == "o" || event.text == "O") {
+                    root.open-model();
+                    return accept;
                 }
-                if root.show-paths && root.layer-count > 0: Text {
-                    text: root.layer-label;
-                    font-family: Theme.mono;
-                    font-size: Theme.font-xs;
-                    color: Theme.text-soft;
-                    vertical-alignment: center;
+                if (event.text == "i" || event.text == "I") {
+                    root.add-model();
+                    return accept;
+                }
+                if (event.text == "e" || event.text == "E") {
+                    root.export-package();
+                    return accept;
+                }
+                if (event.text == "d" || event.text == "D") {
+                    root.duplicate-object();
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.text == Key.Delete) {
+                root.delete-object();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                root.escape();
+                return accept;
+            }
+            if (event.text == "a" || event.text == "A") {
+                root.arrange();
+                return accept;
+            }
+            if (event.text == "o" || event.text == "O") {
+                root.orient();
+                return accept;
+            }
+            if (event.text == "f" || event.text == "F") {
+                root.lay-mode = !root.lay-mode;
+                root.lay-mode-changed();
+                return accept;
+            }
+            if (event.text == "1") {
+                root.show-view(false);
+                return accept;
+            }
+            if (event.text == "2" && root.layer-count > 0) {
+                root.show-view(true);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Top bar: the mark and the model, the two views as workflow tabs,
+            // the printer in force.
+            Rectangle {
+                height: Theme.topbar-height;
+                background: Theme.chrome;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        min-width: 280px;
+                        max-width: 280px;
+                        spacing: 10px;
+                        alignment: start;
+                        Icon {
+                            commands: Mark.noodles;
+                            size: 22px;
+                            y: (parent.height - self.height) / 2;
+                            color: Theme.brand;
+                            stroke-width: 2.2px;
+                        }
+                        Text {
+                            text: Strings.brand;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        if root.model-name != "": Text {
+                            text: "/";
+                            color: Theme.border-strong;
+                            vertical-alignment: center;
+                        }
+                        if root.model-name != "": Text {
+                            text: root.model-name;
+                            color: Theme.text-soft;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 200px;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        WorkflowTab {
+                            number: "1";
+                            label: Strings.model-view;
+                            active: !root.show-paths;
+                            enabled: root.has-model;
+                            clicked => { root.show-view(false); }
+                        }
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.border;
+                        }
+                        WorkflowTab {
+                            number: "2";
+                            label: Strings.paths-view;
+                            active: root.show-paths;
+                            enabled: root.layer-count > 0;
+                            dot: !root.has-verdict ? transparent : root.verdict-ok ? Theme.success : Theme.danger;
+                            clicked => { root.show-view(true); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        min-width: 280px;
+                        max-width: 280px;
+                        alignment: end;
+                        Text {
+                            text: root.machine-names.length > 0 ? root.machine-names[root.machine-index] : "";
+                            font-size: Theme.font-sm;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0px;
+                vertical-stretch: 1;
+
+                // Tool rail.
+                Rectangle {
+                    width: Theme.rail-width;
+                    background: Theme.chrome;
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        alignment: start;
+                        ToolButton {
+                            icon: Icons.import;
+                            label: Strings.open;
+                            shortcut: "^O";
+                            clicked => { root.open-model(); }
+                        }
+                        ToolButton {
+                            icon: Icons.plus;
+                            label: Strings.add;
+                            shortcut: "^I";
+                            clicked => { root.add-model(); }
+                        }
+                        Rectangle {
+                            height: 9px;
+                            Rectangle {
+                                x: 6px;
+                                width: parent.width - 12px;
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.arrange;
+                            label: Strings.arrange;
+                            shortcut: "A";
+                            enabled: root.has-model;
+                            clicked => { root.arrange(); }
+                        }
+                        ToolButton {
+                            icon: Icons.orient;
+                            label: Strings.orient;
+                            shortcut: "O";
+                            enabled: root.has-model;
+                            clicked => { root.orient(); }
+                        }
+                        ToolButton {
+                            icon: Mark.lay-face;
+                            label: Strings.lay-face;
+                            shortcut: "F";
+                            active: root.lay-mode;
+                            enabled: root.has-model;
+                            clicked => {
+                                root.lay-mode = !root.lay-mode;
+                                root.lay-mode-changed();
+                            }
+                        }
+                        Rectangle {
+                            height: 9px;
+                            Rectangle {
+                                x: 6px;
+                                width: parent.width - 12px;
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.logo;
+                            label: Strings.model-view;
+                            shortcut: "1";
+                            active: !root.show-paths;
+                            enabled: root.has-model;
+                            clicked => { root.show-view(false); }
+                        }
+                        ToolButton {
+                            icon: Icons.layers;
+                            label: Strings.paths-view;
+                            shortcut: "2";
+                            active: root.show-paths;
+                            enabled: root.layer-count > 0;
+                            clicked => { root.show-view(true); }
+                        }
+                        Rectangle {
+                            height: 9px;
+                            Rectangle {
+                                x: 6px;
+                                width: parent.width - 12px;
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.export;
+                            label: Strings.export;
+                            shortcut: "^E";
+                            enabled: root.can-export;
+                            clicked => { root.export-package(); }
+                        }
+                        ToolButton {
+                            icon: Icons.printer;
+                            label: Strings.send;
+                            clicked => { root.show-printer(); }
+                        }
+                    }
+                }
+
+                // Scene: the objects of the plate and the selected one's
+                // transform.
+                Rectangle {
+                    width: 236px;
+                    background: Theme.panel;
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                    VerticalLayout {
+                        width: parent.width - 1px;
+                        padding: 12px;
+                        spacing: 4px;
+                        Card {
+                            title: Strings.scene-section;
+                            note: root.objects.length > 0 ? root.objects.length : "";
+                            if root.objects.length == 0: Text {
+                                text: Strings.scene-empty;
+                                font-size: Theme.font-sm;
+                                color: Theme.text-faint;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.objects.length > 0: ListView {
+                            height: Math.min(root.objects.length * 28px + 4px, 220px);
+                            for o[i] in root.objects: Rectangle {
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: o.selected ? Theme.hover : obj-touch.has-hover ? Theme.raised : transparent;
+                                if o.selected: Rectangle {
+                                    x: 0;
+                                    y: 6px;
+                                    width: 2px;
+                                    height: parent.height - 12px;
+                                    background: Theme.selection;
+                                }
+                                obj-touch := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => {
+                                        root.object-clicked(i);
+                                        keys.focus();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: o.name;
+                                        color: o.selected ? Theme.text : Theme.text-soft;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if o.outside: Icon {
+                                        commands: Icons.warning;
+                                        size: 13px;
+                                        y: (parent.height - self.height) / 2;
+                                        color: Theme.warning;
+                                    }
+                                }
+                            }
+                        }
+                        if root.objects.length > 0: HorizontalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            IconButton {
+                                icon: Icons.plus;
+                                label: Strings.add;
+                                clicked => { root.add-model(); }
+                            }
+                            IconButton {
+                                icon: Mark.duplicate;
+                                label: Strings.duplicate;
+                                enabled: root.has-selection;
+                                clicked => { root.duplicate-object(); }
+                            }
+                            IconButton {
+                                icon: Icons.trash;
+                                label: Strings.delete;
+                                enabled: root.has-selection;
+                                clicked => { root.delete-object(); }
+                            }
+                            Rectangle { width: 8px; }
+                            IconButton {
+                                icon: Icons.arrange;
+                                label: Strings.arrange;
+                                clicked => { root.arrange(); }
+                            }
+                            IconButton {
+                                icon: Icons.orient;
+                                label: Strings.orient;
+                                clicked => { root.orient(); }
+                            }
+                        }
+                        if root.outside-count > 0: HorizontalLayout {
+                            spacing: 6px;
+                            Icon {
+                                commands: Icons.warning;
+                                size: 13px;
+                                y: 2px;
+                                color: Theme.warning;
+                            }
+                            Text {
+                                text: root.outside-count + Strings.outside-note;
+                                font-size: Theme.font-sm;
+                                color: Theme.warning;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        if root.has-selection: Card {
+                            title: Strings.move-section;
+                            TransformRow {
+                                label: "X";
+                                unit: "mm";
+                                value: root.pos-x;
+                                committed(v) => { root.transform-edited("x", v); }
+                            }
+                            TransformRow {
+                                label: "Y";
+                                unit: "mm";
+                                value: root.pos-y;
+                                committed(v) => { root.transform-edited("y", v); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ScButton {
+                                    text: Strings.center;
+                                    horizontal-stretch: 1;
+                                    clicked => { root.center-object(); }
+                                }
+                                ScButton {
+                                    text: Strings.drop;
+                                    horizontal-stretch: 1;
+                                    clicked => { root.drop-object(); }
+                                }
+                            }
+                        }
+                        if root.has-selection: Card {
+                            title: Strings.rotate-section;
+                            TransformRow {
+                                label: "X";
+                                unit: "°";
+                                value: root.rot-x;
+                                committed(v) => { root.transform-edited("rx", v); }
+                            }
+                            TransformRow {
+                                label: "Y";
+                                unit: "°";
+                                value: root.rot-y;
+                                committed(v) => { root.transform-edited("ry", v); }
+                            }
+                            TransformRow {
+                                label: "Z";
+                                unit: "°";
+                                value: root.rot-z;
+                                committed(v) => { root.transform-edited("rz", v); }
+                            }
+                        }
+                        if root.has-selection: Card {
+                            title: Strings.size-section;
+                            TransformRow {
+                                label: Strings.width;
+                                unit: "mm";
+                                value: root.size-x;
+                                committed(v) => { root.transform-edited("sx", v); }
+                            }
+                            TransformRow {
+                                label: Strings.depth;
+                                unit: "mm";
+                                value: root.size-y;
+                                committed(v) => { root.transform-edited("sy", v); }
+                            }
+                            TransformRow {
+                                label: Strings.height;
+                                unit: "mm";
+                                value: root.size-z;
+                                committed(v) => { root.transform-edited("sz", v); }
+                            }
+                            TransformRow {
+                                label: Strings.scale;
+                                unit: "%";
+                                decimals: 1;
+                                value: root.scale-pct;
+                                committed(v) => { root.transform-edited("scale", v); }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+
+                // 3D view.
+                vp := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.ground;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.viewport;
+                        image-fit: fill;
+                    }
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        mouse-cursor: root.lay-mode ? MouseCursor.crosshair : self.pressed ? MouseCursor.grabbing : MouseCursor.default;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) {
+                                keys.focus();
+                            }
+                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
+                                root.pointer(
+                                    ev.kind == PointerEventKind.down ? 0 : 1,
+                                    ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.middle ? 1 : 2,
+                                    self.mouse-x,
+                                    self.mouse-y);
+                            }
+                        }
+                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y); }
+                        scroll-event(ev) => {
+                            root.scroll(ev.delta-y);
+                            accept
+                        }
+                    }
+                    if !root.has-model: Text {
+                        text: Strings.empty;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // The top layer shown: Breadslicer's layer ruler.
+                    if root.show-paths && root.layer-count > 0: Rectangle {
+                        x: parent.width - self.width - 8px;
+                        y: 48px;
+                        width: 92px;
+                        height: parent.height - 96px;
+                        LayerRuler {
+                            width: parent.width;
+                            height: parent.height;
+                            count: root.layer-count;
+                            value <=> root.hi-f;
+                            changed(v) => {
+                                root.layer-hi = Math.round(v);
+                                if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
+                                root.layers-changed();
+                            }
+                        }
+                    }
+
+                    // The bottom layer shown, as a chip in the corner.
+                    if root.show-paths && root.layer-count > 0: Rectangle {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        width: 300px;
+                        height: 26px;
+                        background: Theme.chrome;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: Strings.from;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                color: Theme.text-soft;
+                                vertical-alignment: center;
+                            }
+                            ScSlider {
+                                y: (parent.height - self.height) / 2;
+                                minimum: 0;
+                                maximum: Math.max(0, root.layer-count - 1);
+                                value <=> root.lo-f;
+                                changed(v) => {
+                                    root.layer-lo = Math.round(v);
+                                    if (root.layer-hi < root.layer-lo) { root.layer-hi = root.layer-lo; }
+                                    root.layers-changed();
+                                }
+                            }
+                            Text {
+                                text: root.layer-lo;
+                                width: 28px;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                color: Theme.text;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Lay on face: what to do now.
+                    if root.lay-mode: Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 16px;
+                        width: lay-text.preferred-width + 24px;
+                        height: 30px;
+                        background: Theme.chrome;
+                        border-width: 1px;
+                        border-color: Theme.indicator;
+                        border-radius: Theme.radius;
+                        lay-text := Text {
+                            text: Strings.lay-face-hint;
+                            font-size: Theme.font-sm;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // A note (for example: a 3MF opened as geometry only).
+                    if root.note != "": Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: 12px;
+                        width: Math.min(parent.width - 240px, 640px);
+                        height: Math.max(36px, note-text.preferred-height + 16px);
+                        background: Theme.raised;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        border-radius: Theme.radius;
+                        Icon {
+                            x: 10px;
+                            y: 10px;
+                            size: 16px;
+                            commands: Icons.info;
+                            color: Theme.text-soft;
+                        }
+                        note-text := Text {
+                            x: 34px;
+                            y: 8px;
+                            width: parent.width - 34px - 40px;
+                            text: root.note;
+                            font-size: Theme.font-sm;
+                            color: Theme.text-soft;
+                            wrap: word-wrap;
+                        }
+                        IconButton {
+                            x: parent.width - self.width - 5px;
+                            y: 5px;
+                            icon: Icons.close;
+                            label: "×";
+                            clicked => { root.dismiss-note(); }
+                        }
+                    }
+                }
+
+                // Inspector.
+                Rectangle {
+                    width: Theme.inspector-width;
+                    background: Theme.panel;
+                    Rectangle {
+                        x: 0;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                    VerticalLayout {
+                        x: 1px;
+                        width: parent.width - 1px;
+                        padding: 12px;
+                        spacing: 4px;
+
+                        Card {
+                            title: Strings.print-section;
+                            Field {
+                                label: Strings.printer;
+                                ScComboBox {
+                                    model: root.machine-names;
+                                    current-index <=> root.machine-index;
+                                    selected => { root.combo-picked(0, self.current-index, root.machine-names.length); }
+                                }
+                            }
+                            Field {
+                                label: Strings.process;
+                                ScComboBox {
+                                    model: root.process-names;
+                                    current-index <=> root.process-index;
+                                    selected => { root.combo-picked(1, self.current-index, root.process-names.length); }
+                                }
+                            }
+                            Field {
+                                label: Strings.filament;
+                                ScComboBox {
+                                    model: root.filament-names;
+                                    current-index <=> root.filament-index;
+                                    selected => { root.combo-picked(2, self.current-index, root.filament-names.length); }
+                                }
+                            }
+                            Field {
+                                label: Strings.plate;
+                                ScComboBox {
+                                    model: Strings.plates;
+                                    current-index <=> root.plate-index;
+                                    selected => { root.plate-picked(self.current-index); }
+                                }
+                            }
+                        }
+
+                        Card {
+                            title: Strings.settings-section;
+                            Segmented {
+                                options: Strings.modes;
+                                current: root.advanced ? 1 : 0;
+                                picked(i) => {
+                                    if ((i == 1) != root.advanced) {
+                                        root.advanced = i == 1;
+                                        root.mode-changed();
+                                    }
+                                }
+                            }
+                            if !root.advanced: HorizontalLayout {
+                                spacing: 6px;
+                                ChangedDot { on: root.supports-changed; }
+                                ScCheckBox {
+                                    text: Strings.supports;
+                                    checked <=> root.supports;
+                                    toggled => { root.supports-toggled(self.checked); }
+                                }
+                            }
+                            if !root.advanced: HorizontalLayout {
+                                spacing: 6px;
+                                ChangedDot { on: root.brim-changed; }
+                                Text {
+                                    text: Strings.brim;
+                                    color: Theme.text-soft;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ScComboBox {
+                                    width: 140px;
+                                    horizontal-stretch: 0;
+                                    model: Strings.brims;
+                                    current-index <=> root.brim-index;
+                                    selected => { root.brim-picked(self.current-index); }
+                                }
+                            }
+                            if !root.advanced: LiteRow {
+                                label: Strings.infill;
+                                unit: "%";
+                                minimum: 0;
+                                maximum: 100;
+                                value: root.infill;
+                                changed: root.infill-changed;
+                                edited(v) => {
+                                    root.infill = v;
+                                    root.lite-edited("infill", v);
+                                }
+                            }
+                            if !root.advanced: LiteRow {
+                                label: Strings.walls;
+                                minimum: 1;
+                                maximum: 20;
+                                value: root.walls;
+                                changed: root.walls-changed;
+                                edited(v) => {
+                                    root.walls = v;
+                                    root.lite-edited("walls", v);
+                                }
+                            }
+                            if !root.advanced: LiteRow {
+                                label: Strings.top-layers;
+                                minimum: 0;
+                                maximum: 30;
+                                value: root.top-layers;
+                                changed: root.top-changed;
+                                edited(v) => {
+                                    root.top-layers = v;
+                                    root.lite-edited("top", v);
+                                }
+                            }
+                            if !root.advanced: LiteRow {
+                                label: Strings.bottom-layers;
+                                minimum: 0;
+                                maximum: 30;
+                                value: root.bottom-layers;
+                                changed: root.bottom-changed;
+                                edited(v) => {
+                                    root.bottom-layers = v;
+                                    root.lite-edited("bottom", v);
+                                }
+                            }
+                            if !root.advanced && root.hidden-changed > 0: hidden-link := TouchArea {
+                                height: 22px;
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.advanced = true;
+                                    root.mode-changed();
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    ChangedDot { on: true; }
+                                    Text {
+                                        text: root.hidden-changed + Strings.hidden-changed + " →";
+                                        font-size: Theme.font-sm;
+                                        color: hidden-link.has-hover ? Theme.text : Theme.text-soft;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if root.advanced: ScLineEdit {
+                                placeholder-text: Strings.search-options;
+                                edited(t) => { root.search-options(t); }
+                            }
+                        }
+
+                        // Every option, when Avanzado: the list takes what is left.
+                        if root.advanced: ListView {
+                            vertical-stretch: 1;
+                            for row in root.options: HorizontalLayout {
+                                height: 30px;
+                                spacing: 6px;
+                                padding-right: 10px;
+                                ChangedDot { on: row.changed; }
+                                Text {
+                                    text: row.label;
+                                    font-size: Theme.font-sm;
+                                    color: row.changed ? Theme.text : Theme.text-soft;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                ScLineEdit {
+                                    width: 96px;
+                                    horizontal-stretch: 0;
+                                    y: (parent.height - self.height) / 2;
+                                    text: row.value;
+                                    accepted(t) => { root.option-edited(row.key, t); }
+                                }
+                                IconButton {
+                                    y: (parent.height - self.height) / 2;
+                                    icon: Icons.undo;
+                                    label: Strings.reset;
+                                    enabled: row.changed;
+                                    clicked => { root.option-reset(row.key); }
+                                }
+                            }
+                        }
+                        if !root.advanced: Rectangle { vertical-stretch: 1; }
+
+                        Card {
+                            title: Strings.result-section;
+                            note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
+                            if root.busy: ScProgress { indeterminate: true; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                StatTile {
+                                    value: root.time-text != "" ? root.time-text : "—";
+                                    caption: Strings.time;
+                                }
+                                StatTile {
+                                    value: root.weight-text != "" ? root.weight-text : "—";
+                                    caption: Strings.weight;
+                                }
+                                StatTile {
+                                    value: root.layers-text != "" ? root.layers-text : "—";
+                                    caption: Strings.layer-count;
+                                }
+                            }
+                            if root.has-verdict: HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 22px;
+                                Dot {
+                                    tint: root.verdict-ok ? Theme.success : Theme.danger;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                        + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
+                                    font-size: Theme.font;
+                                    font-weight: 600;
+                                    color: root.verdict-ok ? Theme.success : Theme.danger;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            ScButton {
+                                text: Strings.export;
+                                icon: Icons.export;
+                                kind: ButtonKind.primary;
+                                button-height: 32px;
+                                enabled: root.can-export;
+                                clicked => { root.export-package(); }
+                            }
+                            ScButton {
+                                text: Strings.send;
+                                icon: Icons.printer;
+                                enabled: root.can-export;
+                                clicked => { root.show-printer(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status bar.
+            Rectangle {
+                height: Theme.statusbar-height;
+                background: Theme.chrome;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 18px;
+                    Text {
+                        text: root.hint != "" ? root.hint
+                            : !root.has-model ? Strings.status-empty
+                            : root.show-paths ? Strings.paths-hint : Strings.hint;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.printer-line != "": Text {
+                        text: root.printer-line;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-soft;
+                        vertical-alignment: center;
+                    }
+                    if root.show-paths && root.layer-count > 0: Text {
+                        text: root.layer-label;
+                        font-family: Theme.mono;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-soft;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }

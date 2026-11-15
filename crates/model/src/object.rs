@@ -223,17 +223,18 @@ fn bounds_of(pts: &[V3]) -> ([f64; 3], [f64; 3]) {
         )
 }
 
-/// Merges the objects' bed-space meshes into one, for the slicer.
+/// Merges meshes (the objects' bed-space meshes) into one, for the slicer.
 #[must_use]
-pub fn merge(meshes: &[WorldMesh]) -> IndexedMesh {
-    let nv: usize = meshes.iter().map(|m| m.mesh.vertices().len()).sum();
-    let nf: usize = meshes.iter().map(|m| m.mesh.faces().len()).sum();
+pub fn merge<'a>(meshes: impl IntoIterator<Item = &'a IndexedMesh>) -> IndexedMesh {
+    let meshes: Vec<&IndexedMesh> = meshes.into_iter().collect();
+    let nv: usize = meshes.iter().map(|m| m.vertices().len()).sum();
+    let nf: usize = meshes.iter().map(|m| m.faces().len()).sum();
     let mut vertices = Vec::with_capacity(nv);
     let mut faces = Vec::with_capacity(nf);
     for m in meshes {
         let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        vertices.extend_from_slice(m.mesh.vertices());
-        faces.extend(m.mesh.faces().iter().map(|t| {
+        vertices.extend_from_slice(m.vertices());
+        faces.extend(m.faces().iter().map(|t| {
             let [a, b, c] = t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0).saturating_add(base));
             IndexedTriangle::from_raw_indices([a, b, c])
         }));
@@ -285,13 +286,7 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
     for (i, (name, ids)) in groups.into_iter().enumerate() {
         let mut parts = Vec::new();
         for leaf in ids {
-            let m = sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?;
-            let (lo, hi) = crate::bounds(&m);
-            parts.push(WorldMesh {
-                min: lo.map(f64::from),
-                max: hi.map(f64::from),
-                mesh: m,
-            });
+            parts.push(sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?);
         }
         let mesh = merge(&parts);
         if mesh.vertices().is_empty() {

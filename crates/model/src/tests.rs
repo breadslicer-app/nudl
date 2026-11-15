@@ -114,7 +114,8 @@ fn lay_on_face_puts_that_face_down() {
 fn merge_keeps_every_triangle() {
     let a = Object::new("a".into(), cuboid([10.0, 10.0, 10.0]), [50.0, 50.0]);
     let b = Object::new("b".into(), cuboid([10.0, 10.0, 20.0]), [150.0, 50.0]);
-    let m = merge(&[a.world_mesh(), b.world_mesh()]);
+    let (wa, wb) = (a.world_mesh(), b.world_mesh());
+    let m = merge([&wa.mesh, &wb.mesh]);
     assert_eq!(m.faces().len(), 24);
     assert_eq!(m.vertices().len(), 16);
 }

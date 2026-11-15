@@ -9,16 +9,19 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
+use nudl_model::{ArrangeItem, ArrangeParams, Object, Placed, WorldMesh};
 use nudl_profile::{BedType, ProfileSet, RawConfig};
-use sc_mesh_core::IndexedMesh;
-use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 
 use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
+use crate::geometry::{FLAG_OUTSIDE, FLAG_SELECTED};
+use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
 use crate::settings::{self, Overrides};
 use crate::slicer::{self, Job, Outcome};
-use crate::{MainWindow, OptionRow};
+use crate::state::Saved;
+use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const PLATES: [BedType; 4] = [
@@ -27,6 +30,11 @@ const PLATES: [BedType; 4] = [
     BedType::CoolPlate,
     BedType::EngineeringPlate,
 ];
+/// Bambu's brim types, in the order of the Lite combo (`Strings.brims`).
+const BRIMS: [&str; 5] = ["auto_brim", "no_brim", "outer_only", "inner_only", "outer_and_inner"];
+/// Gap arrange keeps between objects, mm (Bambu's automatic spacing on a
+/// plate without sequential printing).
+const ARRANGE_GAP: f64 = 6.0;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -41,19 +49,37 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     });
 }
 
+/// What a press in the 3D view started.
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    /// Turning (left) or panning (middle, right) the view; `moved` once the
+    /// pointer went somewhere.
+    View { button: i32, x: f32, y: f32, moved: bool },
+    /// Moving object `index` on the plane `Z = z`.
+    Object { index: usize, z: f32, last: Vec3, moved: bool },
+}
+
 struct State {
-    mesh: Option<Arc<IndexedMesh>>,
-    model_name: String,
-    selected: [String; 3],
+    objects: Vec<Object>,
+    /// Bed-space meshes, parallel to `objects`.
+    world: Vec<Arc<WorldMesh>>,
+    selected: Option<usize>,
+    lay_mode: bool,
+    names: [String; 3],
     profiles: [RawConfig; 3],
     overrides: Overrides,
+    saved: Saved,
     bed: BedType,
     search: String,
     browse_kind: usize,
-    drag: Option<(i32, f32, f32)>,
+    drag: Option<Drag>,
     package: Option<(u64, Arc<Vec<u8>>)>,
     layer_z: Vec<f64>,
     note: String,
+    printers: Vec<SavedPrinter>,
+    printer: Option<usize>,
+    /// When a model was opened, until its first preview (for the log).
+    opened_at: Option<Instant>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -72,6 +98,7 @@ pub(crate) struct App {
     latest: Arc<AtomicU64>,
     debounce: slint::Timer,
     shot_timer: slint::Timer,
+    status_timer: slint::Timer,
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
@@ -89,39 +116,62 @@ impl App {
         let jobs = slicer::spawn(latest.clone(), |outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
         });
-        let selected: [String; 3] = catalog.used.clone().map(|l| l.first().cloned().unwrap_or_default());
-        let profiles = [0, 1, 2].map(|i| catalog.profile(KINDS[i], &selected[i]).unwrap_or_default());
+        let names: [String; 3] = catalog.used.clone().map(|l| l.first().cloned().unwrap_or_default());
+        let profiles = [0, 1, 2].map(|i| catalog.profile(KINDS[i], &names[i]).unwrap_or_default());
+        // A screenshot run starts from the defaults, whatever was saved.
+        let saved = if screenshot_dir.is_some() { Saved::default() } else { Saved::load() };
+        let overrides = Overrides {
+            map: saved.overrides.get(&names[1]).cloned().unwrap_or_default(),
+        };
+        let printers = printer::load();
         let app = Rc::new(Self {
             ui,
             renderer: RefCell::new(renderer),
             camera: RefCell::new(OrbitCamera::framing(Vec3::new(0.0, 0.0, 0.0), Vec3::new(256.0, 256.0, 40.0))),
             st: RefCell::new(State {
-                mesh: None,
-                model_name: String::new(),
-                selected,
+                objects: Vec::new(),
+                world: Vec::new(),
+                selected: None,
+                lay_mode: false,
+                names,
                 profiles,
-                overrides: Overrides::default(),
-                bed: BedType::TexturedPei,
+                overrides,
+                bed: PLATES[saved.plate.min(3)],
+                saved,
                 search: String::new(),
                 browse_kind: 0,
                 drag: None,
                 package: None,
                 layer_z: Vec::new(),
                 note: String::new(),
+                printer: (!printers.is_empty()).then_some(0),
+                printers,
+                opened_at: None,
             }),
             catalog: RefCell::new(catalog),
             jobs,
             latest,
             debounce: slint::Timer::default(),
             shot_timer: slint::Timer::default(),
+            status_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot_dir.map(|dir| Shots { dir, step: 0 })),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+        {
+            let st = app.st.borrow();
+            app.ui.set_advanced(st.saved.advanced);
+            app.ui.set_plate_index(i32::try_from(st.saved.plate).unwrap_or(0));
+        }
+        app.ui.set_send_available(printer::AVAILABLE);
         app.wire();
         app.refresh_profiles();
         app.refresh_settings();
+        app.refresh_printers();
+        app.refresh_bed();
+        app.refresh_scene();
+        app.start_status_polling();
         app
     }
 
@@ -141,28 +191,45 @@ impl App {
                 });
             }};
         }
-        cb!(on_open_model, |app| app.pick_model());
+        cb!(on_open_model, |app| app.pick_model(true));
+        cb!(on_add_model, |app| app.pick_model(false));
         cb!(on_export_package, |app| app.export());
         cb!(on_profile_picked, |app, kind: i32, index: i32| app.profile_picked(kind, index));
         cb!(on_browse, |app, kind: i32| app.browse(kind));
         cb!(on_browse_filter, |app, q: SharedString| app.browse_filter(&q));
         cb!(on_browse_pick, |app, name: SharedString| app.choose_profile(None, &name));
         cb!(on_plate_picked, |app, index: i32| {
-            app.st.borrow_mut().bed = PLATES[usize::try_from(index).unwrap_or(0).min(3)];
+            let i = usize::try_from(index).unwrap_or(0).min(3);
+            {
+                let mut st = app.st.borrow_mut();
+                st.bed = PLATES[i];
+                st.saved.plate = i;
+            }
+            app.persist();
             app.schedule_slice();
         });
         cb!(on_lite_edited, |app, which: SharedString, value: i32| app.lite_edited(&which, value));
+        cb!(on_supports_toggled, |app, on: bool| {
+            app.set_override("enable_support", if on { "1" } else { "0" });
+        });
+        cb!(on_brim_picked, |app, index: i32| {
+            let v = BRIMS[usize::try_from(index).unwrap_or(0).min(BRIMS.len() - 1)];
+            app.set_override("brim_type", v);
+        });
         cb!(on_option_edited, |app, key: SharedString, value: SharedString| app.option_edited(&key, &value));
         cb!(on_option_reset, |app, key: SharedString| {
             app.st.borrow_mut().overrides.reset(&key);
-            app.refresh_settings();
-            app.schedule_slice();
+            app.overrides_changed();
         });
         cb!(on_search_options, |app, q: SharedString| {
             app.st.borrow_mut().search = q.to_string();
             app.refresh_settings();
         });
-        cb!(on_mode_changed, |app| app.refresh_settings());
+        cb!(on_mode_changed, |app| {
+            app.st.borrow_mut().saved.advanced = app.ui.get_advanced();
+            app.persist();
+            app.refresh_settings();
+        });
         cb!(on_preview_changed, |app| {
             app.update_layer_label();
             app.request_render();
@@ -181,6 +248,75 @@ impl App {
             app.st.borrow_mut().note.clear();
             app.ui.set_note(SharedString::new());
         });
+        cb!(on_object_clicked, |app, index: i32| {
+            app.select(usize::try_from(index).ok());
+        });
+        cb!(on_delete_object, |app| app.delete_selected());
+        cb!(on_duplicate_object, |app| app.duplicate_selected());
+        cb!(on_arrange, |app| app.arrange_all());
+        cb!(on_orient, |app| app.orient());
+        cb!(on_center_object, |app| {
+            let c = app.bed_center();
+            app.edit_selected(|o| o.placement.position = c);
+        });
+        cb!(on_drop_object, |app| {
+            app.edit_selected(|o| {
+                o.placement.rotation = nudl_model::rotation_from_euler_deg([0.0; 3]);
+                o.placement.scale = [1.0; 3];
+            });
+        });
+        cb!(on_transform_edited, |app, field: SharedString, value: f32| {
+            app.transform_edited(&field, f64::from(value));
+        });
+        cb!(on_lay_mode_changed, |app| {
+            let on = app.ui.get_lay_mode();
+            app.st.borrow_mut().lay_mode = on;
+        });
+        cb!(on_escape, |app| {
+            if app.st.borrow().lay_mode {
+                app.st.borrow_mut().lay_mode = false;
+                app.ui.set_lay_mode(false);
+            } else {
+                app.select(None);
+            }
+        });
+        cb!(on_printer_dialog_opened, |app| app.refresh_printers());
+        cb!(on_printer_picked, |app, index: i32| {
+            app.st.borrow_mut().printer = usize::try_from(index).ok();
+            app.poll_status();
+        });
+        cb!(on_printer_discover, |app| app.discover());
+        cb!(on_printer_save, |app, name: SharedString, ip: SharedString, serial: SharedString, code: SharedString| {
+            app.save_printer(&name, &ip, &serial, &code);
+        });
+        cb!(on_printer_forget, |app, index: i32| {
+            let i = usize::try_from(index).unwrap_or(usize::MAX);
+            {
+                let mut st = app.st.borrow_mut();
+                if i < st.printers.len() {
+                    st.printers.remove(i);
+                    printer::store(&st.printers);
+                    st.printer = (!st.printers.is_empty()).then_some(0);
+                }
+            }
+            app.refresh_printers();
+        });
+        cb!(on_send_to_printer, |app| app.send());
+
+        // Files dropped on the window open on the plate, next to what is
+        // there.
+        {
+            use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit};
+            let weak = Rc::downgrade(self);
+            ui.window().on_winit_window_event(move |_, event| {
+                if let winit::event::WindowEvent::DroppedFile(path) = event
+                    && let Some(app) = weak.upgrade()
+                {
+                    app.open(path.clone(), false);
+                }
+                EventResult::Propagate
+            });
+        }
 
         // Startup time to the first frame on screen.
         let started = self.started;
@@ -192,64 +328,441 @@ impl App {
         });
     }
 
-    // ---------- Model ----------
+    /// Saves what the app remembers (mode, plate, overrides).
+    fn persist(&self) {
+        if self.shots.borrow().is_some() {
+            return;
+        }
+        let mut st = self.st.borrow_mut();
+        let process = st.names[1].clone();
+        let map = st.overrides.map.clone();
+        if map.is_empty() {
+            st.saved.overrides.remove(&process);
+        } else {
+            st.saved.overrides.insert(process, map);
+        }
+        st.saved.save();
+    }
 
-    fn pick_model(self: &Rc<Self>) {
-        let file = rfd::FileDialog::new()
+    /// Remembers the window size (physical pixels), saved on exit.
+    pub(crate) fn remember_window(&self, size: (u32, u32)) {
+        self.st.borrow_mut().saved.window = Some(size);
+        self.persist();
+    }
+
+    pub(crate) fn saved_window(&self) -> Option<(u32, u32)> {
+        self.st.borrow().saved.window
+    }
+
+    // ---------- Models ----------
+
+    fn pick_model(self: &Rc<Self>, replace: bool) {
+        let files = rfd::FileDialog::new()
             .add_filter("Modelos 3D", &["stl", "obj", "3mf"])
-            .pick_file();
-        if let Some(path) = file {
-            self.open(path);
+            .pick_files();
+        let Some(files) = files else { return };
+        for (i, path) in files.into_iter().enumerate() {
+            self.open(path, replace && i == 0);
         }
     }
 
-    /// Loads a model in the background and shows it when ready.
-    pub(crate) fn open(self: &Rc<Self>, path: PathBuf) {
-        let center = nudl_model::bed_center(&self.st.borrow().profiles[0].points("printable_area"));
+    /// Loads a model in the background and puts it on the plate when ready:
+    /// `replace` clears the plate first, otherwise it is added where there
+    /// is room.
+    pub(crate) fn open(self: &Rc<Self>, path: PathBuf, replace: bool) {
+        let center = self.bed_center();
         let t = Instant::now();
+        self.st.borrow_mut().opened_at.get_or_insert(t);
         std::thread::spawn(move || {
-            let loaded = nudl_model::load_on_bed(&path, center);
+            let loaded = nudl_model::load_objects(&path, center);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| match loaded {
-                    Ok(mesh) => app.model_loaded(&path, mesh, ms),
+                    Ok(objects) => app.objects_loaded(&path, objects, replace, ms),
                     Err(e) => app.set_note(format!("No se pudo abrir: {e}")),
                 });
             });
         });
     }
 
-    fn model_loaded(self: &Rc<Self>, path: &Path, mesh: IndexedMesh, load_ms: f64) {
-        eprintln!("[nudl-gui] loaded {} in {load_ms:.0} ms", path.display());
-        let (vertices, indices) = crate::geometry::model_mesh(&mesh);
-        self.renderer.borrow_mut().set_model(&vertices, &indices);
-        self.renderer.borrow_mut().clear_paths();
-        let (lo, hi) = nudl_model::bounds(&mesh);
-        *self.camera.borrow_mut() = OrbitCamera::framing(Vec3::from(lo), Vec3::from(hi));
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo").to_owned();
+    fn objects_loaded(self: &Rc<Self>, path: &Path, objects: Vec<Object>, replace: bool, load_ms: f64) {
+        eprintln!(
+            "[nudl-gui] loaded {} ({} object(s)) in {load_ms:.0} ms",
+            path.display(),
+            objects.len()
+        );
+        let first_new;
         {
             let mut st = self.st.borrow_mut();
-            st.mesh = Some(Arc::new(mesh));
-            st.model_name.clone_from(&name);
-            st.package = None;
-            st.layer_z.clear();
+            if replace {
+                st.objects.clear();
+                st.world.clear();
+            }
+            first_new = st.objects.len();
+            for o in objects {
+                st.world.push(Arc::new(o.world_mesh()));
+                st.objects.push(o);
+            }
+            st.selected = None;
         }
-        self.ui.set_has_model(true);
-        self.ui.set_model_name(name.into());
-        self.ui.set_layer_count(0);
-        self.ui.set_show_paths(false);
+        // New objects go where there is room; a fresh plate keeps the
+        // file's own layout when it fits.
+        let fits = self.all_on_bed(first_new);
+        if first_new > 0 || !fits {
+            self.arrange(first_new);
+        }
+        if replace {
+            self.frame_plate();
+        }
         if nudl_model::is_project_file(path) {
             self.set_note(
                 "Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron.".into(),
             );
         }
-        self.schedule_slice();
-        self.request_render();
+        self.ui.set_show_paths(false);
+        self.plate_changed();
     }
 
     fn set_note(&self, note: String) {
         self.ui.set_note(note.clone().into());
         self.st.borrow_mut().note = note;
+    }
+
+    /// The printable area's bounding rectangle: `(min, max)`.
+    fn bed_rect(&self) -> ([f64; 2], [f64; 2]) {
+        let pts = self.st.borrow().profiles[0].points("printable_area");
+        if pts.len() < 3 {
+            return ([0.0, 0.0], [256.0, 256.0]);
+        }
+        let mut lo = [f64::MAX; 2];
+        let mut hi = [f64::MIN; 2];
+        for (x, y) in pts {
+            lo = [lo[0].min(x), lo[1].min(y)];
+            hi = [hi[0].max(x), hi[1].max(y)];
+        }
+        (lo, hi)
+    }
+
+    fn bed_center(&self) -> [f64; 2] {
+        let (lo, hi) = self.bed_rect();
+        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
+    }
+
+    fn max_height(&self) -> f64 {
+        self.st.borrow().profiles[0].f64_or("printable_height", 250.0)
+    }
+
+    /// Whether every object from `from` on is on the printable area.
+    fn all_on_bed(&self, from: usize) -> bool {
+        let st = self.st.borrow();
+        let (lo, hi) = self.bed_rect();
+        let top = self.max_height();
+        st.world[from..].iter().all(|w| !outside(w, lo, hi, top))
+    }
+
+    /// Arranges the objects from `from` on, the others fixed (all of them
+    /// when `from` is 0). Returns how many found no room.
+    fn arrange(&self, from: usize) -> usize {
+        let (lo, hi) = self.bed_rect();
+        let items: Vec<ArrangeItem> = {
+            let st = self.st.borrow();
+            st.objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| ArrangeItem {
+                    footprint: o.footprint(),
+                    fixed: i < from,
+                })
+                .collect()
+        };
+        let t = Instant::now();
+        let placed = nudl_model::arrange(
+            &items,
+            &ArrangeParams {
+                bed_min: lo,
+                bed_max: hi,
+                spacing: ARRANGE_GAP,
+                edge: 0.0,
+            },
+        );
+        let mut no_room = 0;
+        {
+            let mut st = self.st.borrow_mut();
+            for (i, p) in placed.into_iter().enumerate() {
+                match p {
+                    Placed::Moved(d) => {
+                        st.objects[i].placement.position[0] += d[0];
+                        st.objects[i].placement.position[1] += d[1];
+                        st.world[i] = Arc::new(st.objects[i].world_mesh());
+                    }
+                    Placed::NoRoom => no_room += 1,
+                    Placed::Fixed => {}
+                }
+            }
+        }
+        eprintln!(
+            "[nudl-gui] arrange {} object(s) in {:.0} ms",
+            items.len(),
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        if no_room > 0 {
+            self.set_note(format!(
+                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
+            ));
+        }
+        no_room
+    }
+
+    fn arrange_all(self: &Rc<Self>) {
+        if self.st.borrow().objects.is_empty() {
+            return;
+        }
+        self.arrange(0);
+        self.plate_changed();
+    }
+
+    /// Auto-orients the selected object, or every object when none is.
+    fn orient(self: &Rc<Self>) {
+        let angle = self.effective().f64_or("support_threshold_angle", 30.0);
+        let t = Instant::now();
+        let turned = {
+            let mut st = self.st.borrow_mut();
+            let which: Vec<usize> = match st.selected {
+                Some(i) => vec![i],
+                None => (0..st.objects.len()).collect(),
+            };
+            let mut n = 0;
+            for i in which {
+                if st.objects[i].auto_orient(angle) {
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                    n += 1;
+                }
+            }
+            n
+        };
+        eprintln!(
+            "[nudl-gui] orient: {turned} turned in {:.0} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        if turned > 0 {
+            self.plate_changed();
+        } else {
+            self.set_note("Ya estaba en la mejor orientación.".into());
+        }
+    }
+
+    fn select(&self, index: Option<usize>) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.selected = index.filter(|&i| i < st.objects.len());
+        }
+        self.refresh_scene();
+        self.upload_model();
+        self.request_render();
+    }
+
+    fn delete_selected(self: &Rc<Self>) {
+        let removed = {
+            let mut st = self.st.borrow_mut();
+            match st.selected {
+                Some(i) if i < st.objects.len() => {
+                    st.objects.remove(i);
+                    st.world.remove(i);
+                    st.selected = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if removed {
+            self.plate_changed();
+        }
+    }
+
+    fn duplicate_selected(self: &Rc<Self>) {
+        let n = {
+            let mut st = self.st.borrow_mut();
+            let Some(i) = st.selected else { return };
+            let copy = st.objects[i].clone();
+            let w = st.world[i].clone();
+            st.objects.push(copy);
+            st.world.push(w);
+            st.objects.len()
+        };
+        self.arrange(n - 1);
+        self.st.borrow_mut().selected = Some(n - 1);
+        self.plate_changed();
+    }
+
+    /// Applies `f` to the selected object and updates the plate.
+    fn edit_selected(self: &Rc<Self>, f: impl FnOnce(&mut Object)) {
+        {
+            let mut st = self.st.borrow_mut();
+            let Some(i) = st.selected else { return };
+            f(&mut st.objects[i]);
+            st.world[i] = Arc::new(st.objects[i].world_mesh());
+        }
+        self.plate_changed();
+    }
+
+    fn transform_edited(self: &Rc<Self>, field: &str, value: f64) {
+        self.edit_selected(|o| {
+            let p = &mut o.placement;
+            match field {
+                "x" => p.position[0] = value,
+                "y" => p.position[1] = value,
+                "rx" | "ry" | "rz" => {
+                    let mut e = nudl_model::euler_deg(&p.rotation);
+                    let k = match field {
+                        "rx" => 0,
+                        "ry" => 1,
+                        _ => 2,
+                    };
+                    e[k] = value;
+                    p.rotation = nudl_model::rotation_from_euler_deg(e);
+                }
+                "scale" => {
+                    let s = (value / 100.0).max(0.001);
+                    p.scale = [s; 3];
+                }
+                "sx" | "sy" | "sz" => {
+                    // Uniform: the other sizes follow (Bambu's scale lock).
+                    let k = match field {
+                        "sx" => 0,
+                        "sy" => 1,
+                        _ => 2,
+                    };
+                    let now = o.size()[k];
+                    if now > 1e-6 && value > 0.0 {
+                        let f = value / now;
+                        o.placement.scale = o.placement.scale.map(|s| (s * f).max(0.001));
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// After objects moved, turned, came or went: the list, the 3D view and
+    /// a new slice.
+    fn plate_changed(self: &Rc<Self>) {
+        self.refresh_scene();
+        self.upload_model();
+        {
+            let mut st = self.st.borrow_mut();
+            st.package = None;
+            st.layer_z.clear();
+        }
+        self.renderer.borrow_mut().clear_paths();
+        self.ui.set_layer_count(0);
+        if self.st.borrow().objects.is_empty() {
+            self.ui.set_show_paths(false);
+            self.ui.set_has_verdict(false);
+            self.ui.set_can_export(false);
+            self.ui.set_busy(false);
+            self.ui.set_time_text(SharedString::new());
+            self.ui.set_weight_text(SharedString::new());
+            self.ui.set_layers_text(SharedString::new());
+            self.latest.fetch_add(1, Ordering::AcqRel);
+        } else {
+            self.schedule_slice();
+        }
+        self.request_render();
+    }
+
+    /// The object list, the transform fields and the plate's name.
+    fn refresh_scene(&self) {
+        let (lo, hi) = self.bed_rect();
+        let top = self.max_height();
+        let st = self.st.borrow();
+        let mut outside_count = 0;
+        let rows: Vec<ObjectRow> = st
+            .objects
+            .iter()
+            .zip(&st.world)
+            .enumerate()
+            .map(|(i, (o, w))| {
+                let out = outside(w, lo, hi, top);
+                outside_count += i32::from(out);
+                ObjectRow {
+                    name: o.name.clone().into(),
+                    selected: st.selected == Some(i),
+                    outside: out,
+                }
+            })
+            .collect();
+        self.ui.set_objects(ModelRc::new(VecModel::from(rows)));
+        self.ui.set_outside_count(outside_count);
+        self.ui.set_has_model(!st.objects.is_empty());
+        self.ui.set_model_name(plate_name(&st.objects).into());
+        self.ui
+            .set_selected_index(st.selected.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+        if let Some(i) = st.selected {
+            let o = &st.objects[i];
+            let w = &st.world[i];
+            let e = nudl_model::euler_deg(&o.placement.rotation);
+            let size = [0, 1, 2].map(|k| w.max[k] - w.min[k]);
+            let raw = o.raw_size();
+            let scale = if raw.iter().all(|r| *r > 0.0) {
+                (o.placement.scale.iter().sum::<f64>() / 3.0) * 100.0
+            } else {
+                100.0
+            };
+            self.ui.set_pos_x(o.placement.position[0] as f32);
+            self.ui.set_pos_y(o.placement.position[1] as f32);
+            self.ui.set_rot_x(e[0] as f32);
+            self.ui.set_rot_y(e[1] as f32);
+            self.ui.set_rot_z(e[2] as f32);
+            self.ui.set_size_x(size[0] as f32);
+            self.ui.set_size_y(size[1] as f32);
+            self.ui.set_size_z(size[2] as f32);
+            self.ui.set_scale_pct(scale as f32);
+        }
+    }
+
+    /// Uploads the plate's objects to the 3D view, with their flags.
+    fn upload_model(&self) {
+        let (lo, hi) = self.bed_rect();
+        let top = self.max_height();
+        let st = self.st.borrow();
+        if st.world.is_empty() {
+            self.renderer.borrow_mut().clear_model();
+            return;
+        }
+        let parts: Vec<(&sc_mesh_core::IndexedMesh, u8)> = st
+            .world
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let mut flags = 0;
+                if st.selected == Some(i) {
+                    flags |= FLAG_SELECTED;
+                }
+                if outside(w, lo, hi, top) {
+                    flags |= FLAG_OUTSIDE;
+                }
+                (&w.mesh, flags)
+            })
+            .collect();
+        let (vertices, indices) = crate::geometry::plate_mesh(&parts);
+        self.renderer.borrow_mut().set_model(&vertices, &indices);
+    }
+
+    fn frame_plate(&self) {
+        let st = self.st.borrow();
+        if st.world.is_empty() {
+            return;
+        }
+        let mut lo = [f64::MAX; 3];
+        let mut hi = [f64::MIN; 3];
+        for w in &st.world {
+            for k in 0..3 {
+                lo[k] = lo[k].min(w.min[k]);
+                hi[k] = hi[k].max(w.max[k]);
+            }
+        }
+        let v = |a: [f64; 3]| Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
+        *self.camera.borrow_mut() = OrbitCamera::framing(v(lo), v(hi));
     }
 
     // ---------- Profiles ----------
@@ -266,7 +779,7 @@ impl App {
         let index = |i: usize| {
             cat.used[i]
                 .iter()
-                .position(|n| *n == st.selected[i])
+                .position(|n| *n == st.names[i])
                 .map_or(0, |p| i32::try_from(p).unwrap_or(0))
         };
         self.ui.set_machine_names(names(0));
@@ -275,6 +788,11 @@ impl App {
         self.ui.set_machine_index(index(0));
         self.ui.set_process_index(index(1));
         self.ui.set_filament_index(index(2));
+    }
+
+    fn refresh_bed(&self) {
+        let pts = self.st.borrow().profiles[0].points("printable_area");
+        self.renderer.borrow_mut().set_bed(&pts);
     }
 
     fn profile_picked(self: &Rc<Self>, kind: i32, index: i32) {
@@ -303,7 +821,7 @@ impl App {
 
     fn browse_filter(&self, query: &str) {
         let k = self.st.borrow().browse_kind;
-        let machine = self.st.borrow().selected[0].clone();
+        let machine = self.st.borrow().names[0].clone();
         let names: Vec<SharedString> = self
             .catalog
             .borrow()
@@ -314,27 +832,62 @@ impl App {
         self.ui.set_browse_names(ModelRc::new(VecModel::from(names)));
     }
 
+    /// Loads profile `name` of kind `k` into the state. The overrides follow
+    /// the process: each process keeps its own.
+    fn load_profile(&self, k: usize, name: &str) -> Result<(), String> {
+        let raw = self.catalog.borrow().profile(KINDS[k], name).map_err(|e| e.to_string())?;
+        self.catalog.borrow_mut().mark_used(KINDS[k], name);
+        if k == 1 {
+            self.persist();
+        }
+        let mut st = self.st.borrow_mut();
+        st.names[k] = name.to_owned();
+        st.profiles[k] = raw;
+        if k == 1 {
+            st.overrides.map = st.saved.overrides.get(name).cloned().unwrap_or_default();
+        }
+        Ok(())
+    }
+
     /// Switches profile `kind` (the one being browsed when `None`) to `name`.
+    /// A new printer brings a process and a filament that fit it, if the
+    /// ones in use do not (never on opening a model).
     fn choose_profile(self: &Rc<Self>, kind: Option<usize>, name: &str) {
         let k = kind.unwrap_or_else(|| self.st.borrow().browse_kind);
-        let loaded = self.catalog.borrow().profile(KINDS[k], name);
-        match loaded {
-            Ok(raw) => {
-                self.catalog.borrow_mut().mark_used(KINDS[k], name);
-                {
-                    let mut st = self.st.borrow_mut();
-                    st.selected[k] = name.to_owned();
-                    st.profiles[k] = raw;
-                }
-                self.refresh_profiles();
-                self.refresh_settings();
-                self.schedule_slice();
-            }
-            Err(e) => {
-                self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
-                self.refresh_profiles();
-            }
+        if let Err(e) = self.load_profile(k, name) {
+            self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
+            self.refresh_profiles();
+            return;
         }
+        if k == 0 {
+            let mut switched = Vec::new();
+            for j in [1, 2] {
+                let current = self.st.borrow().names[j].clone();
+                let pick = {
+                    let cat = self.catalog.borrow();
+                    if cat.compatible(KINDS[j], &current, name) {
+                        None
+                    } else {
+                        cat.pick_compatible(KINDS[j], name, &current)
+                    }
+                };
+                if let Some(p) = pick
+                    && self.load_profile(j, &p).is_ok()
+                {
+                    switched.push(p);
+                }
+            }
+            if !switched.is_empty() {
+                self.set_note(format!("Para {name}: {}.", switched.join(" y ")));
+            }
+            self.refresh_bed();
+            self.refresh_scene();
+            self.upload_model();
+        }
+        self.refresh_profiles();
+        self.refresh_settings();
+        self.schedule_slice();
+        self.request_render();
     }
 
     // ---------- Settings ----------
@@ -364,10 +917,16 @@ impl App {
         self.ui.set_walls(num("wall_loops"));
         self.ui.set_top_layers(num("top_shell_layers"));
         self.ui.set_bottom_layers(num("bottom_shell_layers"));
+        self.ui.set_supports(raw.bool_or("enable_support", false));
+        let brim = raw.str("brim_type").unwrap_or("auto_brim");
+        self.ui
+            .set_brim_index(BRIMS.iter().position(|b| *b == brim).and_then(|p| i32::try_from(p).ok()).unwrap_or(0));
         self.ui.set_infill_changed(ov.contains_key("sparse_infill_density"));
         self.ui.set_walls_changed(ov.contains_key("wall_loops"));
         self.ui.set_top_changed(ov.contains_key("top_shell_layers"));
         self.ui.set_bottom_changed(ov.contains_key("bottom_shell_layers"));
+        self.ui.set_supports_changed(ov.contains_key("enable_support"));
+        self.ui.set_brim_changed(ov.contains_key("brim_type"));
         self.ui.set_hidden_changed(i32::try_from(st.overrides.hidden_count()).unwrap_or(0));
 
         if self.ui.get_advanced() {
@@ -389,6 +948,33 @@ impl App {
     /// The profile's own value of `key` (without overrides), as shown.
     fn profile_value(&self, key: &str) -> String {
         self.profile_set().merged().get(key).map(settings::display).unwrap_or_default()
+    }
+
+    fn overrides_changed(self: &Rc<Self>) {
+        self.persist();
+        self.refresh_settings();
+        self.schedule_slice();
+    }
+
+    /// Sets `key` to `value`, or drops the override when that is the
+    /// profile's own value (`default` when the profile has none).
+    fn set_override(self: &Rc<Self>, key: &str, value: &str) {
+        let original = self.profile_value(key);
+        let default = match key {
+            "brim_type" => "auto_brim",
+            "enable_support" => "0",
+            _ => "",
+        };
+        let original = if original.is_empty() { default.to_owned() } else { original };
+        {
+            let mut st = self.st.borrow_mut();
+            if value == original {
+                st.overrides.reset(key);
+            } else {
+                st.overrides.set(key, value.to_owned());
+            }
+        }
+        self.overrides_changed();
     }
 
     fn lite_edited(self: &Rc<Self>, which: &str, value: i32) {
@@ -416,8 +1002,7 @@ impl App {
                 }
             }
         }
-        self.refresh_settings();
-        self.schedule_slice();
+        self.overrides_changed();
     }
 
     fn option_edited(self: &Rc<Self>, key: &str, value: &str) {
@@ -430,14 +1015,13 @@ impl App {
                 st.overrides.set(key, value.trim().to_owned());
             }
         }
-        self.refresh_settings();
-        self.schedule_slice();
+        self.overrides_changed();
     }
 
     // ---------- Slicing ----------
 
     fn schedule_slice(self: &Rc<Self>) {
-        if self.st.borrow().mesh.is_none() {
+        if self.st.borrow().objects.is_empty() {
             return;
         }
         let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
@@ -449,13 +1033,15 @@ impl App {
             let Some(app) = weak.upgrade() else { return };
             let job = {
                 let st = app.st.borrow();
-                let Some(mesh) = st.mesh.clone() else { return };
+                if st.world.is_empty() {
+                    return;
+                }
                 Job {
                     generation,
-                    mesh,
+                    meshes: st.world.clone(),
                     raw: app.effective(),
                     bed: st.bed,
-                    name: st.model_name.clone(),
+                    name: plate_name(&st.objects),
                     changed_at,
                 }
             };
@@ -483,14 +1069,21 @@ impl App {
                 self.update_layer_label();
                 self.request_render();
                 eprintln!(
-                    "[nudl-gui] change → preview {:.0} ms (debounce {} ms, slice {:.0} ms, preview mesh {:.0} ms, upload {:.0} ms; {} segments)",
+                    "[nudl-gui] change → preview {:.0} ms (debounce {} ms, merge {:.0} ms, slice {:.0} ms, preview mesh {:.0} ms, upload {:.0} ms; {} segments)",
                     p.changed_at.elapsed().as_secs_f64() * 1000.0,
                     DEBOUNCE.as_millis(),
+                    p.merge_ms,
                     p.slice_ms,
                     p.build_ms,
                     t.elapsed().as_secs_f64() * 1000.0,
                     p.indices.len() / 18,
                 );
+                if let Some(t0) = self.st.borrow_mut().opened_at.take() {
+                    eprintln!(
+                        "[nudl-gui] open → first preview {:.0} ms",
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
             }
             Outcome::Exported(e) if e.generation == latest => {
                 self.ui.set_busy(false);
@@ -520,17 +1113,23 @@ impl App {
         }
     }
 
-    fn export(&self) {
-        let package = self.st.borrow().package.clone();
-        let Some((generation, bytes)) = package else { return };
+    /// The current package and the name to give it, if it is up to date.
+    fn current_package(&self) -> Option<(Arc<Vec<u8>>, String)> {
+        let st = self.st.borrow();
+        let (generation, bytes) = st.package.clone()?;
         if generation != self.latest.load(Ordering::Acquire) {
-            return;
+            return None;
         }
-        let stem = Path::new(&self.st.borrow().model_name)
+        let stem = Path::new(&plate_name(&st.objects))
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("modelo")
             .to_owned();
+        Some((bytes, stem))
+    }
+
+    fn export(&self) {
+        let Some((bytes, stem)) = self.current_package() else { return };
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Bambu .gcode.3mf", &["3mf"])
             .set_file_name(format!("{stem}.gcode.3mf"))
@@ -542,6 +1141,131 @@ impl App {
             Ok(()) => self.set_note(format!("Guardado en {}", path.display())),
             Err(e) => self.set_note(format!("No se pudo guardar: {e}")),
         }
+    }
+
+    // ---------- The printer ----------
+
+    fn refresh_printers(&self) {
+        let st = self.st.borrow();
+        let rows: Vec<PrinterRow> = st
+            .printers
+            .iter()
+            .map(|p| PrinterRow {
+                name: if p.name.is_empty() { p.serial.clone() } else { p.name.clone() }.into(),
+                detail: format!("{} · {}", p.ip, p.serial).into(),
+            })
+            .collect();
+        self.ui.set_printers(ModelRc::new(VecModel::from(rows)));
+        self.ui
+            .set_printer_index(st.printer.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+    }
+
+    fn save_printer(&self, name: &str, ip: &str, serial: &str, code: &str) {
+        {
+            let mut st = self.st.borrow_mut();
+            let p = SavedPrinter {
+                name: name.trim().to_owned(),
+                ip: ip.trim().to_owned(),
+                serial: serial.trim().to_owned(),
+                access_code: code.trim().to_owned(),
+            };
+            st.printers.retain(|q| q.serial != p.serial);
+            st.printers.insert(0, p);
+            st.printer = Some(0);
+            printer::store(&st.printers);
+        }
+        self.refresh_printers();
+        self.poll_status();
+    }
+
+    fn discover(&self) {
+        self.ui.set_discovering(true);
+        std::thread::spawn(|| {
+            let found = printer::discover(Duration::from_secs(4));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    app.ui.set_discovering(false);
+                    match found {
+                        Ok(list) => {
+                            let added = {
+                                let mut st = app.st.borrow_mut();
+                                let mut n = 0;
+                                for p in list {
+                                    if !st.printers.iter().any(|q| q.serial == p.serial) {
+                                        st.printers.push(p);
+                                        n += 1;
+                                    }
+                                }
+                                n
+                            };
+                            app.ui.set_send_status(format!("{added} impresora(s) nueva(s) en la red.").into());
+                            app.refresh_printers();
+                        }
+                        Err(e) => app.ui.set_send_status(e.into()),
+                    }
+                });
+            });
+        });
+    }
+
+    fn send(&self) {
+        let Some((bytes, stem)) = self.current_package() else { return };
+        let Some(p) = self.st.borrow().printer.and_then(|i| self.st.borrow().printers.get(i).cloned()) else {
+            return;
+        };
+        self.ui.set_send_busy(true);
+        self.ui.set_send_progress(0.0);
+        self.ui.set_send_status(format!("Enviando a {}…", p.ip).into());
+        std::thread::spawn(move || {
+            let progress = |f: f32| {
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_progress(f)));
+            };
+            let res = printer::send(&p, &bytes, &format!("{stem}.gcode.3mf"), &progress);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    app.ui.set_send_busy(false);
+                    app.ui.set_send_status(
+                        match res {
+                            Ok(()) => "Enviado: la impresión empezó.".to_owned(),
+                            Err(e) => format!("No se pudo enviar: {e}"),
+                        }
+                        .into(),
+                    );
+                    app.poll_status();
+                });
+            });
+        });
+    }
+
+    /// Asks the selected printer what it is doing, for the status bar.
+    fn poll_status(&self) {
+        if !printer::AVAILABLE {
+            return;
+        }
+        let Some(p) = self.st.borrow().printer.and_then(|i| self.st.borrow().printers.get(i).cloned()) else {
+            self.ui.set_printer_line(SharedString::new());
+            return;
+        };
+        std::thread::spawn(move || {
+            let line = match printer::status(&p) {
+                Ok(s) => format!("{}: {s}", if p.name.is_empty() { &p.serial } else { &p.name }),
+                Err(e) => format!("{}: {e}", p.ip),
+            };
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_printer_line(line.into())));
+        });
+    }
+
+    fn start_status_polling(self: &Rc<Self>) {
+        if !printer::AVAILABLE {
+            return;
+        }
+        self.poll_status();
+        let weak = Rc::downgrade(self);
+        self.status_timer.start(slint::TimerMode::Repeated, Duration::from_secs(15), move || {
+            if let Some(app) = weak.upgrade() {
+                app.poll_status();
+            }
+        });
     }
 
     // ---------- 3D view ----------
@@ -559,23 +1283,135 @@ impl App {
         );
     }
 
-    fn pointer(&self, kind: i32, button: i32, x: f32, y: f32) {
-        let mut st = self.st.borrow_mut();
+    fn view_ray(&self, x: f32, y: f32) -> crate::pick::Ray {
+        crate::pick::ray(
+            &self.camera.borrow(),
+            x,
+            y,
+            self.ui.get_vp_width(),
+            self.ui.get_vp_height(),
+        )
+    }
+
+    /// The object under `(x, y)` and the hit.
+    fn pick(&self, x: f32, y: f32) -> Option<(usize, crate::pick::Hit, crate::pick::Ray)> {
+        let ray = self.view_ray(x, y);
+        let st = self.st.borrow();
+        st.world
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| crate::pick::hit_mesh(ray, &w.mesh, w.min, w.max).map(|h| (i, h)))
+            .min_by(|a, b| a.1.t.total_cmp(&b.1.t))
+            .map(|(i, h)| (i, h, ray))
+    }
+
+    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32) {
         match kind {
-            0 => st.drag = Some((button, x, y)),
-            1 => st.drag = None,
-            _ => {
-                let Some((b, lx, ly)) = st.drag else { return };
+            0 => self.pointer_down(button, x, y),
+            1 => self.pointer_up(),
+            _ => self.pointer_move(x, y),
+        }
+    }
+
+    fn pointer_down(self: &Rc<Self>, button: i32, x: f32, y: f32) {
+        let paths = self.ui.get_show_paths();
+        if button == 0 && !paths {
+            let lay = self.st.borrow().lay_mode;
+            let hit = self.pick(x, y);
+            if lay {
+                if let Some((i, h, _)) = hit {
+                    {
+                        let mut st = self.st.borrow_mut();
+                        st.lay_mode = false;
+                        st.selected = Some(i);
+                    }
+                    self.ui.set_lay_mode(false);
+                    let n = h.normal;
+                    self.edit_selected(|o| o.lay_on_face([f64::from(n.x), f64::from(n.y), f64::from(n.z)]));
+                }
+                return;
+            }
+            if let Some((i, h, ray)) = hit {
+                let p = ray.origin + ray.dir * h.t;
+                self.st.borrow_mut().drag = Some(Drag::Object {
+                    index: i,
+                    z: p.z,
+                    last: p,
+                    moved: false,
+                });
+                if self.st.borrow().selected != Some(i) {
+                    self.select(Some(i));
+                }
+                return;
+            }
+        }
+        self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved: false });
+    }
+
+    fn pointer_up(self: &Rc<Self>) {
+        let drag = self.st.borrow_mut().drag.take();
+        match drag {
+            Some(Drag::Object { moved: true, .. }) => {
+                self.ui.set_hint(SharedString::new());
+                self.plate_changed();
+            }
+            // A click on the empty plate drops the selection.
+            Some(Drag::View { button: 0, moved: false, .. })
+                if !self.ui.get_show_paths() && self.st.borrow().selected.is_some() =>
+            {
+                self.select(None);
+            }
+            _ => {}
+        }
+    }
+
+    fn pointer_move(self: &Rc<Self>, x: f32, y: f32) {
+        let Some(drag) = self.st.borrow().drag else { return };
+        match drag {
+            Drag::View { button, x: lx, y: ly, moved } => {
                 let (dx, dy) = (x - lx, y - ly);
-                st.drag = Some((b, x, y));
-                drop(st);
+                let moved = moved || dx.abs() + dy.abs() > 2.0;
+                self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved });
                 let mut cam = self.camera.borrow_mut();
-                if b == 0 {
+                if button == 0 {
                     cam.orbit(dx, dy);
                 } else {
                     cam.pan(dx, dy, self.ui.get_vp_height());
                 }
                 drop(cam);
+                self.request_render();
+            }
+            Drag::Object { index, z, last, .. } => {
+                let Some(p) = crate::pick::on_plane(self.view_ray(x, y), z) else { return };
+                let d = p - last;
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.drag = Some(Drag::Object {
+                        index,
+                        z,
+                        last: p,
+                        moved: true,
+                    });
+                    let (dx, dy) = (f64::from(d.x), f64::from(d.y));
+                    let o = &mut st.objects[index];
+                    o.placement.position[0] += dx;
+                    o.placement.position[1] += dy;
+                    let pos = o.placement.position;
+                    let w = Arc::make_mut(&mut st.world[index]);
+                    for v in &mut w.mesh.vertices {
+                        v[0] += d.x;
+                        v[1] += d.y;
+                    }
+                    w.min[0] += dx;
+                    w.max[0] += dx;
+                    w.min[1] += dy;
+                    w.max[1] += dy;
+                    drop(st);
+                    self.ui
+                        .set_hint(format!("X {:.1} mm · Y {:.1} mm", pos[0], pos[1]).into());
+                }
+                self.refresh_scene();
+                self.upload_model();
                 self.request_render();
             }
         }
@@ -655,7 +1491,7 @@ impl App {
             }
             Err(e) => eprintln!("[nudl-gui] snapshot failed: {e}"),
         };
-        let wait = Duration::from_millis(500);
+        let mut wait = Duration::from_millis(500);
         match step {
             0 => {
                 save("lite.png");
@@ -679,6 +1515,7 @@ impl App {
                 self.ui.set_layer_hi(self.ui.get_layer_count() - 1);
                 self.update_layer_label();
                 self.lite_edited("infill", 25);
+                wait = Duration::from_millis(1500);
             }
             3 => {
                 save("toolpaths-infill25.png");
@@ -687,6 +1524,35 @@ impl App {
             }
             4 => {
                 save("browse.png");
+                self.ui.invoke_close_popups();
+                // A plate of several objects: two copies, arranged, one
+                // turned and selected.
+                self.ui.set_show_paths(false);
+                self.select(Some(0));
+                self.duplicate_selected();
+                self.select(Some(0));
+                self.duplicate_selected();
+                self.transform_edited("rz", 45.0);
+                self.arrange_all();
+                self.select(Some(1));
+                self.frame_plate();
+                self.request_render();
+                wait = Duration::from_millis(2500);
+            }
+            5 => {
+                save("plate.png");
+                self.ui.set_show_paths(true);
+                self.update_layer_label();
+                self.request_render();
+            }
+            6 => {
+                save("plate-paths.png");
+                self.ui.set_show_paths(false);
+                self.request_render();
+                self.ui.invoke_show_printer();
+            }
+            7 => {
+                save("printer.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -695,8 +1561,22 @@ impl App {
         if let Some(s) = self.shots.borrow_mut().as_mut() {
             s.step += 1;
         }
-        // Step 2 → 3 waits for the re-slice too.
-        self.next_shot(if step == 2 { Duration::from_millis(1500) } else { wait });
+        self.next_shot(wait);
+    }
+}
+
+/// Whether an object is off the printable area or too tall.
+fn outside(w: &WorldMesh, lo: [f64; 2], hi: [f64; 2], top: f64) -> bool {
+    let tol = 0.01;
+    w.min[0] < lo[0] - tol || w.min[1] < lo[1] - tol || w.max[0] > hi[0] + tol || w.max[1] > hi[1] + tol || w.max[2] > top + tol
+}
+
+/// The plate's name: its object's, or the first one's with the count.
+fn plate_name(objects: &[Object]) -> String {
+    match objects {
+        [] => String::new(),
+        [o] => o.name.clone(),
+        [o, rest @ ..] => format!("{} +{}", o.name, rest.len()),
     }
 }
 
@@ -707,10 +1587,4 @@ fn hms(s: f64) -> String {
     } else {
         format!("{}m {:02}s", s / 60, s % 60)
     }
-}
-
-/// Makes the generated model trait usable for `browse-names` lookups.
-#[allow(dead_code)]
-fn _model_len(m: &ModelRc<SharedString>) -> usize {
-    m.row_count()
 }

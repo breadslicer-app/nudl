@@ -5,9 +5,14 @@
 //! installed Bambu Studio. Choosing one adds it to the used list, saved in
 //! `%APPDATA%\nudl\used_profiles.json`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use nudl_profile::{Kind, ProfileError, ProfileSet, RawConfig, VendorDir};
+
+/// `compatible_printers` by profile kind and name.
+type CompatCache = HashMap<(usize, String), Option<Vec<String>>>;
 
 pub(crate) const KINDS: [Kind; 3] = [Kind::Machine, Kind::Process, Kind::Filament];
 
@@ -16,6 +21,10 @@ pub(crate) struct Catalog {
     bundled: ProfileSet,
     bundled_names: [String; 3],
     vendor: Option<VendorDir>,
+    vendor_root: Option<PathBuf>,
+    /// `compatible_printers` of the profiles looked at, by kind and name
+    /// (`None`: the profile does not say).
+    compat: RefCell<CompatCache>,
     /// Every profile of the installed Bambu Studio, by kind (names).
     all: [Vec<String>; 3],
     /// What the user has used, most recent first.
@@ -75,7 +84,9 @@ impl Catalog {
         Ok(Self {
             bundled,
             bundled_names,
-            vendor: vendor_root.map(VendorDir::new),
+            vendor: vendor_root.clone().map(VendorDir::new),
+            vendor_root,
+            compat: RefCell::new(HashMap::new()),
             all,
             used,
         })
@@ -84,7 +95,6 @@ impl Catalog {
     /// Profiles of `kind` that fit the machine `machine`, filtered by `query`.
     pub(crate) fn browse(&self, kind: Kind, machine: &str, query: &str) -> Vec<String> {
         let i = kind_index(kind);
-        let suffix = compat_suffix(machine);
         let q = query.to_lowercase();
         let mut out: Vec<String> = Vec::new();
         if !self.all[i].contains(&self.bundled_names[i]) {
@@ -92,10 +102,76 @@ impl Catalog {
         }
         out.extend(self.all[i].iter().filter(|n| match kind {
             Kind::Machine => n.starts_with("Bambu Lab A1 ") && n.ends_with("nozzle") && !n.contains("mini"),
-            Kind::Process | Kind::Filament => n.ends_with(&suffix),
+            Kind::Process | Kind::Filament => n.contains("@BBL A1") && !n.contains("@BBL A1M"),
         }).cloned());
-        out.retain(|n| q.is_empty() || n.to_lowercase().contains(&q));
+        out.retain(|n| (q.is_empty() || n.to_lowercase().contains(&q)) && self.compatible(kind, n, machine));
         out
+    }
+
+    /// The `compatible_printers` a profile lists: the bundled profile's own,
+    /// or the vendor file's (the leaf file, which Bambu writes it in).
+    fn compatible_printers(&self, kind: Kind, name: &str) -> Option<Vec<String>> {
+        let i = kind_index(kind);
+        let key = (i, name.to_owned());
+        if let Some(c) = self.compat.borrow().get(&key) {
+            return c.clone();
+        }
+        let list = |v: &serde_json::Value| {
+            v.as_array()
+                .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                .filter(|a| !a.is_empty())
+        };
+        let found = if name == self.bundled_names[i] {
+            let raw = match kind {
+                Kind::Machine => &self.bundled.machine,
+                Kind::Process => &self.bundled.process,
+                Kind::Filament => &self.bundled.filament,
+            };
+            raw.get("compatible_printers").and_then(list)
+        } else {
+            self.vendor_root
+                .as_ref()
+                .and_then(|root| std::fs::read_to_string(root.join(kind.folder()).join(format!("{name}.json"))).ok())
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|v| list(&v["compatible_printers"]))
+        };
+        self.compat.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    /// Whether the process or filament `name` fits the machine `machine`:
+    /// its `compatible_printers`, or the name's suffix when it lists none.
+    pub(crate) fn compatible(&self, kind: Kind, name: &str, machine: &str) -> bool {
+        if kind == Kind::Machine {
+            return true;
+        }
+        match self.compatible_printers(kind, name) {
+            Some(list) => list.iter().any(|m| m == machine),
+            None => name.ends_with(&compat_suffix(machine)),
+        }
+    }
+
+    /// A process or filament for the machine `machine` to replace `current`
+    /// when it does not fit: the same profile for that nozzle (same name
+    /// before the `@`), else the most recently used one that fits, else a
+    /// "Standard" process or the first that fits.
+    pub(crate) fn pick_compatible(&self, kind: Kind, machine: &str, current: &str) -> Option<String> {
+        let i = kind_index(kind);
+        let base = |n: &str| n.split(" @").next().unwrap_or(n).trim().to_owned();
+        let want = base(current);
+        let all = self.browse(kind, machine, "");
+        if let Some(n) = all.iter().find(|n| base(n) == want) {
+            return Some(n.clone());
+        }
+        if let Some(n) = self.used[i].iter().find(|n| self.compatible(kind, n, machine)) {
+            return Some(n.clone());
+        }
+        if kind == Kind::Process
+            && let Some(n) = all.iter().find(|n| n.contains("Standard"))
+        {
+            return Some(n.clone());
+        }
+        all.first().cloned()
     }
 
     /// The profile `name` of `kind`, flattened.
