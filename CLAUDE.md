@@ -60,8 +60,12 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Compare against the Bambu oracle (filament grams, estimated time, per-layer paths) before calling a change done.
 - `libs/` are Breadslicer crates: change them freely, and list each change in `libs/README.md`.
 - Bambu Studio's CLI accepts our flattened profiles only with `"from": "system"` and `"type"` set (the oracle script does it).
-- The Benchy oracle was sliced on Bambu's default Cool Plate with machine limits 6000 mm/s² (Bambu's CLI writes those), so
-  compare times with `NUDL_BED=cool` and expect the profile's 12000 to estimate faster.
+- Machine limits: Bambu's GUI writes the profile's (A1: `M201 X12000 Y12000`, `GCode.cpp` `print_machine_envelope`);
+  its CLI clamps x/y/travel to 6000 from `resources/profiles/BBL/cli_config.json` (`cli_safe_acceleration_*`), so every
+  `bambu_oracle.sh` oracle has 6000 by design. nudl follows the GUI; to compare times with a CLI oracle slice with
+  `--set machine_max_acceleration_x=6000 --set machine_max_acceleration_y=6000` (Benchy oracle: also `--bed cool`).
+- `--set` and the GUI's overrides go through `RawConfig::set_text`: on an array option `a,b` is one entry each, one
+  value fills every entry. `nudl check` errors on zero/absurd `M201`/`M203`/`M204`/`M205` (`bad-machine-limit`).
 - Gap fill's medial axis is the chordal axis of a constrained Delaunay triangulation (`spade`), not Voronoi:
   `boostvoronoi` matched Bambu but cost ~435 ms CPU per Benchy. Keep new geometry within a few ms per stage.
 - Seams are Bambu's SeamPlacer (`crates/engine/src/seam.rs`): visibility by ray casting on the decimated mesh, run
@@ -85,8 +89,18 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Per-path lists in `LayerToolpaths` (`speed_caps`, `overhang_degrees`) stay parallel to `paths`: pad them whenever
   paths are put in front (`pad_front` / `insert_zeros` in `crates/engine/src/lib.rs`).
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
-  with no acceleration, slowdown caps the fastest extrusions first. The A1 timelapse goes between the first island's
-  walls and its infill (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
+  with no acceleration, slowdown caps the fastest extrusions first; G-code blocks (the timelapse) are timed from where
+  the head is (their first move counts). The A1 timelapse goes between the first island's walls and its infill
+  (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
+- Wall loops split by overhang get Bambu's speed ramps (`smooth_speed_discontinuity_area`, `crates/gcode/src/smooth.rs`)
+  plus nudl's own settling of pieces under 1 mm (never faster than both neighbours). The writer prints a smoothed path
+  as its pieces at the same path index (multi-filament runs refer to path indices). Short travels into outer/overhang
+  walls use `travel_short_distance_acceleration` (M204 S250), as Bambu.
+- Arc fitting (`crates/gcode/src/arc.rs`) is Bambu's ArcFitter, quadratic (cubic when the middle circle fails) in a
+  run's points: keep its output byte-identical (compare `--gcode` before/after) and its work bounded by the input's point
+  count; it runs per path in parallel.
+- A 3MF's filament changes by height (`custom_gcode_per_layer.xml`, `nudl_model::filaments::read_3mf_colours`) apply
+  when the plate prints with one filament (`nudl_gcode::multi::split_by_height`); painting is not supported and is told.
 - Multi-filament (`crates/gcode/src/{multi,toolchange,tower}.rs`, `writer/multi_state.rs`): each slot's meshes are
   sliced alone and merged in Bambu's order (`solve_extruder_order_with_forcast`, first layer in slot order); the change
   is the machine's `change_filament_gcode` (flush = matrix x multiplier - `grab_length` x 2.4, >= 100 mm³, split in
@@ -100,8 +114,6 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Overhang speed limits travel to the writer in `LayerToolpaths.speed_caps`. The A1 profile has one wall on top
   (`only_one_wall_top`): the topmost layer is outer wall only, so a cube test expects no inner wall there.
 - A new failure mode the printer could hit gets a check in `crates/check` (and a test in `gcode.rs`), not just a fix.
-- Open question: Bambu's CLI writes `M201 X6000 Y6000` (limits 6000) where the A1 profile says 12000; nudl writes the
-  profile's value. Settle it with a plate exported from the Bambu Studio GUI and `nudl compare`.
 - LAN protocol facts (from Bambu Studio's source and printer config, ha-bambulab, OpenBambuAPI): A1 upload to the FTP
   root (= SD card, `ftp_folder: "sdcard/"`), start with `project_file` and `url: file:///sdcard/<file>`, bed type from
   `Metadata/plate_<n>.json`, reports are deltas after `pushall`, HMS code = Bambu Studio's `get_long_error_code`.
