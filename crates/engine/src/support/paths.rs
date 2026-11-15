@@ -127,7 +127,7 @@ fn tree_walls(base: &nudl_geom::Paths, width: f64, height: f64, double_wall_area
 /// The nearest point on any ring of `polys` to `p`: (point, ring, index of
 /// the segment's start, distance).
 fn nearest_on(polys: &ExPolygons, p: Point) -> Option<(Point, Path, usize, f64)> {
-    let mut best: Option<(Point, Path, usize, f64)> = None;
+    let mut best: Option<(Point, &Path, usize, f64)> = None;
     for poly in polys {
         for ring in std::iter::once(&poly.contour).chain(poly.holes.iter()) {
             let n = ring.len();
@@ -139,12 +139,12 @@ fn nearest_on(polys: &ExPolygons, p: Point) -> Option<(Point, Path, usize, f64)>
                 let q = Point::new(a.x + (dx * t).round() as i64, a.y + (dy * t).round() as i64);
                 let d = nudl_geom::dist(p, q);
                 if best.as_ref().is_none_or(|b| d < b.3) {
-                    best = Some((q, ring.clone(), i, d));
+                    best = Some((q, ring, i, d));
                 }
             }
         }
     }
-    best
+    best.map(|(q, ring, i, d)| (q, ring.clone(), i, d))
 }
 
 /// Lines filling `polys` at `angle_deg`, `step` units apart.
