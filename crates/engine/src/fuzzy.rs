@@ -7,6 +7,7 @@
 use nudl_geom::{Path, Point, scaled};
 use nudl_profile::FuzzySkinConfig;
 
+use crate::perimeters::arachne::ArachneWall;
 use crate::perimeters::{IslandWalls, WallLoop};
 
 /// splitmix64, for reproducible noise.
@@ -74,9 +75,81 @@ fn fuzzy_loop(poly: &Path, cfg: &FuzzySkinConfig, rng: &mut Rng) -> Path {
     out
 }
 
+/// `fuzzy_extrusion_line` in its default displacement mode: an Arachne
+/// wall resampled like a loop, each new point keeping the bead width of the
+/// segment's end. A closed wall ends where it starts.
+fn fuzzy_wall(w: &ArachneWall, cfg: &FuzzySkinConfig, rng: &mut Rng) -> ArachneWall {
+    let mut pts = w.points.clone();
+    let mut sps = w.spacings.clone();
+    if pts.len() < 2 || sps.len() != pts.len() {
+        return w.clone();
+    }
+    if w.closed {
+        pts.push(pts[0]);
+        sps.push(sps[0]);
+    }
+    let thickness = scaled(cfg.thickness) as f64;
+    let point_distance = scaled(cfg.point_distance) as f64;
+    let min_dist = point_distance * 3.0 / 4.0;
+    let range = point_distance / 2.0;
+    let mut left_over = rng.next() * (min_dist / 2.0);
+    let (mut out_p, mut out_s) = (Vec::with_capacity(pts.len() * 2), Vec::with_capacity(pts.len() * 2));
+    let mut p0 = pts[0];
+    for (j, &p1) in pts.iter().enumerate() {
+        if p0 == p1 {
+            out_p.push(p1);
+            out_s.push(sps[j]);
+            continue;
+        }
+        let (dx, dy) = ((p1.x - p0.x) as f64, (p1.y - p0.y) as f64);
+        let size = dx.hypot(dy);
+        let mut d = left_over;
+        while d < size {
+            let t = d / size;
+            let (ax, ay) = (p0.x as f64 + dx * t, p0.y as f64 + dy * t);
+            let r = (rng.next() * 2.0 - 1.0) * thickness;
+            let (px, py) = (-dy / size, dx / size);
+            out_p.push(Point::new((ax + px * r) as i64, (ay + py * r) as i64));
+            out_s.push(sps[j]);
+            d += min_dist + rng.next() * range;
+        }
+        left_over = d - size;
+        p0 = p1;
+    }
+    if out_p.len() < 3 {
+        return w.clone();
+    }
+    if w.closed {
+        // The start moves onto the end, which is then dropped: closed walls
+        // do not repeat their first point.
+        let (lp, ls) = (out_p.pop().unwrap_or(out_p[0]), out_s.pop().unwrap_or(out_s[0]));
+        out_p[0] = lp;
+        out_s[0] = ls;
+    }
+    ArachneWall { points: out_p, spacings: out_s, closed: w.closed, inset: w.inset }
+}
+
 /// Fuzzes the wall loops of layer `layer` that Bambu would.
 pub(crate) fn apply(islands: &mut [IslandWalls], layer: usize, cfg: &FuzzySkinConfig) {
     for (ii, isl) in islands.iter_mut().enumerate() {
+        if !isl.arachne.is_empty() {
+            for (wi, w) in isl.arachne.iter_mut().enumerate() {
+                // An open Arachne line is neither contour nor hole: Bambu's
+                // `is_contour()` is false for it.
+                let is_contour = w.closed && nudl_geom::area(&w.points) > 0.0;
+                if !should_fuzzify(cfg, layer, w.inset, is_contour) {
+                    continue;
+                }
+                let seed = (layer as u64) << 32 ^ (ii as u64) << 16 ^ wi as u64 ^ 0xA7AC;
+                *w = fuzzy_wall(w, cfg, &mut Rng(seed));
+            }
+            // The seam placer reads the closed walls through `loops`.
+            let closed = isl.arachne.iter().filter(|w| w.closed && w.points.len() >= 3);
+            for (lp, w) in isl.loops.iter_mut().zip(closed) {
+                lp.path = w.points.clone();
+            }
+            continue;
+        }
         for (li, lp) in isl.loops.iter_mut().enumerate() {
             let WallLoop { path, depth, .. } = lp;
             let is_contour = nudl_geom::area(path) > 0.0;
@@ -112,6 +185,17 @@ mod tests {
         }
         // Same seed, same skin.
         assert_eq!(f, fuzzy_loop(&sq, &cfg("external"), &mut Rng(1)));
+    }
+
+    #[test]
+    fn arachne_walls_keep_their_widths_and_close() {
+        let sq: Path = vec![point_mm(0.0, 0.0), point_mm(10.0, 0.0), point_mm(10.0, 10.0), point_mm(0.0, 10.0)];
+        let w = ArachneWall { points: sq, spacings: vec![400_000, 450_000, 400_000, 380_000], closed: true, inset: 0 };
+        let f = fuzzy_wall(&w, &cfg("external"), &mut Rng(7));
+        assert_eq!(f.points.len(), f.spacings.len());
+        assert!(f.points.len() > 35);
+        assert!(f.spacings.iter().all(|s| [400_000, 450_000, 380_000].contains(s)));
+        assert!(f.closed && f.points[0] != f.points[f.points.len() - 1]);
     }
 
     #[test]
