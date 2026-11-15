@@ -256,6 +256,10 @@ pub(crate) fn make_fills(
     )];
     let bridge_pattern = if pat.top == "monotonic" { "monotonic" } else { "zig-zag" };
     for b in &surfaces.bridges {
+        // A manual `bridge_angle` / `internal_bridge_angle` (0: automatic)
+        // replaces the detected direction (Bambu's `surface.bridge_angle`).
+        let manual = if b.internal { pat.internal_bridge_angle } else { pat.bridge_angle };
+        let angle_deg = if manual == 0.0 { b.angle_deg } else { manual };
         // Bambu: internal bridges are always thick, round threads of the
         // nozzle's diameter laid a little apart (width = height = diameter);
         // external ones are normal solid lines unless `thick_bridges`.
@@ -266,7 +270,7 @@ pub(crate) fn make_fills(
                 width: d,
                 height: d,
                 spacing: d + BRIDGE_EXTRA_SPACING,
-                angle_deg: b.angle_deg,
+                angle_deg,
                 alternate: false,
                 round: true,
                 adjust_width: false,
@@ -274,7 +278,7 @@ pub(crate) fn make_fills(
             }
         } else {
             Spec {
-                angle_deg: b.angle_deg,
+                angle_deg,
                 alternate: false,
                 ..solid(bridge_pattern, Role::Bridge, widths.solid, 1.0)
             }
@@ -350,7 +354,21 @@ pub(crate) fn make_fills(
                     };
                     with_overlap(&plain, &ring, *overlap)
                 };
-                out.extend(crate::fill::fill(&s, &plain, spec, &ctx, &gap));
+                let mut groups = crate::fill::fill(&s, &plain, spec, &ctx, &gap);
+                // `top_solid_infill_flow_ratio` / `bottom_solid_infill_flow_ratio`
+                // scale the line's volume; the width carries it.
+                let ratio = match spec.role {
+                    Role::TopSurface => pat.top_flow_ratio,
+                    Role::BottomSurface => pat.bottom_flow_ratio,
+                    _ => 1.0,
+                };
+                if (ratio - 1.0).abs() > 1e-9 {
+                    for p in groups.iter_mut().flat_map(|g| g.paths.iter_mut()).filter(|p| p.role == spec.role) {
+                        let c = p.height * (1.0 - std::f64::consts::FRAC_PI_4);
+                        p.width = c + ratio * (p.width - c);
+                    }
+                }
+                out.extend(groups);
             }
             out
         })
