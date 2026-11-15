@@ -262,18 +262,37 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
         .unwrap_or("modelo")
         .to_owned();
 
-    // Group the leaves by the top-level node they hang from.
+    // Group the leaves by the top-level node they hang from. A file whose
+    // only root is a group (a 3MF's build) has its objects one level down.
+    let mut tops: Vec<sc_scene::NodeId> = graph.roots().to_vec();
+    while let [only] = tops[..]
+        && let Some(sc_scene::NodeKind::Group { children }) = graph.node(only).map(|n| &n.kind)
+        && !children.is_empty()
+    {
+        tops.clone_from(children);
+    }
     let mut groups: Vec<(Option<String>, Vec<sc_scene::NodeId>)> = Vec::new();
-    for &root in graph.roots() {
+    for &root in &tops {
         let mut under = Vec::new();
         collect_leaves(graph, root, &leaves, &mut under);
         if under.is_empty() {
             continue;
         }
+        // The node's name, else the mesh's (where 3MF and OBJ readers put
+        // the object's name).
         let name = graph
             .node(root)
             .and_then(|n| n.meta.as_ref())
             .and_then(|m| m.name.clone())
+            .or_else(|| {
+                under.iter().find_map(|&leaf| {
+                    graph
+                        .mesh_at_leaf(leaf)
+                        .ok()
+                        .and_then(|m| m.meta.as_ref())
+                        .and_then(|m| m.name.clone())
+                })
+            })
             .filter(|n| !n.trim().is_empty());
         groups.push((name, under));
     }

@@ -16,3 +16,6 @@ sc-mesh-core.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true
 sc-sl1cer.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

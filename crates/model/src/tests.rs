@@ -143,3 +143,72 @@ fn arrange_objects_on_the_bed() {
     );
     assert!(res.iter().all(|p| matches!(p, Placed::Moved(_))));
 }
+
+/// A 3MF of 3 cubes in one build: 3 objects, named, in the file's layout.
+#[test]
+fn a_3mf_brings_every_object() {
+    use std::io::Write as _;
+    let cube = |ox: f32, s: f32| {
+        let v = [
+            [0.0, 0.0, 0.0],
+            [s, 0.0, 0.0],
+            [s, s, 0.0],
+            [0.0, s, 0.0],
+            [0.0, 0.0, s],
+            [s, 0.0, s],
+            [s, s, s],
+            [0.0, s, s],
+        ];
+        let f = [
+            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+            [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+        ];
+        let vs: String = v
+            .iter()
+            .map(|p| format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, p[0] + ox, p[1], p[2]))
+            .collect();
+        let ts: String = f
+            .iter()
+            .map(|t| format!(r#"<triangle v1="{}" v2="{}" v3="{}"/>"#, t[0], t[1], t[2]))
+            .collect();
+        (vs, ts)
+    };
+    let mut objects = String::new();
+    let mut items = String::new();
+    for (i, (ox, s)) in [(0.0, 20.0), (40.0, 10.0), (80.0, 15.0)].into_iter().enumerate() {
+        let (vs, ts) = cube(ox, s);
+        objects += &format!(
+            r#"<object id="{}" name="Cubo {}" type="model"><mesh><vertices>{vs}</vertices><triangles>{ts}</triangles></mesh></object>"#,
+            i + 1,
+            i + 1
+        );
+        items += &format!(r#"<item objectid="{}"/>"#, i + 1);
+    }
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>{objects}</resources><build>{items}</build></model>"#
+    );
+    let path = std::env::temp_dir().join(format!("nudl-model-test-{}.3mf", std::process::id()));
+    {
+        let file = std::fs::File::create(&path).expect("create");
+        let mut z = zip::ZipWriter::new(file);
+        let opt = zip::write::SimpleFileOptions::default();
+        z.start_file("[Content_Types].xml", opt).expect("zip");
+        z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#).expect("zip");
+        z.start_file("_rels/.rels", opt).expect("zip");
+        z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#).expect("zip");
+        z.start_file("3D/3dmodel.model", opt).expect("zip");
+        z.write_all(model.as_bytes()).expect("zip");
+        z.finish().expect("zip");
+    }
+    let loaded = load_objects(&path, [128.0, 128.0]);
+    let _ = std::fs::remove_file(&path);
+    let objects = loaded.expect("load");
+    assert_eq!(objects.len(), 3);
+    assert_eq!(objects[0].name, "Cubo 1");
+    // The layout is kept: 40 mm between the first two, centred on the bed.
+    let d = objects[1].placement.position[0] - objects[0].placement.position[0];
+    assert!((d - 35.0).abs() < 1e-3, "{d}");
+    let (lo, _) = objects[0].world_bounds();
+    let (_, hi) = objects[2].world_bounds();
+    assert!(((lo[0] + hi[0]) / 2.0 - 128.0).abs() < 1e-3);
+}
