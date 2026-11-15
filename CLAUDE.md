@@ -70,6 +70,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   walls) and is seeded, so slices repeat; with fuzzy on, walls get no overhang degrees (Bambu's rule).
 - Ironing (`ironing.rs`) is appended to its island's fill and `order_layer` prints it last; `adaptive_layer_height=1`
   uses `layers::plan_adaptive` (Bambu's variable layer height tool; Bambu's own CLI ignores the option).
+- The engine works per object where Bambu does: callers that merge a plate pass its objects to
+  `nudl_engine::slice_plate(mesh, &[PlateObject], cfg)` (`slice()` is the one-object case). The auto brim is sized per
+  object, and `SlicedPrint::leveling_bounds` (Bambu's `first_layer_projection`) is the A1's G29 area.
+- Classic outer wall = plain offset, no opening (Bambu with `detect_thin_wall` off); narrow, short islands get Bambu's
+  thinner outer line. Elephant foot compensation is Bambu's width-aware port (`elephant_foot.rs`), not a uniform shrink.
 - Per-path lists in `LayerToolpaths` (`speed_caps`, `overhang_degrees`) stay parallel to `paths`: pad them whenever
   paths are put in front (`pad_front` / `insert_zeros` in `crates/engine/src/lib.rs`).
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
@@ -109,4 +114,7 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   look at tip sampling / the first propagation step.
 - `nudl-check` flags `support-floating` (support with nothing within 2 mm on the 2 layers below; G2/G3 sampled along the
   arc). Bambu's own trees pass it; keep it that way when changing the check.
+- Several agents may share this checkout: a plain `git commit` takes whatever is staged, others' files included. Commit
+  right after staging; for a file someone else is also editing, stage only your version (`git hash-object -w` of HEAD
+  plus your edits, then `git update-index --cacheinfo`).
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.
