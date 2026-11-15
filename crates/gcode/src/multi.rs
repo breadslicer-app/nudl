@@ -12,6 +12,65 @@
 
 use nudl_engine::{LayerToolpaths, SlicedPrint};
 
+/// Applies a project's filament changes by height (Bambu's `ToolChange`
+/// items, `CustomGCode::custom_tool_changes`): when the plate prints with a
+/// single filament (`prints` has one entry, Bambu's `MultiAsSingle`), each
+/// layer from a change's `z` up prints with that change's slot (0-based),
+/// as `ToolOrdering::collect_extruders` overrides the extruder of every
+/// layer with `print_z >= z`. With several filaments already, the changes
+/// do not apply (Bambu ignores them too) and `prints` is returned as is.
+#[must_use]
+pub fn split_by_height(mut prints: Vec<(usize, SlicedPrint)>, changes: &[(f64, usize)]) -> Vec<(usize, SlicedPrint)> {
+    const EPSILON: f64 = 1e-4;
+    if prints.len() != 1 || changes.is_empty() {
+        return prints;
+    }
+    let (base, mut print) = prints.remove(0);
+    let layers = std::mem::take(&mut print.layers);
+    let slot_of = |z: f64| {
+        changes
+            .iter()
+            .take_while(|(cz, _)| *cz < z + EPSILON)
+            .last()
+            .map_or(base, |&(_, s)| s)
+    };
+    let mut slots: Vec<usize> = layers.iter().map(|l| slot_of(l.print_z)).collect();
+    let mut used = slots.clone();
+    used.sort_unstable();
+    used.dedup();
+    if used.len() == 1 {
+        let mut p = print;
+        p.layers = layers;
+        return vec![(used[0], p)];
+    }
+    // One print per slot on the same layer grid: a layer belongs to its
+    // slot's print and is empty in the others.
+    let mut per_slot: Vec<(usize, SlicedPrint)> = used
+        .iter()
+        .map(|&s| {
+            let mut p = print.clone();
+            p.layers = Vec::with_capacity(layers.len());
+            (s, p)
+        })
+        .collect();
+    for (layer, slot) in layers.into_iter().zip(slots.drain(..)) {
+        for (s, p) in &mut per_slot {
+            if *s != slot {
+                p.layers.push(LayerToolpaths {
+                    index: layer.index,
+                    print_z: layer.print_z,
+                    height: layer.height,
+                    ..LayerToolpaths::default()
+                });
+            }
+        }
+        if let Some((_, p)) = per_slot.iter_mut().find(|(s, _)| *s == slot) {
+            p.layers.push(layer);
+        }
+    }
+    per_slot
+}
+
 /// The filament runs of a merged print: which filament prints which paths.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolPlan {
@@ -335,5 +394,37 @@ mod tests {
         }
         seq.dedup();
         assert_eq!(&seq[..16], [1, 2, 3, 4, 3, 2, 1, 4, 3, 2, 3, 4, 1, 4, 3, 2]);
+    }
+
+    #[test]
+    fn height_changes_split_a_one_filament_plate() {
+        let layer = |i: usize| LayerToolpaths {
+            index: i,
+            print_z: 0.2 * (i + 1) as f64,
+            height: 0.2,
+            paths: vec![nudl_engine::ExtrusionPath {
+                role: nudl_engine::Role::OuterWall,
+                points: vec![nudl_geom::Point::new(0, 0), nudl_geom::Point::new(1_000_000, 0)],
+                closed: false,
+                width: 0.42,
+                height: 0.2,
+            }],
+            ..LayerToolpaths::default()
+        };
+        let print = SlicedPrint {
+            layers: (0..10).map(layer).collect(),
+            ..SlicedPrint::default()
+        };
+        // From 1.0 mm (the 5th layer) slot 1, from 1.6 mm slot 0 again.
+        let out = split_by_height(vec![(0, print.clone())], &[(1.0, 1), (1.6, 0)]);
+        assert_eq!(out.len(), 2);
+        let has = |slot: usize| -> Vec<bool> {
+            out.iter().find(|(s, _)| *s == slot).unwrap().1.layers.iter().map(|l| !l.paths.is_empty()).collect()
+        };
+        assert_eq!(has(1), [false, false, false, false, true, true, true, false, false, false]);
+        assert_eq!(has(0), [true, true, true, true, false, false, false, true, true, true]);
+        // Two filaments already: untouched.
+        let two = split_by_height(vec![(0, print.clone()), (1, print)], &[(1.0, 1)]);
+        assert_eq!(two.len(), 2);
     }
 }

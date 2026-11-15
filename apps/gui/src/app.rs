@@ -89,6 +89,9 @@ struct State {
     slot1_colour: String,
     /// The preview colours paths by filament instead of by feature.
     by_filament: bool,
+    /// The opened project's filament changes by height, `(z, 1-based
+    /// filament)` (Bambu's `ToolChange`, one filament per object).
+    height_changes: Vec<(f64, usize)>,
     /// The prime tower of the last slice, as a box on the plate.
     tower: Option<sc_mesh_core::IndexedMesh>,
 }
@@ -162,6 +165,7 @@ impl App {
                 extra_slots: Vec::new(),
                 slot1_colour: String::new(),
                 by_filament: false,
+                height_changes: Vec::new(),
                 tower: None,
             }),
             catalog: RefCell::new(catalog),
@@ -446,9 +450,32 @@ impl App {
             self.frame_plate();
         }
         if nudl_model::is_project_file(path) {
-            self.set_note(
-                "Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron.".into(),
-            );
+            let colours = nudl_model::filaments::read_3mf_colours(path);
+            let mut note = String::from("Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron.");
+            if colours.painted {
+                note.push_str(" Tiene colores pintados: nudl todavía no imprime el pintado; cada objeto sale con su filamento.");
+            }
+            if !colours.tool_changes.is_empty() {
+                if colours.multi_as_single {
+                    note.push_str(&format!(
+                        " Cambia de filamento en {} alturas: se usan tus filamentos 1 a {} de FILAMENTOS (con uno solo sale de un color).",
+                        colours.tool_changes.len(),
+                        colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)
+                    ));
+                } else {
+                    note.push_str(" Sus cambios de filamento por altura no se aplican con varios filamentos por objeto.");
+                }
+            }
+            if colours.other > 0 {
+                note.push_str(&format!(" {} cambios de color, pausas o G-code por altura no se imprimen.", colours.other));
+            }
+            if replace {
+                self.st.borrow_mut().height_changes =
+                    if colours.multi_as_single { colours.tool_changes } else { Vec::new() };
+            }
+            self.set_note(note);
+        } else if replace {
+            self.st.borrow_mut().height_changes.clear();
         }
         self.ui.set_show_paths(false);
         self.plate_changed();
@@ -1788,6 +1815,11 @@ impl App {
             runs: st.objects.iter().map(|o| o.filaments.clone()).collect(),
             colours,
             by_filament: st.by_filament,
+            height_changes: st
+                .height_changes
+                .iter()
+                .map(|&(z, n)| (z, (n.max(1) - 1).min(slots.len().max(1) - 1)))
+                .collect(),
         })
     }
 

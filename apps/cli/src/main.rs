@@ -207,6 +207,34 @@ fn warn_substitutions(raw: &mut nudl_profile::RawConfig, cfg: &PrintConfig) {
     nudl_engine::record_substitutions(raw, &subs);
 }
 
+/// What a project asks for about colours that nudl does not print as
+/// asked, told on stderr; `slots` is the number of filaments in use.
+fn colour_notes(model: &Path, slots: usize) -> nudl_model::filaments::ColourInfo {
+    if !nudl_model::is_project_file(model) {
+        return nudl_model::filaments::ColourInfo::default();
+    }
+    let info = nudl_model::filaments::read_3mf_colours(model);
+    if info.painted {
+        eprintln!("warning: the model has painted colours; nudl does not print painting yet (each object prints with its own filament)");
+    }
+    if !info.tool_changes.is_empty() {
+        if slots < 2 {
+            eprintln!(
+                "warning: the model changes filament at {} heights; give several filaments (--filaments a,b,...) to print them, or it prints in one colour",
+                info.tool_changes.len()
+            );
+        } else if !info.multi_as_single {
+            eprintln!("note: the model's filament changes by height are for one filament per object; they are not applied here");
+        } else if info.tool_changes.iter().any(|&(_, n)| n > slots) {
+            eprintln!("note: the model asks for more filaments than the {slots} given; the extra ones print with the last");
+        }
+    }
+    if info.other > 0 {
+        eprintln!("note: {} colour changes, pauses or custom G-code by height in the model are not printed", info.other);
+    }
+    info
+}
+
 fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let a = parse_slice_args(args)?;
     let t_total = Instant::now();
@@ -227,8 +255,9 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
 
     let t = Instant::now();
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
-    let mesh = nudl_model::load_on_bed(&a.model, center)?;
+    let (mesh, parts) = nudl_model::load_on_bed_parts(&a.model, center)?;
     let t_load = t.elapsed();
+    colour_notes(&a.model, 1);
 
     let name = a
         .model
@@ -245,7 +274,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     }
 
     let t = Instant::now();
-    let print = nudl_engine::slice(&mesh, &cfg)?;
+    let print = nudl_engine::slice_plate(&mesh, &plate_objects(&parts), &cfg)?;
     let t_slice = t.elapsed();
 
     let t = Instant::now();
@@ -350,10 +379,30 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     }
     let t = Instant::now();
     let by_slot = nudl_model::merge_by_slot(&objects);
+    // Every object, for what the engine decides per object (the auto brim).
+    let plate: Vec<nudl_engine::PlateObject> = if objects.len() > 1 {
+        objects
+            .iter()
+            .map(|o| nudl_engine::PlateObject {
+                footprint: o.footprint(),
+                bounds: o.world_bounds(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let prints: Vec<(usize, nudl_engine::SlicedPrint)> = by_slot
         .par_iter()
-        .map(|(slot, mesh)| nudl_engine::slice(mesh, &cfg).map(|p| (*slot, p)))
+        .map(|(slot, mesh)| nudl_engine::slice_plate(mesh, &plate, &cfg).map(|p| (*slot, p)))
         .collect::<Result<_, _>>()?;
+    // A project's filament changes by height (one filament per object).
+    let colours = colour_notes(&a.model, slots.len());
+    let changes: Vec<(f64, usize)> = if colours.multi_as_single {
+        colours.tool_changes.iter().map(|&(z, n)| (z, (n - 1).min(slots.len() - 1))).collect()
+    } else {
+        Vec::new()
+    };
+    let prints = nudl_gcode::multi::split_by_height(prints, &changes);
     let flush = set.flush_matrix(&slots);
     let (print, plan) = nudl_gcode::multi::merge(prints, &flush, slots.len());
     let t_slice = t.elapsed();
@@ -402,6 +451,21 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// The engine's objects from the file's parts (none for a single part: the
+/// whole mesh is one object).
+fn plate_objects(parts: &[nudl_model::Footprint]) -> Vec<nudl_engine::PlateObject> {
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    parts
+        .iter()
+        .map(|p| nudl_engine::PlateObject {
+            footprint: p.hull.clone(),
+            bounds: (p.min, p.max),
+        })
+        .collect()
 }
 
 fn bench_runs(

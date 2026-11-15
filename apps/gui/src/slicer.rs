@@ -29,6 +29,9 @@ pub(crate) struct MultiJob {
     /// Slot colours, for the preview by filament.
     pub(crate) colours: Vec<[u8; 4]>,
     pub(crate) by_filament: bool,
+    /// Filament changes by height, `(z, slot)`, applied when the plate
+    /// prints with one filament (see `nudl_gcode::multi::split_by_height`).
+    pub(crate) height_changes: Vec<(f64, usize)>,
 }
 
 pub(crate) struct Job {
@@ -147,6 +150,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
         };
         let (print, plan) = match &job.multi {
             Some(m) => {
+                let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
                 let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
                 (p, Some(plan))
             }
