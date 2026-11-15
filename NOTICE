@@ -13,3 +13,7 @@ This project includes or derives from:
   process and filament profiles under profiles/, including the start, end and
   layer-change G-code templates of the Bambu Lab A1.
 - Clipper2 (Angus Johnson, BSL-1.0) through clipper2-rust (Lars Brubaker).
+- The LAN printing protocol in crates/send follows Bambu Studio's source
+  (AGPL-3.0) and the community references OpenBambuAPI
+  (https://github.com/Doridian/OpenBambuAPI) and ha-bambulab
+  (https://github.com/greghesp/ha-bambulab, MIT); no code is copied from them.

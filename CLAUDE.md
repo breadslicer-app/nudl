@@ -26,6 +26,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   (draws Bambu's G2/G3 arcs; Bambu has arc fitting on).
 - Per-feature volume vs the oracle: `cargo run --profile quick-release -p nudl-engine --example bench`;
   full export vs oracle numbers: `cargo run --profile quick-release -p nudl-gcode --example benchy`.
+- LAN printing (`crates/send`): `nudl printers discover|add|list|remove`, `nudl send <file.gcode.3mf>`, `nudl status
+  [--watch]`; saved printers in `%APPDATA%\nudl\printers.json` (set `APPDATA` to a temp dir to try the CLI without
+  touching yours). Its tests run the whole path against stand-in FTPS/MQTT servers (`crates/send/tests/support`); no
+  real printer is needed, but nothing there proves what the A1 accepts.
 - Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
 
 ## Rules
@@ -46,4 +50,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - A new failure mode the printer could hit gets a check in `crates/check` (and a test in `gcode.rs`), not just a fix.
 - Open question: Bambu's CLI writes `M201 X6000 Y6000` (limits 6000) where the A1 profile says 12000; nudl writes the
   profile's value. Settle it with a plate exported from the Bambu Studio GUI and `nudl compare`.
+- LAN protocol facts (from Bambu Studio's source and printer config, ha-bambulab, OpenBambuAPI): A1 upload to the FTP
+  root (= SD card, `ftp_folder: "sdcard/"`), start with `project_file` and `url: file:///sdcard/<file>`, bed type from
+  `Metadata/plate_<n>.json`, reports are deltas after `pushall`, HMS code = Bambu Studio's `get_long_error_code`.
+  Starting prints from third-party software needs LAN Only + Developer Mode on the printer (A1 firmware >= 01.05).
+  Never log or print the access code (`Printer`'s `Debug` hides it). The FTP data connection does TLS after `STOR`'s
+  150 reply and resumes the control session (one `TlsClient` per server); keep that order.
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.
