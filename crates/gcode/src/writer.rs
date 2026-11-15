@@ -1381,12 +1381,22 @@ fn write_gcode_inner(
         })
         .collect();
     // Arc fits only depend on each path, so they run in parallel up front.
+    // Path by path, not layer by layer: a few long loops make the cost.
     let fitted: Vec<Vec<Fitted>> = if ctx.arc_fitting {
-        print
+        let mut flat: Vec<Fitted> = print
             .layers
+            .iter()
+            .flat_map(|l| l.paths.iter())
+            .collect::<Vec<_>>()
             .par_iter()
-            .map(|layer| layer.paths.iter().map(|p| fit_path(p, ctx.resolution, cfg.seam_gap)).collect())
-            .collect()
+            .map(|p| fit_path(p, ctx.resolution, cfg.seam_gap))
+            .collect();
+        let mut out = Vec::with_capacity(print.layers.len());
+        for l in print.layers.iter().rev() {
+            out.push(flat.split_off(flat.len() - l.paths.len()));
+        }
+        out.reverse();
+        out
     } else {
         Vec::new()
     };

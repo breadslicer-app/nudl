@@ -96,8 +96,11 @@ fn closest_perpendicular(p1: Point, p2: Point, c: (f64, f64)) -> Option<(f64, f6
 }
 
 impl Circle {
+    /// Bambu's `sqrt(dx² + dy²)` (not `hypot`, which is several times
+    /// slower and may differ in the last bit).
     fn dist(&self, p: (f64, f64)) -> f64 {
-        (p.0 - self.center.0).hypot(p.1 - self.center.1)
+        let (dx, dy) = (p.0 - self.center.0, p.1 - self.center.1);
+        (dx * dx + dy * dy).sqrt()
     }
 
     fn is_over_deviation(&self, pts: &[Point], tol: f64) -> bool {
@@ -311,14 +314,11 @@ fn points_within_slice(arc: &ArcSeg, pts: &[Point]) -> bool {
     will_cross_zero == crossed_zero
 }
 
-fn polyline_length(pts: &[Point]) -> f64 {
-    pts.windows(2).map(|w| nudl_geom::dist(w[0], w[1])).sum()
-}
-
-fn try_create_arc(pts: &[Point], tol: f64) -> Option<ArcSeg> {
+/// `pts`' arc, if one fits; `length` is `pts`' polyline length.
+fn try_create_arc(pts: &[Point], length: f64, tol: f64) -> Option<ArcSeg> {
     let c = circle_from_points(pts, MAX_RADIUS, tol)?;
     let mid = (pts.len() - 2) / 2 + 1;
-    let arc = arc_from_circle(&c, pts[0], pts[mid], pts[pts.len() - 1], polyline_length(pts))?;
+    let arc = arc_from_circle(&c, pts[0], pts[mid], pts[pts.len() - 1], length)?;
     points_within_slice(&arc, pts).then_some(arc)
 }
 
@@ -344,14 +344,19 @@ fn arc_fitting(pts: &[Point], tol: f64) -> Vec<Fit> {
     let mut front = 0usize;
     let mut back = 0usize;
     let mut last_arc: Option<ArcSeg> = None;
-    let mut cur: Vec<Point> = Vec::with_capacity(pts.len());
-    for (i, &p) in pts.iter().enumerate() {
+    // The run being tried is `pts[front..=back]` (Bambu copies it into a
+    // stack); its length is summed as it grows, in the same order as
+    // `Polyline::length` from `front`.
+    let mut run_len = 0.0;
+    for i in 0..pts.len() {
         back = i;
-        cur.push(p);
+        if back > front {
+            run_len += nudl_geom::dist(pts[back - 1], pts[back]);
+        }
         if back - front < 2 {
             continue;
         }
-        if let Some(arc) = try_create_arc(&cur, tol) {
+        if let Some(arc) = try_create_arc(&pts[front..=back], run_len, tol) {
             last_arc = Some(arc);
             if back == pts.len() - 1 {
                 out.push(Fit {
@@ -382,9 +387,7 @@ fn arc_fitting(pts: &[Point], tol: f64) -> Vec<Fit> {
                 });
             }
             front = back - 1;
-            cur.clear();
-            cur.push(pts[front]);
-            cur.push(pts[front + 1]);
+            run_len = nudl_geom::dist(pts[front], pts[front + 1]);
         }
     }
     if front != back {
