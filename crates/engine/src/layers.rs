@@ -203,7 +203,11 @@ pub(crate) fn slice_layers(
             let paths: Paths = paths.into_iter().filter(|p| p.len() >= 3).collect();
             let polys = nudl_geom::union_ex(&paths);
             if i == 0 && efc > 0.0 {
-                let shrunk = nudl_geom::offset_ex(&polys, -efc, nudl_geom::Join::Miter);
+                // Bambu's width-aware compensation: the outer wall line plus
+                // its spacing is the narrowest part it pulls in.
+                let w = cfg.first_layer_line_width;
+                let min_width = w + crate::perimeters::spacing(w, specs[0].height());
+                let shrunk = crate::elephant_foot::compensate(&polys, min_width, cfg.elephant_foot_compensation);
                 return (shrunk, Some(polys));
             }
             (polys, None)

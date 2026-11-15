@@ -24,6 +24,7 @@
 
 mod brim;
 mod concentric;
+mod elephant_foot;
 mod fuzzy;
 mod gap_fill;
 mod infill;

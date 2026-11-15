@@ -4,9 +4,12 @@
 //! Follows libslic3r's `PerimeterGenerator` (classic mode): the outer wall's
 //! centreline sits half an outer-wall width inside the outline, the first
 //! inner wall half an outer spacing plus half an inner spacing further in, and
-//! every next one an inner spacing further. Each step is an opening
-//! (shrink, then grow back a little) so parts too thin for a line drop out
-//! instead of producing degenerate loops.
+//! every next one an inner spacing further. The outer wall is a plain offset
+//! (Bambu, `detect_thin_wall` off): anything wider than its line keeps a
+//! loop, and narrow, short islands get a thinner outer line and nothing
+//! inside it. Every inner step is an opening (shrink, then grow back a
+//! little) so parts too thin for a line drop out instead of producing
+//! degenerate loops.
 //!
 //! Gaps: while offsetting, the strip between each wall's inner edge and the
 //! next wall's outer edge that the next wall leaves unfilled is collected, and
@@ -21,8 +24,7 @@
 //! top area threshold, the inner walls stop short of it so the top surface
 //! fill reaches the outer wall.
 //
-// TODO: Arachne (variable-width walls), thin-wall detection, Bambu's
-// narrower outer wall for small islands.
+// TODO: thin-wall detection (`detect_thin_wall`, off in the A1 profiles).
 
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, scaled};
 
@@ -209,6 +211,43 @@ fn one_wall_top(
     (nudl_geom::union_ex(&new_last), top_region)
 }
 
+/// Bambu's tolerance for the narrow-island test of the outer wall
+/// (`SMALLER_EXT_INSET_OVERLAP_TOLERANCE`).
+const SMALLER_EXT_INSET_OVERLAP_TOLERANCE: f64 = 0.22;
+/// Bambu's `narrow_loop_length_threshold`, mm: a narrow island shorter than
+/// this gets the thinner outer line.
+const NARROW_LOOP_LENGTH_THRESHOLD: f64 = 10.0;
+
+/// The thinner outer wall line of narrow islands, mm (Bambu's
+/// `smaller_ext_perimeter_flow`).
+pub(crate) fn smaller_outer_width(outer: f64, ext_spacing: f64) -> f64 {
+    outer - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * ext_spacing
+}
+
+/// The outer wall's centreline regions of `last` (pass 0 of Bambu's
+/// `process_classic` with `detect_thin_wall` off): `(normal, narrow)`.
+/// Each island is offset by half the outer width with no opening, unless it
+/// is too narrow for two lines (an opening with the smaller tolerance leaves
+/// nothing) and shorter than [`NARROW_LOOP_LENGTH_THRESHOLD`]: then it gets
+/// the thinner line.
+fn outer_offsets(last: &[ExPolygon], outer: f64, ext_spacing: f64) -> (ExPolygons, ExPolygons) {
+    let w = scaled(outer) as f64;
+    let min_smaller = (scaled(ext_spacing) as f64 * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE)).trunc();
+    let smaller_w = scaled(smaller_outer_width(outer, ext_spacing)) as f64;
+    let mut normal = Vec::new();
+    let mut narrow = Vec::new();
+    for poly in last {
+        let one = std::slice::from_ref(poly);
+        let opened = nudl_geom::offset2_ex(one, -(w / 2.0 + min_smaller / 2.0), min_smaller / 2.0, Join::Miter);
+        if opened.is_empty() && poly.area() < (w + min_smaller) * scaled(NARROW_LOOP_LENGTH_THRESHOLD) as f64 {
+            narrow.extend(nudl_geom::offset_ex(one, -smaller_w / 2.0, Join::Miter));
+        } else {
+            normal.extend(nudl_geom::offset_ex(one, -w / 2.0, Join::Miter));
+        }
+    }
+    (normal, narrow)
+}
+
 fn island_walls(
     island: &ExPolygon,
     height: f64,
@@ -250,7 +289,41 @@ fn island_walls(
         };
         let min_half = scaled(min_spacing * (1.0 - INSET_OVERLAP_TOLERANCE) / 2.0) as f64;
         let d = scaled(dist) as f64;
-        let next = nudl_geom::offset2_ex(&last, -(d + min_half - 1.0), min_half - 1.0, Join::Miter);
+        // Bambu's outer wall (`process_classic`, `detect_thin_wall` off): a
+        // plain offset with no opening, so anything wider than the line
+        // keeps its loop; narrow, short islands get a thinner line and no
+        // inner walls (they do not feed `last`).
+        let (next, narrow) = if i == 0 {
+            outer_offsets(&last, widths.outer, ext_spacing)
+        } else {
+            (
+                nudl_geom::offset2_ex(&last, -(d + min_half - 1.0), min_half - 1.0, Join::Miter),
+                Vec::new(),
+            )
+        };
+        if i == 0 && !narrow.is_empty() {
+            let w = smaller_outer_width(widths.outer, ext_spacing);
+            for poly in &narrow {
+                loops.push(WallLoop {
+                    path: poly.contour.clone(),
+                    depth: 0,
+                    width: w,
+                });
+                for hole in &poly.holes {
+                    loops.push(WallLoop {
+                        path: hole.clone(),
+                        depth: 0,
+                        width: w,
+                    });
+                }
+            }
+            if next.is_empty() {
+                // Only the thin loop: nothing inside it.
+                made = 1;
+                last = Vec::new();
+                break;
+            }
+        }
         if i >= 1 && has_gap_fill {
             // Between the previous wall's inner edge and this one's outer
             // edge (the safety offset keeps hairline slivers out).

@@ -253,6 +253,12 @@ pub(crate) fn split_walls(
     ) else {
         return (paths, Vec::new(), Vec::new());
     };
+    // Bambu's thinner outer line of narrow islands has a series of its own
+    // (`m_smaller_external_lower_polygons_series`).
+    let smaller = paths
+        .iter()
+        .find(|p| p.role == Role::OuterWall && p.width < cfg.outer_wall_line_width - 1e-6)
+        .and_then(|p| series(lower, p.width, cfg.nozzle_diameter, &back_paths));
     let piece = scaled(PIECE_MM) as f64;
     let with_degrees = matches!(cfg.fuzzy_skin.kind.as_str(), "none" | "disabled_fuzzy" | "");
     let mut out = Vec::with_capacity(paths.len());
@@ -268,7 +274,10 @@ pub(crate) fn split_walls(
             continue;
         }
         let s = if p.role == Role::OuterWall {
-            &outer
+            match &smaller {
+                Some(sm) if p.width < cfg.outer_wall_line_width - 1e-6 => sm,
+                _ => &outer,
+            }
         } else {
             &inner
         };
