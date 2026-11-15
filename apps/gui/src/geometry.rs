@@ -7,8 +7,8 @@ use sc_mesh_core::IndexedMesh;
 
 use crate::render::Vertex;
 
-/// The model's colour (Bambu green, a little muted).
-const MODEL_COLOR: [u8; 4] = [70, 170, 110, 255];
+/// The model's colour: Breadslicer's warm light grey (0.82, 0.82, 0.80).
+const MODEL_COLOR: [u8; 4] = [209, 209, 204, 255];
 
 /// Bambu Studio's preview colours by feature.
 #[must_use]

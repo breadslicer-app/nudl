@@ -2,8 +2,10 @@
 
 export global Strings {
     out property <string> app-title: "nudl";
-    out property <string> open: "Abrir";
+    out property <string> brand: "nudl";
+    out property <string> open: "Abrir modelo";
     out property <string> export: "Exportar .gcode.3mf";
+    out property <string> export-short: "Exportar";
     out property <string> send: "Enviar a la impresora";
     out property <string> soon: "próximamente";
     out property <string> printer: "Impresora";
@@ -15,8 +17,11 @@ export global Strings {
     out property <string> see-all-title: "Todos los perfiles compatibles";
     out property <string> see-all-search: "Buscar…";
     out property <string> see-all-none: "Instalá Bambu Studio para ver su catálogo completo.";
-    out property <string> settings: "Ajustes";
-    out property <string> advanced: "Avanzado";
+    // Inspector sections, in small caps as Breadslicer's.
+    out property <string> print-section: "IMPRESIÓN";
+    out property <string> settings-section: "AJUSTES";
+    out property <string> result-section: "RESULTADO";
+    out property <[string]> modes: ["Lite", "Avanzado"];
     out property <string> supports: "Soportes";
     out property <string> infill: "Relleno";
     out property <string> walls: "Paredes";
@@ -24,18 +29,19 @@ export global Strings {
     out property <string> bottom-layers: "Capas sólidas abajo";
     out property <string> hidden-changed: " ajustes avanzados cambiados";
     out property <string> search-options: "Buscar ajuste…";
-    out property <string> reset: "×";
+    out property <string> reset: "Volver al valor del perfil";
     out property <string> model-view: "Modelo";
     out property <string> paths-view: "Recorridos";
-    out property <string> layers: "Capas";
-    out property <string> from: "Desde";
-    out property <string> to: "Hasta";
-    out property <string> time: "Tiempo";
-    out property <string> weight: "Filamento";
-    out property <string> layer-count: "Capas";
+    out property <string> from: "Desde capa";
+    out property <string> time: "tiempo";
+    out property <string> weight: "filamento";
+    out property <string> layer-count: "capas";
     out property <string> ok-to-print: "OK para imprimir";
     out property <string> do-not-print: "NO imprimir";
     out property <string> slicing: "Cortando…";
-    out property <string> empty: "Abrí un modelo (STL, OBJ o 3MF) para empezar";
+    out property <string> not-sliced: "Sin cortar";
+    out property <string> empty: "Abrí un modelo 3D (STL, OBJ o 3MF) para verlo acá";
+    out property <string> status-empty: "Abrí un modelo para empezar.";
     out property <string> hint: "Izquierdo: girar · Medio/derecho: mover · Rueda: zoom";
+    out property <string> paths-hint: "Arrastrá la regla de capas (o usá la rueda sobre ella) para revisar el corte.";
 }

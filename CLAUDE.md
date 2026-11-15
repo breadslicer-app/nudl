@@ -12,6 +12,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]`;
   `--screenshot <dir>` saves the Lite, Avanzado and toolpath views and quits (look at them after UI changes).
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
+- The GUI looks like Breadslicer: `apps/gui/ui/kit/` is Breadslicer's kit copied as-is (never edit it here; resync with
+  `scripts/sync_breadslicer_kit.sh [SoulCrafted-Slicer dir]`). Use its `Theme` tokens, never raw colours; the 3D view's
+  clear colour, plate and model colour in `apps/gui/src/render.rs` / `geometry.rs` mirror Breadslicer's `plate.wgsl`
+  and `mesh_render.wgsl`. Don't name a root callback `pointer`-like words used as enum shorthands (`mouse-cursor:
+  pointer` then fails): write `MouseCursor.pointer` in `main.slint`.
 - Printer-safety check (exit 1 = do not print): `nudl check <file.gcode.3mf|.gcode>...`; `nudl slice` runs it on its
   own output (skip with `--no-check`).
 - Compare with Bambu Studio: `nudl compare <bambu.gcode.3mf> <nudl.gcode.3mf> [--strict]` (must-match items, metrics,

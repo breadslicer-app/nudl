@@ -47,32 +47,50 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
     return o;
 }
 
+// Breadslicer's studio light (`mesh_render.wgsl`): a sky and ground
+// ambient, the key light on either side of a face, a cooler fill, a soft
+// highlight and a rim along the silhouette.
 @fragment
 fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     var n = normalize(cross(dpdx(i.world), dpdy(i.world)));
     let v = normalize(u.eye.xyz - i.world);
     if (dot(n, v) < 0.0) { n = -n; }
-    let key = normalize(vec3<f32>(0.35, -0.55, 0.75));
-    let fill = normalize(vec3<f32>(-0.6, 0.4, 0.3));
-    let light = 0.24 + 0.55 * max(dot(n, key), 0.0) + 0.18 * max(dot(n, fill), 0.0)
-        + 0.18 * max(dot(n, v), 0.0);
-    return vec4<f32>(i.color.rgb * light, 1.0);
+    let l = normalize(vec3<f32>(0.5, 0.7, 1.0));
+    let hemi = mix(0.20, 0.34, n.z * 0.5 + 0.5);
+    let key = abs(dot(n, l));
+    let fill = max(dot(n, normalize(vec3<f32>(-0.62, -0.47, 0.36))), 0.0) * 0.35;
+    let h = normalize(l + v);
+    let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.20;
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
+    return vec4<f32>(i.color.rgb * min(hemi + 0.72 * key + fill, 1.0) + vec3<f32>(spec + rim), 1.0);
+}
+
+// Breadslicer's plate (`plate.wgsl`), drawn as a technical plan: a floor a
+// shade off the background, hairlines every 10 mm and every 50 mm, and the
+// outline in `border-strong`. Colours are its theme tokens written as-is:
+// the target is not sRGB-encoded.
+fn hairline(dist: f32, aa: f32, pixels: f32) -> f32 {
+    return clamp(0.5 * pixels + 0.5 - dist / aa, 0.0, 1.0);
+}
+
+fn to_step(x: f32, step: f32) -> f32 {
+    let f = fract(x / step);
+    return min(f, 1.0 - f) * step;
 }
 
 @fragment
 fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
-    let p = i.world.xy;
-    let w = fwidth(p);
-    let g10 = abs(fract(p / 10.0 + 0.5) - 0.5) * 10.0 / w;
-    let g50 = abs(fract(p / 50.0 + 0.5) - 0.5) * 50.0 / w;
-    let l10 = 1.0 - clamp(min(g10.x, g10.y), 0.0, 1.0);
-    let l50 = 1.0 - clamp(min(g50.x, g50.y) - 0.5, 0.0, 1.0);
-    let edge = min(min(p.x - u.bed.x, u.bed.z - p.x), min(p.y - u.bed.y, u.bed.w - p.y));
-    let border = 1.0 - clamp(edge / max(w.x, w.y) - 1.0, 0.0, 1.0);
-    var c = vec3<f32>(0.20, 0.205, 0.215);
-    c = mix(c, vec3<f32>(0.27, 0.28, 0.29), l10 * 0.8);
-    c = mix(c, vec3<f32>(0.36, 0.37, 0.39), l50);
-    c = mix(c, vec3<f32>(0.55, 0.56, 0.58), border);
+    let local = i.world.xy - u.bed.xy;
+    let aa = max(fwidth(i.world.x), fwidth(i.world.y));
+    let minor = max(hairline(to_step(local.x, 10.0), aa, 1.0), hairline(to_step(local.y, 10.0), aa, 1.0));
+    let major = max(hairline(to_step(local.x, 50.0), aa, 1.2), hairline(to_step(local.y, 50.0), aa, 1.2));
+    // Far away the minor lines would fill the floor: they fade out.
+    let fade = clamp(1.0 - (aa - 0.6) / 1.4, 0.0, 1.0);
+    let edge = min(min(i.world.x - u.bed.x, u.bed.z - i.world.x), min(i.world.y - u.bed.y, u.bed.w - i.world.y));
+    var c = vec3<f32>(0.078, 0.090, 0.102);
+    c = mix(c, vec3<f32>(0.122, 0.141, 0.157), minor * fade);
+    c = mix(c, vec3<f32>(0.192, 0.224, 0.247), major);
+    c = mix(c, vec3<f32>(0.235, 0.271, 0.302), hairline(edge, aa, 1.5));
     return vec4<f32>(c, 1.0);
 }
 ";
@@ -342,10 +360,12 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: Some(&resolve),
                     ops: wgpu::Operations {
+                        // Breadslicer's `ground` #111315: the view and the
+                        // panels around it are one surface.
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.105,
-                            g: 0.11,
-                            b: 0.12,
+                            r: 0.067,
+                            g: 0.075,
+                            b: 0.082,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Discard,

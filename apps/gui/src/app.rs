@@ -555,7 +555,7 @@ impl App {
         let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0).min(n - 1);
         let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n - 1);
         self.ui.set_layer_label(
-            format!("Capas {}–{} de {n} · Z {:.2} mm", lo + 1, hi + 1, st.layer_z[hi]).into(),
+            format!("Capas {lo}–{hi} de 0–{} · Z {:.2} mm", n - 1, st.layer_z[hi]).into(),
         );
     }
 
