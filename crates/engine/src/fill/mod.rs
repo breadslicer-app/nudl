@@ -215,7 +215,11 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
                 let (width, height) = (spec.width, spec.height);
                 let mut paths: Vec<ExtrusionPath> = lines.into_iter().map(|l| path(spec.role, l, width, height)).collect();
                 if spec.density >= 1.0 {
-                    paths.extend(monotonic_gap_fill(ex, &paths, spec.spacing, gap));
+                    // Bambu sorts the gaps nearest-first (`chain_points`)
+                    // and prints them after the lines.
+                    let gaps = monotonic_gap_fill(ex, &paths, spec.spacing, gap);
+                    let from = paths.last().map_or(ctx.refpt, ExtrusionPath::last_point);
+                    crate::ordering::chain_nearest(gaps, from, &mut paths);
                 }
                 out.push(FillGroup { paths, keep_order: true });
             }
