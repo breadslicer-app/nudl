@@ -24,6 +24,7 @@
 
 mod brim;
 mod concentric;
+mod fuzzy;
 mod gap_fill;
 mod infill;
 mod internal_bridges;
@@ -128,7 +129,12 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
             Ok((slices, first_uncompensated, specs, widths, outlines, walls, t_slice, t.elapsed() - t_slice))
         },
     );
-    let (slices, first_uncompensated, specs, widths, outlines, walls, t_slice, t_walls) = front?;
+    let (slices, first_uncompensated, specs, widths, outlines, mut walls, t_slice, t_walls) = front?;
+    // Fuzzy skin moves the wall loops before anything follows them (Bambu
+    // fuzzes the loop polygons in the perimeter generator).
+    if cfg.fuzzy_skin.kind != "none" {
+        walls.par_iter_mut().enumerate().for_each(|(i, islands)| fuzzy::apply(islands, i, &cfg.fuzzy_skin));
+    }
     lap("front", &mut timings);
     let total = timings.pop().map_or(Duration::ZERO, |t| t.1);
     timings.push(("slice", t_slice));

@@ -33,6 +33,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Compare with Bambu Studio: `nudl compare <bambu.gcode.3mf> <nudl.gcode.3mf> [--strict]` (must-match items, metrics,
   per-layer material). Slice nudl with the same plate (`--bed cool` for the CLI oracle) to compare like with like.
 - Benchmark (slice + export, best/median of N): `nudl bench <model> --runs 7`. Benchy reference: ~240 ms vs Bambu Studio ~3.8 s.
+- Seams vs Bambu: `python -I scripts/seam_points.py <bambu.gcode> <nudl.gcode> [--png out.png] [--rot DEG]` (share of
+  seams within 1 mm of Bambu's); where each file retracts: `python -I scripts/retraction_contexts.py <a.gcode> <b.gcode>`.
 - Compare layers with Bambu visually: `python -I scripts/compare_layers.py <a.gcode> <b.gcode> <out.png> <layer> ...`
   (draws Bambu's G2/G3 arcs; Bambu has arc fitting on).
 - Per-feature volume vs the oracle: `cargo run --profile quick-release -p nudl-engine --example bench`;
@@ -53,6 +55,11 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   compare times with `NUDL_BED=cool` and expect the profile's 12000 to estimate faster.
 - Gap fill's medial axis is the chordal axis of a constrained Delaunay triangulation (`spade`), not Voronoi:
   `boostvoronoi` matched Bambu but cost ~435 ms CPU per Benchy. Keep new geometry within a few ms per stage.
+- Seams are Bambu's SeamPlacer (`crates/engine/src/seam.rs`): visibility by ray casting on the decimated mesh, run
+  beside slicing (`rayon::join` in `slice`). Walls print in Bambu's `traverse_loops` nesting order (`ordering.rs`).
+- Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
+  with no acceleration, slowdown caps the fastest extrusions first. The A1 timelapse goes between the first island's
+  walls and its infill (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
 - Retraction follows Bambu's `GCode::needs_retraction` (`crates/gcode/src/travel.rs`); remaining extra retractions
   come from path structure (sparse lines not linked along walls), not from the rule.
 - The binaries use mimalloc (`#[global_allocator]` in apps/*/src/main.rs): ~15% faster slicing; keep it in new binaries.

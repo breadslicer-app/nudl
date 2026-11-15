@@ -545,8 +545,23 @@ pub struct PrintConfig {
     pub role_based_wipe_speed: bool,
     /// `wipe_speed`, mm/s (a percentage of the travel speed; 80%).
     pub wipe_speed: f64,
+    pub fuzzy_skin: FuzzySkinConfig,
     /// Variable-width walls (`wall_generator = arachne`).
     pub arachne: ArachneConfig,
+}
+
+/// Fuzzy skin options (Bambu's names and defaults; classic uniform noise).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FuzzySkinConfig {
+    /// `fuzzy_skin`: `none`, `external`, `all` (outer walls and holes) or
+    /// `allwalls` (every wall).
+    pub kind: String,
+    /// `fuzzy_skin_thickness`: how far points move sideways, mm.
+    pub thickness: f64,
+    /// `fuzzy_skin_point_distance`, mm.
+    pub point_distance: f64,
+    /// `fuzzy_skin_first_layer`.
+    pub first_layer: bool,
 }
 
 /// Arachne options (`wall_generator` and its `min_bead_width` family; Bambu's
@@ -822,6 +837,12 @@ impl PrintConfig {
             seam_away_from_overhangs: raw.bool_or("seam_placement_away_from_overhangs", false),
             role_based_wipe_speed: raw.bool_or("role_base_wipe_speed", true),
             wipe_speed: raw.f64_or("travel_speed", 500.0) * raw.f64_or("wipe_speed", 80.0) / 100.0,
+            fuzzy_skin: FuzzySkinConfig {
+                kind: raw.str("fuzzy_skin").unwrap_or("none").to_owned(),
+                thickness: raw.f64_or("fuzzy_skin_thickness", 0.3),
+                point_distance: raw.f64_or("fuzzy_skin_point_distance", 0.8).max(0.01),
+                first_layer: raw.bool_or("fuzzy_skin_first_layer", false),
+            },
             arachne: ArachneConfig::from_raw(raw),
         })
     }
