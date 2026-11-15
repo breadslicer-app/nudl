@@ -133,6 +133,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `crates/send/src/connect.rs`): its only third-party entry is the `bambu-connect://import-file` URL (Bambu wiki,
   "third-party integration"), which opens its window with the file; the user presses Print there (no headless mode).
   Connect refuses printers in Developer Mode. Never sign printer commands ourselves (Bambu's key is not ours to use).
+  Connect silently refuses ("Import" does nothing) a package whose `project_settings.config` lacks Bambu's options or
+  types a list option as text: the package starts from `crates/bambu/data/project_defaults.json` (regenerate with
+  `scripts/make_project_defaults.py` from a fresh single-filament oracle when the Bambu version changes).
 - Bambu's CLI arrange turns long parts so they run along Y on the A1 (`align_to_y_axis` for bed slingers): test models
   are generated already along Y, or the oracle and nudl see different orientations.
 - `tree(auto)` + style `default` is Bambu's *organic* tree support (`TreeSupport3D.cpp`), not `TreeSupport.cpp`'s

@@ -335,16 +335,68 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
     v.to_string()
 }
 
+/// The options Bambu Studio writes in `project_settings.config` that nudl's
+/// profiles lack, with Bambu's values and types
+/// (`scripts/make_project_defaults.py`).
+const PROJECT_DEFAULTS: &str = include_str!("../data/project_defaults.json");
+
+/// `project_settings.config` as Bambu Studio writes it: every option, typed
+/// as Bambu types it (Bambu Connect does not import a package whose
+/// settings lack options or have a list as plain text).
 fn project_settings(config: &RawConfig, info: &SliceInfo) -> Vec<u8> {
-    let mut obj = serde_json::Map::new();
+    use serde_json::Value;
+    let mut obj = match serde_json::from_str::<Value>(PROJECT_DEFAULTS) {
+        Ok(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    // Bambu's per-filament options are lists, one per slot.
+    const LISTS: [&str; 1] = ["filament_settings_id"];
+    // Bambu's single-point options (`ConfigOptionPoint`).
+    const POINTS: [&str; 1] = ["best_object_pos"];
     for (k, v) in config.iter() {
-        obj.insert(k.clone(), v.clone());
+        let v = match (obj.get(k), v) {
+            // Typed as Bambu types it: a list option given as plain text.
+            (Some(Value::Array(_)), Value::String(s)) => Value::Array(vec![Value::String(s.clone())]),
+            (_, Value::String(s)) if LISTS.contains(&k.as_str()) => Value::Array(vec![Value::String(s.clone())]),
+            // A point is `x,y` in Bambu's file, `XxY` in the profiles.
+            (_, Value::String(s)) if POINTS.contains(&k.as_str()) && is_point(s) => Value::String(s.replacen('x', ",", 1)),
+            _ => v.clone(),
+        };
+        obj.insert(k.clone(), v);
+    }
+    if let Some(id) = config.str("filament_id").filter(|id| !id.is_empty())
+        && !matches!(obj.get("filament_ids"), Some(Value::Array(a)) if a.len() > 1)
+    {
+        obj.insert("filament_ids".into(), Value::Array(vec![Value::String(id.to_owned())]));
+    }
+    // The legacy `wall_infill_order` stands for `wall_sequence`, as Bambu loads it.
+    if config.get("wall_sequence").is_none()
+        && let Some(seq) = config.str("wall_infill_order").and_then(nudl_profile::WallSequence::from_legacy_wall_infill_order)
+    {
+        let name = match seq {
+            nudl_profile::WallSequence::InnerOuter => "inner wall/outer wall",
+            nudl_profile::WallSequence::OuterInner => "outer wall/inner wall",
+            nudl_profile::WallSequence::InnerOuterInner => "inner-outer-inner wall",
+        };
+        obj.insert("wall_sequence".into(), name.into());
+    }
+    // Printer, process and filament: what each inherits and changes. Empty
+    // as for Bambu's own presets.
+    for key in ["inherits_group", "different_settings_to_system"] {
+        obj.entry(key)
+            .or_insert_with(|| Value::Array(vec![Value::String(String::new()); 3]));
     }
     obj.insert("curr_bed_type".into(), info.curr_bed_type.clone().into());
     obj.insert("from".into(), "project".into());
     obj.insert("name".into(), "project_settings".into());
     obj.insert("version".into(), BAMBU_COMPAT_VERSION.into());
-    serde_json::to_vec_pretty(&serde_json::Value::Object(obj)).unwrap_or_default()
+    serde_json::to_vec_pretty(&Value::Object(obj)).unwrap_or_default()
+}
+
+/// `0.5x0.5`: a profile point.
+fn is_point(s: &str) -> bool {
+    s.split_once('x')
+        .is_some_and(|(a, b)| a.trim().parse::<f64>().is_ok() && b.trim().parse::<f64>().is_ok())
 }
 
 /// Writes the package to `w`.
@@ -422,6 +474,35 @@ mod tests {
     #[test]
     fn md5_is_uppercase_hex() {
         assert_eq!(md5_upper_hex(b""), "D41D8CD98F00B204E9800998ECF8427E");
+    }
+
+    /// Bambu Connect refuses a package whose settings lack Bambu's options or
+    /// give a list option as text (found on the A1 with Connect 2.6).
+    #[test]
+    fn project_settings_are_typed_as_bambu() {
+        let config = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+        let info = SliceInfo {
+            prediction_s: 1.0,
+            weight_g: 1.0,
+            filament_used_m: 1.0,
+            object_name: "x".into(),
+            first_layer_bbox: [0.0; 4],
+            first_layer_area: 1.0,
+            layer_height: 0.2,
+            curr_bed_type: "Textured PEI Plate".into(),
+            filaments: Vec::new(),
+            layer_filaments: Vec::new(),
+        };
+        let v: serde_json::Value = serde_json::from_slice(&project_settings(&config, &info)).unwrap();
+        assert!(v["filament_settings_id"].is_array());
+        assert!(v["filament_colour"].is_array());
+        assert_eq!(v["best_object_pos"], "0.5,0.5");
+        assert_eq!(v["wall_sequence"], "inner wall/outer wall");
+        assert_eq!(v["inherits_group"].as_array().map(Vec::len), Some(3));
+        let defaults: serde_json::Value = serde_json::from_str(PROJECT_DEFAULTS).unwrap();
+        for k in defaults.as_object().unwrap().keys() {
+            assert!(v.get(k).is_some(), "{k} missing");
+        }
     }
 
     #[test]
