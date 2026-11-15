@@ -17,9 +17,9 @@
 //! What is simpler than Bambu here, and may make the result differ a little:
 //! the hole-free ("safe") avoidance is the fast one, moves are not limited by
 //! wall restrictions, branches resting on the part end where they first can
-//! (Bambu's "gracious" search is not ported), organic smoothing only nudges
-//! out of collisions in 2D, branches are drawn as circles per layer instead
-//! of sliced tubes, and painted enforcers/blockers do not exist yet.
+//! (Bambu's "gracious" search is not ported), branches are drawn as tube
+//! slices per layer instead of slicing a branch mesh, and painted
+//! enforcers/blockers do not exist yet.
 
 mod normal;
 mod overhangs;
@@ -27,7 +27,7 @@ mod paths;
 mod tree;
 mod volumes;
 
-use nudl_geom::{ExPolygons, Paths, Point, scaled};
+use nudl_geom::{ExPolygons, Join, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
 
 use crate::toolpath::ExtrusionPath;
@@ -97,7 +97,49 @@ pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], cfg: &PrintCon
     if out.iter().all(SupportLayer::is_empty) {
         return Vec::new();
     }
+    let mut out = out;
+    if let (Some(first), Some(object0)) = (out.first_mut(), outlines.first()) {
+        expand_first_layer(first, object0, cfg);
+    }
     out
+}
+
+/// Bambu's `generate_raft_base` without a raft: the support's first layer
+/// grows by `raft_first_layer_expansion` (its default -1 means 2 mm; the A1
+/// profiles keep the default, so it is not read from the config yet) so
+/// the columns stand steadier, in at least 5 steps of at most a first-layer
+/// line width, each kept `support_object_first_layer_gap` away from the
+/// part's first layer; the interface there is taken out of the base.
+fn expand_first_layer(first: &mut SupportLayer, object0: &ExPolygons, cfg: &PrintConfig) {
+    if first.base.is_empty() {
+        return;
+    }
+    let expansion = 2.0;
+    let trimming = nudl_geom::offset(&nudl_geom::to_paths(object0), scaled(cfg.support.object_first_layer_gap) as f64, Join::Square);
+    let mut base = std::mem::take(&mut first.base);
+    // Bambu's `inflate_factor_fine` is EPSILON without a raft.
+    let inflate = scaled(expansion) as f64 - 1.0;
+    if inflate > 1.0 {
+        let width = scaled(cfg.first_layer_line_width) as f64;
+        let steps = ((inflate / width).ceil() as usize).max(5);
+        let step = inflate / steps as f64;
+        for _ in 0..steps {
+            base = nudl_geom::difference(&nudl_geom::offset(&base, step, Join::Miter), &trimming);
+        }
+    } else {
+        base = nudl_geom::difference(&base, &trimming);
+    }
+    let mut interface = first.roof.clone();
+    interface.extend(first.floor.iter().cloned());
+    if !interface.is_empty() {
+        base = nudl_geom::difference(&base, &interface);
+    }
+    // Bambu's "hack" keeping every support layer on the bed.
+    if cfg.bed_shape.len() >= 3 {
+        let bed: Paths = vec![cfg.bed_shape.iter().map(|&(x, y)| nudl_geom::point_mm(x, y)).collect()];
+        base = nudl_geom::intersection(&base, &bed);
+    }
+    first.base = base;
 }
 
 /// Total signed area of closed paths, square units.

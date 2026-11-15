@@ -820,7 +820,7 @@ pub(crate) fn generate(
         let tm = std::time::Instant::now();
         merge_layer(&s, &v, layer, &mut rest);
         if debug {
-            eprintln!("  layer {layer}: {before} -> {} ({:?} merge, {:?} total)", rest.len() + bypass.len(), tm.elapsed(), t0.elapsed());
+            eprintln!("  layer {layer}: {before} -> {} ({} bypass) ({:?} merge, {:?} total)", rest.len() + bypass.len(), bypass.len(), tm.elapsed(), t0.elapsed());
         }
         for m in bypass.into_iter().chain(rest) {
             if m.influence.is_empty() {
@@ -835,7 +835,7 @@ pub(crate) fn generate(
     create_nodes(&s, &v, &mut elements);
 
     // Branches.
-    smooth(&s, &v, &mut elements);
+    smooth(&s, &v, &mut elements, layers);
     draw(&s, &v, &elements, &roofs, num_layers, layers)
 }
 
@@ -896,90 +896,302 @@ fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
     }
 }
 
-/// Organic smoothing (`organic_smooth_branches_avoid_collisions`, the
-/// `TREE_SUPPORT_ORGANIC_NUDGE_NEW` variant Bambu builds), in 2D: each node
-/// but the tips and the roots resting on the part moves halfway to the
-/// average of its neighbours (its parents weighted by its own radius, its
-/// child by their sum), at most 0.2 mm per pass, unless that puts it into
-/// the part. Bambu runs another pass only while some node still collides
-/// (it nudges those out; here a colliding node just does not move), so a
-/// pass with no collision is the last: tips merge as sharply as they were
-/// routed.
-fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
-    let n = elements.len();
-    // Child of each element: (layer, index) -> index below.
-    let mut child: Vec<Vec<Option<u32>>> = elements.iter().map(|l| vec![None; l.len()]).collect();
-    for layer in 0..n.saturating_sub(1) {
-        for (i, e) in elements[layer].iter().enumerate() {
-            if e.st.deleted || e.st.result.is_none() {
+/// The lines of one layer's collision outline, in mm, bucketed on a uniform
+/// grid for nearest-line queries (Bambu keeps an AABB tree of them).
+struct LineGrid {
+    lines: Vec<[f64; 4]>,
+    origin: (f64, f64),
+    cell: f64,
+    cols: usize,
+    rows: usize,
+    /// Per cell, the lines whose bounding box touches it.
+    cells: Vec<Vec<u32>>,
+}
+
+impl LineGrid {
+    const CELL_MM: f64 = 2.0;
+
+    fn new(paths: &Paths) -> Option<Self> {
+        let mut lines = Vec::new();
+        for ring in paths {
+            let n = ring.len();
+            if n < 2 {
                 continue;
             }
-            for &p in &e.parents {
-                child[layer + 1][p as usize] = Some(i as u32);
+            for k in 0..n {
+                let (a, b) = (ring[k], ring[(k + 1) % n]);
+                lines.push([
+                    nudl_geom::unscaled(a.x),
+                    nudl_geom::unscaled(a.y),
+                    nudl_geom::unscaled(b.x),
+                    nudl_geom::unscaled(b.y),
+                ]);
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for l in &lines {
+            lo = (lo.0.min(l[0]).min(l[2]), lo.1.min(l[1]).min(l[3]));
+            hi = (hi.0.max(l[0]).max(l[2]), hi.1.max(l[1]).max(l[3]));
+        }
+        let cell = Self::CELL_MM;
+        let cols = (((hi.0 - lo.0) / cell).floor() as usize + 1).max(1);
+        let rows = (((hi.1 - lo.1) / cell).floor() as usize + 1).max(1);
+        let mut cells = vec![Vec::new(); cols * rows];
+        for (i, l) in lines.iter().enumerate() {
+            let c0 = ((l[0].min(l[2]) - lo.0) / cell) as usize;
+            let r0 = ((l[1].min(l[3]) - lo.1) / cell) as usize;
+            let c1 = (((l[0].max(l[2]) - lo.0) / cell) as usize).min(cols - 1);
+            let r1 = (((l[1].max(l[3]) - lo.1) / cell) as usize).min(rows - 1);
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    cells[r * cols + c].push(i as u32);
+                }
+            }
+        }
+        Some(Self { lines, origin: lo, cell, cols, rows, cells })
+    }
+
+    /// The nearest point of any line to `p` closer than `sqrt(max_sq)`, and
+    /// its squared distance (`AABBTreeLines::squared_distance_to_indexed_lines`).
+    fn nearest(&self, p: (f64, f64), max_sq: f64) -> Option<(f64, (f64, f64))> {
+        let reach = max_sq.sqrt();
+        let c0 = ((p.0 - reach - self.origin.0) / self.cell).floor();
+        let c1 = ((p.0 + reach - self.origin.0) / self.cell).floor();
+        let r0 = ((p.1 - reach - self.origin.1) / self.cell).floor();
+        let r1 = ((p.1 + reach - self.origin.1) / self.cell).floor();
+        if c1 < 0.0 || r1 < 0.0 || c0 >= self.cols as f64 || r0 >= self.rows as f64 {
+            return None;
+        }
+        let (c0, r0) = (c0.max(0.0) as usize, r0.max(0.0) as usize);
+        let (c1, r1) = ((c1 as usize).min(self.cols - 1), (r1 as usize).min(self.rows - 1));
+        let mut best: Option<(f64, (f64, f64))> = None;
+        let mut best_sq = max_sq;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                for &i in &self.cells[r * self.cols + c] {
+                    let l = &self.lines[i as usize];
+                    let (dx, dy) = (l[2] - l[0], l[3] - l[1]);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 { (((p.0 - l[0]) * dx + (p.1 - l[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    let q = (l[0] + t * dx, l[1] + t * dy);
+                    let d2 = (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2);
+                    if d2 < best_sq {
+                        best_sq = d2;
+                        best = Some((d2, q));
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// One node of the organic smoothing.
+struct Sphere {
+    layer: usize,
+    idx: usize,
+    below: Option<usize>,
+    parents: Vec<usize>,
+    locked: bool,
+    radius: f64,
+    pos: (f64, f64),
+    layer_begin: usize,
+    layer_end: usize,
+}
+
+/// Organic smoothing, a line-by-line port of Bambu's
+/// `organic_smooth_branches_avoid_collisions` (the
+/// `TREE_SUPPORT_ORGANIC_NUDGE_NEW` variant it builds). Every node is a
+/// sphere of its branch radius; tips and roots resting on the part (above
+/// layer 0) are locked. Up to 100 passes: a sphere that reaches the lines of
+/// the radius-0 collision outline on any layer it spans in Z (bounded by its
+/// tree's bottom and its branch's lowest tip) is pushed away from the
+/// deepest hit by `d^2` with `d = min(depth + 0.1, 0.5)` mm (Bambu scales the
+/// unit vector by `d` twice), then moved halfway to the average of its
+/// neighbours' previous positions (parents weighted by its own radius, the
+/// child by their sum), at most 0.2 mm. It stops when no sphere collides
+/// deeper than `EPSILON`.
+fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layers: &[Layer]) {
+    const EPSILON: f64 = 1e-4;
+    const COLLISION_EXTRA_GAP: f64 = 0.1;
+    const MAX_NUDGE_COLLISION: f64 = 0.5;
+    const MAX_NUDGE_SMOOTHING: f64 = 0.2;
+    const NUM_ITER: usize = 100;
+
+    let n = elements.len();
+    let first_h = layers.first().map_or(0.2, |l| l.height);
+    let layer_h = layers.get(1).map_or(first_h, |l| l.height);
+    let layer_z = |l: usize| first_h + l as f64 * layer_h;
+    // Ids of the elements kept (not deleted, placed), layer by layer.
+    let mut ids: Vec<Vec<Option<usize>>> = elements.iter().map(|l| vec![None; l.len()]).collect();
+    let mut order: Vec<(usize, usize)> = Vec::new();
+    for (layer, es) in elements.iter().enumerate() {
+        for (i, e) in es.iter().enumerate() {
+            if !e.st.deleted && e.st.result.is_some() {
+                ids[layer][i] = Some(order.len());
+                order.push((layer, i));
             }
         }
     }
-    let max_nudge = scaled(0.2) as f64;
-    let mut last_colliding = usize::MAX;
-    for _ in 0..100 {
-        let prev: Vec<Vec<Option<Point>>> = elements.iter().map(|l| l.iter().map(|e| e.st.result).collect()).collect();
-        let mut colliding = 0usize;
-        for layer in 0..n {
-            for i in 0..elements[layer].len() {
-                let e = &elements[layer][i];
-                let Some(pos) = prev[layer][i] else { continue };
-                if e.st.deleted || e.parents.is_empty() {
-                    continue;
-                }
-                let below = child[layer][i];
-                if below.is_none() && layer > 0 {
-                    continue;
-                }
-                let own_r = s.radius(&e.st);
-                if inside(v.collision(own_r, layer.min(v.layer_count() - 1), true), pos) {
-                    colliding += 1;
-                }
-                let mut ax = 0.0;
-                let mut ay = 0.0;
-                let mut w = 0.0;
-                for &p in &e.parents {
-                    if let Some(q) = prev.get(layer + 1).and_then(|l| l[p as usize]) {
-                        ax += own_r * q.x as f64;
-                        ay += own_r * q.y as f64;
-                        w += own_r;
-                    }
-                }
-                if let Some(b) = below
-                    && let Some(q) = prev[layer - 1][b as usize]
-                {
-                    let r = w;
-                    ax += r * q.x as f64;
-                    ay += r * q.y as f64;
-                    w += r;
-                }
-                if w <= 0.0 {
-                    continue;
-                }
-                let (tx, ty) = (0.5 * pos.x as f64 + 0.5 * ax / w, 0.5 * pos.y as f64 + 0.5 * ay / w);
-                let (dx, dy) = (tx - pos.x as f64, ty - pos.y as f64);
-                let d = dx.hypot(dy);
-                if d < 1.0 {
-                    continue;
-                }
-                let f = d.min(max_nudge) / d;
-                let np = Point::new(pos.x + (dx * f).round() as i64, pos.y + (dy * f).round() as i64);
-                let r = s.radius(&elements[layer][i].st);
-                if inside(v.collision(r, layer.min(v.layer_count() - 1), true), np) {
-                    continue;
-                }
-                elements[layer][i].st.result = Some(np);
+    if order.is_empty() {
+        return;
+    }
+    // Link down: the element below whose parents include this one.
+    let mut below: Vec<Option<usize>> = vec![None; order.len()];
+    for (id, &(layer, i)) in order.iter().enumerate() {
+        if layer + 1 >= n {
+            continue;
+        }
+        for &p in &elements[layer][i].parents {
+            if let Some(pid) = ids[layer + 1][p as usize] {
+                below[pid] = Some(id);
             }
         }
-        // Another pass only while collisions remain and get fewer.
-        if colliding == 0 || colliding >= last_colliding {
+    }
+    let mut spheres: Vec<Sphere> = order
+        .iter()
+        .enumerate()
+        .map(|(id, &(layer, i))| {
+            let e = &elements[layer][i];
+            let parents: Vec<usize> = if layer + 1 < n {
+                e.parents.iter().filter_map(|&p| ids[layer + 1][p as usize]).collect()
+            } else {
+                Vec::new()
+            };
+            let p = e.st.result.unwrap_or_default();
+            Sphere {
+                layer,
+                idx: i,
+                below: below[id],
+                locked: parents.is_empty() || (below[id].is_none() && layer > 0),
+                parents,
+                radius: s.radius(&e.st) / nudl_geom::SCALE,
+                pos: (nudl_geom::unscaled(p.x), nudl_geom::unscaled(p.y)),
+                layer_begin: 0,
+                layer_end: 0,
+            }
+        })
+        .collect();
+    // Z span of each sphere's collision check: from the bottom of its tree
+    // to the lowest tip above it, within its radius.
+    let mut min_z = vec![0.0; spheres.len()];
+    for id in 0..spheres.len() {
+        min_z[id] = match spheres[id].below {
+            Some(b) => min_z[b],
+            None => layer_z(spheres[id].layer),
+        };
+    }
+    let mut max_z = vec![f64::MAX; spheres.len()];
+    for id in (0..spheres.len()).rev() {
+        max_z[id] = if spheres[id].parents.is_empty() {
+            layer_z(spheres[id].layer)
+        } else {
+            spheres[id].parents.iter().map(|&p| max_z[p]).fold(f64::MAX, f64::min)
+        };
+    }
+    let cache_len = spheres.iter().map(|sp| sp.layer).max().unwrap_or(0) + 1;
+    for (id, sp) in spheres.iter_mut().enumerate() {
+        let z = layer_z(sp.layer);
+        let lo = min_z[id].max(z - sp.radius);
+        let hi = max_z[id].min(z + sp.radius);
+        let ceil = ((lo - first_h) / layer_h).ceil().max(0.0) as usize;
+        let floor = ((hi - first_h) / layer_h).floor().max(0.0) as usize;
+        sp.layer_begin = sp.layer.min(ceil);
+        sp.layer_end = cache_len.min(sp.layer.max(floor) + 1);
+    }
+    // The collision lines of every layer some element is on.
+    let mut has_element = vec![false; cache_len];
+    for sp in &spheres {
+        has_element[sp.layer] = true;
+    }
+    let grids: Vec<Option<LineGrid>> = (0..cache_len)
+        .into_par_iter()
+        .map(|l| if has_element[l] && l < v.layer_count() { LineGrid::new(v.collision(0.0, l, true)) } else { None })
+        .collect();
+
+    for _ in 0..NUM_ITER {
+        let prev: Vec<(f64, f64)> = spheres.iter().map(|sp| sp.pos).collect();
+        let moved: Vec<(Option<(f64, f64)>, bool)> = spheres
+            .par_iter()
+            .map(|sp| {
+                if sp.locked {
+                    return (None, false);
+                }
+                let mut pos = sp.pos;
+                let mut depth = f64::MIN;
+                let mut hit = (0.0, 0.0);
+                for l in sp.layer_begin..sp.layer_end {
+                    let dz = (l as f64 - sp.layer as f64) * layer_h;
+                    let r2 = sp.radius * sp.radius - dz * dz;
+                    if r2 <= 0.0 {
+                        continue;
+                    }
+                    let Some(grid) = grids.get(l).and_then(Option::as_ref) else { continue };
+                    if let Some((d2, q)) = grid.nearest(pos, r2) {
+                        let dd = r2.sqrt() - d2.sqrt();
+                        if dd > depth {
+                            depth = dd;
+                            hit = q;
+                        }
+                    }
+                }
+                let mut collides = false;
+                if depth > 0.0 {
+                    collides = depth > EPSILON;
+                    let nudge = (depth + COLLISION_EXTRA_GAP).clamp(0.0, MAX_NUDGE_COLLISION);
+                    let (dx, dy) = (pos.0 - hit.0, pos.1 - hit.1);
+                    let len = dx.hypot(dy);
+                    if len > 0.0 {
+                        pos.0 += dx / len * nudge * nudge;
+                        pos.1 += dy / len * nudge * nudge;
+                    }
+                }
+                // Laplacian smoothing.
+                let mut avg = (0.0, 0.0);
+                let mut weight = 0.0;
+                for &p in &sp.parents {
+                    avg.0 += sp.radius * prev[p].0;
+                    avg.1 += sp.radius * prev[p].1;
+                    weight += sp.radius;
+                }
+                if let Some(b) = sp.below {
+                    let w = weight;
+                    avg.0 += w * prev[b].0;
+                    avg.1 += w * prev[b].1;
+                    weight += w;
+                }
+                if weight > 0.0 {
+                    let shift = (0.5 * (avg.0 / weight - pos.0), 0.5 * (avg.1 / weight - pos.1));
+                    let len = shift.0.hypot(shift.1);
+                    if len > 0.0 {
+                        let d = len.min(MAX_NUDGE_SMOOTHING);
+                        pos.0 += shift.0 / len * d;
+                        pos.1 += shift.1 / len * d;
+                    }
+                }
+                (Some(pos), collides)
+            })
+            .collect();
+        let mut num_moved = 0usize;
+        for (sp, (pos, collides)) in spheres.iter_mut().zip(moved) {
+            if let Some(p) = pos {
+                sp.pos = p;
+            }
+            num_moved += usize::from(collides);
+        }
+        if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
+            let shift: f64 = spheres.iter().zip(&prev).map(|(a, b)| (a.pos.0 - b.0).hypot(a.pos.1 - b.1)).fold(0.0, f64::max);
+            eprintln!("smooth: {} spheres, {} locked, {num_moved} colliding, max shift {shift:.3}", spheres.len(), spheres.iter().filter(|s| s.locked).count());
+        }
+        if num_moved == 0 {
             break;
         }
-        last_colliding = colliding;
+    }
+    for sp in &spheres {
+        elements[sp.layer][sp.idx].st.result = Some(nudl_geom::point_mm(sp.pos.0, sp.pos.1));
     }
 }
 
