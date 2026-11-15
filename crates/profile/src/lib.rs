@@ -535,6 +535,11 @@ pub struct PrintConfig {
     pub support: SupportConfig,
     /// `line_width`, the default extrusion width, mm.
     pub line_width: f64,
+    /// How much shorter than a full turn a loop ends, mm (`seam_gap`, a
+    /// percentage of the nozzle; Bambu's default 15%).
+    pub seam_gap: f64,
+    /// `seam_placement_away_from_overhangs`.
+    pub seam_away_from_overhangs: bool,
 }
 
 /// Support options (Bambu's names and defaults).
@@ -767,6 +772,8 @@ impl PrintConfig {
                 max_bridge_length: raw.f64_or("max_bridge_length", 10.0),
             },
             line_width,
+            seam_gap: nozzle * raw.f64_or("seam_gap", 15.0) / 100.0,
+            seam_away_from_overhangs: raw.bool_or("seam_placement_away_from_overhangs", false),
         })
     }
 

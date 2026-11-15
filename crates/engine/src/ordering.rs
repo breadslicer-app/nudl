@@ -2,64 +2,13 @@
 //! inner walls, then the outer wall, then gap fill, then infill (the A1
 //! default "inner wall/outer wall/infill"), each group nearest-first.
 //!
-//! Seams are "aligned": every loop starts at its rear-most vertex, with a
-//! preference for concave corners, which hides the seam and lines it up from
-//! layer to layer without any state carried between layers (so layers stay
-//! independent and parallel).
-//
-// TODO: seam options (nearest, random, back), scarf seams, wipe-on-loop hints,
-// avoid-crossing-walls aware ordering.
+//! Every wall loop starts at the seam [`crate::seam`] placed for it.
 
-use nudl_geom::{Path, Point, scaled};
+use nudl_geom::Point;
 
 use crate::perimeters::IslandWalls;
+use crate::seam::Seams;
 use crate::toolpath::{ExtrusionPath, Role};
-
-/// How much a concave corner may sit in front of the rear-most vertex and
-/// still win the seam, mm.
-const CONCAVE_BONUS_MM: f64 = 0.5;
-/// Corners turning less than this (sine of the angle) are not corners.
-const MIN_CORNER_SIN: f64 = 0.34;
-
-/// Index of the vertex where the loop's seam goes.
-fn seam_index(path: &Path) -> usize {
-    let n = path.len();
-    if n < 3 {
-        return 0;
-    }
-    let orient = nudl_geom::area(path).signum();
-    let bonus = scaled(CONCAVE_BONUS_MM) as f64;
-    let mut best = 0usize;
-    let mut best_score = f64::MIN;
-    for i in 0..n {
-        let prev = path[(i + n - 1) % n];
-        let cur = path[i];
-        let next = path[(i + 1) % n];
-        let (ax, ay) = ((cur.x - prev.x) as f64, (cur.y - prev.y) as f64);
-        let (bx, by) = ((next.x - cur.x) as f64, (next.y - cur.y) as f64);
-        let la = ax.hypot(ay);
-        let lb = bx.hypot(by);
-        let mut score = cur.y as f64;
-        if la > 0.0 && lb > 0.0 {
-            let sin = (ax * by - ay * bx) / (la * lb);
-            if sin * orient < -MIN_CORNER_SIN {
-                score += bonus;
-            }
-        }
-        // Ties: the leftmost vertex, so the choice is deterministic.
-        if score > best_score || (score == best_score && cur.x < path[best].x) {
-            best_score = score;
-            best = i;
-        }
-    }
-    best
-}
-
-fn rotate_to_seam(mut path: Path) -> Path {
-    let i = seam_index(&path);
-    path.rotate_left(i);
-    path
-}
 
 /// Takes items nearest-first from `pos`, flipping open paths when their far
 /// end is closer, and appends them to `out`. Returns the end position.
@@ -105,16 +54,156 @@ pub(crate) fn chain_nearest(items: Vec<ExtrusionPath>, pos: Point, out: &mut Vec
     nearest_first(items, pos, out)
 }
 
-/// Orders one layer. `fills[i]` are the infill paths of `islands[i]`.
+/// An island's wall loops nested as Bambu's classic perimeter generator
+/// nests them (`PerimeterGenerator::process_classic`): each contour loop
+/// holds the next contour loop inside it, the innermost contour holds the
+/// hole loops around it, and each hole loop holds the next one towards its
+/// hole.
+struct Walls {
+    /// Path (started at its seam unless "nearest") and whether it is an
+    /// inner wall.
+    loops: Vec<Option<(ExtrusionPath, bool)>>,
+    contour: Vec<bool>,
+    children: Vec<Vec<usize>>,
+    roots: Vec<usize>,
+}
+
+fn inside(poly: &[Point], p: Point) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+            if (p.x as f64) < x {
+                c = !c;
+            }
+        }
+        j = i;
+    }
+    c
+}
+
+/// The first loop in `candidates` that contains `p`.
+fn container(candidates: &[usize], polys: &[&[Point]], p: Point) -> Option<usize> {
+    candidates.iter().copied().find(|&c| inside(polys[c], p))
+}
+
+impl Walls {
+    fn new(loops: Vec<(ExtrusionPath, bool)>, depths: &[usize], contour: Vec<bool>, polys: &[&[Point]]) -> Self {
+        let n = loops.len();
+        let max_depth = depths.iter().copied().max().unwrap_or(0);
+        let mut contours: Vec<Vec<usize>> = vec![Vec::new(); max_depth + 1];
+        let mut holes: Vec<Vec<usize>> = vec![Vec::new(); max_depth + 1];
+        for i in 0..n {
+            if contour[i] {
+                contours[depths[i]].push(i);
+            } else {
+                holes[depths[i]].push(i);
+            }
+        }
+        let mut children = vec![Vec::new(); n];
+        // Holes: into the next hole loop out, else the deepest contour.
+        for d in 0..=max_depth {
+            let mut k = 0;
+            while k < holes[d].len() {
+                let h = holes[d][k];
+                let p = polys[h][0];
+                let parent = (d + 1..=max_depth)
+                    .find_map(|t| container(&holes[t], polys, p))
+                    .or_else(|| (0..=max_depth).rev().find_map(|t| container(&contours[t], polys, p)));
+                if let Some(pa) = parent {
+                    children[pa].push(h);
+                    holes[d].remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        // Contours: into the contour loop around them.
+        for d in (1..=max_depth).rev() {
+            let mut k = 0;
+            while k < contours[d].len() {
+                let c = contours[d][k];
+                let p = polys[c][0];
+                let parent = (0..d).rev().find_map(|t| container(&contours[t], polys, p));
+                if let Some(pa) = parent {
+                    children[pa].push(c);
+                    contours[d].remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        let mut roots: Vec<usize> = contours.into_iter().flatten().collect();
+        roots.extend(holes.into_iter().flatten());
+        Self {
+            loops: loops.into_iter().map(Some).collect(),
+            contour,
+            children,
+            roots,
+        }
+    }
+
+    fn first_points(&self) -> Vec<Point> {
+        self.roots
+            .iter()
+            .filter_map(|&i| self.loops[i].as_ref().map(|l| l.0.first_point()))
+            .collect()
+    }
+
+    /// Bambu's `traverse_loops`: a level nearest-first; a contour after the
+    /// loops inside it, a hole loop before the loops around it.
+    fn emit(&mut self, level: Vec<usize>, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<ExtrusionPath>) {
+        let mut rest = level;
+        while !rest.is_empty() {
+            let mut best = 0usize;
+            let mut best_d = f64::MAX;
+            for (k, &i) in rest.iter().enumerate() {
+                if let Some(l) = &self.loops[i] {
+                    let d = nudl_geom::dist(*pos, l.0.first_point());
+                    if d < best_d {
+                        best = k;
+                        best_d = d;
+                    }
+                }
+            }
+            let i = rest.swap_remove(best);
+            let kids = std::mem::take(&mut self.children[i]);
+            if self.contour[i] {
+                self.emit(kids, pos, seams, li, out);
+                self.emit_one(i, pos, seams, li, out);
+            } else {
+                self.emit_one(i, pos, seams, li, out);
+                self.emit(kids, pos, seams, li, out);
+            }
+        }
+    }
+
+    fn emit_one(&mut self, i: usize, pos: &mut Point, seams: &Seams, li: usize, out: &mut Vec<ExtrusionPath>) {
+        let Some((mut path, inner)) = self.loops[i].take() else {
+            return;
+        };
+        if seams.nearest() {
+            path.points = seams.place_loop(li, &path.points, inner, *pos);
+        }
+        *pos = path.last_point();
+        out.push(path);
+    }
+}
+
+/// Orders layer `li`. `fills[i]` are the infill paths of `islands[i]`.
 pub(crate) fn order_layer(
     islands: &[IslandWalls],
     fills: Vec<Vec<ExtrusionPath>>,
     height: f64,
     start: Point,
+    seams: &Seams,
+    li: usize,
 ) -> Vec<ExtrusionPath> {
     struct Island {
-        inner: Vec<ExtrusionPath>,
-        outer: Vec<ExtrusionPath>,
+        walls: Walls,
         gap: Vec<ExtrusionPath>,
         fill: Vec<ExtrusionPath>,
     }
@@ -122,39 +211,39 @@ pub(crate) fn order_layer(
         .iter()
         .zip(fills)
         .map(|(walls, fill)| {
-            let mut inner = Vec::new();
-            let mut outer = Vec::new();
-            for lp in &walls.loops {
-                if lp.path.len() < 3 {
-                    continue;
-                }
-                let path = ExtrusionPath {
-                    role: if lp.depth == 0 {
-                        Role::OuterWall
-                    } else {
-                        Role::InnerWall
-                    },
-                    points: rotate_to_seam(lp.path.clone()),
-                    closed: true,
-                    width: lp.width,
-                    height,
-                };
-                if lp.depth == 0 {
-                    outer.push(path);
-                } else {
-                    inner.push(path);
-                }
-            }
+            let kept: Vec<&crate::perimeters::WallLoop> =
+                walls.loops.iter().filter(|lp| lp.path.len() >= 3).collect();
+            let loops: Vec<(ExtrusionPath, bool)> = kept
+                .iter()
+                .map(|lp| {
+                    let path = ExtrusionPath {
+                        role: if lp.depth == 0 {
+                            Role::OuterWall
+                        } else {
+                            Role::InnerWall
+                        },
+                        points: if seams.nearest() {
+                            lp.path.clone()
+                        } else {
+                            seams.place_loop(li, &lp.path, lp.depth > 0, start)
+                        },
+                        closed: true,
+                        width: lp.width,
+                        height,
+                    };
+                    (path, lp.depth > 0)
+                })
+                .collect();
+            let depths: Vec<usize> = kept.iter().map(|lp| lp.depth).collect();
+            let contour: Vec<bool> = kept.iter().map(|lp| nudl_geom::area(&lp.path) > 0.0).collect();
+            let polys: Vec<&[Point]> = kept.iter().map(|lp| lp.path.as_slice()).collect();
             Island {
-                inner,
-                outer,
+                walls: Walls::new(loops, &depths, contour, &polys),
                 gap: walls.gap_fill.clone(),
                 fill,
             }
         })
-        .filter(|i| {
-            !(i.inner.is_empty() && i.outer.is_empty() && i.gap.is_empty() && i.fill.is_empty())
-        })
+        .filter(|i| !(i.walls.roots.is_empty() && i.gap.is_empty() && i.fill.is_empty()))
         .collect();
 
     let mut out = Vec::new();
@@ -164,47 +253,27 @@ pub(crate) fn order_layer(
         let mut best = 0usize;
         let mut best_d = f64::MAX;
         for (i, isl) in pending.iter().enumerate() {
-            let group = if !isl.inner.is_empty() {
-                &isl.inner
-            } else if !isl.outer.is_empty() {
-                &isl.outer
+            let firsts: Vec<Point> = if !isl.walls.roots.is_empty() {
+                isl.walls.first_points()
             } else if !isl.gap.is_empty() {
-                &isl.gap
+                isl.gap.iter().map(ExtrusionPath::first_point).collect()
             } else {
-                &isl.fill
+                isl.fill.iter().map(ExtrusionPath::first_point).collect()
             };
-            for p in group {
-                let d = nudl_geom::dist(pos, p.first_point());
+            for p in firsts {
+                let d = nudl_geom::dist(pos, p);
                 if d < best_d {
                     best_d = d;
                     best = i;
                 }
             }
         }
-        let isl = pending.swap_remove(best);
-        pos = nearest_first(isl.inner, pos, &mut out);
-        pos = nearest_first(isl.outer, pos, &mut out);
+        let mut isl = pending.swap_remove(best);
+        let roots = std::mem::take(&mut isl.walls.roots);
+        isl.walls.emit(roots, &mut pos, seams, li, &mut out);
         // Bambu prints an island's gap fill right after its walls.
         pos = nearest_first(isl.gap, pos, &mut out);
         pos = nearest_first(isl.fill, pos, &mut out);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nudl_geom::point_mm;
-
-    #[test]
-    fn seam_goes_to_the_rear_of_a_square() {
-        let sq = vec![
-            point_mm(0.0, 0.0),
-            point_mm(10.0, 0.0),
-            point_mm(10.0, 10.0),
-            point_mm(0.0, 10.0),
-        ];
-        let p = rotate_to_seam(sq);
-        assert_eq!(p[0], point_mm(0.0, 10.0));
-    }
 }

@@ -306,6 +306,27 @@ pub(crate) fn split_walls(
             caps.push(0.0);
             continue;
         }
+        // A loop stops `seam_gap` short of its start (Bambu clips the
+        // loop before extruding its pieces); the writer only clips whole
+        // loops.
+        if p.closed {
+            let mut left = scaled(cfg.seam_gap) as f64;
+            while left > 0.0 && !pieces.is_empty() {
+                let last = pieces.len() - 1;
+                let (a, b, _) = pieces[last];
+                let seg = nudl_geom::dist(a, b);
+                if seg > left {
+                    let t = (seg - left) / seg;
+                    pieces[last].1 = Point::new(
+                        a.x + ((b.x - a.x) as f64 * t).round() as i64,
+                        a.y + ((b.y - a.y) as f64 * t).round() as i64,
+                    );
+                    break;
+                }
+                left -= seg;
+                pieces.pop();
+            }
+        }
         // Merge runs of the same class into paths.
         let normal = if p.role == Role::OuterWall {
             cfg.outer_wall.speed

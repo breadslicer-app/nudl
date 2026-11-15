@@ -33,6 +33,7 @@ mod ordering;
 mod overhang;
 mod perimeters;
 mod regions;
+mod seam;
 mod support;
 mod surfaces;
 pub mod toolpath;
@@ -88,36 +89,71 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let mut specs = layers::plan(max_z, cfg);
+    let specs = layers::plan(max_z, cfg);
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }
-    let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg)?;
-    // Layers above the last one with anything in it are not printed.
-    while slices.last().is_some_and(Vec::is_empty) {
-        slices.pop();
-        specs.pop();
-    }
-    if slices.is_empty() {
-        return Err(SliceError::Empty);
-    }
-    lap("slice", &mut timings);
+    // Seam visibility only needs the mesh: it runs beside slicing and the
+    // walls.
+    let seam_setup = seam::SeamPosition::parse(&cfg.seam_position);
+    let (visibility, front) = rayon::join(
+        || seam::Visibility::for_setup(mesh, seam_setup),
+        || -> Result<_, SliceError> {
+            let t = Instant::now();
+            let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg)?;
+            let mut specs = specs.clone();
+            // Layers above the last one with anything in it are not printed.
+            while slices.last().is_some_and(Vec::is_empty) {
+                slices.pop();
+                specs.pop();
+            }
+            if slices.is_empty() {
+                return Err(SliceError::Empty);
+            }
+            let t_slice = t.elapsed();
+            let widths: Vec<LayerWidths> = (0..specs.len())
+                .map(|i| LayerWidths::for_layer(cfg, i == 0))
+                .collect();
+            let outlines: Vec<Paths> = slices.par_iter().map(|s| nudl_geom::to_paths(s)).collect();
+            let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
+                .into_par_iter()
+                .map(|i| {
+                    let nb = perimeters::Neighbours {
+                        upper: outlines.get(i + 1),
+                        lower: if i > 0 { outlines.get(i - 1) } else { None },
+                    };
+                    perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb)
+                })
+                .collect();
+            Ok((slices, first_uncompensated, specs, widths, outlines, walls, t_slice, t.elapsed() - t_slice))
+        },
+    );
+    let (slices, first_uncompensated, specs, widths, outlines, walls, t_slice, t_walls) = front?;
+    lap("front", &mut timings);
+    let total = timings.pop().map_or(Duration::ZERO, |t| t.1);
+    timings.push(("slice", t_slice));
+    timings.push(("perimeters", t_walls));
+    // What the seam visibility added beside them.
+    timings.push(("seam visibility", total.saturating_sub(t_slice + t_walls)));
 
-    let widths: Vec<LayerWidths> = (0..specs.len())
-        .map(|i| LayerWidths::for_layer(cfg, i == 0))
-        .collect();
-    let outlines: Vec<Paths> = slices.par_iter().map(|s| nudl_geom::to_paths(s)).collect();
-    let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
-        .into_par_iter()
-        .map(|i| {
-            let nb = perimeters::Neighbours {
-                upper: outlines.get(i + 1),
-                lower: if i > 0 { outlines.get(i - 1) } else { None },
-            };
-            perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb)
+    let seam_inputs: Vec<seam::LayerInput<'_>> = walls
+        .iter()
+        .enumerate()
+        .map(|(i, islands)| seam::LayerInput {
+            loops: islands
+                .iter()
+                .flat_map(|isl| isl.loops.iter())
+                .filter(|l| (seam_setup == seam::SeamPosition::Random || l.depth == 0) && l.path.len() >= 3)
+                .map(|l| &l.path)
+                .collect(),
+            slice_z: specs[i].slice_z,
+            height: specs[i].height(),
+            flow_width: widths[i].outer,
         })
         .collect();
-    lap("perimeters", &mut timings);
+    let seams = seam::place(visibility.as_ref(), &seam_inputs, &outlines, seam_setup, cfg.nozzle_diameter, cfg.seam_away_from_overhangs);
+    drop(seam_inputs);
+    lap("seams", &mut timings);
 
     let fills: Vec<Paths> = walls
         .par_iter()
@@ -154,7 +190,7 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .zip(infill)
         .enumerate()
         .map(|(i, (islands, fills))| {
-            let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0));
+            let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0), &seams, i);
             let (mut paths, mut speed_caps) = if i == 0 {
                 (ordered, Vec::new())
             } else {

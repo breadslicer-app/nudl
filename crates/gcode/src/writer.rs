@@ -535,10 +535,8 @@ impl LayerBuilder<'_, '_, '_> {
         if let Some(fitted) = fitted {
             self.extrude_fitted(fitted, path.role, e_per_mm);
         } else {
-            let n = path.points.len();
-            let count = if path.closed { n + 1 } else { n };
-            for i in 1..count {
-                let p = path.points[i % n];
+            let pts = loop_points(path, c.cfg.seam_gap);
+            for &p in pts.iter().skip(1) {
                 let seg = nudl_geom::dist(self.pos, p) / nudl_geom::SCALE;
                 if seg < 1e-4 {
                     continue;
@@ -546,10 +544,11 @@ impl LayerBuilder<'_, '_, '_> {
                 self.push_move(Some(p), None, Some(seg * e_per_mm), None, Some(path.role));
             }
         }
-        // Wipe along the start of a loop, or back along an open path.
+        // Wipe along the start of a loop (from where the clipped loop
+        // ended, as Bambu), or back along an open path.
         self.wipe_path.clear();
         if path.closed {
-            self.wipe_path.push(path.points[0]);
+            self.wipe_path.push(self.pos);
             self.wipe_path.extend(path.points.iter().skip(1).take(16).copied());
         } else {
             self.wipe_path.extend(path.points.iter().rev().take(16).copied());
@@ -612,11 +611,36 @@ type Fitted = (Vec<Point>, Vec<arc::Fit>);
 
 /// Bambu's arc fitting of one extrusion path (`simplify_by_fitting_arc`):
 /// sparse infill at 0.04 mm, everything else at `resolution` (units).
-fn fit_path(path: &ExtrusionPath, resolution: f64) -> Fitted {
+/// The points a path is extruded through: a closed loop goes back towards
+/// its start and stops `seam_gap` mm short of it (Bambu's loop clipping, so
+/// the nozzle does not run over the seam).
+fn loop_points(path: &ExtrusionPath, seam_gap: f64) -> Vec<Point> {
     let mut pts = path.points.clone();
-    if path.closed && !pts.is_empty() {
-        pts.push(path.points[0]);
+    if !path.closed || pts.is_empty() {
+        return pts;
     }
+    pts.push(path.points[0]);
+    let mut left = nudl_geom::scaled(seam_gap) as f64;
+    while left > 0.0 && pts.len() >= 2 {
+        let n = pts.len();
+        let (a, b) = (pts[n - 2], pts[n - 1]);
+        let seg = nudl_geom::dist(a, b);
+        if seg > left {
+            let t = (seg - left) / seg;
+            pts[n - 1] = Point::new(
+                a.x + ((b.x - a.x) as f64 * t).round() as i64,
+                a.y + ((b.y - a.y) as f64 * t).round() as i64,
+            );
+            break;
+        }
+        left -= seg;
+        pts.pop();
+    }
+    pts
+}
+
+fn fit_path(path: &ExtrusionPath, resolution: f64, seam_gap: f64) -> Fitted {
+    let mut pts = loop_points(path, seam_gap);
     // Bambu neither fits nor simplifies the skirt and brim.
     if matches!(path.role, Role::Skirt | Role::Brim) {
         let end = pts.len().saturating_sub(1);
@@ -1057,7 +1081,7 @@ pub fn write_gcode(
         print
             .layers
             .par_iter()
-            .map(|layer| layer.paths.iter().map(|p| fit_path(p, ctx.resolution)).collect())
+            .map(|layer| layer.paths.iter().map(|p| fit_path(p, ctx.resolution, cfg.seam_gap)).collect())
             .collect()
     } else {
         Vec::new()
