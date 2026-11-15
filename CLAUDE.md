@@ -66,6 +66,12 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `boostvoronoi` matched Bambu but cost ~435 ms CPU per Benchy. Keep new geometry within a few ms per stage.
 - Seams are Bambu's SeamPlacer (`crates/engine/src/seam.rs`): visibility by ray casting on the decimated mesh, run
   beside slicing (`rayon::join` in `slice`). Walls print in Bambu's `traverse_loops` nesting order (`ordering.rs`).
+- Fuzzy skin (`crates/engine/src/fuzzy.rs`) runs on the walls right after they are made (classic loops and Arachne
+  walls) and is seeded, so slices repeat; with fuzzy on, walls get no overhang degrees (Bambu's rule).
+- Ironing (`ironing.rs`) is appended to its island's fill and `order_layer` prints it last; `adaptive_layer_height=1`
+  uses `layers::plan_adaptive` (Bambu's variable layer height tool; Bambu's own CLI ignores the option).
+- Per-path lists in `LayerToolpaths` (`speed_caps`, `overhang_degrees`) stay parallel to `paths`: pad them whenever
+  paths are put in front (`pad_front` / `insert_zeros` in `crates/engine/src/lib.rs`).
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
   with no acceleration, slowdown caps the fastest extrusions first. The A1 timelapse goes between the first island's
   walls and its infill (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
