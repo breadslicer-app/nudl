@@ -91,7 +91,11 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let specs = layers::plan(max_z, cfg);
+    let specs = if cfg.adaptive_layer_height {
+        layers::plan_adaptive(mesh, max_z, cfg)
+    } else {
+        layers::plan(max_z, cfg)
+    };
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }

@@ -187,3 +187,18 @@ fn supports_only_when_asked_and_under_the_overhang() {
     // Supports go first on their layers, and the first layer has a dense pad.
     assert!(on.layers[0].paths[0].role.is_support());
 }
+
+#[test]
+fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
+    let mut cfg = a1_config();
+    cfg.adaptive_layer_height = true;
+    let print = slice(&cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 10.0]), &cfg).unwrap();
+    let hs: Vec<f64> = print.layers.iter().map(|l| l.height).collect();
+    assert!((hs[0] - cfg.first_layer_height).abs() < 1e-9);
+    for w in hs.windows(2) {
+        assert!((w[1] - w[0]).abs() <= 0.04 + 1e-9, "{w:?}");
+    }
+    // Vertical walls only: up to the machine's maximum.
+    assert!(hs.iter().skip(3).take(10).all(|&h| (h - cfg.max_layer_height).abs() < 1e-6), "{hs:?}");
+    assert!(print.layers.len() < 50);
+}

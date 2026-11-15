@@ -55,6 +55,105 @@ pub(crate) fn plan(max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
     out
 }
 
+/// Bambu's adaptive layer heights (`layer_height_profile_adaptive` with the
+/// variable layer height tool's default quality 0.5, `SlicingAdaptive`):
+/// each layer as thick as the steepest-to-flattest face it crosses allows
+/// (`1.44 * deviation * sqrt(sin / cos)` of the face normal, the deviation
+/// being the layer height), between the machine's minimum and maximum, and
+/// changing by at most 0.04 mm from one layer to the next.
+pub(crate) fn plan_adaptive(mesh: &IndexedMesh, max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
+    if max_z.is_nan() || max_z <= 0.0 || cfg.first_layer_height <= 0.0 {
+        return Vec::new();
+    }
+    // (z min, z max, |n.z|, |n.xy|) of every face, by z span.
+    let v = mesh.vertices();
+    let mut faces: Vec<(f32, f32, f32, f32)> = mesh
+        .faces()
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.vertices.map(|i| v[usize::from(i)]);
+            let (ux, uy, uz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let (wx, wy, wz) = (c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+            let (nx, ny, nz) = (uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx);
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+            let (nx, ny, nz) = (nx / len, ny / len, nz / len);
+            (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]), nz.abs(), (nx * nx + ny * ny).sqrt())
+        })
+        .collect();
+    faces.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let (min_h, max_h) = (cfg.min_layer_height as f32, cfg.max_layer_height as f32);
+    let deviation = cfg.layer_height as f32;
+    let from_slope = |f: &(f32, f32, f32, f32)| {
+        let by_slope = if f.2 > 1e-5 { 1.44 * deviation * (f.3 / f.2).sqrt() } else { f32::MAX };
+        (deviation / 0.184).min(by_slope)
+    };
+    const EPS: f32 = 1e-4;
+    let mut current = 0usize;
+    let mut next_height = |print_z: f32| -> f32 {
+        let mut height = max_h;
+        let mut id = current;
+        let mut first_hit = false;
+        while id < faces.len() {
+            let f = &faces[id];
+            if f.0 >= print_z {
+                break;
+            }
+            if f.1 > print_z {
+                if !first_hit {
+                    first_hit = true;
+                    current = id;
+                }
+                if f.1 >= print_z + EPS {
+                    height = height.min(from_slope(f));
+                }
+            }
+            id += 1;
+        }
+        height = height.max(min_h);
+        if height > min_h {
+            while id < faces.len() {
+                let f = &faces[id];
+                if f.0 >= print_z + height {
+                    break;
+                }
+                id += 1;
+                if f.1 < print_z + EPS {
+                    continue;
+                }
+                let reduced = from_slope(f);
+                let z_diff = f.0 - print_z;
+                if reduced < z_diff {
+                    height = z_diff;
+                } else if reduced < height {
+                    height = reduced;
+                }
+            }
+            height = height.max(min_h);
+        }
+        height
+    };
+    let mut out = vec![LayerSpec { bottom: 0.0, top: cfg.first_layer_height, slice_z: cfg.first_layer_height / 2.0 }];
+    let mut print_z = cfg.first_layer_height;
+    let mut last_h = cfg.first_layer_height;
+    while print_z + 1e-6 < max_z {
+        let mut h = f64::from(next_height(print_z as f32)).min(cfg.max_layer_height);
+        // Not steeper than 0.04 mm from one layer to the next.
+        if h > last_h + 0.04 {
+            h = last_h + 0.04;
+        } else if h < last_h - 0.04 {
+            h = last_h - 0.04;
+        }
+        let slice_z = print_z + h / 2.0;
+        if slice_z >= max_z {
+            break;
+        }
+        out.push(LayerSpec { bottom: print_z, top: print_z + h, slice_z });
+        print_z += h;
+        last_h = h;
+    }
+    out
+}
+
 /// Cuts `mesh` at every layer's `slice_z` and returns the layer outlines as
 /// polygons with holes, simplified by `cfg.resolution`. Layer 0 is shrunk by
 /// the elephant-foot compensation; its outline before that comes second

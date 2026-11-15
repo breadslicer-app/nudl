@@ -547,6 +547,13 @@ pub struct PrintConfig {
     pub wipe_speed: f64,
     pub fuzzy_skin: FuzzySkinConfig,
     pub ironing: IroningConfig,
+    /// Layer heights follow the slope of the surface (nudl reads Bambu's
+    /// `adaptive_layer_height`; Bambu itself only adapts from its variable
+    /// layer height tool).
+    pub adaptive_layer_height: bool,
+    /// The machine's `min_layer_height` and `max_layer_height`, mm.
+    pub min_layer_height: f64,
+    pub max_layer_height: f64,
     /// Variable-width walls (`wall_generator = arachne`).
     pub arachne: ArachneConfig,
 }
@@ -855,6 +862,9 @@ impl PrintConfig {
             seam_away_from_overhangs: raw.bool_or("seam_placement_away_from_overhangs", false),
             role_based_wipe_speed: raw.bool_or("role_base_wipe_speed", true),
             wipe_speed: raw.f64_or("travel_speed", 500.0) * raw.f64_or("wipe_speed", 80.0) / 100.0,
+            adaptive_layer_height: raw.bool_or("adaptive_layer_height", false),
+            min_layer_height: raw.f64_or("min_layer_height", 0.07),
+            max_layer_height: raw.f64_or("max_layer_height", nozzle * 0.75),
             ironing: IroningConfig {
                 kind: match raw.str("ironing_type").unwrap_or("no ironing") {
                     "top" | "top surfaces" => "top",
