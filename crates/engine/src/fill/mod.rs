@@ -53,6 +53,7 @@ pub const SPARSE_PATTERNS: &[&str] = &[
     "cubic",
     "2dlattice",
     "gyroid",
+    "honeycomb",
     "concentric",
     "monotonic",
 ];
@@ -240,6 +241,16 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
             let angle = (spec.angle_deg + layer_turn + 90.0).to_radians();
             for ex in regions {
                 let lines = fill_line(ex, angle, ctx.refpt, spec);
+                out.push(FillGroup {
+                    paths: lines.into_iter().map(|l| path(spec.role, l, spec.width, spec.height)).collect(),
+                    keep_order: false,
+                });
+            }
+        }
+        "honeycomb" => {
+            let angle = (spec.angle_deg + layer_turn + 90.0).to_radians();
+            for ex in regions {
+                let lines = fill_honeycomb(ex, angle, spec, ctx);
                 out.push(FillGroup {
                     paths: lines.into_iter().map(|l| path(spec.role, l, spec.width, spec.height)).collect(),
                     keep_order: false,
@@ -518,6 +529,75 @@ fn fill_line(region: &ExPolygon, angle: f64, refpt: Point, spec: &Spec<'_>) -> V
                 *p = rotate(*p, angle);
             }
         }
+    }
+    out
+}
+
+/// `FillHoneycomb::_fill_surface_single`: zig-zag columns that pair into
+/// hexagons, on a grid anchored at the object's centre, turned around the
+/// first hexagon's centre.
+fn fill_honeycomb(region: &ExPolygon, angle: f64, spec: &Spec<'_>, ctx: &FillCtx) -> Vec<Path> {
+    let shrunk = nudl_geom::offset_ex(std::slice::from_ref(region), -(scaled(0.5 * spec.spacing) as f64), Join::Miter);
+    let min_spacing = scaled(spec.spacing) * spec.multiline.max(1) as i64;
+    let distance = (min_spacing as f64 / spec.density.max(1e-3)) as i64;
+    if distance <= 0 {
+        return Vec::new();
+    }
+    let s3 = 3f64.sqrt();
+    let hex_side = (distance as f64 / (s3 / 2.0)) as i64;
+    let hex_width = distance * 2;
+    let pattern_height = hex_side * 2 + hex_side;
+    let y_short = (distance as f64 * s3 / 3.0) as i64;
+    let x_offset = min_spacing / 2;
+    let y_offset = (x_offset as f64 * s3 / 3.0) as i64;
+    let centre = Point::new(hex_width / 2, hex_side);
+    let turn = |p: Point, a: f64| {
+        let q = rotate(Point::new(p.x - centre.x, p.y - centre.y), a);
+        Point::new(q.x + centre.x, q.y + centre.y)
+    };
+    let mut out = Vec::new();
+    for ex in &shrunk {
+        // Bambu's frame: the object's centre at the origin.
+        let to_obj = |p: &Point| Point::new(p.x - ctx.refpt.x, p.y - ctx.refpt.y);
+        let r = ExPolygon {
+            contour: ex.contour.iter().map(to_obj).collect(),
+            holes: ex.holes.iter().map(|h| h.iter().map(to_obj).collect()).collect(),
+        };
+        let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&r.contour));
+        let corners = [lo, Point::new(hi.x, lo.y), hi, Point::new(lo.x, hi.y)].map(|p| turn(p, angle));
+        let (mut lo, hi) = nudl_geom::bounds_of(&[corners.to_vec()]);
+        let align = |c: i64, step: i64| if c < 0 { ((c - step + 1) / step) * step } else { (c / step) * step };
+        lo = Point::new(lo.x.min(align(lo.x, hex_width)), lo.y.min(align(lo.y, pattern_height)));
+        let mut columns: Vec<Path> = Vec::new();
+        let mut x = lo.x;
+        while x <= hi.x {
+            let mut p: Path = Vec::new();
+            let mut ax = [x + x_offset, x + distance - x_offset];
+            for _ in 0..2 {
+                p.reverse();
+                let mut y = lo.y;
+                while y <= hi.y {
+                    p.push(Point::new(ax[1], y + y_offset));
+                    p.push(Point::new(ax[0], y + y_short - y_offset));
+                    p.push(Point::new(ax[0], y + y_short + hex_side + y_offset));
+                    p.push(Point::new(ax[1], y + y_short + hex_side + y_short - y_offset));
+                    p.push(Point::new(ax[1], y + y_short + hex_side + y_short + hex_side + y_offset));
+                    y += y_short + hex_side + y_short + hex_side;
+                }
+                ax = [ax[0] + distance, ax[1] + distance];
+                ax.swap(0, 1);
+                x += distance;
+            }
+            columns.push(p.into_iter().map(|q| turn(q, -angle)).collect());
+        }
+        let clip = nudl_geom::to_paths(std::slice::from_ref(&r));
+        let lines: Vec<Path> = nudl_geom::clip_polylines(&columns, &clip).into_iter().filter(|l| l.len() >= 2).collect();
+        let connected = if spec.anchor_max < 0.05 || lines.len() <= 1 {
+            chain_polylines(lines)
+        } else {
+            crate::infill::connect(&lines, &clip, spec.spacing, spec.anchor, spec.anchor_max)
+        };
+        out.extend(connected.into_iter().map(|l| l.into_iter().map(|p| Point::new(p.x + ctx.refpt.x, p.y + ctx.refpt.y)).collect::<Path>()));
     }
     out
 }
