@@ -7,6 +7,7 @@
 
 mod num;
 mod planner;
+mod travel;
 pub mod thumbnail;
 mod writer;
 

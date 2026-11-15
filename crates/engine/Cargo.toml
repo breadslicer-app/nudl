@@ -15,6 +15,7 @@ nudl-profile.workspace = true
 rayon.workspace = true
 sc-mesh-core.workspace = true
 sc-sl1cer.workspace = true
+spade = "2.15.1"
 
 [dev-dependencies]
 anyhow.workspace = true

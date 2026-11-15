@@ -14,14 +14,19 @@
 
 use std::fmt::Write as _;
 
+use rayon::prelude::*;
+
 use nudl_bambu::template::{Template, TemplateError, Vars, format_g};
 use nudl_bambu::vars::{PlateInfo, set_layer, start_vars};
 use nudl_engine::{ExtrusionPath, Role, SlicedPrint};
-use nudl_geom::Point;
+use nudl_geom::{Paths, Point};
 use nudl_profile::{PrintConfig, RawConfig};
 
 use crate::num::{push_comment_num, push_fixed, push_nm};
 use crate::planner::{Block, Limits, plan};
+use crate::travel::{
+    LayerIndex, Lift, Rules, SLOPE_DEG, ZHopType, is_wall, over_overhang, spiral_offset,
+};
 
 /// Options of the writer that are not print settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +138,8 @@ struct Move {
     /// Displacement, mm.
     d: [f64; 3],
     role: Option<Role>,
+    /// A spiral lift (`G17` + `G3 Z.. I.. J.. P1`) around this centre offset, mm.
+    spiral: Option<(f64, f64)>,
 }
 
 /// Settings resolved once.
@@ -144,6 +151,12 @@ struct Ctx<'a> {
     retract_speed: f64,
     deretract_speed: f64,
     z_hop: f64,
+    rules: Rules,
+    z_hop_type: ZHopType,
+    /// Lift speed of a spiral, mm/s (`travel_speed_z`, else travel speed).
+    lift_speed: f64,
+    /// Printable area bounds `[min x, min y, max x, max y]`, mm.
+    bed: [f64; 4],
     overhang_fan: f64,
     slow_down: bool,
     layer_change: Template,
@@ -151,11 +164,17 @@ struct Ctx<'a> {
 }
 
 /// Builds the ops of one layer, tracking the nozzle.
-struct LayerBuilder<'c, 'a> {
+struct LayerBuilder<'c, 'a, 'p> {
     ctx: &'c Ctx<'a>,
     ops: Vec<Op>,
     pos: Point,
+    /// False after custom G-code moved the head somewhere we don't track.
+    pos_known: bool,
     z: f64,
+    /// Walls and internal regions of the layer, for the retraction rule.
+    index: LayerIndex,
+    /// Overhangs of the layers in the last 0.4 mm, for the lift type.
+    overhangs: Vec<&'p Paths>,
     retracted: bool,
     /// Points to wipe along after the last extrusion.
     wipe_path: Vec<Point>,
@@ -218,7 +237,7 @@ pub fn mm3_per_mm(width: f64, height: f64) -> f64 {
     height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4))
 }
 
-impl<'c, 'a> LayerBuilder<'c, 'a> {
+impl LayerBuilder<'_, '_, '_> {
     fn push_move(&mut self, xy: Option<Point>, z: Option<f64>, e: Option<f64>, f: Option<f64>, role: Option<Role>) {
         let (dx, dy) = match xy {
             Some(p) => {
@@ -241,7 +260,45 @@ impl<'c, 'a> LayerBuilder<'c, 'a> {
             f,
             d: [dx, dy, dz],
             role,
+            spiral: None,
         }));
+    }
+
+    /// A spiral lift to `z` around `pos + offset`: one full turn.
+    fn push_spiral(&mut self, z: f64, offset: (f64, f64)) {
+        let r = offset.0.hypot(offset.1);
+        let dz = z - self.z;
+        self.z = z;
+        self.ops.push(Op::Move(Move {
+            xy: None,
+            z: Some(z),
+            e: None,
+            f: Some(self.ctx.lift_speed),
+            // Timed as the helix: one circumference in XY.
+            d: [2.0 * std::f64::consts::PI * r, 0.0, dz],
+            role: None,
+            spiral: Some(offset),
+        }));
+    }
+
+    /// Lifts by `z_hop` where the nozzle is (Bambu's eager lift at a layer
+    /// change): a spiral when the position is known and the circle fits the
+    /// bed, else straight up.
+    fn eager_lift(&mut self, lift: Lift) {
+        let c = self.ctx;
+        if c.z_hop <= 0.0 || c.retract_len <= 0.0 {
+            return;
+        }
+        let target = self.z + c.z_hop;
+        if lift == Lift::Spiral && self.pos_known {
+            let dirs = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
+            if let Some(off) = spiral_offset(mm(self.pos), c.z_hop, &dirs, c.bed) {
+                self.set_accel(c.cfg.travel.accel);
+                self.push_spiral(target, off);
+                return;
+            }
+        }
+        self.push_move(None, Some(target), None, Some(c.lift_speed), None);
     }
 
     fn set_accel(&mut self, a: f64) {
@@ -314,22 +371,78 @@ impl<'c, 'a> LayerBuilder<'c, 'a> {
         }
     }
 
-    /// Moves to `to` at `z`, retracting and lifting for long travels.
-    fn travel_to(&mut self, to: Point, z: f64, first_layer: bool) {
+    /// Moves to `to` at `z` on the way to print a `next` path, retracting
+    /// and lifting the way Bambu Studio decides (see [`crate::travel`]).
+    fn travel_to(&mut self, to: Point, z: f64, first_layer: bool, next: Role) {
         let c = self.ctx;
         let dist = nudl_geom::dist(self.pos, to) / nudl_geom::SCALE;
         let z_change = (z - self.z).abs() > 1e-6;
         if dist < 1e-4 && !z_change {
             return;
         }
-        let long = dist > c.cfg.retraction_minimum_travel || z_change;
-        if long {
-            self.retract();
-        }
         let travel_accel = if first_layer { c.cfg.default_accel } else { c.cfg.travel.accel };
+        if self.z > z + 1e-6 {
+            // Still lifted from the layer change: travel at this height and
+            // come down at the start of the extrusion.
+            if dist >= c.rules.min_travel {
+                self.retract();
+            }
+            self.set_accel(travel_accel);
+            if dist >= 1e-4 {
+                self.push_move(Some(to), None, None, Some(c.travel_speed), None);
+            }
+            self.push_move(None, Some(z), None, Some(c.travel_speed), None);
+            self.pos_known = true;
+            return;
+        }
+        let retract = z_change
+            || c.rules.needs_retraction(&self.index, mm(self.pos), mm(to), self.feature, next);
+        if !retract {
+            self.set_accel(travel_accel);
+            self.push_move(Some(to), None, None, Some(c.travel_speed), None);
+            self.pos_known = true;
+            return;
+        }
+        self.retract();
         self.set_accel(travel_accel);
-        if long && c.z_hop > 0.0 {
-            self.push_move(Some(to), Some(z + c.z_hop), None, Some(c.travel_speed), None);
+        if c.z_hop > 0.0 && c.retract_len > 0.0 {
+            let lifted = z + c.z_hop;
+            let reach = c.z_hop / SLOPE_DEG.to_radians().tan();
+            let lift = c
+                .z_hop_type
+                .travel_lift(|| over_overhang(self.pos, to, reach, &self.overhangs));
+            let (from, dest) = (mm(self.pos), mm(to));
+            let dir = (dest.0 - from.0, dest.1 - from.1);
+            match lift {
+                Lift::Spiral if self.pos_known && dist > 0.0 => {
+                    // Centre to the side of the travel, either side.
+                    let dirs = [(-dir.1, dir.0), (dir.1, -dir.0)];
+                    if let Some(off) = spiral_offset(from, lifted - self.z, &dirs, c.bed) {
+                        self.push_spiral(lifted, off);
+                    } else {
+                        self.push_move(None, Some(lifted), None, Some(c.lift_speed), None);
+                    }
+                    self.push_move(Some(to), None, None, Some(c.travel_speed), None);
+                }
+                Lift::Normal => {
+                    self.push_move(None, Some(lifted), None, Some(c.lift_speed), None);
+                    self.push_move(Some(to), None, None, Some(c.travel_speed), None);
+                }
+                _ => {
+                    // Slope: climb over the first `reach` mm, then fly level.
+                    if self.pos_known && dist > reach {
+                        let t = reach / dist;
+                        let top = Point::new(
+                            self.pos.x + ((to.x - self.pos.x) as f64 * t) as i64,
+                            self.pos.y + ((to.y - self.pos.y) as f64 * t) as i64,
+                        );
+                        self.push_move(Some(top), Some(lifted), None, Some(c.travel_speed), None);
+                        self.push_move(Some(to), None, None, None, None);
+                    } else {
+                        self.push_move(Some(to), Some(lifted), None, Some(c.travel_speed), None);
+                    }
+                }
+            }
             self.push_move(None, Some(z), None, None, None);
         } else {
             if z_change {
@@ -337,6 +450,7 @@ impl<'c, 'a> LayerBuilder<'c, 'a> {
             }
             self.push_move(Some(to), None, None, Some(c.travel_speed), None);
         }
+        self.pos_known = true;
     }
 
     fn extrude(&mut self, path: &ExtrusionPath, z: f64, first_layer: bool, layer_fan: f64) {
@@ -344,7 +458,7 @@ impl<'c, 'a> LayerBuilder<'c, 'a> {
             return;
         }
         let c = self.ctx;
-        self.travel_to(path.first_point(), z, first_layer);
+        self.travel_to(path.first_point(), z, first_layer, path.role);
         self.deretract();
         if self.feature != Some(path.role) {
             self.feature = Some(path.role);
@@ -683,6 +797,21 @@ pub fn write_gcode(
         retract_speed: cfg.retraction_speed,
         deretract_speed: cfg.deretraction_speed,
         z_hop: cfg.z_hop,
+        rules: Rules {
+            min_travel: cfg.retraction_minimum_travel,
+            reduce_infill: reduce_infill_retraction(raw, cfg),
+            wall_proximity: if cfg.inner_wall_line_width > 0.0 {
+                cfg.inner_wall_line_width
+            } else {
+                cfg.nozzle_diameter
+            },
+        },
+        z_hop_type: ZHopType::parse(raw.str("z_hop_types")),
+        lift_speed: {
+            let v = raw.f64_or("travel_speed_z", 0.0);
+            if v > 0.0 { v } else { cfg.travel.speed }
+        },
+        bed: bed_bounds(&cfg.bed_shape),
         overhang_fan: raw.f64_or("overhang_fan_speed", 100.0) * 2.55,
         slow_down: raw.bool_or("slow_down_for_layer_cooling", true),
         layer_change: parse(raw, "layer_change_gcode")?.unwrap_or_default(),
@@ -768,6 +897,8 @@ pub fn write_gcode(
 
     // Layers.
     let mut pos = Point::new(0, 0);
+    // The start G-code leaves the head somewhere we don't track.
+    let mut pos_known = false;
     let mut z = cfg.first_layer_height;
     let mut retracted = false;
     let mut feature: Option<Role> = None;
@@ -778,13 +909,39 @@ pub fn write_gcode(
     let mut wipe_path: Vec<Point> = Vec::new();
     let last = print.layers.len() - 1;
 
+    // The retraction rule's per-layer indexes, built in parallel up front.
+    let mut indexes: Vec<LayerIndex> = print
+        .layers
+        .par_iter()
+        .map(|layer| {
+            LayerIndex::build(
+                layer
+                    .paths
+                    .iter()
+                    .filter(|p| is_wall(p.role))
+                    .map(|p| (&p.points, p.closed)),
+                &layer.internal_regions,
+            )
+        })
+        .collect();
     for (li, layer) in print.layers.iter().enumerate() {
         let first = li == 0;
+        // Overhangs of this layer and those up to 0.4 mm below it.
+        let overhangs: Vec<&Paths> = print.layers[..=li]
+            .iter()
+            .rev()
+            .take_while(|l| l.print_z >= layer.print_z - 0.4 - 1e-6)
+            .map(|l| &l.overhang_regions)
+            .collect();
+        let index = std::mem::take(&mut indexes[li]);
         let mut b = LayerBuilder {
             ctx: &ctx,
             ops: Vec::with_capacity(layer.paths.len() * 8 + 32),
             pos,
+            pos_known,
             z,
+            index,
+            overhangs,
             retracted,
             wipe_path: std::mem::take(&mut wipe_path),
             feature,
@@ -806,6 +963,11 @@ pub fn write_gcode(
         }
         set_layer(&mut vars, li, layer.print_z, layer.print_z);
         b.ops.push(Op::Raw(render(&ctx.layer_change, &vars, "layer_change_gcode")?));
+        // Bambu lifts right away at a layer change (a spiral with Auto Lift),
+        // unless the timelapse at the end of the last layer already did.
+        if !first && cfg.retract_when_changing_layer && b.z <= layer.print_z + 1e-6 {
+            b.eager_lift(ctx.z_hop_type.layer_change_lift());
+        }
         b.fan_idx = b.ops.len();
         b.ops.push(Op::Fan(0.0));
         if li == 1 {
@@ -829,13 +991,15 @@ pub fn write_gcode(
             b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
         } else if let Some(tl) = &ctx.timelapse {
             b.retract();
+            b.eager_lift(ctx.z_hop_type.layer_change_lift());
             let text = render(tl, &vars, "time_lapse_gcode")?;
             let (hx, hy) = mm(b.pos);
             let t = estimate_text(&text, &limits, cfg.default_accel, [hx, hy, b.z]);
             b.ops.push(Op::Raw(text));
             b.ops.push(Op::CustomTime(t));
-            // The timelapse moves the head; the next travel re-lifts.
+            // The timelapse moves the head; the next travel comes down.
             b.z = layer.print_z + 0.4;
+            b.pos_known = false;
         }
 
         // Time the layer, slow it down if too short, pick the fan.
@@ -924,6 +1088,25 @@ pub fn write_gcode(
                         body.push(b'\n');
                     }
                 }
+                Op::Move(m) if m.spiral.is_some() => {
+                    let (i, j) = m.spiral.unwrap_or_default();
+                    body.extend_from_slice(b"G17\nG3 Z");
+                    push_fixed(&mut body, m.z.unwrap_or(0.0), 3);
+                    body.extend_from_slice(b" I");
+                    push_fixed(&mut body, i, 3);
+                    body.extend_from_slice(b" J");
+                    push_fixed(&mut body, j, 3);
+                    body.extend_from_slice(b" P1  F");
+                    let f = m.f.unwrap_or(ctx.lift_speed);
+                    cur_f = f;
+                    push_fixed(&mut body, f * 60.0, 3);
+                    body.push(b'\n');
+                    let t = timer.times[mi];
+                    mi += 1;
+                    now += t;
+                    stats.travel_time_s += t;
+                    timeline.push((body.len(), now as f32));
+                }
                 Op::Move(m) => {
                     body.extend_from_slice(b"G1");
                     if let Some(p) = m.xy {
@@ -974,6 +1157,7 @@ pub fn write_gcode(
         stats.model_time_s += layer_t;
 
         pos = b.pos;
+        pos_known = b.pos_known;
         z = b.z;
         retracted = b.retracted;
         wipe_path = b.wipe_path;
@@ -1069,6 +1253,29 @@ pub fn write_gcode(
     out.extend_from_slice(b"M73 P100 R0\n; EXECUTABLE_BLOCK_END\n\n");
     stats.line_count = memchr_count(&out);
     Ok(GcodeOutput { gcode: out, stats })
+}
+
+/// Bambu's `reduce_infill_retraction_mode`: Enabled always, Auto for a
+/// filament of low or unknown metal stickiness, and only with sparse infill.
+fn reduce_infill_retraction(raw: &RawConfig, cfg: &PrintConfig) -> bool {
+    if cfg.sparse_infill_density <= 0.0 {
+        return false;
+    }
+    match raw.str("reduce_infill_retraction_mode") {
+        Some("Enabled") => true,
+        Some("Disabled") => false,
+        _ => matches!(raw.str("filament_metal_stickiness"), None | Some("None" | "Low")),
+    }
+}
+
+/// Bounds of the printable area, mm.
+fn bed_bounds(shape: &[(f64, f64)]) -> [f64; 4] {
+    if shape.is_empty() {
+        return [0.0, 0.0, 256.0, 256.0];
+    }
+    shape.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, &(x, y)| {
+        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+    })
 }
 
 fn memchr_count(b: &[u8]) -> usize {

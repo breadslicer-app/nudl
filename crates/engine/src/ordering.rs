@@ -1,6 +1,6 @@
 //! Print order inside a layer: islands nearest-first, and inside an island
-//! inner walls, then the outer wall, then infill (the A1 default "inner
-//! wall/outer wall/infill"), each group nearest-first.
+//! inner walls, then the outer wall, then gap fill, then infill (the A1
+//! default "inner wall/outer wall/infill"), each group nearest-first.
 //!
 //! Seams are "aligned": every loop starts at its rear-most vertex, with a
 //! preference for concave corners, which hides the seam and lines it up from
@@ -63,7 +63,11 @@ fn rotate_to_seam(mut path: Path) -> Path {
 
 /// Takes items nearest-first from `pos`, flipping open paths when their far
 /// end is closer, and appends them to `out`. Returns the end position.
-fn nearest_first(mut items: Vec<ExtrusionPath>, mut pos: Point, out: &mut Vec<ExtrusionPath>) -> Point {
+fn nearest_first(
+    mut items: Vec<ExtrusionPath>,
+    mut pos: Point,
+    out: &mut Vec<ExtrusionPath>,
+) -> Point {
     while !items.is_empty() {
         let mut best = 0usize;
         let mut best_d = f64::MAX;
@@ -104,6 +108,7 @@ pub(crate) fn order_layer(
     struct Island {
         inner: Vec<ExtrusionPath>,
         outer: Vec<ExtrusionPath>,
+        gap: Vec<ExtrusionPath>,
         fill: Vec<ExtrusionPath>,
     }
     let mut pending: Vec<Island> = islands
@@ -117,7 +122,11 @@ pub(crate) fn order_layer(
                     continue;
                 }
                 let path = ExtrusionPath {
-                    role: if lp.depth == 0 { Role::OuterWall } else { Role::InnerWall },
+                    role: if lp.depth == 0 {
+                        Role::OuterWall
+                    } else {
+                        Role::InnerWall
+                    },
                     points: rotate_to_seam(lp.path.clone()),
                     closed: true,
                     width: lp.width,
@@ -129,9 +138,16 @@ pub(crate) fn order_layer(
                     inner.push(path);
                 }
             }
-            Island { inner, outer, fill }
+            Island {
+                inner,
+                outer,
+                gap: walls.gap_fill.clone(),
+                fill,
+            }
         })
-        .filter(|i| !(i.inner.is_empty() && i.outer.is_empty() && i.fill.is_empty()))
+        .filter(|i| {
+            !(i.inner.is_empty() && i.outer.is_empty() && i.gap.is_empty() && i.fill.is_empty())
+        })
         .collect();
 
     let mut out = Vec::new();
@@ -145,6 +161,8 @@ pub(crate) fn order_layer(
                 &isl.inner
             } else if !isl.outer.is_empty() {
                 &isl.outer
+            } else if !isl.gap.is_empty() {
+                &isl.gap
             } else {
                 &isl.fill
             };
@@ -159,6 +177,8 @@ pub(crate) fn order_layer(
         let isl = pending.swap_remove(best);
         pos = nearest_first(isl.inner, pos, &mut out);
         pos = nearest_first(isl.outer, pos, &mut out);
+        // Bambu prints an island's gap fill right after its walls.
+        pos = nearest_first(isl.gap, pos, &mut out);
         pos = nearest_first(isl.fill, pos, &mut out);
     }
     out

@@ -48,7 +48,7 @@ fn squares_of(layers: usize, h: f64, size: f64) -> SlicedPrint {
                     height: h,
                 });
             }
-            LayerToolpaths { index: i, print_z: h * (i + 1) as f64, height: h, paths }
+            LayerToolpaths { index: i, print_z: h * (i + 1) as f64, height: h, paths, ..LayerToolpaths::default() }
         })
         .collect::<Vec<_>>();
     let top = h * layers.len() as f64;

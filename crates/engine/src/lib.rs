@@ -15,10 +15,13 @@
 //!
 //! Every stage is parallel over layers where the data allows it.
 
+mod gap_fill;
 mod infill;
 mod layers;
+mod medial_axis;
 mod ordering;
 mod perimeters;
+mod regions;
 mod surfaces;
 pub mod toolpath;
 
@@ -123,6 +126,8 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
             print_z: specs[i].top,
             height: specs[i].height(),
             paths: ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0)),
+            internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
+            overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
         })
         .collect();
     lap("ordering", &mut timings);

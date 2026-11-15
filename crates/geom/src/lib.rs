@@ -258,6 +258,23 @@ pub fn offset(paths: &Paths, delta: f64, join: Join) -> Paths {
     )
 }
 
+/// Grows open polylines by `delta` units on each side, with flat (butt)
+/// ends: the area a line of width `2 * delta` covers.
+#[must_use]
+pub fn offset_polylines(paths: &Paths, delta: f64, join: Join) -> Paths {
+    if paths.is_empty() {
+        return Paths::new();
+    }
+    inflate_paths_64(
+        paths,
+        delta,
+        join.to_clipper(),
+        EndType::Butt,
+        MITER_LIMIT,
+        ARC_TOLERANCE,
+    )
+}
+
 /// Offsets polygons by `delta` units and returns polygons with holes.
 #[must_use]
 pub fn offset_ex(polys: &[ExPolygon], delta: f64, join: Join) -> ExPolygons {

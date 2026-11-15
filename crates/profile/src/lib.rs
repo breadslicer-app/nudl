@@ -402,6 +402,8 @@ pub struct PrintConfig {
     pub infill_wall_overlap: f64,
     pub top_bottom_infill_wall_overlap: f64,
     pub minimum_sparse_infill_area: f64,
+    /// Gap fill pieces shorter than this are dropped, mm (0 keeps all).
+    pub filter_out_gap_fill: f64,
 
     // Process: line widths.
     pub first_layer_line_width: f64,
@@ -499,6 +501,7 @@ impl PrintConfig {
             infill_wall_overlap: percent("infill_wall_overlap", 15.0),
             top_bottom_infill_wall_overlap: percent("top_bottom_infill_wall_overlap", 25.0),
             minimum_sparse_infill_area: raw.f64_or("minimum_sparse_infill_area", 15.0),
+            filter_out_gap_fill: raw.f64_or("filter_out_gap_fill", 0.0),
 
             first_layer_line_width: width("initial_layer_line_width"),
             outer_wall_line_width: width("outer_wall_line_width"),

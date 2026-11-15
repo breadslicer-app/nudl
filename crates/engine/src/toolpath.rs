@@ -95,6 +95,15 @@ pub struct LayerToolpaths {
     /// Extrusions in print order. Consecutive paths of one island stay
     /// together so travel is short.
     pub paths: Vec<ExtrusionPath>,
+    /// The layer's internal regions (closed rings, holes clockwise): the
+    /// outline minus what is top or bottom, libslic3r's `stInternal` region
+    /// slices. A travel that stays inside them without crossing a wall may
+    /// skip its retraction (Bambu's `reduce_infill_retraction`). Empty on
+    /// the first and last layer.
+    pub internal_regions: nudl_geom::Paths,
+    /// What of this layer overhangs the layer below (Bambu's `loverhangs`):
+    /// travels starting over it lift in a spiral instead of a slope.
+    pub overhang_regions: nudl_geom::Paths,
 }
 
 /// The whole sliced plate.
