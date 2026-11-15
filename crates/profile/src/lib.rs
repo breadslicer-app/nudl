@@ -17,6 +17,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub mod flush;
+mod slots;
+
+pub use slots::{MAX_SLOTS, Slot};
+
 /// Kind of a Bambu profile, which is also its sub-folder in the vendor folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
