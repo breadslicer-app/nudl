@@ -15,8 +15,10 @@
 //! 5. `infill`: solid (monotonic lines), bridges, concentric and sparse fill.
 //! 6. `ordering`: print order inside each layer, to keep travel short; then
 //!    `overhang` splits walls by how far they hang past the layer below.
-//! 7. `brim`: Bambu's skirt and brim (auto brim by default) on the first
-//!    layers, printed before everything else there.
+//! 7. `support`: Bambu's supports (organic tree by default), printed first
+//!    on each layer.
+//! 8. `brim`: Bambu's skirt and brim (auto brim by default) on the first
+//!    layers: skirt, support, brim, then the object.
 //!
 //! Every stage is parallel over layers where the data allows it.
 
@@ -31,6 +33,7 @@ mod ordering;
 mod overhang;
 mod perimeters;
 mod regions;
+mod support;
 mod surfaces;
 pub mod toolpath;
 
@@ -130,6 +133,16 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
     let surfaces = surfaces::classify(&outlines, &fills, &info, &widths, cfg);
     lap("surfaces", &mut timings);
 
+    let support_heights: Vec<support::Layer> = specs
+        .iter()
+        .map(|s| support::Layer {
+            print_z: s.top,
+            height: s.height(),
+        })
+        .collect();
+    let support = support::generate(&slices, &support_heights, cfg);
+    lap("support", &mut timings);
+
     let infill: Vec<Vec<Vec<ExtrusionPath>>> = (0..specs.len())
         .into_par_iter()
         .map(|i| infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg))
@@ -142,11 +155,27 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
         .enumerate()
         .map(|(i, (islands, fills))| {
             let ordered = ordering::order_layer(islands, fills, specs[i].height(), Point::new(0, 0));
-            let (paths, speed_caps) = if i == 0 {
+            let (mut paths, mut speed_caps) = if i == 0 {
                 (ordered, Vec::new())
             } else {
                 overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg)
             };
+            // The support prints first (Bambu: support, then the islands).
+            let support_paths = support::layer_paths(&support, i, support_heights[i], cfg);
+            let mut support_islands = nudl_geom::ExPolygons::new();
+            if !support_paths.is_empty() {
+                let mut chained = Vec::with_capacity(support_paths.len() + paths.len());
+                ordering::chain_nearest(support_paths, Point::new(0, 0), &mut chained);
+                let n = chained.len();
+                if !speed_caps.is_empty() {
+                    let mut caps = vec![0.0; n];
+                    caps.append(&mut speed_caps);
+                    speed_caps = caps;
+                }
+                chained.append(&mut paths);
+                paths = chained;
+                support_islands = support[i].islands();
+            }
             LayerToolpaths {
                 index: i,
                 print_z: specs[i].top,
@@ -155,6 +184,7 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
                 internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
                 overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
                 speed_caps,
+                support_islands,
             }
         })
         .collect();
@@ -191,7 +221,7 @@ fn add_skirt_and_brim(
     if layers.is_empty() {
         return;
     }
-    let support_islands = nudl_geom::ExPolygons::new();
+    let support_islands = layers[0].support_islands.clone();
     let brim = brim::make_brim(first_uncompensated, &support_islands, object_height, cfg);
     // The skirt goes around everything printed up to its height, and the
     // brim (Bambu's first layer convex hull, which only exists with a brim).
@@ -203,8 +233,13 @@ fn add_skirt_and_brim(
             let outline = if i == 0 { first_uncompensated } else { s };
             points.extend(outline.iter().flat_map(|p| p.contour.iter().copied()));
         }
+        // The support printed on those layers.
+        for l in layers.iter().take(skirt_layers) {
+            points.extend(l.paths.iter().filter(|p| p.role.is_support()).flat_map(|p| p.points.iter().copied()));
+        }
         if !brim.loops.is_empty() {
             points.extend(brim.area.iter().flat_map(|p| p.contour.iter().copied()));
+            points.extend(support_islands.iter().flat_map(|p| p.contour.iter().copied()));
         }
         skirt = brim::make_skirt(&points, cfg);
     }
@@ -215,7 +250,19 @@ fn add_skirt_and_brim(
             Vec::new()
         };
         if i == 0 {
-            head.extend(brim::brim_paths(&brim, cfg));
+            // Skirt, the support, then the brim.
+            let k = layer.paths.iter().take_while(|p| p.role.is_support()).count();
+            let brim_paths = brim::brim_paths(&brim, cfg);
+            if !brim_paths.is_empty() {
+                let rest = layer.paths.split_off(k);
+                let caps_rest = if layer.speed_caps.len() > k { layer.speed_caps.split_off(k) } else { Vec::new() };
+                layer.paths.extend(brim_paths.iter().cloned());
+                if !layer.speed_caps.is_empty() || !caps_rest.is_empty() {
+                    layer.speed_caps.resize(k + brim_paths.len(), 0.0);
+                    layer.speed_caps.extend(caps_rest);
+                }
+                layer.paths.extend(rest);
+            }
         }
         if head.is_empty() {
             continue;

@@ -98,6 +98,13 @@ fn nearest_first(
     pos
 }
 
+/// Chains paths nearest-first from `pos` (Bambu's `chained_path_from`),
+/// flipping open ones when their far end is nearer, into `out`. Returns the
+/// end position.
+pub(crate) fn chain_nearest(items: Vec<ExtrusionPath>, pos: Point, out: &mut Vec<ExtrusionPath>) -> Point {
+    nearest_first(items, pos, out)
+}
+
 /// Orders one layer. `fills[i]` are the infill paths of `islands[i]`.
 pub(crate) fn order_layer(
     islands: &[IslandWalls],

@@ -47,7 +47,8 @@ pub fn render(print: &SlicedPrint, size: u32, color: [u8; 3]) -> Image {
     for layer in &print.layers {
         let z = layer.print_z;
         let tone = 0.55 + 0.45 * ((z - z0) / zr);
-        for path in &layer.paths {
+        // Bambu's plate picture shows the part only.
+        for path in layer.paths.iter().filter(|p| !p.role.is_support() && !matches!(p.role, Role::Skirt | Role::Brim)) {
             let shade = tone
                 * match path.role {
                     Role::OuterWall => 1.0,

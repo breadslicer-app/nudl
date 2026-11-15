@@ -62,7 +62,7 @@ impl std::fmt::Display for GcodeError {
 
 impl std::error::Error for GcodeError {}
 
-const ROLES: [Role; 12] = [
+const ROLES: [Role; 15] = [
     Role::OuterWall,
     Role::InnerWall,
     Role::GapFill,
@@ -75,6 +75,9 @@ const ROLES: [Role; 12] = [
     Role::Brim,
     Role::FloatingVerticalShell,
     Role::OverhangWall,
+    Role::Support,
+    Role::SupportInterface,
+    Role::SupportTransition,
 ];
 
 fn role_index(r: Role) -> usize {
@@ -186,6 +189,9 @@ struct LayerBuilder<'c, 'a, 'p> {
     index: LayerIndex,
     /// Overhangs of the layers in the last 0.4 mm, for the lift type.
     overhangs: Vec<&'p Paths>,
+    /// The layer's support islands: no retraction for a travel to a support
+    /// path that stays inside one.
+    support_islands: &'p [nudl_geom::ExPolygon],
     retracted: bool,
     /// Points to wipe along after the last extrusion.
     wipe_path: Vec<Point>,
@@ -210,9 +216,10 @@ impl Ctx<'_> {
                 | Role::OverhangWall
                 | Role::GapFill
                 | Role::Skirt
-                | Role::Brim => {
-                    c.first_layer.speed
-                }
+                | Role::Brim
+                | Role::Support
+                | Role::SupportInterface
+                | Role::SupportTransition => c.first_layer.speed,
                 _ => c.first_layer_infill_speed,
             };
         }
@@ -226,6 +233,10 @@ impl Ctx<'_> {
             Role::Bridge | Role::OverhangWall => c.bridge.speed,
             Role::FloatingVerticalShell => c.floating_vertical_shell.speed,
             Role::Skirt | Role::Brim => c.first_layer.speed,
+            Role::Support => c.support.speed,
+            Role::SupportInterface => c.support.interface_speed,
+            // Bambu prints the transition at the bridge speed.
+            Role::SupportTransition => c.bridge.speed,
         }
     }
 
@@ -245,6 +256,7 @@ impl Ctx<'_> {
             Role::OverhangWall => c.outer_wall.accel,
             Role::FloatingVerticalShell => c.floating_vertical_shell.accel,
             Role::Skirt | Role::Brim => c.first_layer.accel,
+            Role::Support | Role::SupportInterface | Role::SupportTransition => c.default_accel,
         }
     }
 }
@@ -419,8 +431,13 @@ impl LayerBuilder<'_, '_, '_> {
             self.pos_known = true;
             return;
         }
+        // Bambu: no retraction travelling inside a support island to support
+        // (after its outer-wall rule, which `needs_retraction` applies first).
+        let in_support = matches!(next, Role::Support | Role::SupportTransition)
+            && !matches!(self.feature, Some(Role::OuterWall | Role::OverhangWall))
+            && crate::travel::inside_one_island(self.support_islands, self.pos, to);
         let retract = z_change
-            || c.rules.needs_retraction(&self.index, mm(self.pos), mm(to), self.feature, next);
+            || (!in_support && c.rules.needs_retraction(&self.index, mm(self.pos), mm(to), self.feature, next));
         if !retract {
             self.set_accel(travel_accel);
             self.push_move(Some(to), None, None, Some(c.travel_speed), None);
@@ -607,6 +624,9 @@ fn fit_path(path: &ExtrusionPath, resolution: f64) -> Fitted {
     }
     let tol = if path.role == Role::SparseInfill {
         nudl_geom::scaled(0.04) as f64
+    } else if path.role.is_support() {
+        // libslic3r's SUPPORT_RESOLUTION.
+        nudl_geom::scaled(0.0375) as f64
     } else {
         resolution
     };
@@ -1060,6 +1080,7 @@ pub fn write_gcode(
             z,
             index,
             overhangs,
+            support_islands: &layer.support_islands,
             retracted,
             wipe_path: std::mem::take(&mut wipe_path),
             feature,

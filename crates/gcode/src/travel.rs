@@ -115,6 +115,29 @@ impl Rules {
     }
 }
 
+/// Whether the segment `from` → `to` lies inside one of `islands` (Bambu's
+/// `support_island.contains(travel)`): both ends inside it and no crossing
+/// of its rings.
+pub(crate) fn inside_one_island(islands: &[nudl_geom::ExPolygon], from: Point, to: Point) -> bool {
+    let cross = |a: Point, b: Point, c: Point, d: Point| -> bool {
+        let o = |p: Point, q: Point, r: Point| -> i128 {
+            let v = i128::from(q.x - p.x) * i128::from(r.y - p.y) - i128::from(q.y - p.y) * i128::from(r.x - p.x);
+            v.signum()
+        };
+        let (d1, d2, d3, d4) = (o(a, b, c), o(a, b, d), o(c, d, a), o(c, d, b));
+        d1 * d2 < 0 && d3 * d4 < 0
+    };
+    islands.iter().any(|isl| {
+        if !nudl_geom::contains(isl, from) || !nudl_geom::contains(isl, to) {
+            return false;
+        }
+        std::iter::once(&isl.contour).chain(isl.holes.iter()).all(|ring| {
+            let n = ring.len();
+            (0..n).all(|i| !cross(from, to, ring[i], ring[(i + 1) % n]))
+        })
+    })
+}
+
 /// Bambu's `is_perimeter`.
 pub(crate) fn is_wall(r: Role) -> bool {
     matches!(r, Role::OuterWall | Role::InnerWall | Role::OverhangWall)

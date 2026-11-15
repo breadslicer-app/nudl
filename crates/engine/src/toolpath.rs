@@ -24,6 +24,13 @@ pub enum Role {
     /// than half the nozzle: printed like a bridge (Bambu's
     /// `erOverhangPerimeter`).
     OverhangWall,
+    /// Support body (Bambu's `erSupportMaterial`).
+    Support,
+    /// Dense support under and over the part (`erSupportMaterialInterface`).
+    SupportInterface,
+    /// Between interface and body when they differ in filament
+    /// (`erSupportTransition`).
+    SupportTransition,
 }
 
 impl Role {
@@ -44,7 +51,16 @@ impl Role {
             Role::Brim => "Brim",
             Role::FloatingVerticalShell => "Floating vertical shell",
             Role::OverhangWall => "Overhang wall",
+            Role::Support => "Support",
+            Role::SupportInterface => "Support interface",
+            Role::SupportTransition => "Support transition",
         }
+    }
+
+    /// Any of the support roles.
+    #[must_use]
+    pub fn is_support(self) -> bool {
+        matches!(self, Role::Support | Role::SupportInterface | Role::SupportTransition)
     }
 }
 
@@ -117,6 +133,10 @@ pub struct LayerToolpaths {
     /// limit): the overhang speeds of walls over the edge of the layer below
     /// (Bambu's overhang degrees). Empty when no path is limited.
     pub speed_caps: Vec<f64>,
+    /// What the support covers on this layer (Bambu's `support_islands`): a
+    /// travel to a support path that stays inside one of them needs no
+    /// retraction.
+    pub support_islands: nudl_geom::ExPolygons,
 }
 
 /// The whole sliced plate.

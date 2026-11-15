@@ -182,6 +182,18 @@ fn chain(mut segs: Vec<Segment>, region: &[ExPolygon], max_link: f64) -> Vec<Pat
     out
 }
 
+/// Rectilinear lines over `region` at `angle_deg`, `step` units apart,
+/// chained into zig-zags where the link between 2 lines stays inside the
+/// region and is shorter than `max_link` units (the support's fills).
+pub(crate) fn rectilinear(region: &[ExPolygon], angle_deg: f64, step: f64, max_link: f64) -> Vec<Path> {
+    if region.is_empty() || step <= 0.0 {
+        return Vec::new();
+    }
+    let paths = nudl_geom::to_paths(region);
+    let segs = hatch(&paths, angle_deg, step, 0.0);
+    chain(segs, region, max_link)
+}
+
 /// What a region is filled with.
 #[derive(Clone, Copy, Debug)]
 struct FillKind {

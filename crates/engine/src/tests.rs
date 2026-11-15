@@ -1,6 +1,6 @@
 use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
 
-use crate::{Role, SlicedPrint, slice};
+use crate::{ExtrusionPath, Role, SlicedPrint, slice};
 use nudl_profile::{BedType, PrintConfig};
 
 fn a1_config() -> PrintConfig {
@@ -158,4 +158,32 @@ fn empty_mesh_is_an_error() {
         faces: Vec::new(),
     };
     assert!(slice(&mesh, &a1_config()).is_err());
+}
+
+/// A T: a slab overhanging a column on both sides.
+fn shelf() -> IndexedMesh {
+    let column = cuboid([123.0, 123.0, 0.0], [133.0, 133.0, 10.0]);
+    let slab = cuboid([108.0, 123.0, 10.0], [148.0, 133.0, 12.0]);
+    merge(column, &slab)
+}
+
+#[test]
+fn supports_only_when_asked_and_under_the_overhang() {
+    let mut cfg = a1_config();
+    let off = slice(&shelf(), &cfg).unwrap();
+    assert!(off.layers.iter().all(|l| l.paths.iter().all(|p| !p.role.is_support())));
+    cfg.support.enable = true;
+    let on = slice(&shelf(), &cfg).unwrap();
+    let support: Vec<&ExtrusionPath> = on.layers.iter().flat_map(|l| l.paths.iter()).filter(|p| p.role.is_support()).collect();
+    assert!(!support.is_empty());
+    assert!(support.iter().any(|p| p.role == Role::SupportInterface), "a roof under the slab");
+    // Support never prints inside the column's footprint (it keeps its XY gap).
+    for p in &support {
+        for pt in &p.points {
+            let (x, y) = (nudl_geom::unscaled(pt.x), nudl_geom::unscaled(pt.y));
+            assert!(!(123.2..132.8).contains(&x) || !(123.2..132.8).contains(&y), "support at {x},{y}");
+        }
+    }
+    // Supports go first on their layers, and the first layer has a dense pad.
+    assert!(on.layers[0].paths[0].role.is_support());
 }

@@ -528,6 +528,8 @@ pub struct PrintConfig {
     /// (`Model::setPrintSpeedTable`).
     pub max_print_speed: f64,
     pub support: SupportConfig,
+    /// `line_width`, the default extrusion width, mm.
+    pub line_width: f64,
 }
 
 /// Support options (Bambu's names and defaults).
@@ -759,6 +761,7 @@ impl PrintConfig {
                 bridge_no_support: raw.bool_or("bridge_no_support", false),
                 max_bridge_length: raw.f64_or("max_bridge_length", 10.0),
             },
+            line_width,
         })
     }
 
