@@ -1121,6 +1121,9 @@ impl App {
                     self.ui.set_layer_hi((count - 1).max(0));
                 }
                 self.ui.set_layer_count(count);
+                if !p.notes.is_empty() {
+                    self.set_note(p.notes.join(" "));
+                }
                 self.st.borrow_mut().layer_z = p.layer_z;
                 self.update_layer_label();
                 self.request_render();

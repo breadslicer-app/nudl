@@ -144,64 +144,33 @@ fn candidates(
     out
 }
 
-/// The sparse infill lines of a layer (as the infill stage draws them),
+/// The sparse infill lines of a layer, drawn by the infill stage's own
+/// pattern generator (Bambu's `generate_sparse_infill_polylines_for_anchoring`),
 /// clipped to `clip`: what a bridge above can anchor on.
-fn sparse_lines(
-    region: &Paths,
-    clip: &Paths,
-    height: f64,
-    w: &LayerWidths,
-    layer_index: usize,
-    cfg: &PrintConfig,
-) -> Vec<Line> {
+fn sparse_lines(region: &Paths, clip: &Paths, w: &LayerWidths, layer_index: usize, info: &LayerInfo, cfg: &PrintConfig) -> Vec<Line> {
     if region.is_empty() || clip.is_empty() || cfg.sparse_infill_density <= 0.0 {
         return Vec::new();
     }
-    let sp = spacing(w.sparse, height);
-    let grid = cfg.sparse_infill_pattern != "rectilinear" && cfg.sparse_infill_pattern != "line";
-    let (step, angles): (f64, Vec<f64>) = if grid {
-        (
-            2.0 * sp / cfg.sparse_infill_density,
-            vec![cfg.infill_direction_deg, cfg.infill_direction_deg + 90.0],
-        )
-    } else {
-        let a = cfg.infill_direction_deg + if layer_index % 2 == 1 { 90.0 } else { 0.0 };
-        (sp / cfg.sparse_infill_density, vec![a])
+    let spec = crate::infill::sparse_spec(info.height, w, cfg);
+    let ctx = crate::fill::FillCtx {
+        refpt: info.fill_origin.0,
+        half_extent: info.fill_origin.1,
+        z: info.print_z,
+        layer: layer_index,
     };
-    let area = nudl_geom::intersection(region, clip);
-    if area.is_empty() {
-        return Vec::new();
-    }
-    let step = scaled(step) as f64;
-    let (lo, hi) = nudl_geom::bounds_of(&area);
-    let mut lines = Paths::new();
-    for a in angles {
-        let (sin, cos) = a.to_radians().sin_cos();
-        let (dx, dy) = (cos, sin);
-        let (nx, ny) = (-sin, cos);
-        let corners = [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)];
-        let (mut smin, mut smax, mut tmin, mut tmax) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-        for (x, y) in corners {
-            let (x, y) = (x as f64, y as f64);
-            smin = smin.min(x * nx + y * ny);
-            smax = smax.max(x * nx + y * ny);
-            tmin = tmin.min(x * dx + y * dy);
-            tmax = tmax.max(x * dx + y * dy);
-        }
-        let k0 = (smin / step).ceil() as i64;
-        let k1 = (smax / step).floor() as i64;
-        for k in k0..=k1 {
-            let s = k as f64 * step;
-            let p = |t: f64| {
-                Point::new(
-                    (s * nx + t * dx).round() as i64,
-                    (s * ny + t * dy).round() as i64,
-                )
-            };
-            lines.push(vec![p(tmin - 1000.0), p(tmax + 1000.0)]);
-        }
-    }
-    let clipped = nudl_geom::clip_polylines(&lines, &area);
+    let gap = crate::gap_fill::GapParams {
+        perimeter_width: w.sparse,
+        perimeter_spacing: spec.spacing,
+        height: info.height,
+        resolution: cfg.resolution,
+        filter_length: 0.0,
+    };
+    let area = nudl_geom::union_ex(region);
+    let lines: Paths = crate::fill::fill(&area, &area, &spec, &ctx, &gap)
+        .into_iter()
+        .flat_map(|g| g.paths.into_iter().map(|p| p.points))
+        .collect();
+    let clipped = nudl_geom::clip_polylines(&lines, clip);
     let mut out = Vec::new();
     for pl in clipped {
         for w in pl.windows(2) {
@@ -491,14 +460,7 @@ pub(crate) fn bridge_over_infill(
         let total_fill = closing(&fills[i], SCALED_EPSILON);
         let top_area = layer.top.clone();
         let anchor_clip = nudl_geom::offset(&expansion_area, -bspacing, Join::Miter);
-        let anchors = sparse_lines(
-            &layers[i - 1].sparse,
-            &anchor_clip,
-            info[i - 1].height,
-            &widths[i - 1],
-            i - 1,
-            cfg,
-        );
+        let anchors = sparse_lines(&layers[i - 1].sparse, &anchor_clip, &widths[i - 1], i - 1, &info[i - 1], cfg);
         let internal_unsupported = nudl_geom::offset(&deep, -4.5 * bspacing, Join::Miter);
         let boundary = ring_edges(&grow(&total_fill, 1.3 * bspacing));
 

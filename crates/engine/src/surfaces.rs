@@ -76,6 +76,9 @@ pub(crate) struct LayerSurfaces {
 pub(crate) struct LayerInfo {
     pub(crate) print_z: f64,
     pub(crate) height: f64,
+    /// The fill patterns' origin and the object's extended half size
+    /// (units), to redraw the sparse infill bridges anchor on.
+    pub(crate) fill_origin: (Point, i64),
 }
 
 pub(crate) fn opening(p: &Paths, d: f64) -> Paths {

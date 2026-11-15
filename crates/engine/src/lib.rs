@@ -45,7 +45,7 @@ pub mod toolpath;
 #[cfg(test)]
 mod tests;
 
-pub use fill::{SPARSE_PATTERNS, effective_solid_pattern, effective_sparse_pattern};
+pub use fill::{SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, record_substitutions, substitutions};
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 
 use std::time::{Duration, Instant};
@@ -191,6 +191,9 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
     drop(seam_inputs);
     lap("seams", &mut timings);
 
+    // The fill patterns' origin: the object's bounding box centre (Bambu's
+    // `Fill::_infill_direction`).
+    let fill_objects = fill_origins(mesh);
     let fills: Vec<Paths> = walls
         .par_iter()
         .map(|islands| islands.iter().flat_map(|i| nudl_geom::to_paths(&i.fill_base)).collect())
@@ -200,6 +203,7 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
         .map(|s| surfaces::LayerInfo {
             print_z: s.top,
             height: s.height(),
+            fill_origin: fill_objects[0],
         })
         .collect();
     let surfaces = surfaces::classify(&outlines, &fills, &info, &widths, cfg);
@@ -216,9 +220,6 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
     lap("support", &mut timings);
 
     let last_layer = specs.len() - 1;
-    // The fill patterns' origin: the object's bounding box centre (Bambu's
-    // `Fill::_infill_direction`).
-    let fill_objects = fill_origins(mesh);
     let infill: Vec<Vec<Vec<fill::FillGroup>>> = (0..specs.len())
         .into_par_iter()
         .map(|i| {

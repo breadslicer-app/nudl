@@ -59,6 +59,8 @@ pub(crate) struct Preview {
     pub(crate) slice_ms: f64,
     pub(crate) build_ms: f64,
     pub(crate) changed_at: Instant,
+    /// Settings nudl could not honour, as shown to the user.
+    pub(crate) notes: Vec<String>,
 }
 
 pub(crate) struct Exported {
@@ -111,6 +113,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                 continue;
             }
         };
+        // Patterns nudl lacks are printed with another one: say so, and
+        // record the one used in the package.
+        let substitutions = nudl_engine::substitutions(&cfg);
+        nudl_engine::record_substitutions(&mut job.raw, &substitutions);
         let t = Instant::now();
         let parts = by_slot(&job);
         let merge_ms = ms(t);
@@ -183,6 +189,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             slice_ms,
             build_ms: ms(t),
             changed_at: job.changed_at,
+            notes: substitutions
+                .iter()
+                .map(|s| format!("{} = {}: nudl todavía no lo tiene, se imprime con {}.", s.key, s.requested, s.used))
+                .collect(),
         })));
 
         let t = Instant::now();

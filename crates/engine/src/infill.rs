@@ -294,32 +294,7 @@ pub(crate) fn make_fills(
         solid(static_pattern(crate::fill::effective_solid_pattern(&pat.top)), Role::TopSurface, widths.top, pat.top_density),
     ));
     if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
-        // Sparse infill is laid out with the object's layer height, so it
-        // stays aligned over all layers (Bambu's `params.spacing`).
-        let flow_spacing = spacing(widths.sparse, cfg.layer_height);
-        let anchor_max = cfg.sparse_infill_anchor_max.resolve(flow_spacing);
-        let anchor = cfg.sparse_infill_anchor.resolve(flow_spacing).min(anchor_max);
-        let pattern = static_pattern(crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern));
-        kinds.push((
-            &surfaces.sparse,
-            in_overlap,
-            Spec {
-                pattern,
-                role: Role::SparseInfill,
-                width: widths.sparse,
-                height,
-                spacing: flow_spacing,
-                density: cfg.sparse_infill_density.min(1.0),
-                angle_deg: cfg.infill_direction_deg,
-                alternate: true,
-                round: false,
-                adjust_width: false,
-                anchor,
-                anchor_max,
-                multiline: pat.multiline as usize,
-                lattice: (pat.lattice_angle_1, pat.lattice_angle_2),
-            },
-        ));
+        kinds.push((&surfaces.sparse, in_overlap, sparse_spec(height, widths, cfg)));
     }
     let gap = crate::gap_fill::GapParams {
         perimeter_width: widths.top,
@@ -382,8 +357,33 @@ pub(crate) fn make_fills(
         .collect()
 }
 
+/// How sparse infill is filled on a layer of `height`.
+pub(crate) fn sparse_spec(height: f64, widths: &LayerWidths, cfg: &PrintConfig) -> Spec<'static> {
+    // Sparse infill is laid out with the object's layer height, so it stays
+    // aligned over all layers (Bambu's `params.spacing`).
+    let flow_spacing = spacing(widths.sparse, cfg.layer_height);
+    let anchor_max = cfg.sparse_infill_anchor_max.resolve(flow_spacing);
+    let anchor = cfg.sparse_infill_anchor.resolve(flow_spacing).min(anchor_max);
+    Spec {
+        pattern: static_pattern(crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern)),
+        role: Role::SparseInfill,
+        width: widths.sparse,
+        height,
+        spacing: flow_spacing,
+        density: cfg.sparse_infill_density.min(1.0),
+        angle_deg: cfg.infill_direction_deg,
+        alternate: true,
+        round: false,
+        adjust_width: false,
+        anchor,
+        anchor_max,
+        multiline: cfg.patterns.multiline as usize,
+        lattice: (cfg.patterns.lattice_angle_1, cfg.patterns.lattice_angle_2),
+    }
+}
+
 /// The `&'static str` of a known pattern name.
-fn static_pattern(p: &str) -> &'static str {
+pub(crate) fn static_pattern(p: &str) -> &'static str {
     crate::fill::SPARSE_PATTERNS
         .iter()
         .chain(["monotonicline"].iter())

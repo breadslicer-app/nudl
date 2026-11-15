@@ -74,6 +74,57 @@ pub fn effective_solid_pattern(requested: &str) -> &str {
     }
 }
 
+/// A fill pattern nudl does not have, and the one it prints instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Substitution {
+    /// The setting (`sparse_infill_pattern`, `top_surface_pattern`, ...).
+    pub key: &'static str,
+    pub requested: String,
+    pub used: &'static str,
+}
+
+impl std::fmt::Display for Substitution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} = {} is not implemented in nudl: printing {} instead", self.key, self.requested, self.used)
+    }
+}
+
+/// The patterns of `cfg` that nudl replaces, never silently: callers warn
+/// and record what was used ([`record_substitutions`]).
+#[must_use]
+pub fn substitutions(cfg: &nudl_profile::PrintConfig) -> Vec<Substitution> {
+    let p = &cfg.patterns;
+    let mut out = Vec::new();
+    let mut check = |key: &'static str, requested: &str, used: &'static str| {
+        if requested != used {
+            out.push(Substitution {
+                key,
+                requested: requested.to_owned(),
+                used,
+            });
+        }
+    };
+    if cfg.sparse_infill_density > 0.0 {
+        check("sparse_infill_pattern", &cfg.sparse_infill_pattern, crate::infill::static_pattern(effective_sparse_pattern(&cfg.sparse_infill_pattern)));
+    }
+    for (key, v) in [
+        ("top_surface_pattern", &p.top),
+        ("bottom_surface_pattern", &p.bottom),
+        ("internal_solid_infill_pattern", &p.internal_solid),
+    ] {
+        check(key, v, crate::infill::static_pattern(effective_solid_pattern(v)));
+    }
+    out
+}
+
+/// Writes the patterns nudl prints with into `raw`, so the package's
+/// settings say what was actually used.
+pub fn record_substitutions(raw: &mut nudl_profile::RawConfig, subs: &[Substitution]) {
+    for s in subs {
+        raw.set_text(s.key, s.used);
+    }
+}
+
 /// How one kind of surface is filled.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spec<'a> {
@@ -173,10 +224,12 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
             // The concentric generator works on the material region (to the
             // walls plus the overlap), not on the line centres.
             for ex in regions {
-                out.push(FillGroup {
-                    paths: crate::concentric::concentric(&vec![ex.clone()], spec.role, spec.width, spec.height, spec.spacing, gap.resolution),
-                    keep_order: true,
-                });
+                let paths = if spec.density < 0.9999 {
+                    sparse_concentric(ex, spec)
+                } else {
+                    crate::concentric::concentric(&vec![ex.clone()], spec.role, spec.width, spec.height, spec.spacing, gap.resolution)
+                };
+                out.push(FillGroup { paths, keep_order: true });
             }
         }
         "line" => {
@@ -260,6 +313,53 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
     }
     out.retain(|g| !g.paths.is_empty());
     out
+}
+
+/// Bambu's `FillConcentric` at a sparse density: loops `spacing / density`
+/// apart from half a line inside the region, outside in, each opened next
+/// to where the previous one ended and cut short by 15% of the nozzle.
+fn sparse_concentric(region: &ExPolygon, spec: &Spec<'_>) -> Vec<ExtrusionPath> {
+    let min = scaled(spec.spacing) as f64;
+    let distance = min / spec.density.max(1e-3);
+    let mut last = nudl_geom::offset_ex(std::slice::from_ref(region), -0.5 * min, Join::Miter);
+    let mut loops: Vec<Path> = Vec::new();
+    while !last.is_empty() {
+        loops.extend(nudl_geom::to_paths(&last));
+        last = nudl_geom::offset2_ex(&last, -(distance + min / 2.0), min / 2.0, Join::Miter);
+    }
+    let clip = scaled(0.15 * spec.width.max(spec.spacing)) as f64;
+    let mut out = Vec::new();
+    let mut pos: Option<Point> = None;
+    for ring in loops.into_iter().filter(|r| r.len() >= 3) {
+        let start = pos.map_or(0, |p| {
+            (0..ring.len())
+                .min_by(|&a, &b| nudl_geom::dist(ring[a], p).total_cmp(&nudl_geom::dist(ring[b], p)))
+                .unwrap_or(0)
+        });
+        let mut pl: Path = ring[start..].iter().chain(ring[..=start].iter()).copied().collect();
+        clip_end(&mut pl, clip);
+        if pl.len() >= 2 {
+            pos = Some(pl[pl.len() - 1]);
+            out.push(path(spec.role, pl, spec.width, spec.height));
+        }
+    }
+    out
+}
+
+/// Shortens an open polyline by `len` units at its end.
+fn clip_end(pl: &mut Path, mut len: f64) {
+    while pl.len() >= 2 && len > 0.0 {
+        let n = pl.len();
+        let (a, b) = (pl[n - 2], pl[n - 1]);
+        let d = nudl_geom::dist(a, b);
+        if d > len {
+            let t = (d - len) / d;
+            pl[n - 1] = Point::new(a.x + ((b.x - a.x) as f64 * t) as i64, a.y + ((b.y - a.y) as f64 * t) as i64);
+            return;
+        }
+        len -= d;
+        pl.pop();
+    }
 }
 
 /// The line width and height for the spacing a solid fill ended up with.

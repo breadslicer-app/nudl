@@ -197,6 +197,16 @@ fn apply_sets(raw: &mut nudl_profile::RawConfig, sets: &[(String, String)]) {
     }
 }
 
+/// Warns about fill patterns nudl does not have and records in `raw` the
+/// ones it prints instead, so the package says what was used.
+fn warn_substitutions(raw: &mut nudl_profile::RawConfig, cfg: &PrintConfig) {
+    let subs = nudl_engine::substitutions(cfg);
+    for s in &subs {
+        eprintln!("warning: {s}");
+    }
+    nudl_engine::record_substitutions(raw, &subs);
+}
+
 fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let a = parse_slice_args(args)?;
     let t_total = Instant::now();
@@ -212,6 +222,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let mut raw = set.merged();
     apply_sets(&mut raw, &a.sets);
     let cfg = PrintConfig::from_raw(&raw, a.bed)?;
+    warn_substitutions(&mut raw, &cfg);
     let t_profile = t.elapsed();
 
     let t = Instant::now();
@@ -324,6 +335,7 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         })
         .collect();
     let cfg = PrintConfig::from_raw(&raw, a.bed)?;
+    warn_substitutions(&mut raw, &cfg);
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
     let mut objects = nudl_model::load_objects(&a.model, [center.0, center.1])?;
     for (o, &f) in objects.iter_mut().zip(&a.object_filaments) {
