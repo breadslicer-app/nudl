@@ -328,14 +328,18 @@ pub(crate) fn order_layer(
         }
         let roots = std::mem::take(&mut isl.walls.roots);
         isl.walls.emit(roots, &mut pos, seams, li, &mut out);
-        // Bambu prints an island's gap fill right after its walls.
-        pos = nearest_first(isl.gap, pos, &mut out);
-        // Bambu irons an island after its infill.
-        let (ironing, fill): (Vec<FillGroup>, Vec<FillGroup>) = isl
+        // Bambu's gap fill is the region's `thin_fills`, added to its fills
+        // one extrusion per collection: chained together with the infill.
+        // Ironing comes after the infill.
+        let (ironing, mut fill): (Vec<FillGroup>, Vec<FillGroup>) = isl
             .fill
             .into_iter()
             .filter(|g| !g.paths.is_empty())
             .partition(|g| g.paths[0].role == Role::Ironing);
+        fill.extend(isl.gap.into_iter().map(|p| FillGroup {
+            paths: vec![p],
+            keep_order: false,
+        }));
         pos = chain_groups(fill, pos, &mut out);
         pos = chain_groups(ironing, pos, &mut out);
     }
