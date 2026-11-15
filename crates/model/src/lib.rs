@@ -1,8 +1,28 @@
-//! Loading a model and placing it on the bed.
+//! The plate: loading models as objects, placing, arranging and orienting
+//! them.
+//!
+//! - [`Object`] / [`Placement`]: one object, its rotation, scale and place;
+//!   objects always rest on the bed.
+//! - [`arrange`]: Bambu's arrange (no-fit polygons, `Arrange.cpp`).
+//! - [`Object::auto_orient`]: Bambu's auto-orient (`Orient.cpp`).
 //!
 //! Only geometry is read. A 3MF from MakerWorld or Bambu Studio carries its
 //! author's printer, filament and process settings; nudl ignores them on
 //! purpose, so opening a project never changes the user's setup.
+
+mod arrange;
+mod hull;
+mod object;
+mod orient;
+mod vec3;
+
+#[cfg(test)]
+mod tests;
+
+pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange};
+pub use object::{Object, Placement, WorldMesh, load_objects, merge};
+pub use orient::best_up;
+pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 
 use std::fmt;
 use std::path::Path;
@@ -11,7 +31,7 @@ use sc_mesh_core::{IndexedMesh, IndexedTriangle};
 
 /// Why a model could not be loaded.
 #[derive(Debug)]
-pub struct LoadError(String);
+pub struct LoadError(pub(crate) String);
 
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
