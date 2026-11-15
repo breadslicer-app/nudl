@@ -115,6 +115,19 @@ pub fn send(
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Sent, Error> {
     let info = package::plate_info(package)?;
+    // A plate of several filaments can only print from the AMS: feed it,
+    // slot `i` for filament `i`, unless the caller mapped it.
+    let auto;
+    let opts = if info.filament_ids.len() > 1 && !opts.use_ams {
+        auto = JobOptions {
+            use_ams: true,
+            ams_mapping: info.ams_mapping(),
+            ..opts.clone()
+        };
+        &auto
+    } else {
+        opts
+    };
     let file = clean_file_name(file_name);
     let remote = match opts.remote_dir.trim_matches('/') {
         "" => file,

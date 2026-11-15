@@ -16,6 +16,22 @@ pub struct PlateInfo {
     pub bed_type: String,
     /// `Metadata/plate_<n>.gcode.md5`, when present.
     pub gcode_md5: Option<String>,
+    /// The project filaments the plate uses, 0-based (`filament_ids` of
+    /// `Metadata/plate_<n>.json`; `[0]` when it does not say).
+    pub filament_ids: Vec<usize>,
+}
+
+impl PlateInfo {
+    /// Bambu's `ams_mapping` for an AMS Lite whose slots hold the project's
+    /// filaments in order (filament `i` from slot `i`): one entry per
+    /// project filament up to the last used, `-1` for those not used.
+    #[must_use]
+    pub fn ams_mapping(&self) -> Vec<i32> {
+        let n = self.filament_ids.iter().max().map_or(1, |m| m + 1);
+        (0..n)
+            .map(|i| if self.filament_ids.contains(&i) { i32::try_from(i).unwrap_or(-1) } else { -1 })
+            .collect()
+    }
 }
 
 /// Reads the first sliced plate of a `.gcode.3mf`.
@@ -37,8 +53,14 @@ pub fn plate_info(package: &[u8]) -> Result<PlateInfo, Error> {
         f.read_to_string(&mut s).ok()?;
         Some(s)
     };
-    let bed_type = read(&format!("Metadata/plate_{plate}.json"))
-        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+    let json = read(&format!("Metadata/plate_{plate}.json")).and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
+    let filament_ids = json
+        .as_ref()
+        .and_then(|v| v.get("filament_ids")?.as_array().cloned())
+        .map(|a| a.iter().filter_map(|x| x.as_u64().and_then(|x| usize::try_from(x).ok())).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![0]);
+    let bed_type = json
         .and_then(|v| v.get("bed_type")?.as_str().map(str::to_owned))
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| "auto".to_owned());
@@ -47,6 +69,7 @@ pub fn plate_info(package: &[u8]) -> Result<PlateInfo, Error> {
         plate,
         bed_type,
         gcode_md5,
+        filament_ids,
     })
 }
 
@@ -77,6 +100,7 @@ mod tests {
         let info = plate_info(&p).unwrap();
         assert_eq!(info.plate, 2);
         assert_eq!(info.bed_type, "cool_plate");
+        assert_eq!(info.ams_mapping(), [0]);
         assert_eq!(info.gcode_md5.as_deref(), Some("ABC"));
     }
 
