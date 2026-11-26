@@ -272,6 +272,18 @@ pub fn slice_plate_painted(
         lap("support paint", &mut timings);
     }
     let support = support::generate(&slices, &support_heights, &painted, cfg);
+    // Bambu's own trees (slim, strong, hybrid) print on layers of their own.
+    let tree_layers = if matches!(support::generator(cfg), support::Generator::Tree(_)) {
+        let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = surfaces
+            .iter()
+            .map(|s| s.bridges.iter().filter(|b| !b.internal).map(|b| (nudl_geom::union_ex(&b.area), b.angle_deg)).collect())
+            .collect();
+        let ((x0, y0), (x1, y1)) = mesh_xy_bounds(mesh).unwrap_or(((0.0, 0.0), (0.0, 0.0)));
+        let bbox = (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1));
+        support::generate_tree_layers(&slices, &support_heights, bbox, bridges, &painted, cfg)
+    } else {
+        Vec::new()
+    };
     lap("support", &mut timings);
 
     let last_layer = specs.len() - 1;
@@ -360,6 +372,9 @@ pub fn slice_plate_painted(
             }
         })
         .collect();
+    if !tree_layers.is_empty() {
+        merge_tree_layers(&mut layers, tree_layers);
+    }
     lap("ordering", &mut timings);
 
     let groups = brim_objects(&first_uncompensated, objects, max_z);
@@ -547,6 +562,61 @@ fn add_skirt_and_brim(
 }
 
 /// `n` zeros in front of a per-path list (kept empty when empty).
+/// Puts the tree support's own layers in: a layer at an object layer's
+/// `print_z` prints first on it, the others are layers of their own,
+/// support only (Bambu's `collect_layers_to_print` pairs them by Z).
+fn merge_tree_layers(layers: &mut Vec<LayerToolpaths>, tree: Vec<support::PrintLayer>) {
+    const EPSILON: f64 = 1e-4;
+    let mut extra: Vec<LayerToolpaths> = Vec::new();
+    for t in tree {
+        let mut paths = Vec::new();
+        let mut degrees = Vec::new();
+        let groups = t.groups.into_iter().zip(t.cooling.into_iter().map(|c| if c { 10.0 } else { 0.0 })).collect();
+        ordering::chain_groups_tagged(groups, Point::new(0, 0), &mut paths, &mut degrees);
+        if paths.is_empty() {
+            continue;
+        }
+        // Bambu's overhang degree 10 on supports in its cooldown areas.
+        let cooled = degrees.iter().any(|&d| d > 0.0);
+        if let Some(l) = layers.iter_mut().find(|l| (l.print_z - t.print_z).abs() < EPSILON) {
+            let n = paths.len();
+            pad_front(&mut l.speed_caps, n);
+            if cooled {
+                let rest = l.paths.len();
+                l.overhang_degrees.resize(rest, 0.0);
+                degrees.append(&mut l.overhang_degrees);
+                l.overhang_degrees = degrees;
+            } else {
+                pad_front(&mut l.overhang_degrees, n);
+            }
+            paths.append(&mut l.paths);
+            l.paths = paths;
+            if !t.islands.is_empty() {
+                let mut all = nudl_geom::to_paths(&l.support_islands);
+                all.extend(nudl_geom::to_paths(&t.islands));
+                l.support_islands = nudl_geom::union_ex(&all);
+            }
+        } else {
+            let index = layers.iter().rposition(|l| l.print_z < t.print_z).map_or(0, |k| layers[k].index);
+            extra.push(LayerToolpaths {
+                index,
+                print_z: t.print_z,
+                height: t.height,
+                paths,
+                internal_regions: Paths::new(),
+                overhang_regions: Paths::new(),
+                speed_caps: Vec::new(),
+                overhang_degrees: if cooled { degrees } else { Vec::new() },
+                support_islands: t.islands,
+            });
+        }
+    }
+    if !extra.is_empty() {
+        layers.extend(extra);
+        layers.sort_by(|a, b| a.print_z.total_cmp(&b.print_z));
+    }
+}
+
 fn pad_front(v: &mut Vec<f64>, n: usize) {
     if !v.is_empty() {
         v.splice(0..0, std::iter::repeat_n(0.0, n));

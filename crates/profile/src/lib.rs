@@ -883,6 +883,14 @@ pub struct SupportConfig {
     pub independent_layer_height: bool,
     pub bridge_no_support: bool,
     pub max_bridge_length: f64,
+    /// `raft_first_layer_expansion`, mm (-1: Bambu sizes the tree brim by
+    /// the branch's second moment).
+    pub raft_first_layer_expansion: f64,
+    /// `raft_first_layer_density`, percent.
+    pub raft_first_layer_density: f64,
+    /// The support filament's `impact_strength_z` (thick tree branches get
+    /// a second wall above that diameter, mm).
+    pub impact_strength_z: f64,
 }
 
 impl PrintConfig {
@@ -1072,6 +1080,9 @@ impl PrintConfig {
                 independent_layer_height: raw.bool_or("independent_support_layer_height", true),
                 bridge_no_support: raw.bool_or("bridge_no_support", false),
                 max_bridge_length: raw.f64_or("max_bridge_length", 10.0),
+                raft_first_layer_expansion: raw.f64_or("raft_first_layer_expansion", -1.0),
+                raft_first_layer_density: raw.f64_or("raft_first_layer_density", 90.0),
+                impact_strength_z: raw.f64_or("impact_strength_z", 13.8),
             },
             line_width,
             seam_gap: nozzle * raw.f64_or("seam_gap", 15.0) / 100.0,

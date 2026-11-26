@@ -6,6 +6,12 @@
 # Painted supports: paint-* (scripts/make_paint_models.py; Bambu's CLI honours
 # `paint_supports` in a 3MF).
 #
+# Bambu's own trees (support_style tree_slim / tree_strong / tree_hybrid,
+# `TreeSupport.cpp`): *-slim, *-strong, *-hybrid; *-hybrid-user is the hybrid
+# with critical regions only and build plate only (a user's preset). There is
+# no oracle for adaptive layers + tree (hybrid in Bambu): its CLI ignores
+# adaptive_layer_height.
+#
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,6 +38,20 @@ paint-shelf-blocker|paint-shelf-blocker.3mf|enable_support=1
 paint-shelf-tree-manual|paint-shelf-enforcer.3mf|enable_support=1 support_type=tree(manual)
 paint-shelf-normal-manual|paint-shelf-enforcer.3mf|enable_support=1 support_type=normal(manual)
 paint-shelf-split-tree-manual|paint-shelf-split.3mf|enable_support=1 support_type=tree(manual)
+shelf-hybrid|shelf.stl|enable_support=1 support_style=tree_hybrid
+arch-hybrid|arch.stl|enable_support=1 support_style=tree_hybrid
+mushroom-hybrid|mushroom.stl|enable_support=1 support_style=tree_hybrid
+shelf-slim|shelf.stl|enable_support=1 support_style=tree_slim
+arch-slim|arch.stl|enable_support=1 support_style=tree_slim
+mushroom-slim|mushroom.stl|enable_support=1 support_style=tree_slim
+shelf-strong|shelf.stl|enable_support=1 support_style=tree_strong
+arch-strong|arch.stl|enable_support=1 support_style=tree_strong
+mushroom-strong|mushroom.stl|enable_support=1 support_style=tree_strong
+shelf-hybrid-user|shelf.stl|enable_support=1 support_style=tree_hybrid support_critical_regions_only=1 support_on_build_plate_only=1
+mushroom-hybrid-user|mushroom.stl|enable_support=1 support_style=tree_hybrid support_critical_regions_only=1 support_on_build_plate_only=1
+paint-slope-enforcer-hybrid|paint-slope-enforcer.3mf|enable_support=1 support_style=tree_hybrid
+paint-shelf-blocker-hybrid|paint-shelf-blocker.3mf|enable_support=1 support_style=tree_hybrid
+paint-shelf-tree-manual-hybrid|paint-shelf-enforcer.3mf|enable_support=1 support_type=tree(manual) support_style=tree_hybrid
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null

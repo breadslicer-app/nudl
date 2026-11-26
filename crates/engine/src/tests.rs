@@ -399,3 +399,67 @@ fn painted_supports_follow_bambus_rules() {
     assert_eq!(crate::support_paint_note(&off, &enforce), Some(crate::SupportPaintNote::SupportsOff));
     assert_eq!(crate::support_paint_note(&off, &block), None);
 }
+
+#[test]
+fn support_style_resolves_as_bambus() {
+    use crate::support::{Generator, TreeStyle, generator};
+    let g = |sets: &[(&str, &str)]| generator(&config_with(sets));
+    assert_eq!(g(&[]), Generator::Organic);
+    assert_eq!(g(&[("support_style", "tree_hybrid")]), Generator::Tree(TreeStyle::Hybrid));
+    assert_eq!(g(&[("support_style", "tree_slim")]), Generator::Tree(TreeStyle::Slim));
+    assert_eq!(g(&[("support_style", "tree_strong")]), Generator::Tree(TreeStyle::Strong));
+    assert_eq!(g(&[("support_style", "tree_organic"), ("adaptive_layer_height", "1")]), Generator::Organic);
+    // Variable layer heights or a soluble interface turn the default tree hybrid.
+    assert_eq!(g(&[("adaptive_layer_height", "1")]), Generator::Tree(TreeStyle::Hybrid));
+    assert_eq!(g(&[("support_top_z_distance", "0")]), Generator::Tree(TreeStyle::Hybrid));
+    // Normal styles with a tree, and tree styles with normal supports, fall back.
+    assert_eq!(g(&[("support_style", "grid")]), Generator::Organic);
+    assert_eq!(g(&[("support_type", "normal(auto)"), ("support_style", "tree_hybrid")]), Generator::Normal);
+}
+
+#[test]
+fn bambus_own_trees_print_on_their_own_layers() {
+    for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
+        let cfg = config_with(&[("enable_support", "1"), ("support_style", style)]);
+        let print = slice(&shelf(), &cfg).unwrap();
+        let support: Vec<&ExtrusionPath> = print.layers.iter().flat_map(|l| l.paths.iter()).filter(|p| p.role.is_support()).collect();
+        assert!(support.iter().any(|p| p.role == Role::SupportInterface), "{style}: a roof under the slab");
+        assert!(support.iter().any(|p| p.role == Role::SupportTransition), "{style}: a first roof layer");
+        // Between the bed and the roof the support has layers of its own, up
+        // to the nozzle's maximum layer height, with nothing else on them.
+        let own: Vec<&crate::LayerToolpaths> = print.layers.iter().filter(|l| l.paths.iter().all(|p| p.role.is_support())).collect();
+        assert!(own.len() > 10, "{style}: {} support-only layers", own.len());
+        assert!(own.iter().all(|l| l.height <= cfg.max_layer_height + 1e-6));
+        assert!(own.iter().any(|l| (l.height - cfg.layer_height).abs() > 0.01));
+        for w in print.layers.windows(2) {
+            assert!(w[1].print_z > w[0].print_z, "{style}: layers out of order");
+        }
+        // Never inside the column (its XY gap kept).
+        for p in &support {
+            for pt in &p.points {
+                let (x, y) = (nudl_geom::unscaled(pt.x), nudl_geom::unscaled(pt.y));
+                assert!(!(123.2..132.8).contains(&x) || !(123.2..132.8).contains(&y), "{style}: support at {x},{y}");
+            }
+        }
+        assert!(print.layers[0].paths[0].role.is_support());
+    }
+}
+
+#[test]
+fn hybrid_trees_follow_the_paint() {
+    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new() };
+    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside() };
+    let manual = [("enable_support", "1"), ("support_type", "tree(manual)"), ("support_style", "tree_hybrid")];
+    assert!(support_x(&sliced_painted(&manual, &crate::SupportFacets::default())).is_none());
+    // Above the first layer (whose pad Bambu widens by up to 10 mm).
+    let above = |mut p: SlicedPrint| {
+        p.layers.remove(0);
+        support_x(&p)
+    };
+    let (lo, hi) = above(sliced_painted(&manual, &enforce)).unwrap();
+    // The area grows a little towards the bed (Bambu's bottom expansion).
+    assert!(lo < 115.0 && hi < 128.0, "support from {lo} to {hi}");
+    let auto = [("enable_support", "1"), ("support_style", "tree_hybrid")];
+    let (lo, _) = above(sliced_painted(&auto, &block)).unwrap();
+    assert!(lo > 130.0, "blocked side still supported from {lo}");
+}

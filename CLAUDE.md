@@ -163,8 +163,15 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `scripts/make_project_defaults.py` from a fresh single-filament oracle when the Bambu version changes).
 - Bambu's CLI arrange turns long parts so they run along Y on the A1 (`align_to_y_axis` for bed slingers): test models
   are generated already along Y, or the oracle and nudl see different orientations.
-- `tree(auto)` + style `default` is Bambu's *organic* tree support (`TreeSupport3D.cpp`), not `TreeSupport.cpp`'s
-  hybrid; `crates/engine/src/support/` follows it (simplifications listed in its module doc).
+- `support_style` resolves as Bambu's `SupportParameters` (`support::generator`): `default` + tree is the *organic*
+  tree (`TreeSupport3D.cpp`, `support/tree.rs`), but hybrid with `adaptive_layer_height` or `support_top_z_distance=0`;
+  `tree_slim`/`tree_strong`/`tree_hybrid` are `TreeSupport.cpp`, ported line by line in `support/hybrid/`. Those print
+  on support layers of their own height (`independent_support_layer_height`, up to the nozzle's max layer height),
+  merged with the object's by `print_z` (`merge_tree_layers` in `lib.rs`). The port runs in object-centred
+  coordinates as Bambu (its integer rounding, e.g. `smooth_filter`, depends on them), and its offsets drop vertices
+  closer than 0.5% of |delta| first (Bambu's Clipper `ShortestEdgeLength`), or repeated round offsets blow up.
+- Benchy oracles run along Y (CLI arrange) while the STL runs along X: to compare supports, slice the oracle package
+  itself (`nudl slice .local/oracle/<name>/oracle.gcode.3mf ...`).
 - Support speed work must not change output: compare `md5sum` of `nudl slice ... --gcode` before/after on the
   support models, built from the same base commit. Volumes are precalculated per radius only up to Bambu's
   `radius_until_layer`; anything else is built lazily per layer (`OnceLock`), so results never depend on what was

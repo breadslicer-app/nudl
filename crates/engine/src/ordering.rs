@@ -258,11 +258,18 @@ impl Walls {
 /// Chains fill groups as Bambu's G-code export chains an island's fill
 /// collections: the group that starts nearest first, then the paths inside
 /// it nearest-first, unless their order matters (monotonic, concentric).
-fn chain_groups(mut groups: Vec<FillGroup>, mut pos: Point, out: &mut Vec<ExtrusionPath>) -> Point {
+pub(crate) fn chain_groups(groups: Vec<FillGroup>, pos: Point, out: &mut Vec<ExtrusionPath>) -> Point {
+    let mut tags = Vec::new();
+    chain_groups_tagged(groups.into_iter().map(|g| (g, ())).collect(), pos, out, &mut tags)
+}
+
+/// [`chain_groups`] with a tag per group, repeated per path into `tags`
+/// (parallel to the paths appended to `out`).
+pub(crate) fn chain_groups_tagged<T: Copy>(mut groups: Vec<(FillGroup, T)>, mut pos: Point, out: &mut Vec<ExtrusionPath>, tags: &mut Vec<T>) -> Point {
     while !groups.is_empty() {
         let mut best = 0usize;
         let mut best_d = f64::MAX;
-        for (i, g) in groups.iter().enumerate() {
+        for (i, (g, _)) in groups.iter().enumerate() {
             let d = if g.keep_order {
                 nudl_geom::dist(pos, g.paths[0].first_point())
             } else {
@@ -277,7 +284,8 @@ fn chain_groups(mut groups: Vec<FillGroup>, mut pos: Point, out: &mut Vec<Extrus
                 best = i;
             }
         }
-        let g = groups.swap_remove(best);
+        let (g, tag) = groups.swap_remove(best);
+        let n = g.paths.len();
         if g.keep_order {
             for p in g.paths {
                 pos = p.last_point();
@@ -286,6 +294,7 @@ fn chain_groups(mut groups: Vec<FillGroup>, mut pos: Point, out: &mut Vec<Extrus
         } else {
             pos = nearest_first(g.paths, pos, out);
         }
+        tags.extend(std::iter::repeat_n(tag, n));
     }
     pos
 }

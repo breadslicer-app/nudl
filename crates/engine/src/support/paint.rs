@@ -33,6 +33,9 @@ pub(crate) struct PaintLayers {
     /// Vertical enforcer triangles: the first layer whose slicing plane is
     /// at or above the centroid, and the centroid in XY.
     pub(crate) vertical_enforcers: Vec<(usize, Point)>,
+    /// The facet normal of each vertical enforcer, XY, scaled to units
+    /// (Bambu's `scaled(to_2d(normal))`, the tree tips' `skin_direction`).
+    pub(crate) vertical_normals: Vec<Point>,
 }
 
 impl PaintLayers {
@@ -186,10 +189,24 @@ pub(crate) fn project(facets: &SupportFacets, slice_z: &[f64]) -> PaintLayers {
         || keep(project_down(&facets.enforcers, slice_z)),
         || keep(project_down(&facets.blockers, slice_z)),
     );
-    let vertical_enforcers = facets
-        .enforcers
+    let vertical: Vec<&[Vec3; 3]> = facets.enforcers.iter().filter(|t| facing(t) == Facing::Vertical).collect();
+    let vertical_normals = vertical
         .iter()
-        .filter(|t| facing(t) == Facing::Vertical)
+        .map(|t| {
+            // `(fb - fa).cross(fc - fa).normalized()` in float.
+            let (a, b, c) = (t[0], t[1], t[2]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if len == 0.0 {
+                return Point::new(0, 0);
+            }
+            Point::new((f64::from(n[0] / len) * nudl_geom::SCALE) as i64, (f64::from(n[1] / len) * nudl_geom::SCALE) as i64)
+        })
+        .collect();
+    let vertical_enforcers = vertical
+        .iter()
         .map(|t| {
             // Bambu: `(fa + fb + fc) / 3` in float, `lower_bound` on the
             // float slicing planes.
@@ -202,6 +219,7 @@ pub(crate) fn project(facets: &SupportFacets, slice_z: &[f64]) -> PaintLayers {
         enforcers,
         blockers,
         vertical_enforcers,
+        vertical_normals,
     }
 }
 

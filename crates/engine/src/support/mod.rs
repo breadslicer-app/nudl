@@ -14,6 +14,12 @@
 //! to the bed or the part, filled with Bambu's grid (`SupportMaterial.cpp`
 //! in its plainest form).
 //!
+//! `support_style` is resolved as Bambu does ([`generator`]): the styles
+//! `tree_slim`, `tree_strong` and `tree_hybrid` (and `default` with variable
+//! layer heights or a soluble interface) are `TreeSupport.cpp`'s own trees,
+//! ported in [`hybrid`]; they print on support layers of their own height
+//! ([`generate_tree_layers`]), merged with the object's layers by `print_z`.
+//!
 //! What is simpler than Bambu here, and may make the result differ a little:
 //! the hole-free ("safe") avoidance is the fast one, moves are not limited by
 //! wall restrictions, branches resting on the part end where they first can
@@ -27,6 +33,7 @@
 //! only what is enforced. Supports need `enable_support` (Bambu warns that
 //! enforcers do nothing otherwise; callers tell the user).
 
+mod hybrid;
 mod normal;
 mod overhangs;
 pub(crate) mod paint;
@@ -34,6 +41,7 @@ mod paths;
 mod tree;
 mod volumes;
 
+pub(crate) use hybrid::{PrintLayer, TreeStyle};
 pub(crate) use paint::PaintLayers;
 
 use nudl_geom::{ExPolygons, Join, Paths, Point, scaled};
@@ -91,12 +99,71 @@ fn is_tree(cfg: &PrintConfig) -> bool {
     cfg.support.kind.starts_with("tree")
 }
 
+/// Which generator Bambu runs (`SupportParameters`' style resolution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Generator {
+    /// `TreeSupport3D.cpp` ([`tree`]).
+    Organic,
+    /// `TreeSupport.cpp`'s own trees ([`hybrid`]).
+    Tree(TreeStyle),
+    /// `SupportMaterial.cpp` ([`normal`]; grid and snug alike here).
+    Normal,
+}
+
+/// Bambu's style resolution: grid/snug with a tree and tree styles with
+/// normal supports fall back to `default`; `default` with a tree is the
+/// organic tree, or the hybrid tree when the object has variable layer
+/// heights (`adaptive_layer_height`) or a soluble interface (no top Z gap).
+#[must_use]
+pub(crate) fn generator(cfg: &PrintConfig) -> Generator {
+    let tree = is_tree(cfg);
+    let mut style = cfg.support.style.as_str();
+    if ((style == "snug" || style == "grid") && tree) || (style.starts_with("tree_") && !tree) {
+        style = "default";
+    }
+    if style == "default" {
+        if !tree {
+            return Generator::Normal;
+        }
+        let soluble_interface = cfg.support.top_z_distance == 0.0;
+        style = if !cfg.adaptive_layer_height && !soluble_interface { "tree_organic" } else { "tree_hybrid" };
+    }
+    match style {
+        "tree_slim" => Generator::Tree(TreeStyle::Slim),
+        "tree_strong" => Generator::Tree(TreeStyle::Strong),
+        "tree_hybrid" => Generator::Tree(TreeStyle::Hybrid),
+        "tree_organic" => Generator::Organic,
+        _ => Generator::Normal,
+    }
+}
+
+/// The supports of Bambu's own trees (slim, strong, hybrid): layers with
+/// their own heights and extrusions, to merge with the object's layers by
+/// `print_z`. Empty for the other generators. `bbox` is the object's XY
+/// bounds, `bridges` each layer's external bridges and their angle
+/// (degrees).
+#[must_use]
+pub(crate) fn generate_tree_layers(
+    outlines: &[ExPolygons],
+    layers: &[Layer],
+    bbox: (Point, Point),
+    bridges: Vec<Vec<(ExPolygons, f64)>>,
+    paint: &PaintLayers,
+    cfg: &PrintConfig,
+) -> Vec<PrintLayer> {
+    let Generator::Tree(style) = generator(cfg) else { return Vec::new() };
+    if !enabled(cfg, paint) || outlines.len() < 3 {
+        return Vec::new();
+    }
+    hybrid::generate(outlines, layers, bbox, bridges, paint, cfg, style)
+}
+
 /// Generates the support for every layer. `outlines` are the part's layers
 /// (polygons with holes), `layers` their heights. Empty when supports are
 /// off or nothing needs them.
 #[must_use]
 pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], paint: &PaintLayers, cfg: &PrintConfig) -> Vec<SupportLayer> {
-    if !enabled(cfg, paint) || outlines.len() < 3 {
+    if !enabled(cfg, paint) || outlines.len() < 3 || matches!(generator(cfg), Generator::Tree(_)) {
         return Vec::new();
     }
     let mut overhangs = overhangs::detect(outlines, layers, cfg, is_tree(cfg), paint);

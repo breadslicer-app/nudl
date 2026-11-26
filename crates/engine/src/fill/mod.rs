@@ -118,6 +118,15 @@ pub fn substitutions(cfg: &nudl_profile::PrintConfig) -> Vec<Substitution> {
     ] {
         check(key, v, crate::infill::static_pattern(effective_solid_pattern(v)));
     }
+    // Bambu's own trees (slim, strong, hybrid): the lightning and honeycomb
+    // support bases are not ported.
+    if cfg.support.enable && matches!(crate::support::generator(cfg), crate::support::Generator::Tree(_)) {
+        match cfg.support.base_pattern.as_str() {
+            "lightning" => check("support_base_pattern", "lightning", "hollow"),
+            "honeycomb" => check("support_base_pattern", "honeycomb", "rectilinear"),
+            _ => {}
+        }
+    }
     out
 }
 
