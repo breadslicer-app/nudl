@@ -55,6 +55,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   touching yours). Its tests run the whole path against stand-in FTPS/MQTT servers (`crates/send/tests/support`); no
   real printer is needed, but nothing there proves what the A1 accepts.
 - Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
+- Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by
+  deleting its file in the fixing commit. To GitHub: `python -I scripts/issues_to_github.py --repo OWNER/REPO [--yes]`.
 
 ## Rules
 
