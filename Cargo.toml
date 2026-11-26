@@ -21,6 +21,7 @@ sc-sl1cer = { path = "libs/sl1cer" }
 
 # nudl's own crates.
 nudl-bambu = { path = "crates/bambu" }
+nudl-bridge = { path = "crates/bridge" }
 nudl-check = { path = "crates/check" }
 nudl-engine = { path = "crates/engine" }
 nudl-gcode = { path = "crates/gcode" }

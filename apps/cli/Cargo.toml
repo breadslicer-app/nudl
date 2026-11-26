@@ -10,6 +10,11 @@ description = "nudl from the command line: slice a model into a Bambu .gcode.3mf
 name = "nudl"
 path = "src/main.rs"
 
+# The bridge daemon without a console window (`nudl bridge install` runs it at login).
+[[bin]]
+name = "nudl-bridge"
+path = "src/bridge_main.rs"
+
 [lints]
 workspace = true
 
@@ -26,3 +31,4 @@ nudl-check.workspace = true
 nudl-model.workspace = true
 rayon.workspace = true
 nudl-send.workspace = true
+nudl-bridge.workspace = true

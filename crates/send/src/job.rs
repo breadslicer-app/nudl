@@ -202,6 +202,8 @@ struct Session {
     report_topic: String,
     seq: u64,
     fingerprint: Option<String>,
+    /// When the broker last sent anything (a report, a PINGRESP...).
+    last_heard: Instant,
 }
 
 impl Session {
@@ -225,6 +227,7 @@ impl Session {
             report_topic,
             seq: u64::from(now_nanos() % 10_000) + 1,
             fingerprint,
+            last_heard: Instant::now(),
         })
     }
 
@@ -242,7 +245,11 @@ impl Session {
     fn next_report(&mut self, timeout: Duration) -> Result<Option<Value>, Error> {
         let deadline = Instant::now() + timeout;
         while let Some(left) = remaining(deadline) {
-            match self.client.poll(left)? {
+            let packet = self.client.poll(left)?;
+            if packet.is_some() {
+                self.last_heard = Instant::now();
+            }
+            match packet {
                 Some(Packet::Publish { topic, payload }) if topic == self.report_topic => {
                     if let Ok(v) = serde_json::from_slice::<Value>(&payload) {
                         return Ok(Some(v));
@@ -304,6 +311,30 @@ impl Session {
     }
 }
 
+/// How a [`Monitor`] keeps its connection and tells it is dead.
+#[derive(Clone, Debug)]
+pub struct MonitorOptions {
+    /// Time allowed to connect and for each reply.
+    pub timeout: Duration,
+    /// A PINGREQ this often (the broker answers PINGRESP).
+    pub ping_every: Duration,
+    /// Nothing at all from the printer for this long (not even a PINGRESP):
+    /// the connection is dead. A printer switched off or a Wi-Fi drop leaves
+    /// the TCP connection open with nobody behind it; without this the
+    /// monitor would wait forever.
+    pub silence_limit: Duration,
+}
+
+impl Default for MonitorOptions {
+    fn default() -> Self {
+        Self {
+            timeout: crate::STEP_TIMEOUT,
+            ping_every: Duration::from_secs(20),
+            silence_limit: Duration::from_secs(60),
+        }
+    }
+}
+
 /// Watches the printer over one open MQTT connection, on its own thread.
 #[derive(Debug)]
 pub struct Monitor {
@@ -322,7 +353,22 @@ impl Monitor {
     ///
     /// When the connection cannot be made.
     pub fn connect(printer: &Printer, timeout: Duration) -> Result<Self, Error> {
-        let mut session = Session::open(printer, timeout)?;
+        Self::connect_with(
+            printer,
+            &MonitorOptions {
+                timeout,
+                ..MonitorOptions::default()
+            },
+        )
+    }
+
+    /// [`Monitor::connect`] with the keep-alive settings.
+    ///
+    /// # Errors
+    ///
+    /// When the connection cannot be made.
+    pub fn connect_with(printer: &Printer, opts: &MonitorOptions) -> Result<Self, Error> {
+        let mut session = Session::open(printer, opts.timeout)?;
         let pins = Pins {
             ftps: None,
             mqtt: session.fingerprint.clone(),
@@ -331,9 +377,10 @@ impl Monitor {
         session.request(&commands::pushall(seq), false)?;
         let (cmd_tx, cmd_rx) = mpsc::channel::<Value>();
         let (up_tx, up_rx) = mpsc::channel();
+        let (ping_every, silence_limit) = (opts.ping_every, opts.silence_limit);
         let thread = std::thread::Builder::new()
             .name("nudl-printer-monitor".into())
-            .spawn(move || watch(session, &cmd_rx, &up_tx))?;
+            .spawn(move || watch(session, &cmd_rx, &up_tx, ping_every, silence_limit))?;
         Ok(Self {
             commands: cmd_tx,
             updates: up_rx,
@@ -443,8 +490,14 @@ impl Drop for Monitor {
 }
 
 /// The monitor's thread: forwards commands, merges reports, keeps the
-/// connection alive.
-fn watch(mut session: Session, commands: &Receiver<Value>, updates: &Sender<Result<Status, Error>>) {
+/// connection alive and gives up on it after `silence_limit` without a word.
+fn watch(
+    mut session: Session,
+    commands: &Receiver<Value>,
+    updates: &Sender<Result<Status, Error>>,
+    ping_every: Duration,
+    silence_limit: Duration,
+) {
     let mut status = Status::default();
     let mut last_ping = Instant::now();
     loop {
@@ -464,14 +517,18 @@ fn watch(mut session: Session, commands: &Receiver<Value>, updates: &Sender<Resu
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if last_ping.elapsed() > Duration::from_secs(30) {
+        if session.last_heard.elapsed() > silence_limit {
+            let _ = updates.send(Err(Error::Timeout("the printer (it stopped answering)")));
+            return;
+        }
+        if last_ping.elapsed() > ping_every {
             if let Err(e) = session.client.ping() {
                 let _ = updates.send(Err(e));
                 return;
             }
             last_ping = Instant::now();
         }
-        match session.next_report(Duration::from_millis(200)) {
+        match session.next_report(Duration::from_millis(100)) {
             Ok(Some(report)) => {
                 let before = status.raw.clone();
                 if status.apply(&report) && status.raw != before && updates.send(Ok(status.clone())).is_err() {

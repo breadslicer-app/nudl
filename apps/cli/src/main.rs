@@ -22,6 +22,7 @@ macro_rules! outln {
     }};
 }
 
+mod bridge;
 mod printers;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ USAGE:
   nudl check <file.gcode.3mf|.gcode>...
   nudl compare <reference> <candidate> [--strict]
   nudl printers | send | status    Print over the LAN (`nudl printers` for help)
+  nudl bridge | remote             The daemon that keeps the printers connected (`nudl bridge help`)
 
 CHECK / COMPARE:
   Checks what would make a print fail (package integrity, MD5, extrusion
@@ -96,6 +98,8 @@ fn run() -> Result<()> {
         Some("printers") => printers::printers_cmd(&args[1..]),
         Some("send") => printers::send_cmd(&args[1..]),
         Some("status") => printers::status_cmd(&args[1..]),
+        Some("bridge") => bridge::bridge_cmd(&args[1..]),
+        Some("remote") => bridge::remote_cmd(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             out!("{USAGE}");
             Ok(())

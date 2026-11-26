@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 
-use nudl_send::{Confirmation, Error, GcodeState, JobOptions, Monitor, Printer, send, status};
+use nudl_send::{Confirmation, Error, GcodeState, JobOptions, Monitor, MonitorOptions, Printer, send, status};
 use support::{Answer, CODE, FtpsState, MqttState, SERIAL, ftps_server, mqtt_server, package};
 
 fn printer(ftps: u16, mqtt: u16) -> Printer {
@@ -193,4 +193,30 @@ fn the_monitor_follows_and_controls_the_print() {
         .filter_map(|r| r["print"]["command"].as_str().or(r["pushing"]["command"].as_str()))
         .collect();
     assert_eq!(names, ["pushall", "pause", "stop"]);
+}
+
+#[test]
+fn the_monitor_gives_up_on_a_silent_printer() {
+    let mqtt = MqttState::new(Answer::Start);
+    let p = printer(0, mqtt_server(mqtt.clone()));
+    let opts = MonitorOptions {
+        timeout: Duration::from_secs(5),
+        ping_every: Duration::from_millis(100),
+        silence_limit: Duration::from_millis(600),
+    };
+    let mut m = Monitor::connect_with(&p, &opts).unwrap();
+    assert!(m.wait(Duration::from_secs(5)).unwrap().is_some());
+    // Pings are answered: quiet is not silence.
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(m.wait(Duration::from_millis(10)).is_ok());
+    // A Wi-Fi drop: the connection stays open but nothing comes back.
+    mqtt.control.set_silent(true);
+    let err = loop {
+        match m.wait(Duration::from_secs(5)) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the monitor did not notice the silence"),
+            Err(e) => break e,
+        }
+    };
+    assert!(matches!(err, Error::Timeout(_)), "{err}");
 }

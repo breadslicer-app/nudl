@@ -55,6 +55,13 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   touching yours). Its tests run the whole path against stand-in FTPS/MQTT servers (`crates/send/tests/support`); no
   real printer is needed, but nothing there proves what the A1 accepts.
 - Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
+- Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
+  [--port N]` (console), `nudl bridge install|uninstall|stop|status`, `nudl remote status|watch|send|pause|resume|stop`.
+  `cargo build -p nudl-cli` also builds `nudl-bridge.exe` (same daemon, no console window: what login starts).
+  Protocol: `crates/bridge/src/protocol.rs` (versioned JSON; additive changes only within a version) in
+  `frame.rs` frames; a new transport (iroh, #21) is a listener calling `session::serve`. Local transport: `127.0.0.1:47118`
+  only, port and token in `%APPDATA%\nudl\bridge.json`; log `%APPDATA%\nudl\bridge.log` (rotated, codes redacted).
+- How many MQTT clients a printer takes: `cargo run -p nudl-send --example mqtt_clients -- [N] [seconds]` (read-only).
 - Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by
   deleting its file in the fixing commit. To GitHub: `python -I scripts/issues_to_github.py --repo OWNER/REPO [--yes]`.
 
@@ -175,6 +182,15 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   Connect silently refuses ("Import" does nothing) a package whose `project_settings.config` lacks Bambu's options or
   types a list option as text: the package starts from `crates/bambu/data/project_defaults.json` (regenerate with
   `scripts/make_project_defaults.py` from a fresh single-filament oracle when the Bambu version changes).
+- The A1 takes 4 LAN MQTT clients at once (measured, firmware 01.07.02.00); a fifth gets TCP but never a TLS
+  handshake answer (a timeout, not a refusal), and connections already open stay. Bambu Studio and Handy count. The
+  bridge holds 1 per printer (a send through it opens a 2nd for seconds: it reuses `nudl_send::send`); the app goes
+  through the bridge when `bridge.json` answers, else directly. An idle A1 sends a delta every ~2 s; the monitor
+  pings every 20 s and drops a connection silent for 60 s (a Wi-Fi drop leaves it open), then reconnects 1 s → 60 s.
+- The bridge never gives clients an access code or a printer's IP, binds only `127.0.0.1` (the outside comes only
+  through iroh, #21), and needs `bridge.json`'s token in `hello`. It is blocking threads like `nudl-send` (no Tokio).
+  Login start is the `HKCU\...\Run` value `nudl-bridge` (`reg.exe`, no admin) running `nudl-bridge.exe`, not a Task
+  Scheduler task (by default it is killed after 72 h and does not start on battery).
 - Bambu's CLI arrange turns long parts so they run along Y on the A1 (`align_to_y_axis` for bed slingers): test models
   are generated already along Y, or the oracle and nudl see different orientations.
 - `support_style` resolves as Bambu's `SupportParameters` (`support::generator`): `default` + tree is the *organic*

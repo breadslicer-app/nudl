@@ -237,8 +237,14 @@ impl TlsClient {
                 expected: expected.clone(),
                 found,
             },
+            // Measured on the A1: it takes 4 MQTT clients at once; a fifth
+            // gets its TCP connection but never an answer to its handshake.
             None if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                Error::Timeout("the TLS handshake")
+                Error::Timeout(if self.service == "mqtt" {
+                    "the TLS handshake (the printer takes 4 LAN clients at once: is Bambu Studio,                      Bambu Handy or another tool connected? `nudl bridge` shares one connection)"
+                } else {
+                    "the TLS handshake"
+                })
             }
             None if e.kind() == io::ErrorKind::InvalidData => Error::Tls(e.to_string()),
             None => Error::Io(e),

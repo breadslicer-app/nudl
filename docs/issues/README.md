@@ -14,7 +14,6 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#4](004-arbol-organico-cuerpo-20-30-vs-bambu.md) Árbol orgánico: cuerpo +20–30% vs Bambu
 - [#5](005-interfaz-de-soporte-corta-sobre-voladizos-pintados.md) Interfaz de soporte corta sobre voladizos pintados largos y finos
 - [#6](006-hybrid-portar-connect-base-support.md) Hybrid: portar `connect_base_support`
-- [#7](007-piezas-modificadoras-de-bambu-y-volumenes-de-forza.md) Piezas modificadoras de Bambu y volúmenes de forzar/bloquear soporte
 - [#8](008-portar-el-relleno-lightning.md) Portar el relleno lightning
 - [#9](009-rellenos-que-faltan-crosshatch-adaptive-support-cu.md) Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales (depende de #8)
 - [#10](010-soportes-balsa-planchado-del-soporte-y-bases-light.md) Soportes: balsa, planchado del soporte y bases lightning/honeycomb
@@ -22,6 +21,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#12](012-benchy-girado-en-y-puente-sobre-aire-en-la-proa-a.md) Benchy girado en Y: puente sobre aire en la proa a z 17.8
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
 - [#29](029-tiempo-estimado-total-nudl-4-min-vs-bambu-8-min-40.md) Tiempo estimado total: nudl 4 min vs Bambu 8 min 40 s en el cubo
+- [#38](038-app-aplicar-los-modificadores-de-bambu.md) App: aplicar los modificadores de Bambu y guardarlos
 
 ## M2 · Rellenos propios de nudl
 
@@ -31,11 +31,10 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M3 · Puente remoto y nudl en Android
 
-- [#17](017-nudl-bridge-daemon-puente-a-las-impresoras-de-la-l.md) `nudl bridge`: daemon puente a las impresoras de la LAN
-- [#18](018-control-completo-por-mqtt.md) Control completo por MQTT (depende de #17)
-- [#19](019-archivos-de-la-sd-por-ftps.md) Archivos de la SD por FTPS (depende de #17)
-- [#20](020-camara-del-a1-por-lan.md) Cámara del A1 por LAN (depende de #17)
-- [#21](021-tunel-remoto-cifrado-iroh-y-emparejamiento-por-qr.md) Túnel remoto cifrado (iroh) y emparejamiento por QR (depende de #17)
+- [#18](018-control-completo-por-mqtt.md) Control completo por MQTT
+- [#19](019-archivos-de-la-sd-por-ftps.md) Archivos de la SD por FTPS
+- [#20](020-camara-del-a1-por-lan.md) Cámara del A1 por LAN
+- [#21](021-tunel-remoto-cifrado-iroh-y-emparejamiento-por-qr.md) Túnel remoto cifrado (iroh) y emparejamiento por QR
 - [#22](022-relevo-propio-iroh-relay-en-un-vps.md) Relevo propio (iroh-relay en un VPS) (depende de #21)
 - [#23](023-nudl-en-android-slint-motor-nativo.md) nudl en Android (Slint + motor nativo)
 - [#24](024-android-pestana-impresoras-a-traves-del-puente.md) Android: pestaña Impresoras a través del puente (depende de #21, #23)
@@ -53,7 +52,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#31](031-cuentas-y-cobro-de-nudl-remoto.md) Cuentas y cobro de nudl Remoto (depende de #30)
 - [#32](032-cumplir-la-agpl-codigo-publico-y-avisos.md) Cumplir la AGPL: código público y avisos
 - [#33](033-terminos-privacidad-y-descargo-de-responsabilidad.md) Términos, privacidad y descargo de responsabilidad
-- [#34](034-distribucion-instalador-de-windows-apk-google-play.md) Distribución: instalador de Windows, APK/Google Play y actualizaciones (depende de #17, #23)
+- [#34](034-distribucion-instalador-de-windows-apk-google-play.md) Distribución: instalador de Windows, APK/Google Play y actualizaciones (depende de #23)
 - [#35](035-otras-impresoras-bambu-a1-mini-p1s-p1p-x1c.md) Otras impresoras Bambu: A1 mini, P1S/P1P, X1C (depende de #2)
 - [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #24, #27, #30)
 - [#37](037-sitio-web-y-guia-de-uso.md) Sitio web y guía de uso (depende de #32)
@@ -122,3 +121,22 @@ Repetir con el botón "Enviar a la impresora" de `nudl-gui` (la impresora guarda
 
 Pasar la salida completa de la consola (nunca muestra el código de acceso). No compartir `%APPDATA%\nudl\printers.json`:
 tiene el código.
+
+## Probar el puente (`nudl bridge`)
+
+El daemon tiene la única conexión MQTT con cada impresora guardada y la reparte a los clientes (`nudl remote`, la
+app); el A1 acepta 4 clientes LAN a la vez. Escucha solo en `127.0.0.1`.
+
+```
+nudl bridge                     (en una consola; o `nudl bridge install` para que arranque al iniciar sesión)
+nudl remote status
+nudl remote watch               (estado en vivo; Ctrl+C para salir)
+nudl remote send prueba.gcode.3mf
+nudl remote pause | resume | stop
+nudl bridge stop
+```
+`nudl remote send` toma las mismas opciones que `nudl send` (`--timelapse`, `--flow-cali`, `--no-leveling`,
+`--no-vibration-cali`, `--force`); el daemon corre `nudl check` y no envía un archivo que falla salvo `--force`.
+Con el daemon andando, la app consulta y envía a través de él. El registro queda en `%APPDATA%
+udlridge.log`
+(nunca tiene el código de acceso).

@@ -60,7 +60,8 @@
 //! - [`Monitor::connect`]: keeps the MQTT connection open; [`Monitor::latest`]
 //!   / [`Monitor::wait`] give the status as it changes, and
 //!   [`Monitor::pause`], [`Monitor::resume`], [`Monitor::stop`] control the
-//!   print.
+//!   print. It pings the printer and gives the connection up after
+//!   [`MonitorOptions::silence_limit`] without a word ([`Monitor::connect_with`]).
 
 mod commands;
 pub mod connect;
@@ -79,7 +80,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use discover::{Found, discover, model_name};
-pub use job::{Confirmation, JobOptions, Monitor, Sent, send, status};
+pub use job::{Confirmation, JobOptions, Monitor, MonitorOptions, Sent, send, status};
 pub use package::{PlateInfo, plate_info};
 pub use status::{GcodeState, Hms, Status, stage_name};
 pub use store::PrinterStore;

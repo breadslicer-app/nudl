@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -166,6 +167,8 @@ pub struct MqttState {
     pub requests: Arc<Mutex<Vec<Value>>>,
     pub answer: Answer,
     pub password: &'static str,
+    /// What the test does to the printer while clients are connected.
+    pub control: Arc<Control>,
 }
 
 impl MqttState {
@@ -174,7 +177,52 @@ impl MqttState {
             requests: Arc::default(),
             answer,
             password: CODE,
+            control: Arc::default(),
         }
+    }
+}
+
+/// The printer's side of the test: push reports to every connected client,
+/// switch the printer off (connections dropped and refused), or make it go
+/// silent (connections kept open, nothing answered: a Wi-Fi drop).
+#[derive(Default)]
+pub struct Control {
+    offline: AtomicBool,
+    silent: AtomicBool,
+    /// Bumped to drop every open session.
+    epoch: AtomicU64,
+    /// Reports pushed so far; each session sends those after its start.
+    pushed: Mutex<Vec<Value>>,
+    /// CONNECT packets accepted.
+    connects: AtomicUsize,
+}
+
+impl Control {
+    /// Sends `report` (a whole MQTT payload) to every connected client.
+    pub fn push(&self, report: Value) {
+        self.pushed.lock().unwrap().push(report);
+    }
+
+    /// Off: open sessions close, new connections are dropped at once.
+    pub fn set_offline(&self, off: bool) {
+        self.offline.store(off, Ordering::SeqCst);
+        if off {
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Silent: sessions stay open but nothing is read or answered.
+    pub fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::SeqCst);
+    }
+
+    /// Sessions that got past CONNECT so far.
+    pub fn connects(&self) -> usize {
+        self.connects.load(Ordering::SeqCst)
+    }
+
+    fn pushed_len(&self) -> usize {
+        self.pushed.lock().unwrap().len()
     }
 }
 
@@ -184,6 +232,10 @@ pub fn mqtt_server(state: MqttState) -> u16 {
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for tcp in listener.incoming().flatten() {
+            if state.control.offline.load(Ordering::SeqCst) {
+                drop(tcp);
+                continue;
+            }
             let config = Arc::clone(&config);
             let state = state.clone();
             std::thread::spawn(move || {
@@ -196,23 +248,25 @@ pub fn mqtt_server(state: MqttState) -> u16 {
     port
 }
 
-fn read_packet(s: &mut Tls) -> Option<(u8, Vec<u8>)> {
-    let mut h = [0_u8; 1];
-    s.read_exact(&mut h).ok()?;
+/// One whole MQTT packet off the front of `buf`: header and body.
+fn take_packet(buf: &mut Vec<u8>) -> Option<(u8, Vec<u8>)> {
+    let header = *buf.first()?;
     let mut len = 0_usize;
-    let mut shift = 0;
+    let mut i = 1;
     loop {
-        let mut b = [0_u8; 1];
-        s.read_exact(&mut b).ok()?;
-        len |= usize::from(b[0] & 0x7F) << shift;
-        shift += 7;
-        if b[0] & 0x80 == 0 {
+        let b = *buf.get(i)?;
+        len |= usize::from(b & 0x7F) << (7 * (i - 1));
+        i += 1;
+        if b & 0x80 == 0 {
             break;
         }
     }
-    let mut body = vec![0_u8; len];
-    s.read_exact(&mut body).ok()?;
-    Some((h[0], body))
+    if buf.len() < i + len {
+        return None;
+    }
+    let body = buf[i..i + len].to_vec();
+    buf.drain(..i + len);
+    Some((header, body))
 }
 
 fn write_packet(s: &mut Tls, header: u8, body: &[u8]) {
@@ -260,42 +314,86 @@ fn full_status(state: &str, task: &str) -> Value {
 }
 
 fn mqtt_session(mut s: Tls, state: &MqttState) {
-    while let Some((header, body)) = read_packet(&mut s) {
-        match header >> 4 {
-            1 => {
-                // CONNECT: protocol name, level, flags, keepalive, then
-                // client id, user, password.
-                let (_, at) = mqtt_str(&body, 0);
-                let (_, at) = mqtt_str(&body, at + 4);
-                let (user, at) = mqtt_str(&body, at);
-                let (password, _) = mqtt_str(&body, at);
-                let ok = user == "bblp" && password == state.password;
-                write_packet(&mut s, 0x20, &[0, if ok { 0 } else { 5 }]);
-                if !ok {
-                    return;
-                }
-            }
-            8 => {
-                let (topic, _) = mqtt_str(&body, 2);
-                let code = if topic == format!("device/{SERIAL}/report") { 0 } else { 0x80 };
-                write_packet(&mut s, 0x90, &[body[0], body[1], code]);
-            }
-            3 => {
-                let qos = (header >> 1) & 3;
-                let (topic, mut at) = mqtt_str(&body, 0);
-                if qos > 0 {
-                    write_packet(&mut s, 0x40, &body[at..at + 2]);
-                    at += 2;
-                }
-                assert_eq!(topic, format!("device/{SERIAL}/request"));
-                let v: Value = serde_json::from_slice(&body[at..]).unwrap();
-                state.requests.lock().unwrap().push(v.clone());
-                answer(&mut s, &v, state.answer);
-            }
-            12 => write_packet(&mut s, 0xD0, &[]),
-            14 => return,
-            _ => {}
+    let control = &state.control;
+    let epoch = control.epoch.load(Ordering::SeqCst);
+    let mut sent = control.pushed_len();
+    let mut connected = false;
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 16 * 1024];
+    let _ = s.sock.set_read_timeout(Some(Duration::from_millis(20)));
+    loop {
+        if control.epoch.load(Ordering::SeqCst) != epoch {
+            let _ = s.sock.shutdown(std::net::Shutdown::Both);
+            return;
         }
+        if control.silent.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if connected {
+            let new: Vec<Value> = control.pushed.lock().unwrap()[sent..].to_vec();
+            sent += new.len();
+            for v in &new {
+                report(&mut s, v);
+            }
+        }
+        match s.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => return,
+        }
+        while let Some((header, body)) = take_packet(&mut buf) {
+            if !mqtt_packet(&mut s, state, header, &body) {
+                return;
+            }
+            if header >> 4 == 1 {
+                connected = true;
+                control.connects.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Answers one packet; false to close the session.
+fn mqtt_packet(s: &mut Tls, state: &MqttState, header: u8, body: &[u8]) -> bool {
+    match header >> 4 {
+        1 => {
+            // CONNECT: protocol name, level, flags, keepalive, then
+            // client id, user, password.
+            let (_, at) = mqtt_str(body, 0);
+            let (_, at) = mqtt_str(body, at + 4);
+            let (user, at) = mqtt_str(body, at);
+            let (password, _) = mqtt_str(body, at);
+            let ok = user == "bblp" && password == state.password;
+            write_packet(s, 0x20, &[0, if ok { 0 } else { 5 }]);
+            ok
+        }
+        8 => {
+            let (topic, _) = mqtt_str(body, 2);
+            let code = if topic == format!("device/{SERIAL}/report") { 0 } else { 0x80 };
+            write_packet(s, 0x90, &[body[0], body[1], code]);
+            true
+        }
+        3 => {
+            let qos = (header >> 1) & 3;
+            let (topic, mut at) = mqtt_str(body, 0);
+            if qos > 0 {
+                write_packet(s, 0x40, &body[at..at + 2]);
+                at += 2;
+            }
+            assert_eq!(topic, format!("device/{SERIAL}/request"));
+            let v: Value = serde_json::from_slice(&body[at..]).unwrap();
+            state.requests.lock().unwrap().push(v.clone());
+            answer(s, &v, state.answer);
+            true
+        }
+        12 => {
+            write_packet(s, 0xD0, &[]);
+            true
+        }
+        14 => false,
+        _ => true,
     }
 }
 

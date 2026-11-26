@@ -1,0 +1,23 @@
+[package]
+name = "nudl-bridge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The nudl bridge daemon: keeps the LAN printers connected and serves a versioned API to clients."
+
+[lints]
+workspace = true
+
+[dependencies]
+nudl-check.workspace = true
+nudl-send.workspace = true
+# Already in the tree through rustls: the local transport's random token.
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+zip.workspace = true

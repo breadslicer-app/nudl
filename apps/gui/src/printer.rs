@@ -2,9 +2,15 @@
 //! the MQTT print command, LAN mode), so the app only sees what it shows.
 //! The saved printers are `nudl-send`'s store, `%APPDATA%\nudl\printers.json`,
 //! shared with `nudl send` on the command line.
+//!
+//! When the bridge daemon runs (`nudl bridge`), status and sending go through
+//! it: it already holds the printer's MQTT connection, and the A1 takes only
+//! 4 LAN clients at once. Without it, the app talks to the printer directly.
 
 use std::time::Duration;
 
+use nudl_bridge::protocol::{ErrorCode, Link, PrintOptions, PrintStage, PrinterState};
+use nudl_bridge::{ClientError, LocalClient};
 use nudl_send::{GcodeState, JobOptions, PrinterStore, store};
 
 /// What the printer does before printing (the send dialog's switches).
@@ -59,6 +65,10 @@ pub(crate) fn send(
     before: Before,
     progress: &dyn Fn(f32),
 ) -> Result<SavedPrinter, String> {
+    if let Some(sent) = send_via_bridge(printer, bytes, file_name, before, progress) {
+        // The daemon keeps the certificate pins itself.
+        return sent.map(|()| printer.clone());
+    }
     let opts = JobOptions {
         bed_leveling: before.leveling,
         flow_calibration: before.flow_calibration,
@@ -77,8 +87,90 @@ pub(crate) fn send(
     Ok(p)
 }
 
+/// Through the bridge daemon; `None` when it is not running or does not
+/// know the printer (then the app sends directly). The daemon runs
+/// `nudl check` first and refuses a file that fails it.
+fn send_via_bridge(
+    printer: &SavedPrinter,
+    bytes: &[u8],
+    file_name: &str,
+    before: Before,
+    progress: &dyn Fn(f32),
+) -> Option<Result<(), String>> {
+    let mut client = LocalClient::connect_local("nudl-gui").ok()?;
+    let options = PrintOptions {
+        bed_leveling: before.leveling,
+        flow_calibration: before.flow_calibration,
+        vibration_calibration: before.vibration_calibration,
+        timelapse: before.timelapse,
+        task_name: None,
+    };
+    let res = client.print(&printer.serial, file_name, bytes, &options, false, |stage, done, total| {
+        if stage == PrintStage::Uploading && total > 0 {
+            progress((done as f64 / total as f64) as f32);
+        }
+    });
+    match res {
+        Ok(_) => Some(Ok(())),
+        Err(e) if e.code() == Some(ErrorCode::NoSuchPrinter) => None,
+        Err(ClientError::Refused(f)) if f.code == ErrorCode::CheckFailed => {
+            let first = f.check.as_ref().and_then(|c| c.issues.iter().find(|i| i.severity == "ERROR"));
+            Some(Err(match first {
+                Some(i) => format!("no pasa el chequeo de seguridad ({}): {}", i.code, i.message),
+                None => format!("no pasa el chequeo de seguridad: {}", f.message),
+            }))
+        }
+        Err(e) => Some(Err(e.to_string())),
+    }
+}
+
+/// The bridge's live state; `None` when it is not running or does not
+/// know the printer.
+fn status_via_bridge(printer: &SavedPrinter) -> Option<Result<String, String>> {
+    let mut client = LocalClient::connect_local("nudl-gui").ok()?;
+    let info = client.printers().ok()?.into_iter().find(|p| p.id == printer.serial)?;
+    Some(match (&info.link, &info.state) {
+        (Link::Offline { error, .. }, _) => Err(error.clone()),
+        (_, None) => Ok("conectando".to_owned()),
+        (_, Some(s)) => Ok(bridge_line(s)),
+    })
+}
+
+fn bridge_line(s: &PrinterState) -> String {
+    let state = match s.gcode_state.to_ascii_uppercase().as_str() {
+        "IDLE" | "FINISH" | "INIT" => "lista",
+        "PREPARE" => "preparando",
+        "RUNNING" => "imprimiendo",
+        "PAUSE" => "en pausa",
+        "FAILED" => "falló la impresión",
+        "SLICING" => "cortando",
+        "OFFLINE" => "desconectada",
+        _ => "conectada",
+    };
+    line(state, s.is_active(), s.percent, s.remaining_minutes, s.hms.len())
+}
+
+fn line(state: &str, active: bool, percent: Option<u32>, remaining: Option<u32>, warnings: usize) -> String {
+    let mut line = state.to_owned();
+    if active {
+        if let Some(p) = percent {
+            line += &format!(" {p}%");
+        }
+        if let Some(m) = remaining {
+            line += &format!(" · faltan {}h {:02}m", m / 60, m % 60);
+        }
+    }
+    if warnings > 0 {
+        line += &format!(" · {warnings} aviso(s)");
+    }
+    line
+}
+
 /// One line on what the printer is doing.
 pub(crate) fn status(printer: &SavedPrinter) -> Result<String, String> {
+    if let Some(line) = status_via_bridge(printer) {
+        return line;
+    }
     let s = nudl_send::status(printer, Duration::from_secs(6)).map_err(|e| e.to_string())?;
     let state = match &s.state {
         GcodeState::Idle | GcodeState::Finish | GcodeState::Init => "lista",
@@ -90,17 +182,5 @@ pub(crate) fn status(printer: &SavedPrinter) -> Result<String, String> {
         GcodeState::Offline => "desconectada",
         GcodeState::Unknown | GcodeState::Other(_) => "conectada",
     };
-    let mut line = state.to_owned();
-    if s.state.is_active() {
-        if let Some(p) = s.percent {
-            line += &format!(" {p}%");
-        }
-        if let Some(m) = s.remaining_minutes {
-            line += &format!(" · faltan {}h {:02}m", m / 60, m % 60);
-        }
-    }
-    if !s.hms.is_empty() {
-        line += &format!(" · {} aviso(s)", s.hms.len());
-    }
-    Ok(line)
+    Ok(line(state, s.state.is_active(), s.percent, s.remaining_minutes, s.hms.len()))
 }

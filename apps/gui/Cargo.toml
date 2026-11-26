@@ -24,6 +24,7 @@ nudl-geom.workspace = true
 nudl-model.workspace = true
 nudl-profile.workspace = true
 nudl-send.workspace = true
+nudl-bridge.workspace = true
 pollster = "0.4"
 rayon.workspace = true
 rfd = "0.17.2"
