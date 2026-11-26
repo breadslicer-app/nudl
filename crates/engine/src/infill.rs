@@ -11,6 +11,8 @@
 //!
 //! The old serpentine chainer ([`rectilinear`]) still fills the support.
 
+use std::borrow::Cow;
+
 use nudl_geom::{ExPolygon, ExPolygons, Join, Path, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
 
@@ -235,6 +237,49 @@ pub(crate) fn make_fills(
     print_z: f64,
     origins: &[(Point, i64)],
 ) -> Vec<Vec<FillGroup>> {
+    let region = RegionFill { surfaces, widths, cfg };
+    make_region_fills(layer_index, height, islands, &[region], print_z, origins)
+}
+
+/// One print region's surfaces on a layer, for [`make_region_fills`].
+#[derive(Clone, Copy)]
+pub(crate) struct RegionFill<'a> {
+    pub(crate) surfaces: &'a LayerSurfaces,
+    pub(crate) widths: &'a LayerWidths,
+    pub(crate) cfg: &'a PrintConfig,
+}
+
+/// One kind of surface of one region and how it is filled.
+struct Kind<'a> {
+    region: usize,
+    area: Cow<'a, Paths>,
+    overlap: f64,
+    spec: Spec<'static>,
+}
+
+/// Whether two fills are laid out the same (Bambu's `SurfaceFillParams`
+/// equality, which `group_fills` merges surfaces of several regions by);
+/// the speed is not part of it.
+fn same_fill(a: &Spec<'_>, b: &Spec<'_>) -> bool {
+    a.pattern == b.pattern
+        && a.role == b.role
+        && a.width == b.width
+        && a.height == b.height
+        && a.spacing == b.spacing
+        && a.density == b.density
+        && a.angle_deg == b.angle_deg
+        && a.alternate == b.alternate
+        && a.round == b.round
+        && a.adjust_width == b.adjust_width
+        && a.anchor == b.anchor
+        && a.anchor_max == b.anchor_max
+        && a.multiline == b.multiline
+        && a.lattice == b.lattice
+}
+
+/// The kinds of surface of one region, in fill order.
+fn region_kinds<'a>(layer_index: usize, height: f64, region: usize, r: &RegionFill<'a>) -> Vec<Kind<'a>> {
+    let (surfaces, widths, cfg) = (r.surfaces, r.widths, r.cfg);
     let pat = &cfg.patterns;
     let tb_overlap = cfg.top_bottom_infill_wall_overlap * widths.inner;
     let in_overlap = cfg.infill_wall_overlap * widths.inner;
@@ -256,9 +301,10 @@ pub(crate) fn make_fills(
         lattice: (0.0, 0.0),
         speed_cap: 0.0,
     };
+    let kind = |area: Cow<'a, Paths>, overlap: f64, spec: Spec<'static>| Kind { region, area, overlap, spec };
     // (region, overlap, spec)
-    let mut kinds: Vec<(&Paths, f64, Spec<'static>)> = vec![(
-        &surfaces.bottom,
+    let mut kinds: Vec<Kind<'a>> = vec![kind(
+        Cow::Borrowed(&surfaces.bottom),
         tb_overlap,
         solid(static_pattern(crate::fill::effective_solid_pattern(&pat.bottom)), Role::BottomSurface, widths.bottom, pat.bottom_density),
     )];
@@ -291,17 +337,17 @@ pub(crate) fn make_fills(
                 ..solid(bridge_pattern, Role::Bridge, widths.solid, 1.0)
             }
         };
-        kinds.push((&b.area, if b.internal { in_overlap } else { tb_overlap }, spec));
+        kinds.push(kind(Cow::Borrowed(&b.area), if b.internal { in_overlap } else { tb_overlap }, spec));
     }
-    kinds.push((
-        &surfaces.solid,
+    kinds.push(kind(
+        Cow::Borrowed(&surfaces.solid),
         in_overlap,
         solid(static_pattern(crate::fill::effective_solid_pattern(&pat.internal_solid)), Role::SolidInfill, widths.solid, 1.0),
     ));
-    kinds.push((&surfaces.narrow_solid, in_overlap, solid("concentric", Role::SolidInfill, widths.solid, 1.0)));
-    kinds.push((&surfaces.floating, in_overlap, solid("concentric", Role::FloatingVerticalShell, widths.solid, 1.0)));
-    kinds.push((
-        &surfaces.top,
+    kinds.push(kind(Cow::Borrowed(&surfaces.narrow_solid), in_overlap, solid("concentric", Role::SolidInfill, widths.solid, 1.0)));
+    kinds.push(kind(Cow::Borrowed(&surfaces.floating), in_overlap, solid("concentric", Role::FloatingVerticalShell, widths.solid, 1.0)));
+    kinds.push(kind(
+        Cow::Borrowed(&surfaces.top),
         tb_overlap,
         solid(static_pattern(crate::fill::effective_solid_pattern(&pat.top)), Role::TopSurface, widths.top, pat.top_density),
     ));
@@ -312,19 +358,63 @@ pub(crate) fn make_fills(
         Vec::new()
     };
     if !zonal.is_empty() {
-        for (region, spec) in &zonal {
-            kinds.push((region, in_overlap, *spec));
+        for (area, spec) in zonal {
+            kinds.push(kind(Cow::Owned(area), in_overlap, spec));
         }
     } else if cfg.sparse_infill_density > 0.0 && !surfaces.sparse.is_empty() {
-        kinds.push((&surfaces.sparse, in_overlap, sparse));
+        kinds.push(kind(Cow::Borrowed(&surfaces.sparse), in_overlap, sparse));
     }
-    let gap = crate::gap_fill::GapParams {
-        perimeter_width: widths.top,
-        perimeter_spacing: spacing(widths.top, height),
-        height,
-        resolution: cfg.resolution,
-        filter_length: cfg.filter_out_gap_fill,
-    };
+    kinds
+}
+
+/// [`make_fills`] over a layer's print regions (`regions[0]` is the
+/// plate's own): each region's surfaces filled with its settings, and the
+/// surfaces of several regions that fill alike filled together (Bambu's
+/// `group_fills`). A region slower than the plate gets its speeds as path
+/// limits.
+pub(crate) fn make_region_fills(
+    layer_index: usize,
+    height: f64,
+    islands: &[IslandWalls],
+    regions: &[RegionFill<'_>],
+    print_z: f64,
+    origins: &[(Point, i64)],
+) -> Vec<Vec<FillGroup>> {
+    let mut kinds: Vec<Kind<'_>> = Vec::new();
+    for (r, region) in regions.iter().enumerate() {
+        let before = kinds.len();
+        for mut k in region_kinds(layer_index, height, r, region) {
+            if r > 0 {
+                let cap = crate::volumes::speed_cap(regions[0].cfg, region.cfg, k.spec.role, layer_index == 0);
+                if cap > 0.0 {
+                    k.spec.speed_cap = if k.spec.speed_cap > 0.0 { k.spec.speed_cap.min(cap) } else { cap };
+                }
+                if k.area.is_empty() {
+                    continue;
+                }
+                if let Some(e) = kinds[..before]
+                    .iter_mut()
+                    .find(|e| e.overlap == k.overlap && same_fill(&e.spec, &k.spec))
+                {
+                    let mut all = e.area.clone().into_owned();
+                    all.extend(k.area.iter().cloned());
+                    e.area = Cow::Owned(nudl_geom::union(&all));
+                    continue;
+                }
+            }
+            kinds.push(k);
+        }
+    }
+    let gaps: Vec<crate::gap_fill::GapParams> = regions
+        .iter()
+        .map(|r| crate::gap_fill::GapParams {
+            perimeter_width: r.widths.top,
+            perimeter_spacing: spacing(r.widths.top, height),
+            height,
+            resolution: r.cfg.resolution,
+            filter_length: r.cfg.filter_out_gap_fill,
+        })
+        .collect();
 
     islands
         .iter()
@@ -349,11 +439,11 @@ pub(crate) fn make_fills(
                 layer: layer_index,
             };
             let mut rings: Vec<(f64, Paths)> = Vec::new();
-            for (region, overlap, spec) in &kinds {
-                if region.is_empty() {
+            for Kind { region, area, overlap, spec } in &kinds {
+                if area.is_empty() {
                     continue;
                 }
-                let plain = nudl_geom::intersection_ex(region, &base);
+                let plain = nudl_geom::intersection_ex(area, &base);
                 if plain.is_empty() {
                     continue;
                 }
@@ -372,9 +462,10 @@ pub(crate) fn make_fills(
                     };
                     with_overlap(&plain, &ring, *overlap)
                 };
-                let mut groups = crate::fill::fill(&s, &plain, spec, &ctx, &gap);
+                let mut groups = crate::fill::fill(&s, &plain, spec, &ctx, &gaps[*region]);
                 // `top_solid_infill_flow_ratio` / `bottom_solid_infill_flow_ratio`
                 // scale the line's volume; the width carries it.
+                let pat = &regions[*region].cfg.patterns;
                 let ratio = match spec.role {
                     Role::TopSurface => pat.top_flow_ratio,
                     Role::BottomSurface => pat.bottom_flow_ratio,

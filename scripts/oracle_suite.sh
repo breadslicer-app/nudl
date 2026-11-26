@@ -6,6 +6,10 @@
 # Painted supports: paint-* (scripts/make_paint_models.py; Bambu's CLI honours
 # `paint_supports` in a 3MF).
 #
+# Bambu's non-printing parts: vol-* (scripts/make_volume_models.py): an
+# infill-density modifier, a walls modifier, negative volumes, a support
+# enforcer volume (tree and normal manual supports) and a support blocker.
+#
 # Bambu's own trees (support_style tree_slim / tree_strong / tree_hybrid,
 # `TreeSupport.cpp`): *-slim, *-strong, *-hybrid; *-hybrid-user is the hybrid
 # with critical regions only and build plate only (a user's preset). There is
@@ -52,10 +56,17 @@ mushroom-hybrid-user|mushroom.stl|enable_support=1 support_style=tree_hybrid sup
 paint-slope-enforcer-hybrid|paint-slope-enforcer.3mf|enable_support=1 support_style=tree_hybrid
 paint-shelf-blocker-hybrid|paint-shelf-blocker.3mf|enable_support=1 support_style=tree_hybrid
 paint-shelf-tree-manual-hybrid|paint-shelf-enforcer.3mf|enable_support=1 support_type=tree(manual) support_style=tree_hybrid
+vol-infill|vol-infill.3mf|
+vol-walls|vol-walls.3mf|
+vol-negative|vol-negative.3mf|
+vol-enforcer|vol-enforcer.3mf|enable_support=1 support_type=tree(manual)
+vol-enforcer-normal|vol-enforcer.3mf|enable_support=1 support_type=normal(manual)
+vol-blocker|vol-blocker.3mf|enable_support=1
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
 [ -f "$M/paint-shelf-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
+[ -f "$M/vol-blocker.3mf" ] || python -I "$here/scripts/make_volume_models.py" "$M" >/dev/null
 echo "$suite" | while IFS='|' read -r name model sets; do
   [ -n "$name" ] || continue
   if [ "$make_oracles" = "--make-oracles" ] || [ ! -f "$O/$name/oracle.gcode.3mf" ]; then

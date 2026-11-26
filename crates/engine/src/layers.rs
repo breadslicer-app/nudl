@@ -158,50 +158,25 @@ pub(crate) fn plan_adaptive(mesh: &IndexedMesh, max_z: f64, cfg: &PrintConfig) -
 /// polygons with holes, simplified by `cfg.resolution`. Layer 0 is shrunk by
 /// the elephant-foot compensation; its outline before that comes second
 /// (Bambu keeps it as the first layer's `lslices`, which the brim uses).
+/// `negative`, when given, is cut out of each layer first (Bambu's negative
+/// volumes, `slices_to_regions`, before the compensation).
 pub(crate) fn slice_layers(
     mesh: &IndexedMesh,
     specs: &[LayerSpec],
     cfg: &PrintConfig,
+    negative: Option<&[Paths]>,
 ) -> Result<(Vec<ExPolygons>, ExPolygons), SliceError> {
-    // A plane exactly on a flat face is ambiguous. sl1cer counts a face there
-    // as if the plane were just above it (an up-facing face is left out, a
-    // down-facing one kept); libslic3r keeps both. Where a plane sits on a
-    // flat face, also cut just below it and unite the 2 cuts.
-    let flat = flat_face_heights(mesh);
-    let mut zs: Vec<f64> = Vec::with_capacity(specs.len() + 8);
-    // For each layer, the indices of its cuts in `zs`.
-    let mut cuts: Vec<(usize, Option<usize>)> = Vec::with_capacity(specs.len());
-    for s in specs {
-        let on_face = flat.iter().any(|&z| (z - s.slice_z).abs() < COPLANAR_TOLERANCE);
-        let below = on_face.then(|| {
-            zs.push(s.slice_z - COPLANAR_NUDGE);
-            zs.len() - 1
-        });
-        zs.push(s.slice_z);
-        cuts.push((zs.len() - 1, below));
-    }
-    let mut owned = mesh.clone();
-    let stack = sc_sl1cer::slice_mesh_at_heights(&mut owned, &zs).map_err(SliceError::Mesh)?;
-    let cut_layers = stack.layers();
-    let eps = scaled(cfg.resolution) as f64;
+    let cut = cut_layers(mesh, specs, cfg.resolution)?;
     let efc = scaled(cfg.elephant_foot_compensation) as f64;
     let mut first_uncompensated = ExPolygons::new();
-    let layers: Vec<(ExPolygons, Option<ExPolygons>)> = cuts
-        .par_iter()
+    let layers: Vec<(ExPolygons, Option<ExPolygons>)> = cut
+        .into_par_iter()
         .enumerate()
-        .map(|(i, &(at, below))| {
-            let mut paths = Paths::new();
-            for layer in std::iter::once(at).chain(below).map(|k| &cut_layers[k]) {
-                for poly in layer.polygons() {
-                    push_ring(&mut paths, poly.outer().vertices(), true);
-                    for hole in poly.holes() {
-                        push_ring(&mut paths, hole.vertices(), false);
-                    }
-                }
+        .map(|(i, paths)| {
+            let mut polys = nudl_geom::union_ex(&paths);
+            if let Some(neg) = negative.and_then(|n| n.get(i)).filter(|n| !n.is_empty()) {
+                polys = nudl_geom::difference_ex(&nudl_geom::to_paths(&polys), neg);
             }
-            let paths = nudl_geom::simplify(&paths, eps, true);
-            let paths: Paths = paths.into_iter().filter(|p| p.len() >= 3).collect();
-            let polys = nudl_geom::union_ex(&paths);
             if i == 0 && efc > 0.0 {
                 // Bambu's width-aware compensation: the outer wall line plus
                 // its spacing is the narrowest part it pulls in.
@@ -224,6 +199,50 @@ pub(crate) fn slice_layers(
         })
         .collect();
     Ok((layers, first_uncompensated))
+}
+
+/// The rings of `mesh` cut at every layer's `slice_z`, simplified by
+/// `resolution` (mm), with the winding non-zero union expects: what
+/// [`slice_layers`] unites into outlines, and how modifiers and other
+/// volumes are sliced (Bambu slices every volume the same way).
+pub(crate) fn cut_layers(mesh: &IndexedMesh, specs: &[LayerSpec], resolution: f64) -> Result<Vec<Paths>, SliceError> {
+    // A plane exactly on a flat face is ambiguous. sl1cer counts a face there
+    // as if the plane were just above it (an up-facing face is left out, a
+    // down-facing one kept); libslic3r keeps both. Where a plane sits on a
+    // flat face, also cut just below it and unite the 2 cuts.
+    let flat = flat_face_heights(mesh);
+    let mut zs: Vec<f64> = Vec::with_capacity(specs.len() + 8);
+    // For each layer, the indices of its cuts in `zs`.
+    let mut cuts: Vec<(usize, Option<usize>)> = Vec::with_capacity(specs.len());
+    for s in specs {
+        let on_face = flat.iter().any(|&z| (z - s.slice_z).abs() < COPLANAR_TOLERANCE);
+        let below = on_face.then(|| {
+            zs.push(s.slice_z - COPLANAR_NUDGE);
+            zs.len() - 1
+        });
+        zs.push(s.slice_z);
+        cuts.push((zs.len() - 1, below));
+    }
+    let mut owned = mesh.clone();
+    let stack = sc_sl1cer::slice_mesh_at_heights(&mut owned, &zs).map_err(SliceError::Mesh)?;
+    let cut_layers = stack.layers();
+    let eps = scaled(resolution) as f64;
+    Ok(cuts
+        .par_iter()
+        .map(|&(at, below)| {
+            let mut paths = Paths::new();
+            for layer in std::iter::once(at).chain(below).map(|k| &cut_layers[k]) {
+                for poly in layer.polygons() {
+                    push_ring(&mut paths, poly.outer().vertices(), true);
+                    for hole in poly.holes() {
+                        push_ring(&mut paths, hole.vertices(), false);
+                    }
+                }
+            }
+            let paths = nudl_geom::simplify(&paths, eps, true);
+            paths.into_iter().filter(|p| p.len() >= 3).collect()
+        })
+        .collect())
 }
 
 /// How close (mm) a slice plane must be to a flat face to count as on it.

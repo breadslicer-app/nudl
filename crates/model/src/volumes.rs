@@ -1,0 +1,449 @@
+//! Bambu's volume types and per-volume settings: what each part of a 3MF
+//! object is (`ModelVolumeType`: a printed part, a negative volume, a
+//! modifier, a support enforcer or blocker) and the settings a modifier, an
+//! object or a layer range carries, from `Metadata/model_settings.config`
+//! and `Metadata/layer_config_ranges.xml` (`bbs_3mf.cpp`).
+//!
+//! Only parts print. A modifier changes the region settings (Bambu's
+//! `PrintRegionConfig`, `nudl_profile::REGION_KEYS`) of the printed parts it
+//! overlaps, a negative volume is cut out of them, and support volumes join
+//! the painted supports. The settings are kept as Bambu writes them
+//! (`key`, text value); the slicer applies only the region options.
+
+use std::collections::HashMap;
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use quick_xml::events::Event;
+use sc_mesh_core::IndexedMesh;
+
+/// Option name and text value, as Bambu writes them.
+pub type Settings = Vec<(String, String)>;
+
+/// What a part of an object is (Bambu's `ModelVolumeType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VolumeKind {
+    /// A printed part (`normal_part`).
+    #[default]
+    Part,
+    /// Cut out of the parts (`negative_part`).
+    Negative,
+    /// Changes the settings where it overlaps the parts (`modifier_part`).
+    Modifier,
+    /// Supports wherever it is (`support_enforcer`).
+    SupportEnforcer,
+    /// No supports inside it (`support_blocker`).
+    SupportBlocker,
+}
+
+impl VolumeKind {
+    /// Bambu's `ModelVolume::type_from_string`: an unknown subtype is a part.
+    #[must_use]
+    pub fn from_subtype(s: &str) -> Self {
+        match s {
+            "negative_part" => Self::Negative,
+            "modifier_part" => Self::Modifier,
+            "support_enforcer" => Self::SupportEnforcer,
+            "support_blocker" => Self::SupportBlocker,
+            _ => Self::Part,
+        }
+    }
+}
+
+/// A part that does not print (modifier, negative or support volume), in
+/// the same frame as its object's mesh.
+#[derive(Clone, Debug)]
+pub struct Volume {
+    pub kind: VolumeKind,
+    pub mesh: IndexedMesh,
+    /// Its settings (a modifier's overrides; empty for the others).
+    pub settings: Arc<Settings>,
+    pub name: String,
+}
+
+/// Settings for the layers of an object between `min_z` and `max_z`
+/// (mm above its bottom; Bambu's `layer_config_ranges`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerRange {
+    pub min_z: f64,
+    pub max_z: f64,
+    pub settings: Settings,
+}
+
+/// One part of an object in `model_settings.config`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartSettings {
+    pub kind: VolumeKind,
+    pub name: String,
+    pub settings: Settings,
+}
+
+/// What `model_settings.config` and `layer_config_ranges.xml` say about one
+/// object: its own settings, its parts in file order and its layer ranges.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectSettings {
+    pub settings: Settings,
+    pub parts: Vec<PartSettings>,
+    pub layer_ranges: Vec<LayerRange>,
+}
+
+/// Metadata keys that are not print options.
+const NOT_OPTIONS: &[&str] = &[
+    "name",
+    "extruder",
+    "matrix",
+    "source_file",
+    "source_object_id",
+    "source_volume_id",
+    "source_offset_x",
+    "source_offset_y",
+    "source_offset_z",
+    "source_in_inches",
+    "source_in_meters",
+    "mesh_shared",
+    "volume_type",
+    "part_type",
+];
+
+fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+    e.attributes()
+        .flatten()
+        .find(|a| a.key.as_ref() == key)
+        .map(|a| unescape(&String::from_utf8_lossy(&a.value)))
+}
+
+/// XML text with its entities (`&amp;`...) resolved; as is when malformed.
+fn unescape(text: &str) -> String {
+    quick_xml::escape::unescape(text).map_or_else(|_| text.to_owned(), std::borrow::Cow::into_owned)
+}
+
+/// The settings of the build items of the 3MF at `path`, in build order;
+/// `None` when the file has no Bambu settings.
+#[must_use]
+pub fn read_3mf_settings(path: &Path) -> Option<Vec<ObjectSettings>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut text = String::new();
+    zip.by_name("Metadata/model_settings.config").ok()?.read_to_string(&mut text).ok()?;
+    let mut by_id = parse_settings(&text);
+    let mut model = String::new();
+    zip.by_name("3D/3dmodel.model").ok()?.read_to_string(&mut model).ok()?;
+    let (resources, build) = model_objects(&model);
+    // Layer ranges are keyed by the 1-based index of the object among the
+    // model's objects (`bbs_3mf.cpp`: `m_layer_config_ranges.find(index + 1)`).
+    let mut ranges_text = String::new();
+    if zip
+        .by_name("Metadata/layer_config_ranges.xml")
+        .ok()
+        .is_some_and(|mut f| f.read_to_string(&mut ranges_text).is_ok())
+    {
+        for (index, ranges) in parse_layer_ranges(&ranges_text) {
+            if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
+                by_id.entry(id.clone()).or_default().layer_ranges = ranges;
+            }
+        }
+    }
+    Some(build.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect())
+}
+
+/// `object id` -> its settings and parts.
+pub(crate) fn parse_settings(text: &str) -> HashMap<String, ObjectSettings> {
+    let mut out = HashMap::new();
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut object: Option<(String, ObjectSettings)> = None;
+    let mut in_part = false;
+    // Depth of tags that are neither objects nor parts (a plate, a mesh
+    // stat), whose metadata is not the object's.
+    let mut other = 0usize;
+    loop {
+        let (e, has_children) = match reader.read_event() {
+            Ok(Event::Start(e)) => (e.into_owned(), true),
+            Ok(Event::Empty(e)) => (e.into_owned(), false),
+            Ok(Event::End(e)) => {
+                match e.name().as_ref() {
+                    b"part" | b"volume" => in_part = false,
+                    b"object" => {
+                        if let Some((id, o)) = object.take() {
+                            out.insert(id, o);
+                        }
+                        in_part = false;
+                    }
+                    b"metadata" => {}
+                    _ if object.is_some() => other = other.saturating_sub(1),
+                    _ => {}
+                }
+                continue;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => continue,
+        };
+        match e.name().as_ref() {
+            b"object" => {
+                object = Some((attr(&e, b"id").unwrap_or_default(), ObjectSettings::default()));
+            }
+            b"part" | b"volume" => {
+                if let Some((_, o)) = &mut object {
+                    o.parts.push(PartSettings {
+                        kind: VolumeKind::from_subtype(&attr(&e, b"subtype").unwrap_or_default()),
+                        ..PartSettings::default()
+                    });
+                    in_part = has_children;
+                }
+            }
+            b"metadata" => {
+                let (Some(key), Some(value)) = (attr(&e, b"key"), attr(&e, b"value")) else { continue };
+                let Some((_, o)) = &mut object else { continue };
+                if other > 0 {
+                    continue;
+                }
+                match o.parts.last_mut() {
+                    Some(p) if in_part => {
+                        if key == "name" {
+                            p.name = value;
+                        } else if key == "volume_type" || key == "part_type" {
+                            // Older files: the type as metadata.
+                            p.kind = VolumeKind::from_subtype(&value);
+                        } else if !NOT_OPTIONS.contains(&key.as_str()) {
+                            p.settings.push((key, value));
+                        }
+                    }
+                    _ => {
+                        if !NOT_OPTIONS.contains(&key.as_str()) {
+                            o.settings.push((key, value));
+                        }
+                    }
+                }
+            }
+            _ => {
+                if has_children && object.is_some() {
+                    other += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The model's object resources in file order, and the build items' object
+/// ids in build order.
+fn model_objects(model: &str) -> (Vec<String>, Vec<String>) {
+    let mut reader = quick_xml::Reader::from_str(model);
+    let (mut resources, mut build) = (Vec::new(), Vec::new());
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                b"object" => resources.extend(attr(&e, b"id")),
+                b"item" => build.extend(attr(&e, b"objectid")),
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (resources, build)
+}
+
+/// `layer_config_ranges.xml`: (1-based object index, its ranges).
+fn parse_layer_ranges(text: &str) -> Vec<(usize, Vec<LayerRange>)> {
+    let mut out: Vec<(usize, Vec<LayerRange>)> = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut option: Option<String> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.name().as_ref() {
+                b"object" => {
+                    let id = attr(&e, b"id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    out.push((id, Vec::new()));
+                }
+                b"range" => {
+                    let z = |k: &[u8]| attr(&e, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                    if let Some((_, ranges)) = out.last_mut() {
+                        ranges.push(LayerRange {
+                            min_z: z(b"min_z"),
+                            max_z: z(b"max_z"),
+                            settings: Settings::new(),
+                        });
+                    }
+                }
+                b"option" => option = attr(&e, b"opt_key"),
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                if let (Some(key), Some((_, ranges))) = (option.take(), out.last_mut())
+                    && let Some(r) = ranges.last_mut()
+                {
+                    let value = unescape(String::from_utf8_lossy(&t).trim());
+                    r.settings.push((key, value));
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.name().as_ref() == b"option" {
+                    option = None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out.retain(|(id, r)| *id > 0 && !r.is_empty());
+    out
+}
+
+/// Where a [`BedVolume`] is.
+#[derive(Clone, Debug)]
+pub enum BedShape {
+    /// A closed mesh in bed space.
+    Mesh(IndexedMesh),
+    /// Everything of the plate's parts inside `hull` (bed space, mm,
+    /// counter-clockwise) on layers whose slicing plane is in
+    /// `min_z..max_z`: an object's own settings or one of its layer ranges.
+    Prism { hull: Vec<[f64; 2]>, min_z: f64, max_z: f64 },
+}
+
+/// A non-printing volume or a settings region of the plate, for the
+/// slicer.
+#[derive(Clone, Debug)]
+pub struct BedVolume {
+    /// [`VolumeKind::Modifier`] for an object's settings and layer ranges.
+    pub kind: VolumeKind,
+    pub shape: BedShape,
+    pub settings: Arc<Settings>,
+    pub name: String,
+}
+
+/// Whether `settings` change any region option (an object's settings that
+/// only name it or pick its filament change nothing here).
+#[must_use]
+pub fn has_region_settings(settings: &[(String, String)]) -> bool {
+    settings.iter().any(|(k, _)| nudl_profile::is_region_key(k))
+}
+
+/// An object's own settings and its layer ranges as settings regions, for
+/// an object whose footprint is `hull` and that spans `min_z..max_z` on the
+/// bed. Its region settings cover the whole object; each layer range covers
+/// its heights above the object's bottom.
+#[must_use]
+pub fn settings_regions(
+    hull: &[[f64; 2]],
+    min_z: f64,
+    max_z: f64,
+    settings: &[(String, String)],
+    ranges: &[LayerRange],
+) -> Vec<BedVolume> {
+    let mut out = Vec::new();
+    if has_region_settings(settings) {
+        out.push(BedVolume {
+            kind: VolumeKind::Modifier,
+            shape: BedShape::Prism {
+                hull: hull.to_vec(),
+                min_z: f64::NEG_INFINITY,
+                max_z: f64::INFINITY,
+            },
+            settings: Arc::new(settings.to_vec()),
+            name: "object settings".to_owned(),
+        });
+    }
+    for r in ranges.iter().filter(|r| has_region_settings(&r.settings)) {
+        out.push(BedVolume {
+            kind: VolumeKind::Modifier,
+            shape: BedShape::Prism {
+                hull: hull.to_vec(),
+                min_z: min_z + r.min_z,
+                max_z: (min_z + r.max_z).min(max_z + 1.0),
+            },
+            settings: Arc::new(r.settings.clone()),
+            name: format!("layers {:.2}-{:.2} mm", r.min_z, r.max_z),
+        });
+    }
+    out
+}
+
+/// The settings of `objects` (with each object's name) that nudl cannot
+/// apply: Bambu keeps them per object (layer height, supports, brim, the
+/// wall generator...), while nudl slices the plate with one set. Each is
+/// `(object name, keys)`.
+#[must_use]
+pub fn object_only_settings<'a>(objects: impl IntoIterator<Item = (&'a str, &'a [(String, String)], &'a [LayerRange])>) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for (name, settings, ranges) in objects {
+        let mut keys: Vec<String> = settings
+            .iter()
+            .chain(ranges.iter().flat_map(|r| r.settings.iter()))
+            .map(|(k, _)| k.clone())
+            .filter(|k| !nudl_profile::is_region_key(k))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if !keys.is_empty() {
+            out.push((name.to_owned(), keys));
+        }
+    }
+    out
+}
+
+/// The kind of each of an object's `parts` leaves: from the file's part
+/// list when it lists as many parts, else all printed.
+#[must_use]
+pub fn part_kinds(settings: Option<&ObjectSettings>, parts: usize) -> Vec<VolumeKind> {
+    match settings {
+        Some(s) if s.parts.len() == parts => s.parts.iter().map(|p| p.kind).collect(),
+        _ => vec![VolumeKind::Part; parts],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_parts_types_and_settings() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="8">
+    <metadata key="name" value="shark"/>
+    <metadata key="extruder" value="1"/>
+    <metadata key="sparse_infill_density" value="30%"/>
+    <metadata face_count="109936"/>
+    <part id="6" subtype="normal_part">
+      <metadata key="name" value="body"/>
+      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+      <mesh_stat face_count="109936" edges_fixed="0"/>
+    </part>
+    <part id="7" subtype="modifier_part">
+      <metadata key="name" value="Generic-Cube"/>
+      <metadata key="outer_wall_speed" value="60,nil"/>
+      <metadata key="wall_loops" value="4"/>
+      <mesh_stat face_count="12"/>
+    </part>
+    <part id="9" subtype="support_blocker"/>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+  </plate>
+</config>"#;
+        let by_id = parse_settings(xml);
+        let o = &by_id["8"];
+        assert_eq!(o.settings, vec![("sparse_infill_density".to_owned(), "30%".to_owned())]);
+        let kinds: Vec<VolumeKind> = o.parts.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, vec![VolumeKind::Part, VolumeKind::Modifier, VolumeKind::SupportBlocker]);
+        assert_eq!(o.parts[1].name, "Generic-Cube");
+        assert_eq!(
+            o.parts[1].settings,
+            vec![("outer_wall_speed".to_owned(), "60,nil".to_owned()), ("wall_loops".to_owned(), "4".to_owned())]
+        );
+        assert!(o.parts[0].settings.is_empty());
+    }
+
+    #[test]
+    fn reads_layer_ranges() {
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n <object id=\"2\">\n  <range min_z=\"2\" max_z=\"5.5\">\n   <option opt_key=\"sparse_infill_density\">40%</option>\n   <option opt_key=\"layer_height\">0.2</option>\n  </range>\n </object>\n</objects>";
+        let r = parse_layer_ranges(xml);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, 2);
+        assert_eq!(r[0].1[0].min_z, 2.0);
+        assert_eq!(r[0].1[0].max_z, 5.5);
+        assert_eq!(r[0].1[0].settings[0], ("sparse_infill_density".to_owned(), "40%".to_owned()));
+        assert_eq!(r[0].1[0].settings.len(), 2);
+    }
+}

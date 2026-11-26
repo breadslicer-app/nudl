@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 nudl-geom.workspace = true
 nudl-paint.workspace = true
+nudl-profile.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
 sc-mesh-core.workspace = true

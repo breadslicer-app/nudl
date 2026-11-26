@@ -18,9 +18,11 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub mod flush;
+mod regions;
 mod slots;
 mod walls;
 
+pub use regions::{REGION_KEYS, is_region_key};
 pub use slots::{MAX_SLOTS, Slot};
 pub use walls::WallSequence;
 

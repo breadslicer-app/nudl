@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
 
 use crate::LoadError;
+use crate::volumes::{BedShape, BedVolume, LayerRange, Settings, Volume, VolumeKind, has_region_settings, settings_regions};
 use crate::vec3::{IDENTITY, M3, V3, mat_mul, mul};
 
 /// Where and how an object stands on the bed.
@@ -69,6 +70,14 @@ pub struct Object {
     /// `paint_supports`, edited with a `nudl_paint::TriangleSelector` on
     /// `mesh`). Empty when nothing is painted.
     pub support_paint: Arc<PaintData>,
+    /// Its parts that do not print (Bambu's modifiers, negative volumes,
+    /// support enforcers and blockers), in file order and in the same frame
+    /// as `mesh`.
+    pub volumes: Arc<Vec<Volume>>,
+    /// The object's own settings (`model_settings.config`), as written.
+    pub settings: Arc<Settings>,
+    /// Its layer range settings (`layer_config_ranges.xml`).
+    pub layer_ranges: Arc<Vec<LayerRange>>,
 }
 
 /// The mesh of an object in bed space, and its bounds.
@@ -101,7 +110,50 @@ impl Object {
             },
             filaments: vec![(0, 0)],
             support_paint: Arc::default(),
+            volumes: Arc::default(),
+            settings: Arc::default(),
+            layer_ranges: Arc::default(),
         }
+    }
+
+    /// Whether the object has volumes or settings that change how it
+    /// slices (see [`Self::bed_volumes`]).
+    #[must_use]
+    pub fn has_volumes(&self) -> bool {
+        !self.volumes.is_empty() || has_region_settings(&self.settings) || !self.layer_ranges.is_empty()
+    }
+
+    /// The object's non-printing volumes and settings regions in bed space,
+    /// in Bambu's order: its own settings, its layer ranges, then its
+    /// volumes in file order. Empty when it has none.
+    #[must_use]
+    pub fn bed_volumes(&self) -> Vec<BedVolume> {
+        if !self.has_volumes() {
+            return Vec::new();
+        }
+        let pts = self.linear_points();
+        let (off, min, max) = self.offset_for(&pts);
+        let m = self.placement.linear();
+        let hull = crate::hull::hull_2d(pts.iter().map(|p| [p[0] + off[0], p[1] + off[1]]).collect());
+        let mut out = settings_regions(&hull, min[2], max[2], &self.settings, &self.layer_ranges);
+        for v in self.volumes.iter() {
+            let vertices = v
+                .mesh
+                .vertices()
+                .iter()
+                .map(|p| {
+                    let q = mul(&m, [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+                    Vertex::new([(q[0] + off[0]) as f32, (q[1] + off[1]) as f32, (q[2] + off[2]) as f32])
+                })
+                .collect();
+            out.push(BedVolume {
+                kind: v.kind,
+                shape: BedShape::Mesh(IndexedMesh::new(None, vertices, v.mesh.faces().to_vec())),
+                settings: Arc::clone(&v.settings),
+                name: v.name.clone(),
+            });
+        }
+        out
     }
 
     /// Whether the object has painted supports.
@@ -377,8 +429,111 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
 
     // Group the leaves by the top-level node they hang from. A file whose
     // only root is a group (a 3MF's build) has its objects one level down.
+    let project = crate::is_project_file(path);
+    let file_filaments = if project { crate::filaments::read_3mf_filaments(path) } else { None };
+    let file_settings = if project { crate::volumes::read_3mf_settings(path) } else { None };
+    let groups = object_groups(graph, &leaves, file_settings.as_ref().map(Vec::len));
+
+    let many = groups.len() > 1;
+    let mut objects = Vec::new();
+    for (i, (name, ids)) in groups.into_iter().enumerate() {
+        let settings = file_settings.as_ref().and_then(|f| f.get(i));
+        let kinds = crate::volumes::part_kinds(settings, ids.len());
+        let printed: Vec<sc_scene::NodeId> =
+            ids.iter().zip(&kinds).filter(|(_, k)| **k == VolumeKind::Part).map(|(&id, _)| id).collect();
+        let paint = crate::leaves_support_paint(graph, &printed);
+        let mut parts = Vec::new();
+        let mut volumes = Vec::new();
+        for (k, (&leaf, &kind)) in ids.iter().zip(&kinds).enumerate() {
+            let mesh = sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?;
+            if kind == VolumeKind::Part {
+                parts.push(mesh);
+            } else {
+                let part = settings.and_then(|s| s.parts.get(k));
+                volumes.push(Volume {
+                    kind,
+                    mesh,
+                    settings: Arc::new(part.map(|p| p.settings.clone()).unwrap_or_default()),
+                    name: part.map(|p| p.name.clone()).unwrap_or_default(),
+                });
+            }
+        }
+        // The filaments of the printed parts only.
+        let runs = file_filaments.as_ref().and_then(|f| f.get(i)).map(|f| {
+            let mut f = f.clone();
+            if f.parts.len() == kinds.len() && kinds.iter().any(|k| *k != VolumeKind::Part) {
+                f.parts = f.parts.into_iter().zip(&kinds).filter(|(_, k)| **k == VolumeKind::Part).map(|(p, _)| p).collect();
+            }
+            filament_runs(&f, &parts)
+        });
+        let mesh = merge(&parts);
+        if mesh.vertices().is_empty() {
+            continue;
+        }
+        let name = name.unwrap_or_else(|| if many { format!("{stem} {}", i + 1) } else { stem.clone() });
+        // Keep the file's own layout (a 3MF of several objects): the object
+        // starts where it was, relative to the group; the caller recentres
+        // or arranges.
+        let (lo, hi) = crate::bounds(&mesh);
+        let at = [
+            f64::from(lo[0] + hi[0]) / 2.0,
+            f64::from(lo[1] + hi[1]) / 2.0,
+        ];
+        // The volumes move with the mesh, which `Object::new` centres.
+        let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        for v in &mut volumes {
+            for p in &mut v.mesh.vertices {
+                for (k, ck) in c.iter().enumerate() {
+                    p[k] -= ck;
+                }
+            }
+        }
+        let mut object = Object::new(name, mesh, at);
+        if let Some(runs) = runs {
+            object.filaments = runs;
+        }
+        object.support_paint = Arc::new(paint);
+        object.volumes = Arc::new(volumes);
+        if let Some(s) = settings {
+            object.settings = Arc::new(s.settings.clone());
+            object.layer_ranges = Arc::new(s.layer_ranges.clone());
+        }
+        objects.push(object);
+    }
+    if objects.is_empty() {
+        return Err(err(&"no triangles"));
+    }
+    // Move the group so its footprint is centred on `center`.
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for o in &objects {
+        let (a, b) = o.world_bounds();
+        for k in 0..2 {
+            lo[k] = lo[k].min(a[k]);
+            hi[k] = hi[k].max(b[k]);
+        }
+    }
+    let shift = [center[0] - (lo[0] + hi[0]) / 2.0, center[1] - (lo[1] + hi[1]) / 2.0];
+    for o in &mut objects {
+        o.placement.position[0] += shift[0];
+        o.placement.position[1] += shift[1];
+    }
+    Ok(objects)
+}
+
+/// The leaves grouped by object: by the top-level node they hang from (a
+/// file whose only root is a group, a 3MF's build, has its objects one level
+/// down), with the object's name when it has one. All in one group when
+/// nothing groups them. `items`, when the file says how many objects it
+/// has (a Bambu project's build items), stops there: a one-object project's
+/// parts stay one object.
+pub(crate) fn object_groups(
+    graph: &sc_scene::Scene,
+    leaves: &[sc_scene::NodeId],
+    items: Option<usize>,
+) -> Vec<(Option<String>, Vec<sc_scene::NodeId>)> {
     let mut tops: Vec<sc_scene::NodeId> = graph.roots().to_vec();
     while let [only] = tops[..]
+        && items != Some(1)
         && let Some(sc_scene::NodeKind::Group { children }) = graph.node(only).map(|n| &n.kind)
         && !children.is_empty()
     {
@@ -387,7 +542,7 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
     let mut groups: Vec<(Option<String>, Vec<sc_scene::NodeId>)> = Vec::new();
     for &root in &tops {
         let mut under = Vec::new();
-        collect_leaves(graph, root, &leaves, &mut under);
+        collect_leaves(graph, root, leaves, &mut under);
         if under.is_empty() {
             continue;
         }
@@ -410,64 +565,9 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
         groups.push((name, under));
     }
     if groups.is_empty() {
-        groups.push((None, leaves.clone()));
+        groups.push((None, leaves.to_vec()));
     }
-
-    let many = groups.len() > 1;
-    let file_filaments = if crate::is_project_file(path) {
-        crate::filaments::read_3mf_filaments(path)
-    } else {
-        None
-    };
-    let mut objects = Vec::new();
-    for (i, (name, ids)) in groups.into_iter().enumerate() {
-        let paint = crate::leaves_support_paint(graph, &ids);
-        let mut parts = Vec::new();
-        for leaf in ids {
-            parts.push(sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?);
-        }
-        let runs = file_filaments
-            .as_ref()
-            .and_then(|f| f.get(i))
-            .map(|f| filament_runs(f, &parts));
-        let mesh = merge(&parts);
-        if mesh.vertices().is_empty() {
-            continue;
-        }
-        let name = name.unwrap_or_else(|| if many { format!("{stem} {}", i + 1) } else { stem.clone() });
-        // Keep the file's own layout (a 3MF of several objects): the object
-        // starts where it was, relative to the group; the caller recentres
-        // or arranges.
-        let (lo, hi) = crate::bounds(&mesh);
-        let at = [
-            f64::from(lo[0] + hi[0]) / 2.0,
-            f64::from(lo[1] + hi[1]) / 2.0,
-        ];
-        let mut object = Object::new(name, mesh, at);
-        if let Some(runs) = runs {
-            object.filaments = runs;
-        }
-        object.support_paint = Arc::new(paint);
-        objects.push(object);
-    }
-    if objects.is_empty() {
-        return Err(err(&"no triangles"));
-    }
-    // Move the group so its footprint is centred on `center`.
-    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for o in &objects {
-        let (a, b) = o.world_bounds();
-        for k in 0..2 {
-            lo[k] = lo[k].min(a[k]);
-            hi[k] = hi[k].max(b[k]);
-        }
-    }
-    let shift = [center[0] - (lo[0] + hi[0]) / 2.0, center[1] - (lo[1] + hi[1]) / 2.0];
-    for o in &mut objects {
-        o.placement.position[0] += shift[0];
-        o.placement.position[1] += shift[1];
-    }
-    Ok(objects)
+    groups
 }
 
 /// The face runs of an object from its 3MF filaments: by triangle range

@@ -22,7 +22,6 @@ macro_rules! outln {
     }};
 }
 
-mod bridge;
 mod printers;
 
 use std::path::{Path, PathBuf};
@@ -43,7 +42,6 @@ USAGE:
   nudl check <file.gcode.3mf|.gcode>...
   nudl compare <reference> <candidate> [--strict]
   nudl printers | send | status    Print over the LAN (`nudl printers` for help)
-  nudl bridge | remote             The daemon that keeps the printers connected (`nudl bridge help`)
 
 CHECK / COMPARE:
   Checks what would make a print fail (package integrity, MD5, extrusion
@@ -98,8 +96,6 @@ fn run() -> Result<()> {
         Some("printers") => printers::printers_cmd(&args[1..]),
         Some("send") => printers::send_cmd(&args[1..]),
         Some("status") => printers::status_cmd(&args[1..]),
-        Some("bridge") => bridge::bridge_cmd(&args[1..]),
-        Some("remote") => bridge::remote_cmd(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             out!("{USAGE}");
             Ok(())
@@ -281,11 +277,14 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
 
     let t = Instant::now();
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
-    let (mesh, parts, paint) = nudl_model::load_on_bed_painted(&a.model, center)?;
-    let paint = nudl_model::mesh_support_facets(&mesh, &paint);
+    let model = nudl_model::load_on_bed_volumes(&a.model, center)?;
+    let (mesh, parts) = (model.mesh, model.parts);
+    let paint = nudl_model::mesh_support_facets(&mesh, &model.paint);
+    let volumes = engine_volumes(model.volumes.iter(), &raw, a.bed, true);
     let t_load = t.elapsed();
     colour_notes(&a.model, 1);
     support_paint_notes(&cfg, &paint);
+    volume_notes(&cfg, &volumes, &model.object_only);
 
     let name = a
         .model
@@ -299,11 +298,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     };
 
     if bench {
-        return bench_runs(&mesh, &paint, &cfg, &raw, &options, &name, a.runs, t_load);
+        return bench_runs(&mesh, &paint, &volumes, &cfg, &raw, &options, &name, a.runs, t_load);
     }
 
     let t = Instant::now();
-    let print = nudl_engine::slice_plate_painted(&mesh, &plate_objects(&parts), &paint, &cfg)?;
+    let print = nudl_engine::slice_plate_volumes(&mesh, &plate_objects(&parts), &paint, &volumes, &cfg)?;
     let t_slice = t.elapsed();
 
     let t = Instant::now();
@@ -426,12 +425,34 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         all_paint.extend(f.clone());
     }
     support_paint_notes(&cfg, &all_paint);
+    // Modifiers and negative volumes act on every slot's parts they meet;
+    // an object's support volumes go with its own slot.
+    let bed_volumes: Vec<(usize, Vec<nudl_model::BedVolume>)> = objects.iter().map(|o| (o.slot(), o.bed_volumes())).collect();
+    let object_only = nudl_model::volumes::object_only_settings(
+        objects.iter().map(|o| (o.name.as_str(), o.settings.as_slice(), o.layer_ranges.as_slice())),
+    );
+    let slot_volumes: Vec<nudl_engine::Volumes> = by_slot
+        .iter()
+        .map(|(slot, _)| {
+            let mut v = engine_volumes(bed_volumes.iter().flat_map(|(_, v)| v.iter()), &raw, a.bed, false);
+            let own = engine_volumes(bed_volumes.iter().filter(|(s, _)| s == slot).flat_map(|(_, v)| v.iter()), &raw, a.bed, true);
+            v.enforcers = own.enforcers;
+            v.blockers = own.blockers;
+            v
+        })
+        .collect();
+    if let Some(v) = slot_volumes.first() {
+        let mut all = v.clone();
+        all.enforcers = slot_volumes.iter().flat_map(|v| v.enforcers.iter().cloned()).collect();
+        volume_notes(&cfg, &all, &object_only);
+    }
     let no_paint = nudl_engine::SupportFacets::default();
     let prints: Vec<(usize, nudl_engine::SlicedPrint)> = by_slot
         .par_iter()
-        .map(|(slot, mesh)| {
+        .zip(&slot_volumes)
+        .map(|((slot, mesh), volumes)| {
             let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
-            nudl_engine::slice_plate_painted(mesh, &plate, painted, &cfg).map(|p| (*slot, p))
+            nudl_engine::slice_plate_volumes(mesh, &plate, painted, volumes, &cfg).map(|p| (*slot, p))
         })
         .collect::<Result<_, _>>()?;
     // A project's filament changes by height (one filament per object).
@@ -495,6 +516,55 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     Ok(())
 }
 
+/// The engine's volumes from a 3MF's (bed space): modifiers (with `raw`,
+/// the configuration `cfg` was made from, for their regions) and negative
+/// volumes, and the support volumes when `supports`.
+fn engine_volumes<'a>(
+    volumes: impl IntoIterator<Item = &'a nudl_model::BedVolume>,
+    raw: &nudl_profile::RawConfig,
+    bed: BedType,
+    supports: bool,
+) -> nudl_engine::Volumes {
+    use nudl_model::{BedShape, VolumeKind};
+    let mut out = nudl_engine::Volumes {
+        base: Some((raw.clone(), bed)),
+        ..nudl_engine::Volumes::default()
+    };
+    for v in volumes {
+        match (&v.shape, v.kind) {
+            (shape, VolumeKind::Modifier) => out.modifiers.push(nudl_engine::Modifier {
+                shape: match shape {
+                    BedShape::Mesh(m) => nudl_engine::VolumeShape::Mesh(m.clone()),
+                    BedShape::Prism { hull, min_z, max_z } => nudl_engine::VolumeShape::Prism {
+                        footprint: hull.clone(),
+                        min_z: *min_z,
+                        max_z: *max_z,
+                    },
+                },
+                settings: v.settings.as_ref().clone(),
+            }),
+            (BedShape::Mesh(m), VolumeKind::Negative) => out.negatives.push(m.clone()),
+            (BedShape::Mesh(m), VolumeKind::SupportEnforcer) if supports => out.enforcers.push(m.clone()),
+            (BedShape::Mesh(m), VolumeKind::SupportBlocker) if supports => out.blockers.push(m.clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Tells what of a 3MF's volumes and settings cannot take effect.
+fn volume_notes(cfg: &PrintConfig, volumes: &nudl_engine::Volumes, object_only: &[(String, Vec<String>)]) {
+    if let Some(note) = nudl_engine::support_volume_note(cfg, volumes) {
+        eprintln!("warning: {note}");
+    }
+    for (name, keys) in object_only {
+        eprintln!(
+            "note: {name}: its own {} not applied (nudl slices the plate with one set; per-region settings are)",
+            keys.join(", ")
+        );
+    }
+}
+
 /// The engine's objects from the file's parts (none for a single part: the
 /// whole mesh is one object).
 fn plate_objects(parts: &[nudl_model::Footprint]) -> Vec<nudl_engine::PlateObject> {
@@ -514,6 +584,7 @@ fn plate_objects(parts: &[nudl_model::Footprint]) -> Vec<nudl_engine::PlateObjec
 fn bench_runs(
     mesh: &sc_mesh_core::IndexedMesh,
     paint: &nudl_engine::SupportFacets,
+    volumes: &nudl_engine::Volumes,
     cfg: &PrintConfig,
     raw: &nudl_profile::RawConfig,
     options: &WriterOptions,
@@ -525,7 +596,7 @@ fn bench_runs(
     let mut totals = Vec::with_capacity(runs);
     for _ in 0..runs.max(1) {
         let t = Instant::now();
-        let print = nudl_engine::slice_plate_painted(mesh, &[], paint, cfg)?;
+        let print = nudl_engine::slice_plate_volumes(mesh, &[], paint, volumes, cfg)?;
         let exported = export_gcode_3mf(&print, cfg, raw, options, name)?;
         let total = t.elapsed();
         totals.push(total);

@@ -408,7 +408,7 @@ pub(crate) fn split_walls(
                 closed: false,
                 width,
                 height: p.height,
-                speed_cap: 0.0,
+                speed_cap: p.speed_cap,
             });
             caps.push(cap);
             degrees.push(degree);

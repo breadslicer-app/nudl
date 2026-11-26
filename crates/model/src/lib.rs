@@ -6,9 +6,12 @@
 //! - [`arrange`]: Bambu's arrange (no-fit polygons, `Arrange.cpp`).
 //! - [`Object::auto_orient`]: Bambu's auto-orient (`Orient.cpp`).
 //!
-//! Only geometry is read. A 3MF from MakerWorld or Bambu Studio carries its
-//! author's printer, filament and process settings; nudl ignores them on
-//! purpose, so opening a project never changes the user's setup.
+//! A 3MF from MakerWorld or Bambu Studio carries its author's printer,
+//! filament and process settings; nudl ignores them on purpose, so opening a
+//! project never changes the user's setup. What belongs to the model is
+//! read: each object's filaments ([`filaments`]) and its non-printing parts
+//! and per-region settings ([`volumes`]: modifiers, negative volumes,
+//! support volumes, objects' settings and layer ranges).
 
 mod arrange;
 pub mod filaments;
@@ -17,6 +20,7 @@ mod object;
 mod orient;
 mod project;
 mod vec3;
+pub mod volumes;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +31,7 @@ pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slo
 pub use orient::best_up;
 pub use project::{SaveError, project_scene, save_project, write_project};
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
+pub use volumes::{BedShape, BedVolume, LayerRange, Settings, Volume, VolumeKind};
 
 use std::fmt;
 use std::path::Path;
@@ -130,15 +135,63 @@ pub fn load_on_bed_parts(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh
 ///
 /// When the file cannot be read or parsed, or holds no triangles.
 pub fn load_on_bed_painted(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh, Vec<Footprint>, PaintData), LoadError> {
+    load_on_bed_volumes(path, center).map(|l| (l.mesh, l.parts, l.paint))
+}
+
+/// What [`load_on_bed_volumes`] loads.
+#[derive(Clone, Debug)]
+pub struct BedModel {
+    /// The printed parts merged, on the bed.
+    pub mesh: IndexedMesh,
+    /// Each printed part's footprint.
+    pub parts: Vec<Footprint>,
+    /// The painted supports on `mesh`'s faces.
+    pub paint: PaintData,
+    /// The non-printing volumes and settings regions (Bambu's modifiers,
+    /// negative volumes, support volumes, objects' settings and layer
+    /// ranges), on the bed, in Bambu's order.
+    pub volumes: Vec<BedVolume>,
+    /// Settings of the file's objects that only Bambu's per-object slicing
+    /// applies: `(object name, keys)` (see
+    /// [`volumes::object_only_settings`]).
+    pub object_only: Vec<(String, Vec<String>)>,
+}
+
+/// [`load_on_bed_painted`], also giving a 3MF's non-printing volumes and
+/// settings regions (see [`volumes`]). Only printed parts are in the mesh:
+/// a modifier or a support volume never prints.
+///
+/// # Errors
+///
+/// When the file cannot be read or parsed, or holds no triangles.
+pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, LoadError> {
     let err = |e: &dyn fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
-    let leaves = sc_sl1cer::sliceable_leaves(&loaded.graph).map_err(|e| err(&e))?;
+    let all_leaves = sc_sl1cer::sliceable_leaves(&loaded.graph).map_err(|e| err(&e))?;
+    // Each leaf's object and kind, from the file's settings.
+    let settings = if is_project_file(path) { volumes::read_3mf_settings(path) } else { None };
+    let mut leaves = Vec::new();
+    // (object index, kind, leaf, part index in its object)
+    let mut others = Vec::new();
+    let groups = object::object_groups(&loaded.graph, &all_leaves, settings.as_ref().map(Vec::len));
+    let mut object_of_leaf = Vec::new();
+    for (i, (_, ids)) in groups.iter().enumerate() {
+        let kinds = volumes::part_kinds(settings.as_ref().and_then(|s| s.get(i)), ids.len());
+        for (k, (&leaf, &kind)) in ids.iter().zip(&kinds).enumerate() {
+            if kind == VolumeKind::Part {
+                leaves.push(leaf);
+                object_of_leaf.push(i);
+            } else {
+                others.push((i, kind, leaf, k));
+            }
+        }
+    }
     let paint = leaves_support_paint(&loaded.graph, &leaves);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
     // Each part's range of vertices.
     let mut ranges = Vec::new();
-    for leaf in leaves {
+    for &leaf in &leaves {
         let m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
         let base = u32::try_from(vertices.len()).map_err(|_| err(&"model too large"))?;
         vertices.extend_from_slice(m.vertices());
@@ -153,8 +206,54 @@ pub fn load_on_bed_painted(path: &Path, center: (f64, f64)) -> Result<(IndexedMe
         return Err(err(&"no triangles"));
     }
     let mut mesh = IndexedMesh::new(None, vertices, faces);
-    place(&mut mesh, center);
+    let shift = place(&mut mesh, center);
     let placed = mesh.vertices();
+    // The settings regions of each object, over its printed parts.
+    let mut bed_volumes = Vec::new();
+    if let Some(all) = &settings {
+        for (i, s) in all.iter().enumerate().take(groups.len()) {
+            if !volumes::has_region_settings(&s.settings) && s.layer_ranges.is_empty() {
+                continue;
+            }
+            let vs: Vec<[f64; 3]> = ranges
+                .iter()
+                .zip(&object_of_leaf)
+                .filter(|(_, o)| **o == i)
+                .flat_map(|(r, _)| placed[r.clone()].iter().map(|v| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]))
+                .collect();
+            if vs.is_empty() {
+                continue;
+            }
+            let (lo, hi) = vs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+            let hull = hull::hull_2d(vs.iter().map(|v| [v[0], v[1]]).collect());
+            bed_volumes.extend(volumes::settings_regions(&hull, lo, hi, &s.settings, &s.layer_ranges));
+        }
+    }
+    for &(i, kind, leaf, k) in &others {
+        let mut m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
+        for v in &mut m.vertices {
+            for (c, d) in shift.iter().enumerate() {
+                v[c] += d;
+            }
+        }
+        let part = settings.as_ref().and_then(|s| s.get(i)).and_then(|s| s.parts.get(k));
+        bed_volumes.push(BedVolume {
+            kind,
+            shape: BedShape::Mesh(IndexedMesh::new(None, m.vertices, m.faces)),
+            settings: std::sync::Arc::new(part.map(|p| p.settings.clone()).unwrap_or_default()),
+            name: part.map(|p| p.name.clone()).unwrap_or_default(),
+        });
+    }
+    let names: Vec<String> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, (n, _))| n.clone().unwrap_or_else(|| format!("object {}", i + 1)))
+        .collect();
+    let object_only = settings.as_ref().map_or_else(Vec::new, |all| {
+        volumes::object_only_settings(
+            all.iter().zip(&names).map(|(s, n)| (n.as_str(), s.settings.as_slice(), s.layer_ranges.as_slice())),
+        )
+    });
     let parts = ranges
         .into_iter()
         .filter(|r| !r.is_empty())
@@ -174,7 +273,13 @@ pub fn load_on_bed_painted(path: &Path, center: (f64, f64)) -> Result<(IndexedMe
             }
         })
         .collect();
-    Ok((mesh, parts, paint))
+    Ok(BedModel {
+        mesh,
+        parts,
+        paint,
+        volumes: bed_volumes,
+        object_only,
+    })
 }
 
 /// The painted supports of `leaves` merged in that order (the faces of each
@@ -273,8 +378,9 @@ pub fn plate_support_facets(objects: &[Object]) -> Vec<(usize, SupportFacets)> {
     support_facets_by_slot(painted.iter().map(|(o, w)| (&w.mesh, &*o.support_paint, o.filaments.as_slice())))
 }
 
-/// Moves `mesh` so its footprint is centred on `center` and it rests on Z = 0.
-pub fn place(mesh: &mut IndexedMesh, center: (f64, f64)) {
+/// Moves `mesh` so its footprint is centred on `center` and it rests on Z = 0;
+/// returns the shift.
+pub fn place(mesh: &mut IndexedMesh, center: (f64, f64)) -> [f32; 3] {
     let (lo, hi) = bounds(mesh);
     let shift = [
         center.0 as f32 - (lo[0] + hi[0]) / 2.0,
@@ -286,4 +392,5 @@ pub fn place(mesh: &mut IndexedMesh, center: (f64, f64)) {
             v[i] += shift[i];
         }
     }
+    shift
 }

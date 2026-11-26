@@ -319,7 +319,10 @@ impl WallOrder {
     }
 }
 
-/// Orders layer `li`. `fills[i]` are the infill groups of `islands[i]`.
+/// Orders layer `li`. `fills[i]` are the infill groups of `islands[i]`;
+/// `caps[i]`, when given, the outer and inner wall speed limits of
+/// `islands[i]` (a modifier region slower than the plate).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn order_layer(
     islands: &[IslandWalls],
     fills: Vec<Vec<FillGroup>>,
@@ -328,6 +331,7 @@ pub(crate) fn order_layer(
     seams: &Seams,
     li: usize,
     order: WallOrder,
+    caps: &[(f64, f64)],
 ) -> Vec<ExtrusionPath> {
     struct Island {
         /// Arachne walls, already in Bambu's print order.
@@ -339,16 +343,23 @@ pub(crate) fn order_layer(
     let mut pending: Vec<Island> = islands
         .iter()
         .zip(fills)
-        .map(|(walls, fill)| {
+        .enumerate()
+        .map(|(k, (walls, fill))| {
+            let (outer_cap, inner_cap) = caps.get(k).copied().unwrap_or((0.0, 0.0));
             // Arachne islands print their own walls (`loops` only mirrors
             // them for the seam placer).
-            let arachne = if walls.arachne.is_empty() {
+            let mut arachne = if walls.arachne.is_empty() {
                 Vec::new()
             } else {
                 crate::perimeters::arachne::wall_paths(&walls.arachne, height, &|p, inner| {
                     if seams.nearest() { p.clone() } else { seams.place_loop(li, p, inner, start) }
                 })
             };
+            if outer_cap > 0.0 || inner_cap > 0.0 {
+                for p in &mut arachne {
+                    p.speed_cap = if p.role == Role::OuterWall { outer_cap } else { inner_cap };
+                }
+            }
             let kept: Vec<&crate::perimeters::WallLoop> = if walls.arachne.is_empty() {
                 walls.loops.iter().filter(|lp| lp.path.len() >= 3).collect()
             } else {
@@ -371,7 +382,7 @@ pub(crate) fn order_layer(
                         closed: true,
                         width: lp.width,
                         height,
-                        speed_cap: 0.0,
+                        speed_cap: if lp.depth == 0 { outer_cap } else { inner_cap },
                     };
                     (path, lp.depth > 0)
                 })

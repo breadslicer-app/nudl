@@ -107,6 +107,7 @@ fn grow(p: &Paths, d: f64) -> Paths {
 }
 
 /// Step 1 output for one layer.
+#[derive(Default)]
 struct Detected {
     /// Top and bottom parts of the outline (slices level).
     top_slice: Paths,
@@ -117,9 +118,11 @@ struct Detected {
     internal: Paths,
 }
 
-fn detect(outlines: &[Paths], fills: &[Paths], i: usize, outer_width: f64) -> Detected {
+/// `own` is the region's part of layer `i` (the layer's outline when it
+/// has one region); the layers next to it count whole (Bambu's `lslices`).
+fn detect(outlines: &[Paths], own: &Paths, fills: &[Paths], i: usize, outer_width: f64) -> Detected {
     let n = outlines.len();
-    let outline = &outlines[i];
+    let outline = own;
     let off = scaled(outer_width) as f64 / 10.0;
     let mut top_slice = if i + 1 < n {
         opening(&nudl_geom::difference(outline, &outlines[i + 1]), off)
@@ -886,10 +889,172 @@ pub(crate) fn classify(
     let n = outlines.len();
     let det: Vec<Detected> = (0..n)
         .into_par_iter()
-        .map(|i| detect(outlines, fills, i, widths[i].outer))
+        .map(|i| detect(outlines, &outlines[i], fills, i, widths[i].outer))
         .collect();
+    finish(outlines, fills, info, widths, cfg, det, None)
+}
 
-    let shells: Vec<(Paths, Paths)> = if cfg.top_shell_layers == 0 && cfg.bottom_shell_layers == 0 {
+/// One print region for [`classify_regions`]: its part of each layer
+/// (`own`), its infill area (`fills`), line widths and settings.
+pub(crate) struct RegionLayers<'a> {
+    pub(crate) own: &'a [Paths],
+    pub(crate) fills: &'a [Paths],
+    pub(crate) widths: &'a [LayerWidths],
+    pub(crate) cfg: &'a PrintConfig,
+}
+
+/// The vertical shells' inputs shared by every region when there are
+/// several (Bambu's `top_bottom_surfaces_all_regions`).
+struct Shared<'a> {
+    /// Per layer: every region's top and bottom surfaces, grown.
+    caches: &'a [(Paths, Paths)],
+    /// Per layer: every region's infill area and the layer's outline
+    /// inside the thickest walls (`cache.holes`).
+    holes: &'a [Paths],
+    ranges: Option<&'a RangeIntersect<'a>>,
+}
+
+/// [`classify`] for a layer stack split into print regions (Bambu's
+/// `PrintObject::prepare_infill` over `num_printing_regions() > 1`): each
+/// region's top and bottom are what of it the whole layers above and below
+/// do not cover, and the vertical shells see every region's surfaces.
+/// `multi` is where the objects with several regions are (`None`: the whole
+/// plate): Bambu decides per object, and an object with one region keeps
+/// the one-region vertical shells.
+pub(crate) fn classify_regions(
+    outlines: &[Paths],
+    regions: &[RegionLayers<'_>],
+    info: &[LayerInfo],
+    multi: Option<&Paths>,
+) -> Vec<Vec<LayerSurfaces>> {
+    let n = outlines.len();
+    let dets: Vec<Vec<Detected>> = regions
+        .iter()
+        .map(|r| {
+            (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    if r.own[i].is_empty() {
+                        Detected::default()
+                    } else {
+                        detect(outlines, &r.own[i], r.fills, i, r.widths[i].outer)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    // `discover_vertical_shells`' cache over all regions.
+    let caches: Vec<(Paths, Paths)> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let (mut top, mut bottom) = (Paths::new(), Paths::new());
+            let (mut tops, mut bottoms) = (0, 0);
+            for (r, det) in regions.iter().zip(&dets) {
+                let e = 0.05 * scaled(spacing(r.widths[i].solid, info[i].height)) as f64;
+                if !det[i].top_slice.is_empty() {
+                    top.extend(grow(&det[i].top_slice, e));
+                    tops += 1;
+                }
+                if !det[i].bottom_slice.is_empty() {
+                    bottom.extend(grow(&det[i].bottom_slice, e));
+                    bottoms += 1;
+                }
+            }
+            // One region's offset is already united.
+            let u = |p: Paths, n: usize| if n < 2 { p } else { nudl_geom::union(&p) };
+            (u(top, tops), u(bottom, bottoms))
+        })
+        .collect();
+    let holes: Vec<Paths> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let mut holes = Paths::new();
+            let mut parts = 0;
+            let mut perimeter_offset = 0.0f64;
+            let mut min_spacing = f64::MAX;
+            for r in regions {
+                let w = &r.widths[i];
+                if r.cfg.wall_loops > 0 {
+                    let ext_w = scaled(w.outer) as f64;
+                    let ext_sp = scaled(spacing(w.outer, info[i].height)) as f64;
+                    let sp = scaled(spacing(w.inner, info[i].height)) as f64;
+                    perimeter_offset = perimeter_offset.max(0.5 * (ext_w + ext_sp) + f64::from(r.cfg.wall_loops - 1) * sp);
+                    min_spacing = min_spacing.min(ext_sp.min(sp));
+                }
+                if !r.fills[i].is_empty() {
+                    holes.extend(r.fills[i].iter().cloned());
+                    parts += 1;
+                }
+            }
+            let outline = match multi {
+                Some(m) if !outlines[i].is_empty() => &nudl_geom::intersection(&outlines[i], m),
+                _ => &outlines[i],
+            };
+            if perimeter_offset > 0.0 && !outline.is_empty() {
+                let grown = nudl_geom::offset(outline, 0.3 * min_spacing, Join::Miter);
+                let shrunk = nudl_geom::offset(&grown, -perimeter_offset - 0.3 * min_spacing, Join::Miter);
+                if !shrunk.is_empty() {
+                    holes.extend(shrunk);
+                    parts += 1;
+                }
+            }
+            if parts < 2 { holes } else { nudl_geom::union(&holes) }
+        })
+        .collect();
+    let longest = regions
+        .iter()
+        .flat_map(|r| (0..n).map(move |i| shell_range(i, n, info, r.cfg)))
+        .map(|(lo, hi)| hi - lo)
+        .max()
+        .unwrap_or(1);
+    let enabled = regions.iter().any(|r| r.cfg.ensure_vertical_shell_thickness == "enabled");
+    let ranges = enabled.then(|| RangeIntersect::new(&holes, longest));
+    regions
+        .iter()
+        .zip(dets)
+        .map(|(r, det)| {
+            let shared = Shared {
+                caches: &caches,
+                holes: &holes,
+                ranges: ranges.as_ref(),
+            };
+            finish(outlines, r.fills, info, r.widths, r.cfg, det, Some(&shared))
+        })
+        .collect()
+}
+
+/// Steps 2 to 5 of [`classify`] for one region, from its detected surfaces.
+fn finish(
+    outlines: &[Paths],
+    fills: &[Paths],
+    info: &[LayerInfo],
+    widths: &[LayerWidths],
+    cfg: &PrintConfig,
+    det: Vec<Detected>,
+    shared: Option<&Shared<'_>>,
+) -> Vec<LayerSurfaces> {
+    let n = outlines.len();
+    let shells: Vec<(Paths, Paths)> = if let Some(sh) = shared {
+        if cfg.top_shell_layers == 0 && cfg.bottom_shell_layers == 0 {
+            det.iter().map(|d| (Paths::new(), d.internal.clone())).collect()
+        } else {
+            let partial = cfg.ensure_vertical_shell_thickness != "enabled";
+            (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    if det[i].internal.is_empty() {
+                        return (Paths::new(), Paths::new());
+                    }
+                    let range = shell_range(i, n, info, cfg);
+                    let h = match (partial, sh.ranges) {
+                        (false, Some(r)) => r.query(range.0, range.1),
+                        _ => sh.holes[i].clone(),
+                    };
+                    vertical_shells(i, range, h, &det, sh.caches, outlines, info, widths)
+                })
+                .collect()
+        }
+    } else if cfg.top_shell_layers == 0 && cfg.bottom_shell_layers == 0 {
         det.iter()
             .map(|d| (Paths::new(), d.internal.clone()))
             .collect()

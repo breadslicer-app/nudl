@@ -355,3 +355,41 @@ fn a_saved_project_keeps_geometry_placement_and_painting() {
         assert!((alo - blo).abs() < 1e-2 && (ahi - bhi).abs() < 1e-2, "{alo} {ahi} / {blo} {bhi}");
     }
 }
+
+#[test]
+fn a_3mf_keeps_bambus_modifiers_and_support_volumes_apart() {
+    let dir = std::env::temp_dir().join(format!("nudl-model-volumes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/make_volume_models.py");
+    let ok = std::process::Command::new("python")
+        .args(["-I", script, dir.to_str().unwrap()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("python not available: skipped");
+        return;
+    }
+    // The bed path: only the printed part is in the mesh.
+    let walls = load_on_bed_volumes(&dir.join("vol-walls.3mf"), (128.0, 128.0)).unwrap();
+    assert_eq!(walls.mesh.faces().len(), 12);
+    assert_eq!(walls.volumes.len(), 1);
+    assert_eq!(walls.volumes[0].kind, VolumeKind::Modifier);
+    assert!(walls.volumes[0].settings.iter().any(|(k, v)| k == "wall_loops" && v == "4"));
+    let BedShape::Mesh(m) = &walls.volumes[0].shape else { panic!("a modifier is a mesh") };
+    let (lo, hi) = bounds(m);
+    assert!((lo[2] - 4.0).abs() < 1e-3 && (hi[2] - 16.0).abs() < 1e-3, "{lo:?} {hi:?}");
+    let negative = load_on_bed_volumes(&dir.join("vol-negative.3mf"), (128.0, 128.0)).unwrap();
+    assert_eq!(negative.volumes.iter().filter(|v| v.kind == VolumeKind::Negative).count(), 2);
+    // The plate's objects: one object, its volumes beside the mesh, in bed
+    // space where the mesh is.
+    let objects = load_objects(&dir.join("vol-enforcer.3mf"), [128.0, 128.0]).unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].mesh.faces().len(), 24);
+    let bed = objects[0].bed_volumes();
+    assert_eq!(bed.len(), 1);
+    assert_eq!(bed[0].kind, VolumeKind::SupportEnforcer);
+    let BedShape::Mesh(m) = &bed[0].shape else { panic!("a mesh") };
+    let (lo, hi) = bounds(m);
+    assert!((lo[0] - 124.0).abs() < 1e-3 && (hi[1] - 122.0).abs() < 1e-3 && (lo[2] - 10.0).abs() < 1e-3, "{lo:?} {hi:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

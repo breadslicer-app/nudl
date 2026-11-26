@@ -41,6 +41,7 @@ mod seam;
 mod support;
 mod surfaces;
 pub mod toolpath;
+mod volumes;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ mod tests;
 pub use fill::{SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, record_substitutions, substitutions};
 pub use nudl_paint::SupportFacets;
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
+pub use volumes::{Modifier, VolumeShape, Volumes};
 
 /// Why painted supports would not print, as Bambu warns (`Print::validate`:
 /// "Support enforcers are used but support is not enabled"): painted
@@ -56,6 +58,18 @@ pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 #[must_use]
 pub fn support_paint_note(cfg: &PrintConfig, paint: &SupportFacets) -> Option<SupportPaintNote> {
     if paint.enforcers.is_empty() {
+        return None;
+    }
+    let s = &cfg.support;
+    let on = s.enable || (!s.kind.starts_with("tree") && s.enforce_layers > 0);
+    (!on).then_some(SupportPaintNote::SupportsOff)
+}
+
+/// [`support_paint_note`] for support enforcer volumes (Bambu warns the
+/// same for them).
+#[must_use]
+pub fn support_volume_note(cfg: &PrintConfig, volumes: &Volumes) -> Option<SupportPaintNote> {
+    if volumes.enforcers.is_empty() {
         return None;
     }
     let s = &cfg.support;
@@ -154,6 +168,25 @@ pub fn slice_plate_painted(
     paint: &SupportFacets,
     cfg: &PrintConfig,
 ) -> Result<SlicedPrint, SliceError> {
+    slice_plate_volumes(mesh, objects, paint, &Volumes::default(), cfg)
+}
+
+/// [`slice_plate_painted`] with Bambu's non-printing volumes (see
+/// [`Volumes`]): modifiers split the layers into print regions with their
+/// own settings, negative volumes are cut out of `mesh`, and support
+/// enforcer and blocker volumes join the painted supports. `mesh` holds the
+/// printed parts only.
+///
+/// # Errors
+///
+/// See [`SliceError`].
+pub fn slice_plate_volumes(
+    mesh: &IndexedMesh,
+    objects: &[PlateObject],
+    paint: &SupportFacets,
+    volumes: &Volumes,
+    cfg: &PrintConfig,
+) -> Result<SlicedPrint, SliceError> {
     let mut timings = Vec::new();
     let mut clock = Instant::now();
     let mut lap = |name: &'static str, timings: &mut Vec<(&'static str, Duration)>| {
@@ -174,6 +207,7 @@ pub fn slice_plate_painted(
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }
+    let regions = volumes::Regions::generate(mesh, volumes, cfg);
     // Seam visibility only needs the mesh: it runs beside slicing and the
     // walls.
     let seam_setup = seam::SeamPosition::parse(&cfg.seam_position);
@@ -181,7 +215,12 @@ pub fn slice_plate_painted(
         || seam::Visibility::for_setup(mesh, seam_setup),
         || -> Result<_, SliceError> {
             let t = Instant::now();
-            let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg)?;
+            let negative = if volumes.negatives.is_empty() {
+                None
+            } else {
+                Some(volumes::slice_volumes(&volumes.negatives, &specs, cfg.resolution)?)
+            };
+            let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg, negative.as_deref())?;
             let mut specs = specs.clone();
             // Layers above the last one with anything in it are not printed.
             while slices.last().is_some_and(Vec::is_empty) {
@@ -191,28 +230,68 @@ pub fn slice_plate_painted(
             if slices.is_empty() {
                 return Err(SliceError::Empty);
             }
+            // The print regions of each layer (`slices_to_regions`).
+            let split = match &regions {
+                Some(r) => {
+                    let cuts = volumes
+                        .modifiers
+                        .par_iter()
+                        .enumerate()
+                        .map(|(m, v)| if r.modifier_used(m) { volumes::slice_modifier(v, &specs, cfg.resolution) } else { Ok(Vec::new()) })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    r.split(&slices, &cuts)
+                }
+                None => Vec::new(),
+            };
             let t_slice = t.elapsed();
             let widths: Vec<LayerWidths> = (0..specs.len())
                 .map(|i| LayerWidths::for_layer(cfg, i == 0))
                 .collect();
             let outlines: Vec<Paths> = slices.par_iter().map(|s| nudl_geom::to_paths(s)).collect();
-            let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
-                .into_par_iter()
-                .map(|i| {
-                    let nb = perimeters::Neighbours {
-                        upper: outlines.get(i + 1),
-                        lower: if i > 0 { outlines.get(i - 1) } else { None },
-                    };
-                    perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb)
-                })
-                .collect();
-            Ok((slices, first_uncompensated, specs, widths, outlines, walls, t_slice, t.elapsed() - t_slice))
+            let nb = |i: usize| perimeters::Neighbours {
+                upper: outlines.get(i + 1),
+                lower: if i > 0 { outlines.get(i - 1) } else { None },
+            };
+            let (walls, region_walls) = match &regions {
+                None => {
+                    let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
+                        .into_par_iter()
+                        .map(|i| perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb(i)))
+                        .collect();
+                    (walls, None)
+                }
+                Some(r) => {
+                    // Per layer: its islands, and each island's region with each region's infill area.
+                    type LayerRegionWalls = (Vec<perimeters::IslandWalls>, (Vec<usize>, Vec<Paths>));
+                    let rw: Vec<LayerRegionWalls> = (0..slices.len())
+                        .into_par_iter()
+                        .map(|i| {
+                            let w: Vec<LayerWidths> = r.configs.iter().map(|c| LayerWidths::for_layer(c, i == 0)).collect();
+                            let mut out = volumes::make_walls(i, &split[i], specs[i].height(), &w, &r.configs, nb(i));
+                            // Gap fill of a slower region.
+                            for (isl, &reg) in out.islands.iter_mut().zip(&out.island_region) {
+                                let cap = volumes::speed_cap(cfg, &r.configs[reg], Role::GapFill, i == 0);
+                                if cap > 0.0 {
+                                    for p in &mut isl.gap_fill {
+                                        p.speed_cap = cap;
+                                    }
+                                }
+                            }
+                            (out.islands, (out.island_region, out.fills))
+                        })
+                        .collect();
+                    let (walls, info): (Vec<_>, Vec<_>) = rw.into_iter().unzip();
+                    (walls, Some(info))
+                }
+            };
+            Ok((slices, first_uncompensated, specs, widths, outlines, walls, region_walls, split, t_slice, t.elapsed() - t_slice))
         },
     );
-    let (slices, first_uncompensated, specs, widths, outlines, mut walls, t_slice, t_walls) = front?;
+    let (slices, first_uncompensated, specs, widths, outlines, mut walls, region_walls, split, t_slice, t_walls) = front?;
     // Fuzzy skin moves the wall loops before anything follows them (Bambu
-    // fuzzes the loop polygons in the perimeter generator).
-    if cfg.fuzzy_skin.kind != "none" {
+    // fuzzes the loop polygons in the perimeter generator; per region, in
+    // `volumes::make_walls`).
+    if cfg.fuzzy_skin.kind != "none" && region_walls.is_none() {
         walls.par_iter_mut().enumerate().for_each(|(i, islands)| fuzzy::apply(islands, i, &cfg.fuzzy_skin));
     }
     lap("front", &mut timings);
@@ -256,7 +335,37 @@ pub fn slice_plate_painted(
             fill_origin: fill_objects[0],
         })
         .collect();
-    let surfaces = surfaces::classify(&outlines, &fills, &info, &widths, cfg);
+    // Per print region (one, the plate's, without modifiers).
+    let region_widths: Vec<Vec<LayerWidths>> = match &regions {
+        Some(r) => r.configs.iter().map(|c| (0..specs.len()).map(|i| LayerWidths::for_layer(c, i == 0)).collect()).collect(),
+        None => Vec::new(),
+    };
+    let surfaces: Vec<Vec<surfaces::LayerSurfaces>> = match (&regions, &region_walls) {
+        (Some(r), Some(rw)) => {
+            let own: Vec<Vec<Paths>> =
+                (0..r.configs.len()).map(|k| split.par_iter().map(|l| nudl_geom::to_paths(&l[k])).collect()).collect();
+            let fills_r: Vec<Vec<Paths>> = (0..r.configs.len()).map(|k| rw.iter().map(|(_, f)| f[k].clone()).collect()).collect();
+            let inputs: Vec<surfaces::RegionLayers<'_>> = (0..r.configs.len())
+                .map(|k| surfaces::RegionLayers {
+                    own: &own[k],
+                    fills: &fills_r[k],
+                    widths: &region_widths[k],
+                    cfg: &r.configs[k],
+                })
+                .collect();
+            // The objects modifiers reach (Bambu's regions are per object).
+            let multi: Option<Paths> = (objects.len() > 1).then(|| {
+                let reached: Paths = objects
+                    .iter()
+                    .filter(|o| r.reaches(o.bounds))
+                    .map(|o| o.footprint.iter().map(|p| nudl_geom::point_mm(p[0], p[1])).collect())
+                    .collect();
+                if reached.is_empty() { reached } else { nudl_geom::offset(&reached, nudl_geom::scaled(1.0) as f64, nudl_geom::Join::Miter) }
+            });
+            surfaces::classify_regions(&outlines, &inputs, &info, multi.as_ref())
+        }
+        _ => vec![surfaces::classify(&outlines, &fills, &info, &widths, cfg)],
+    };
     lap("surfaces", &mut timings);
 
     let support_heights: Vec<support::Layer> = specs
@@ -267,16 +376,29 @@ pub fn slice_plate_painted(
         })
         .collect();
     let slice_z: Vec<f64> = specs.iter().map(|s| s.slice_z).collect();
-    let painted = support::paint::project(paint, &slice_z);
-    if !paint.is_empty() {
+    let mut painted = support::paint::project(paint, &slice_z);
+    if !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
+        let (enforcers, blockers) = rayon::join(
+            || volumes::slice_volumes(&volumes.enforcers, &specs, cfg.resolution),
+            || volumes::slice_volumes(&volumes.blockers, &specs, cfg.resolution),
+        );
+        painted.add_volumes(enforcers?, blockers?);
+    }
+    if !paint.is_empty() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
         lap("support paint", &mut timings);
     }
     let support = support::generate(&slices, &support_heights, &painted, cfg);
     // Bambu's own trees (slim, strong, hybrid) print on layers of their own.
     let tree_layers = if matches!(support::generator(cfg), support::Generator::Tree(_)) {
-        let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = surfaces
-            .iter()
-            .map(|s| s.bridges.iter().filter(|b| !b.internal).map(|b| (nudl_geom::union_ex(&b.area), b.angle_deg)).collect())
+        let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = (0..specs.len())
+            .map(|i| {
+                surfaces
+                    .iter()
+                    .flat_map(|r| r[i].bridges.iter())
+                    .filter(|b| !b.internal)
+                    .map(|b| (nudl_geom::union_ex(&b.area), b.angle_deg))
+                    .collect()
+            })
             .collect();
         let ((x0, y0), (x1, y1)) = mesh_xy_bounds(mesh).unwrap_or(((0.0, 0.0), (0.0, 0.0)));
         let bbox = (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1));
@@ -290,7 +412,19 @@ pub fn slice_plate_painted(
     let infill: Vec<Vec<Vec<fill::FillGroup>>> = (0..specs.len())
         .into_par_iter()
         .map(|i| {
-            let mut fills = infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[i], &widths[i], cfg, specs[i].top, &fill_objects);
+            let mut fills = match &regions {
+                Some(r) => {
+                    let inputs: Vec<infill::RegionFill<'_>> = (0..r.configs.len())
+                        .map(|k| infill::RegionFill {
+                            surfaces: &surfaces[k][i],
+                            widths: &region_widths[k][i],
+                            cfg: &r.configs[k],
+                        })
+                        .collect();
+                    infill::make_region_fills(i, specs[i].height(), &walls[i], &inputs, specs[i].top, &fill_objects)
+                }
+                None => infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[0][i], &widths[i], cfg, specs[i].top, &fill_objects),
+            };
             // Ironing goes with the island it lies on, after its infill
             // (`order_layer` keeps it last).
             let ironing = ironing::make(
@@ -323,6 +457,18 @@ pub fn slice_plate_painted(
         .zip(infill)
         .enumerate()
         .map(|(i, (islands, fills))| {
+            // Wall speed limits of the islands of slower regions.
+            let caps: Vec<(f64, f64)> = match (&regions, &region_walls) {
+                (Some(r), Some(rw)) => rw[i]
+                    .0
+                    .iter()
+                    .map(|&k| {
+                        let c = &r.configs[k];
+                        (volumes::speed_cap(cfg, c, Role::OuterWall, i == 0), volumes::speed_cap(cfg, c, Role::InnerWall, i == 0))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             let ordered = ordering::order_layer(
                 islands,
                 fills,
@@ -331,6 +477,7 @@ pub fn slice_plate_painted(
                 &seams,
                 i,
                 ordering::WallOrder::for_layer(cfg, i),
+                &caps,
             );
             let (mut paths, mut speed_caps, mut overhang_degrees) = if i == 0 {
                 (ordered, Vec::new(), Vec::new())

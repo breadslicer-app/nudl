@@ -144,6 +144,19 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   applies Bambu's rules. Enforcers with supports off are told (`support_paint_note`), never silent. Test projects:
   `scripts/make_paint_models.py` (paint-* oracles in `oracle_suite.sh`); check a real project's strings with
   `cargo run --profile quick-release -p nudl-model --example paint_roundtrip -- <file.3mf>`.
+- Bambu's modifier parts, negative volumes and support enforcer/blocker volumes: `nudl_model::volumes` reads part
+  types and settings from `model_settings.config` (+ `layer_config_ranges.xml`); only printed parts go into the mesh
+  (`load_on_bed_volumes`, `Object::volumes` / `bed_volumes`). The engine's `slice_plate_volumes` (`volumes.rs`) ports
+  Bambu's regions: `generate_print_object_regions` (only `nudl_profile::REGION_KEYS` apply; `"60,nil"` keeps the base
+  entry), `slices_to_regions`, `Layer::make_perimeters` grouping, `surfaces::classify_regions` (multi-region shells only
+  on objects a modifier reaches, as Bambu decides per object) and `infill::make_region_fills` (`group_fills` merge).
+  No volumes: the old path runs untouched (`--gcode` md5s must stay identical). A region slower than the plate gets
+  `speed_cap`s (a faster one is not applied). Objects' own settings and layer ranges are prism modifiers; object-only
+  keys are told, not applied. Test projects: `scripts/make_volume_models.py` (vol-* in `oracle_suite.sh`; their
+  Application must not be Bambu's: its CLI crashes on a "Bambu" 3MF without `project_settings.config`). See what nudl
+  reads: `cargo run --profile quick-release -p nudl-model --example volumes -- <file.3mf>`.
+- Known normal-support gap with enforcers (painted or volume): Bambu's support reaches ~1.5 mm past the enforced area
+  and adds layers of its own (vol-enforcer-normal: body -47%, 171 vs 115 layers); the tree support has no such gap.
 - The GUI's support brush (L) is Bambu's painter gizmo: `apps/gui/src/paint.rs` (welded mesh + BVH per mesh, overlay
   in chunks of `CHUNK` faces rebuilt from `TriangleSelector::take_touched`, undo `History`) and `app/paint_mode.rs`
   (mouse, panel). `Object::support_paint` is written on mouse up only; that is what slices again. Ctrl+S saves the

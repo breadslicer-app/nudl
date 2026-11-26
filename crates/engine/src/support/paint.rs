@@ -54,6 +54,32 @@ impl PaintLayers {
     pub(crate) fn enforcer_layers(&self) -> usize {
         self.enforcers.iter().rposition(|p| !p.is_empty()).map_or(0, |i| i + 1)
     }
+
+    /// Adds the support enforcer and blocker volumes' cuts per layer
+    /// (Bambu's `slice_support_enforcers` / `slice_support_blockers`, which
+    /// the painted areas are appended to).
+    pub(crate) fn add_volumes(&mut self, enforcers: Vec<Paths>, blockers: Vec<Paths>) {
+        fn merge(dst: &mut Vec<Paths>, add: Vec<Paths>) {
+            if add.iter().all(Vec::is_empty) {
+                return;
+            }
+            if dst.is_empty() {
+                *dst = add;
+                return;
+            }
+            dst.resize(dst.len().max(add.len()), Paths::new());
+            dst.par_iter_mut().zip(add).for_each(|(d, a)| {
+                if d.is_empty() {
+                    *d = a;
+                } else if !a.is_empty() {
+                    d.extend(a);
+                    *d = nudl_geom::union(d);
+                }
+            });
+        }
+        merge(&mut self.enforcers, enforcers);
+        merge(&mut self.blockers, blockers);
+    }
 }
 
 /// Bambu's face orientation for slab slicing, on XY scaled to its 10 nm

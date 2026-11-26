@@ -463,3 +463,87 @@ fn hybrid_trees_follow_the_paint() {
     let (lo, _) = above(sliced_painted(&auto, &block)).unwrap();
     assert!(lo > 130.0, "blocked side still supported from {lo}");
 }
+
+fn volumes_on(modifiers: Vec<crate::Modifier>) -> crate::Volumes {
+    crate::Volumes {
+        base: Some((nudl_profile::bundled::a1_standard_pla().unwrap().merged(), BedType::TexturedPei)),
+        modifiers,
+        ..crate::Volumes::default()
+    }
+}
+
+fn modifier(lo: [f32; 3], hi: [f32; 3], sets: &[(&str, &str)]) -> crate::Modifier {
+    crate::Modifier {
+        shape: crate::VolumeShape::Mesh(cuboid(lo, hi)),
+        settings: sets.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+    }
+}
+
+fn sparse_mm(print: &SlicedPrint, layer: usize) -> f64 {
+    print.layers[layer].paths.iter().filter(|p| p.role == Role::SparseInfill).map(ExtrusionPath::length_mm).sum()
+}
+
+/// Bambu's modifiers: a region with its own settings where the modifier
+/// overlaps the part; the modifier itself never prints.
+#[test]
+fn modifiers_change_their_region_only() {
+    let cfg = a1_config();
+    let cube = cuboid([100.0, 100.0, 0.0], [130.0, 130.0, 20.0]);
+    let plain = slice(&cube, &cfg).unwrap();
+    // Wider than the part in X and taller: only its overlap counts.
+    let dense = volumes_on(vec![modifier([110.0, 90.0, 4.0], [140.0, 140.0, 16.0], &[("sparse_infill_density", "60%")])]);
+    let print = crate::slice_plate_volumes(&cube, &[], &crate::SupportFacets::default(), &dense, &cfg).unwrap();
+    assert_eq!(print.layers.len(), plain.layers.len());
+    assert!(print.bounds.1.0 < 130.5, "the modifier printed: {:?}", print.bounds);
+    assert!(sparse_mm(&print, 50) > 2.0 * sparse_mm(&plain, 50), "{} vs {}", sparse_mm(&print, 50), sparse_mm(&plain, 50));
+    assert!((sparse_mm(&print, 90) - sparse_mm(&plain, 90)).abs() < 1.0);
+    // Walls: its region gets 4 walls (3 inner) of its own, also along its
+    // edge.
+    let walls = volumes_on(vec![modifier([110.0, 90.0, 4.0], [140.0, 140.0, 16.0], &[("wall_loops", "4"), ("outer_wall_speed", "60,nil")])]);
+    let print = crate::slice_plate_volumes(&cube, &[], &crate::SupportFacets::default(), &walls, &cfg).unwrap();
+    let inner = |p: &SlicedPrint, l: usize| count(p, l, Role::InnerWall);
+    assert!(inner(&print, 50) >= inner(&plain, 50) + 3, "{} vs {}", inner(&print, 50), inner(&plain, 50));
+    assert_eq!(inner(&print, 90), inner(&plain, 90));
+    // Its outer walls are capped to its speed.
+    let l = &print.layers[50];
+    let capped = l.paths.iter().zip(&l.speed_caps).filter(|(p, c)| p.role == Role::OuterWall && **c == 60.0).count();
+    assert!(capped >= 1, "no outer wall at 60 mm/s");
+    // A modifier that changes nothing makes no region.
+    let same = volumes_on(vec![modifier([110.0, 90.0, 4.0], [140.0, 140.0, 16.0], &[("wall_loops", "2"), ("enable_support", "1")])]);
+    let print = crate::slice_plate_volumes(&cube, &[], &crate::SupportFacets::default(), &same, &cfg).unwrap();
+    assert_eq!(print.layers, plain.layers);
+}
+
+/// Negative volumes are cut out; support volumes join the painted supports.
+#[test]
+fn negative_and_support_volumes() {
+    let cfg = a1_config();
+    let cube = cuboid([100.0, 100.0, 0.0], [130.0, 130.0, 10.0]);
+    let hole = crate::Volumes {
+        negatives: vec![cuboid([110.0, 110.0, -1.0], [120.0, 120.0, 11.0])],
+        ..crate::Volumes::default()
+    };
+    let print = crate::slice_plate_volumes(&cube, &[], &crate::SupportFacets::default(), &hole, &cfg).unwrap();
+    // The hole has walls of its own: 2 more loops.
+    assert_eq!(count(&print, 20, Role::OuterWall), 2);
+    let enforcer = cuboid([108.0, 123.0, 5.0], [123.0, 133.0, 10.5]);
+    let manual = config_with(&[("enable_support", "1"), ("support_type", "tree(manual)")]);
+    let none = crate::slice_plate_volumes(&shelf(), &[], &crate::SupportFacets::default(), &crate::Volumes::default(), &manual).unwrap();
+    assert!(support_x(&none).is_none());
+    let enforced = crate::Volumes {
+        enforcers: vec![enforcer.clone()],
+        ..crate::Volumes::default()
+    };
+    let print = crate::slice_plate_volumes(&shelf(), &[], &crate::SupportFacets::default(), &enforced, &manual).unwrap();
+    let (lo, hi) = support_x(&print).expect("supports under the enforcer");
+    assert!(lo < 115.0 && hi < 126.0, "support from {lo} to {hi}");
+    let auto = config_with(&[("enable_support", "1"), ("support_type", "tree(auto)")]);
+    let blocked = crate::Volumes {
+        blockers: vec![enforcer],
+        ..crate::Volumes::default()
+    };
+    let (lo, _) = support_x(&crate::slice_plate_volumes(&shelf(), &[], &crate::SupportFacets::default(), &blocked, &auto).unwrap()).unwrap();
+    assert!(lo > 130.0, "blocked side still supported from {lo}");
+    let off = config_with(&[("enable_support", "0")]);
+    assert_eq!(crate::support_volume_note(&off, &enforced), Some(crate::SupportPaintNote::SupportsOff));
+}
