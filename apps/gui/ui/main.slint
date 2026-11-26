@@ -493,9 +493,10 @@ export component MainWindow inherits Window {
         x: root.width - Theme.inspector-width - 448px;
         y: Theme.topbar-height + 8px;
         width: 440px;
-        height: 650px;
+        // As tall as its content (the progress and status lines come and go), within the window.
+        height: min(printer-card.preferred-height, root.height - self.y - 8px);
         close-policy: PopupClosePolicy.close-on-click-outside;
-        Rectangle {
+        printer-card := Rectangle {
             background: Theme.raised;
             border-color: Theme.border-strong;
             border-width: 1px;
@@ -632,7 +633,6 @@ export component MainWindow inherits Window {
                         new-code.text = "";
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
                 Text {
                     text: Strings.print-options;
                     font-size: Theme.font-xs;

@@ -1853,10 +1853,16 @@ impl App {
                 save("plate-paths.png");
                 self.ui.set_show_paths(false);
                 self.request_render();
+                // The dialog at its tallest: progress bar and status line.
+                self.ui.set_send_busy(true);
+                self.ui.set_send_progress(0.6);
+                self.ui.set_send_status("Enviando a 192.168.1.10…".into());
                 self.ui.invoke_show_printer();
             }
             7 => {
                 save("printer.png");
+                self.ui.set_send_busy(false);
+                self.ui.set_send_status("".into());
                 self.ui.invoke_close_popups();
                 // AMS: a second filament in red, the middle object on it.
                 self.slot_add();
