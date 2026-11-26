@@ -60,6 +60,7 @@ fn mesh_document(count: u32) -> ModelDocument {
     let mesh = MeshData {
         vertices,
         triangles,
+        support_paint: Vec::new(),
     };
     ModelDocument {
         objects: vec![object(id(1), ObjectPayload::Mesh(mesh))],

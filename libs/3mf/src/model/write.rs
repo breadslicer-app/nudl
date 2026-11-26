@@ -348,6 +348,33 @@ fn format_triangles(chunk: &[TriangleRef]) -> Vec<u8> {
     out
 }
 
+/// The triangles with Bambu Studio's `paint_supports` attribute on the painted
+/// ones (nudl).
+fn format_painted_triangles(mesh: &MeshData) -> Vec<u8> {
+    let mut out = Vec::with_capacity(mesh.triangles.len() * 40);
+    let mut paint = mesh.support_paint.iter().peekable();
+    let mut buf = itoa::Buffer::new();
+    for (i, triangle) in mesh.triangles.iter().enumerate() {
+        out.extend_from_slice(b"<triangle v1=\"");
+        out.extend_from_slice(buf.format(triangle.v1.get()).as_bytes());
+        out.extend_from_slice(b"\" v2=\"");
+        out.extend_from_slice(buf.format(triangle.v2.get()).as_bytes());
+        out.extend_from_slice(b"\" v3=\"");
+        out.extend_from_slice(buf.format(triangle.v3.get()).as_bytes());
+        while paint.peek().is_some_and(|p| (p.0 as usize) < i) {
+            paint.next();
+        }
+        if let Some((_, code)) = paint.next_if(|p| p.0 as usize == i)
+            && code.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            out.extend_from_slice(b"\" paint_supports=\"");
+            out.extend_from_slice(code.as_bytes());
+        }
+        out.extend_from_slice(b"\"/>");
+    }
+    out
+}
+
 /// Emit `slices` to `sink`. Their fragments are formatted in parallel, a
 /// batch of layers at a time so the text held at once does not grow with
 /// the stack, and written in order; the bytes match a sequential emit.
@@ -495,7 +522,11 @@ fn write_mesh<W: Write>(writer: &mut Writer<W>, mesh: &MeshData) -> Result<(), M
     writer.write_event(Event::End(BytesEnd::new("vertices")))?;
 
     writer.write_event(Event::Start(BytesStart::new("triangles")))?;
-    write_parts(writer.get_mut(), &mesh.triangles, format_triangles)?;
+    if mesh.support_paint.is_empty() {
+        write_parts(writer.get_mut(), &mesh.triangles, format_triangles)?;
+    } else {
+        writer.get_mut().write_all(&format_painted_triangles(mesh))?;
+    }
     writer.write_event(Event::End(BytesEnd::new("triangles")))?;
 
     writer.write_event(Event::End(BytesEnd::new("mesh")))?;

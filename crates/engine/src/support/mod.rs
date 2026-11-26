@@ -17,15 +17,24 @@
 //! What is simpler than Bambu here, and may make the result differ a little:
 //! the hole-free ("safe") avoidance is the fast one, moves are not limited by
 //! wall restrictions, branches resting on the part end where they first can
-//! (Bambu's "gracious" search is not ported), branches are drawn as tube
-//! slices per layer instead of slicing a branch mesh, and painted
-//! enforcers/blockers do not exist yet.
+//! (Bambu's "gracious" search is not ported), and branches are drawn as tube
+//! slices per layer instead of slicing a branch mesh.
+//!
+//! Painted supports (a 3MF's `paint_supports`, `nudl-paint`) are sliced to
+//! per-layer enforcer and blocker areas in [`paint`] ([`PaintLayers`], what
+//! every generator reads) and applied with Bambu's rules in `overhangs`:
+//! `(auto)` adds enforced areas and removes blocked ones, `(manual)` supports
+//! only what is enforced. Supports need `enable_support` (Bambu warns that
+//! enforcers do nothing otherwise; callers tell the user).
 
 mod normal;
 mod overhangs;
+pub(crate) mod paint;
 mod paths;
 mod tree;
 mod volumes;
+
+pub(crate) use paint::PaintLayers;
 
 use nudl_geom::{ExPolygons, Join, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
@@ -66,10 +75,15 @@ pub(crate) struct Layer {
     pub(crate) height: f64,
 }
 
-/// Whether supports are on and found automatically.
+/// Whether supports are generated: on (`enable_support`; for normal
+/// supports also `enforce_support_layers`, as Bambu's `has_support()`), and
+/// automatic, or manual with something to support (painted enforcers or
+/// enforced first layers).
 #[must_use]
-pub(crate) fn enabled(cfg: &PrintConfig) -> bool {
-    cfg.support.enable && cfg.support.kind.ends_with("(auto)")
+pub(crate) fn enabled(cfg: &PrintConfig, paint: &PaintLayers) -> bool {
+    let s = &cfg.support;
+    let on = s.enable || (!is_tree(cfg) && s.enforce_layers > 0);
+    on && (s.kind.ends_with("(auto)") || s.enforce_layers > 0 || paint.enforcer_layers() > 0 || !paint.vertical_enforcers.is_empty())
 }
 
 /// Whether the support style is a tree.
@@ -81,18 +95,37 @@ fn is_tree(cfg: &PrintConfig) -> bool {
 /// (polygons with holes), `layers` their heights. Empty when supports are
 /// off or nothing needs them.
 #[must_use]
-pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], cfg: &PrintConfig) -> Vec<SupportLayer> {
-    if !enabled(cfg) || outlines.len() < 3 {
+pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], paint: &PaintLayers, cfg: &PrintConfig) -> Vec<SupportLayer> {
+    if !enabled(cfg, paint) || outlines.len() < 3 {
         return Vec::new();
     }
-    let overhangs = overhangs::detect(outlines, layers, cfg, is_tree(cfg));
-    if overhangs.iter().all(Vec::is_empty) {
+    let mut overhangs = overhangs::detect(outlines, layers, cfg, is_tree(cfg), paint);
+    let enforced = if is_tree(cfg) { Vec::new() } else { overhangs::normal_enforced(outlines, cfg, paint) };
+    if is_tree(cfg) && !paint.vertical_enforcers.is_empty() {
+        // Bambu's organic tree: a 0.5 mm circle at each painted vertical
+        // face's centroid, on the first layer whose slicing plane is at or
+        // above it.
+        let n = overhangs.len();
+        let mut touched = vec![false; n];
+        for &(k, c) in &paint.vertical_enforcers {
+            if k > 0 && k < n {
+                overhangs[k].push(paint::circle(c, scaled(0.5) as f64));
+                touched[k] = true;
+            }
+        }
+        for (k, o) in overhangs.iter_mut().enumerate() {
+            if touched[k] {
+                *o = nudl_geom::union(o);
+            }
+        }
+    }
+    if overhangs.iter().all(Vec::is_empty) && enforced.iter().all(Vec::is_empty) {
         return Vec::new();
     }
     let out = if is_tree(cfg) {
         tree::generate(outlines, layers, &overhangs, cfg)
     } else {
-        normal::generate(outlines, layers, &overhangs, cfg)
+        normal::generate(outlines, layers, &overhangs, &enforced, cfg)
     };
     if out.iter().all(SupportLayer::is_empty) {
         return Vec::new();

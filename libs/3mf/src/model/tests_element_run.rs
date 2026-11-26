@@ -602,7 +602,7 @@ mod parser_equality_tests {
                     v2: index(2),
                     v3: index(3),
                 },
-            ],
+            ], support_paint: Vec::new(),
         });
     }
 
@@ -630,7 +630,7 @@ mod parser_equality_tests {
                 v1: index(0),
                 v2: index(1),
                 v3: index(2),
-            }],
+            }], support_paint: Vec::new(),
         });
     }
 
@@ -665,6 +665,7 @@ mod parser_equality_tests {
             assert_matches_the_parser(MeshData {
                 vertices,
                 triangles,
+                support_paint: Vec::new(),
             });
         }
     }

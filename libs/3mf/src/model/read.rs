@@ -97,6 +97,10 @@ fn dispatch_root(
     parse_model_element(reader, root, is_empty)
 }
 
+/// PrusaSlicer's namespace (`slic3rpe:`), whose `custom_supports` triangle
+/// attribute nudl reads.
+const SLIC3RPE_NS: &str = "http://schemas.slic3r.org/3mf/2017/06";
+
 fn is_core_ns(result: &ResolveResult<'_>) -> bool {
     matches!(result, ResolveResult::Bound(ns) if ns.as_ref() == CORE_NS.as_bytes())
 }
@@ -117,6 +121,8 @@ struct ElementAttributes {
     local: BTreeMap<Vec<u8>, String>,
     slice: BTreeMap<Vec<u8>, String>,
     production_path: Option<String>,
+    /// PrusaSlicer's `slic3rpe:custom_supports` (painted supports).
+    custom_supports: Option<String>,
     xmlns: BTreeMap<String, String>,
 }
 
@@ -160,6 +166,7 @@ fn collect_reference_attributes(
     let mut local = BTreeMap::new();
     let mut slice = BTreeMap::new();
     let mut production_path = None;
+    let mut custom_supports = None;
     let mut xmlns = BTreeMap::new();
     for attr in e.attributes() {
         let attr = attr?;
@@ -192,6 +199,12 @@ fn collect_reference_attributes(
                 production_path =
                     Some(attr.normalized_value(XmlVersion::Implicit1_0)?.into_owned());
             }
+            ResolveResult::Bound(ns)
+                if ns.as_ref() == SLIC3RPE_NS.as_bytes() && local_name.as_ref() == b"custom_supports" =>
+            {
+                custom_supports =
+                    Some(attr.normalized_value(XmlVersion::Implicit1_0)?.into_owned());
+            }
             _ => {}
         }
     }
@@ -199,6 +212,7 @@ fn collect_reference_attributes(
         local,
         slice,
         production_path,
+        custom_supports,
         xmlns,
     })
 }
@@ -1075,13 +1089,21 @@ fn parse_triangles(
         // The run checks indices against the vertices read so far, which is the
         // list, at the point in the document, the event path checks against.
         let vertex_count = mesh.vertices.len();
-        take_run(
-            reader,
-            &mut mesh.triangles,
-            is_core_ns,
-            b"triangle",
-            |input, name| element_run::triangle_run(input, name, vertex_count),
-        );
+        // `take_run`, keeping each triangle's painted supports (nudl).
+        if let Some(name) = leading_element(reader, is_core_ns, b"triangle") {
+            let input = reader.get_ref();
+            let run = element_run::painted_triangle_run(input, name, vertex_count);
+            if run.consumed > 0 {
+                for (triangle, paint) in run.items {
+                    if let Some(paint) = paint {
+                        let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
+                        mesh.support_paint.push((index, paint));
+                    }
+                    mesh.triangles.push(triangle);
+                }
+                *reader.get_mut() = &input[run.consumed..];
+            }
+        }
         match reader.read_event_into(&mut buffer)? {
             Event::Start(e) => {
                 let owned = e.into_owned();
@@ -1125,6 +1147,16 @@ fn parse_triangle_attributes(
                 vertex_count: mesh.vertices.len(),
             });
         }
+    }
+    // Bambu Studio's painted supports (unprefixed), else PrusaSlicer's.
+    let paint = attributes
+        .get("paint_supports")
+        .or(attributes.custom_supports.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if let Some(paint) = paint {
+        let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
+        mesh.support_paint.push((index, paint.to_owned()));
     }
     mesh.triangles.push(triangle);
     Ok(())

@@ -1,0 +1,12 @@
+[package]
+name = "nudl-paint"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Painting triangles of a mesh (support enforcers/blockers, later colours and seams): a port of Bambu Studio's TriangleSelector and its 3MF strings."
+
+[lints]
+workspace = true
+
+[dependencies]

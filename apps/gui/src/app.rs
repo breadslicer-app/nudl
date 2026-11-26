@@ -470,6 +470,10 @@ impl App {
             if colours.painted {
                 note.push_str(" Tiene colores pintados: nudl todavía no imprime el pintado; cada objeto sale con su filamento.");
             }
+            if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
+                note.push(' ');
+                note.push_str(&self.ui.global::<crate::Strings>().get_paint_supports_loaded());
+            }
             if !colours.tool_changes.is_empty() {
                 if colours.multi_as_single {
                     note.push_str(&format!(
@@ -1135,6 +1139,7 @@ impl App {
                     generation,
                     multi: app.multi_job(&st),
                     meshes: st.world.clone(),
+                    support_paint: st.objects.iter().map(|o| o.support_paint.clone()).collect(),
                     raw: app.effective(),
                     bed: st.bed,
                     name: plate_name(&st.objects),
@@ -1167,8 +1172,12 @@ impl App {
                     self.ui.set_layer_hi((count - 1).max(0));
                 }
                 self.ui.set_layer_count(count);
-                if !p.notes.is_empty() {
-                    self.set_note(p.notes.join(" "));
+                let mut notes = p.notes.clone();
+                if p.paint_supports_off {
+                    notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
+                }
+                if !notes.is_empty() {
+                    self.set_note(notes.join(" "));
                 }
                 self.st.borrow_mut().layer_z = p.layer_z;
                 self.update_layer_label();

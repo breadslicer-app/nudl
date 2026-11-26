@@ -40,6 +40,8 @@ pub(crate) struct Job {
     /// The plate's objects in bed space, merged into one mesh for the
     /// engine on the worker.
     pub(crate) meshes: Vec<Arc<WorldMesh>>,
+    /// Each object's painted supports (parallel to `meshes`).
+    pub(crate) support_paint: Vec<Arc<nudl_model::nudl_paint::PaintData>>,
     pub(crate) raw: RawConfig,
     pub(crate) bed: BedType,
     pub(crate) name: String,
@@ -64,6 +66,8 @@ pub(crate) struct Preview {
     pub(crate) changed_at: Instant,
     /// Settings nudl could not honour, as shown to the user.
     pub(crate) notes: Vec<String>,
+    /// The plate has painted support enforcers but supports are off.
+    pub(crate) paint_supports_off: bool,
 }
 
 pub(crate) struct Exported {
@@ -137,9 +141,20 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
         } else {
             Vec::new()
         };
+        // Painted supports per slot (one filament: everything is slot 0).
+        const ONE_SLOT: &[(usize, usize)] = &[(0, 0)];
+        let paint = nudl_model::support_facets_by_slot(job.meshes.iter().zip(&job.support_paint).enumerate().map(|(i, (w, p))| {
+            let runs = job.multi.as_ref().and_then(|m| m.runs.get(i)).map_or(ONE_SLOT, Vec::as_slice);
+            (&w.mesh, &**p, runs)
+        }));
+        let paint_supports_off = paint.iter().any(|(_, f)| nudl_engine::support_paint_note(&cfg, f).is_some());
+        let no_paint = nudl_engine::SupportFacets::default();
         let sliced: Result<Vec<(usize, nudl_engine::SlicedPrint)>, _> = parts
             .par_iter()
-            .map(|(slot, mesh)| nudl_engine::slice_plate(mesh, &plate, &cfg).map(|p| (*slot, p)))
+            .map(|(slot, mesh)| {
+                let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
+                nudl_engine::slice_plate_painted(mesh, &plate, painted, &cfg).map(|p| (*slot, p))
+            })
             .collect();
         let sliced = match sliced {
             Ok(p) => p,
@@ -197,6 +212,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                 .iter()
                 .map(|s| format!("{} = {}: nudl todavía no lo tiene, se imprime con {}.", s.key, s.requested, s.used))
                 .collect(),
+            paint_supports_off,
         })));
 
         let t = Instant::now();

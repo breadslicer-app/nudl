@@ -14,7 +14,8 @@
 //! 4. Every loop of a layer (inner walls too) starts at the seam of the
 //!    nearest outer loop's candidate (`place_seam`).
 //!
-//! Not ported: painted seam enforcers/blockers (nudl has no painting), the
+//! Not ported: painted seam enforcers/blockers (only painted supports are read
+//! from a 3MF; `nudl-paint` holds the same structure for seams), the
 //! multi-region "embedded" distance (one region per object), scarf seams,
 //! and the mesh decimation before ray casting (the BVH is fast enough on the
 //! full mesh; visibility is a statistic either way).

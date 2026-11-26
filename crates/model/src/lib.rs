@@ -20,6 +20,7 @@ mod vec3;
 #[cfg(test)]
 mod tests;
 
+pub use nudl_paint;
 pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange};
 pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot, split_by_slot};
 pub use orient::best_up;
@@ -28,6 +29,7 @@ pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 use std::fmt;
 use std::path::Path;
 
+use nudl_paint::{PaintData, SupportFacets};
 use sc_mesh_core::{IndexedMesh, IndexedTriangle};
 
 /// Why a model could not be loaded.
@@ -116,9 +118,20 @@ pub fn footprint_of(mesh: &IndexedMesh) -> Footprint {
 ///
 /// When the file cannot be read or parsed, or holds no triangles.
 pub fn load_on_bed_parts(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh, Vec<Footprint>), LoadError> {
+    load_on_bed_painted(path, center).map(|(mesh, parts, _)| (mesh, parts))
+}
+
+/// [`load_on_bed_parts`], also giving the painted supports (a 3MF's
+/// `paint_supports`) on the merged mesh's faces.
+///
+/// # Errors
+///
+/// When the file cannot be read or parsed, or holds no triangles.
+pub fn load_on_bed_painted(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh, Vec<Footprint>, PaintData), LoadError> {
     let err = |e: &dyn fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
     let leaves = sc_sl1cer::sliceable_leaves(&loaded.graph).map_err(|e| err(&e))?;
+    let paint = leaves_support_paint(&loaded.graph, &leaves);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
     // Each part's range of vertices.
@@ -159,7 +172,103 @@ pub fn load_on_bed_parts(path: &Path, center: (f64, f64)) -> Result<(IndexedMesh
             }
         })
         .collect();
-    Ok((mesh, parts))
+    Ok((mesh, parts, paint))
+}
+
+/// The painted supports of `leaves` merged in that order (the faces of each
+/// leaf follow the previous ones'), as [`sc_scene::bake::bake_leaf_to_world`]
+/// lists them: a mirrored leaf's faces are re-listed the other way, so its
+/// painting is rewritten for that order.
+#[must_use]
+pub fn leaves_support_paint(graph: &sc_scene::Scene, leaves: &[sc_scene::NodeId]) -> PaintData {
+    let mut out = PaintData::default();
+    let mut offset = 0u32;
+    for &leaf in leaves {
+        let Ok(mesh) = graph.mesh_at_leaf(leaf) else { continue };
+        let faces = u32::try_from(mesh.faces().len()).unwrap_or(u32::MAX);
+        if let Some(meta) = mesh.meta().as_ref()
+            && !meta.support_paint.is_empty()
+        {
+            let mut data = PaintData::from_strings(
+                meta.support_paint.iter().filter(|(t, _)| *t < faces).map(|(t, s)| (*t, s.as_str())),
+            );
+            if graph.world_transform_of(leaf).is_ok_and(|t| t.determinant() < 0.0) {
+                data = data.with_reversed_winding();
+            }
+            out.append(&data, offset);
+        }
+        offset = offset.saturating_add(faces);
+    }
+    out
+}
+
+/// The painted supports `data` on `mesh`'s faces, as bed-space triangles
+/// when `mesh` is in bed space.
+#[must_use]
+pub fn mesh_support_facets(mesh: &IndexedMesh, data: &PaintData) -> SupportFacets {
+    if data.is_empty() {
+        return SupportFacets::default();
+    }
+    let vertices: Vec<[f32; 3]> = mesh.vertices().iter().map(|v| [v[0], v[1], v[2]]).collect();
+    let faces: Vec<[u32; 3]> = mesh
+        .faces()
+        .iter()
+        .map(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0)))
+        .collect();
+    SupportFacets::from_paint(&vertices, &faces, data)
+}
+
+/// Painted supports in bed space per filament slot (ascending, only the
+/// slots that have some), from each object's bed-space mesh, painting and
+/// `(first face, slot)` runs (an [`Object`]'s `filaments`).
+#[must_use]
+pub fn support_facets_by_slot<'a>(
+    items: impl IntoIterator<Item = (&'a IndexedMesh, &'a PaintData, &'a [(usize, usize)])>,
+) -> Vec<(usize, SupportFacets)> {
+    let mut out: Vec<(usize, SupportFacets)> = Vec::new();
+    for (world, paint, runs) in items {
+        if paint.is_empty() {
+            continue;
+        }
+        let mut slots: Vec<usize> = runs.iter().map(|r| r.1).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        if slots.is_empty() {
+            slots.push(0);
+        }
+        for slot in slots {
+            let facets = if runs.len() <= 1 {
+                mesh_support_facets(world, paint)
+            } else {
+                let data = paint.filter(|f| {
+                    let k = runs.partition_point(|r| r.0 <= f as usize);
+                    k > 0 && runs[k - 1].1 == slot
+                });
+                mesh_support_facets(world, &data)
+            };
+            if facets.is_empty() {
+                continue;
+            }
+            match out.iter_mut().find(|(s, _)| *s == slot) {
+                Some((_, f)) => f.extend(facets),
+                None => out.push((slot, facets)),
+            }
+        }
+    }
+    out.sort_by_key(|(s, _)| *s);
+    out
+}
+
+/// [`support_facets_by_slot`] for the plate's `objects` (their bed-space
+/// meshes are made for the painted ones only).
+#[must_use]
+pub fn plate_support_facets(objects: &[Object]) -> Vec<(usize, SupportFacets)> {
+    let painted: Vec<(&Object, WorldMesh)> = objects
+        .iter()
+        .filter(|o| o.has_support_paint())
+        .map(|o| (o, o.world_mesh()))
+        .collect();
+    support_facets_by_slot(painted.iter().map(|(o, w)| (&w.mesh, &*o.support_paint, o.filaments.as_slice())))
 }
 
 /// Moves `mesh` so its footprint is centred on `center` and it rests on Z = 0.

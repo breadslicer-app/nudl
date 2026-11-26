@@ -52,7 +52,28 @@ const VERTEX_KEYS: &[&[u8]] = &[b"x", b"y", b"z"];
 /// The attribute keys the core schema gives `<triangle>`: the 3 vertex indices,
 /// plus the property overrides this crate carries no model for and therefore
 /// only has to leave alone.
+#[cfg(test)]
 const TRIANGLE_KEYS: &[&[u8]] = &[b"v1", b"v2", b"v3", b"p1", b"p2", b"p3", b"pid"];
+
+/// [`TRIANGLE_KEYS`] plus Bambu Studio's per-triangle painting attributes
+/// (nudl): unprefixed, which the event parser keeps (`paint_supports`) or
+/// ignores (the others), so a run reads them with the same result. Without
+/// them every painted triangle would end a run, and a run restarts by
+/// reading the rest of the list again.
+const PAINTED_TRIANGLE_KEYS: &[&[u8]] = &[
+    b"v1",
+    b"v2",
+    b"v3",
+    b"p1",
+    b"p2",
+    b"p3",
+    b"pid",
+    b"paint_supports",
+    b"paint_color",
+    b"paint_seam",
+    b"paint_fuzzy_skin",
+    b"face_property",
+];
 
 /// The attribute keys the slice extension gives its 2D `<vertex>`.
 const SLICE_VERTEX_KEYS: &[&[u8]] = &[b"x", b"y"];
@@ -62,7 +83,7 @@ const SLICE_VERTEX_KEYS: &[&[u8]] = &[b"x", b"y"];
 const SLICE_SEGMENT_KEYS: &[&[u8]] = &[b"v2", b"p1", b"p2", b"pid"];
 
 /// The most attributes any accepted element can hold.
-const MAX_ATTRIBUTES: usize = 7;
+const MAX_ATTRIBUTES: usize = 12;
 
 /// Below this length a run is read on the calling thread: splitting a short one
 /// costs more than it saves.
@@ -78,12 +99,41 @@ pub(super) fn vertex_run(input: &[u8], name: &[u8]) -> ElementRun<Vertex3> {
 
 /// Read a run of `<triangle>` elements spelled `name`, accepting only indices
 /// below `vertex_count`, as the parser's own range check does.
+#[cfg(test)]
 pub(super) fn triangle_run(
     input: &[u8],
     name: &[u8],
     vertex_count: usize,
 ) -> ElementRun<TriangleRef> {
     read_run(input, |bytes| read_triangle(bytes, name, vertex_count))
+}
+
+/// [`triangle_run`] that also reads Bambu's painting attributes, giving each
+/// triangle's `paint_supports` (trimmed, when not empty) (nudl).
+pub(super) fn painted_triangle_run(
+    input: &[u8],
+    name: &[u8],
+    vertex_count: usize,
+) -> ElementRun<(TriangleRef, Option<String>)> {
+    read_run(input, |bytes| {
+        let (attributes, length) = read_element(bytes, name, PAINTED_TRIANGLE_KEYS)?;
+        let triangle = TriangleRef {
+            v1: resource_index(attributes.get(b"v1")?)?,
+            v2: resource_index(attributes.get(b"v2")?)?,
+            v3: resource_index(attributes.get(b"v3")?)?,
+        };
+        for index in [triangle.v1, triangle.v2, triangle.v3] {
+            if index.get() as usize >= vertex_count {
+                return None;
+            }
+        }
+        let paint = attributes
+            .get(b"paint_supports")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        Some(((triangle, paint), length))
+    })
 }
 
 /// Read a run of slice-extension 2D `<vertex>` elements spelled `name`.
@@ -243,6 +293,7 @@ fn read_vertex(input: &[u8], name: &[u8]) -> Option<(Vertex3, usize)> {
     Some((vertex, length))
 }
 
+#[cfg(test)]
 fn read_triangle(input: &[u8], name: &[u8], vertex_count: usize) -> Option<(TriangleRef, usize)> {
     let (attributes, length) = read_element(input, name, TRIANGLE_KEYS)?;
     let triangle = TriangleRef {

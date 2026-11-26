@@ -46,7 +46,40 @@ pub mod toolpath;
 mod tests;
 
 pub use fill::{SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, record_substitutions, substitutions};
+pub use nudl_paint::SupportFacets;
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
+
+/// Why painted supports would not print, as Bambu warns (`Print::validate`:
+/// "Support enforcers are used but support is not enabled"): painted
+/// enforcers with supports off. `None` when the painting applies or there
+/// is none.
+#[must_use]
+pub fn support_paint_note(cfg: &PrintConfig, paint: &SupportFacets) -> Option<SupportPaintNote> {
+    if paint.enforcers.is_empty() {
+        return None;
+    }
+    let s = &cfg.support;
+    let on = s.enable || (!s.kind.starts_with("tree") && s.enforce_layers > 0);
+    (!on).then_some(SupportPaintNote::SupportsOff)
+}
+
+/// What [`support_paint_note`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportPaintNote {
+    /// The model has painted enforcers but supports are off
+    /// (`enable_support` = 0): nothing is printed under them.
+    SupportsOff,
+}
+
+impl std::fmt::Display for SupportPaintNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SupportsOff => f.write_str(
+                "the model has painted support enforcers but supports are off (enable_support = 0): they are not printed",
+            ),
+        }
+    }
+}
 
 use std::time::{Duration, Instant};
 
@@ -104,6 +137,23 @@ pub fn slice(mesh: &IndexedMesh, cfg: &PrintConfig) -> Result<SlicedPrint, Slice
 ///
 /// See [`SliceError`].
 pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfig) -> Result<SlicedPrint, SliceError> {
+    slice_plate_painted(mesh, objects, &SupportFacets::default(), cfg)
+}
+
+/// [`slice_plate`] with painted supports: `paint` holds the enforcer and
+/// blocker triangles in the same bed space as `mesh` (see
+/// `nudl_model::support_facets_by_slot`). Bambu's rules apply (see
+/// [`support_paint_note`] for when the painting cannot take effect).
+///
+/// # Errors
+///
+/// See [`SliceError`].
+pub fn slice_plate_painted(
+    mesh: &IndexedMesh,
+    objects: &[PlateObject],
+    paint: &SupportFacets,
+    cfg: &PrintConfig,
+) -> Result<SlicedPrint, SliceError> {
     let mut timings = Vec::new();
     let mut clock = Instant::now();
     let mut lap = |name: &'static str, timings: &mut Vec<(&'static str, Duration)>| {
@@ -216,7 +266,12 @@ pub fn slice_plate(mesh: &IndexedMesh, objects: &[PlateObject], cfg: &PrintConfi
             height: s.height(),
         })
         .collect();
-    let support = support::generate(&slices, &support_heights, cfg);
+    let slice_z: Vec<f64> = specs.iter().map(|s| s.slice_z).collect();
+    let painted = support::paint::project(paint, &slice_z);
+    if !paint.is_empty() {
+        lap("support paint", &mut timings);
+    }
+    let support = support::generate(&slices, &support_heights, &painted, cfg);
     lap("support", &mut timings);
 
     let last_layer = specs.len() - 1;

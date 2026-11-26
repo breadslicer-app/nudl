@@ -998,6 +998,7 @@ mod numeric_round_trip_tests {
                 payload: ObjectPayload::Mesh(MeshData {
                     vertices: vertices.clone(),
                     triangles: triangles.clone(),
+                    support_paint: Vec::new(),
                 }),
             }],
             build: vec![BuildItem {
@@ -1061,6 +1062,7 @@ mod numeric_round_trip_tests {
                 payload: ObjectPayload::Mesh(MeshData {
                     vertices: vertices.clone(),
                     triangles: triangles.clone(),
+                    support_paint: Vec::new(),
                 }),
             }],
             build: vec![BuildItem {
@@ -1085,5 +1087,55 @@ mod numeric_round_trip_tests {
             assert_eq!(got.z.to_bits(), want.z.to_bits());
         }
         assert_eq!(mesh.triangles.len(), triangles.len());
+    }
+}
+
+/// nudl: painted supports on triangles (Bambu's `paint_supports`, PrusaSlicer's
+/// `slic3rpe:custom_supports`), read on the fast run path and the event path
+/// alike, and written back.
+#[cfg(test)]
+mod support_paint_tests {
+    use super::*;
+
+    fn painted(doc: &ModelDocument) -> Vec<(u32, String)> {
+        match &doc.objects[0].payload {
+            ObjectPayload::Mesh(mesh) => mesh.support_paint.clone(),
+            ObjectPayload::Components(_) => panic!("a mesh"),
+        }
+    }
+
+    #[test]
+    fn bambu_paint_is_read_in_long_runs_and_written_back() {
+        // Enough triangles for the parallel run reader, every third painted,
+        // plus Bambu's other painting attributes.
+        let mut tris = String::new();
+        let mut want = Vec::new();
+        for i in 0..40_000u32 {
+            match i % 3 {
+                0 => {
+                    tris += r#"<triangle v1="0" v2="1" v3="2" paint_supports="40083" paint_color="8"/>"#;
+                    want.push((i, "40083".to_owned()));
+                }
+                1 => tris += r#"<triangle v1="0" v2="2" v3="1" face_property="x"/>"#,
+                _ => tris += r#"<triangle v1="1" v2="2" v3="0"/>"#,
+            }
+        }
+        let doc = parse(&minimal_model(&mesh_body(THREE_VERTICES, &tris))).expect("parses");
+        assert_eq!(painted(&doc), want);
+        let mut bytes = Vec::new();
+        write_model(&doc, &mut bytes).expect("writes");
+        let again = parse_model(&bytes).expect("reparses");
+        assert_eq!(painted(&again), want);
+    }
+
+    #[test]
+    fn prusa_custom_supports_are_read() {
+        let tris = r#"<triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="2" v3="1" slic3rpe:custom_supports="8"/>"#;
+        let xml = minimal_model(&mesh_body(THREE_VERTICES, tris)).replace(
+            "<model ",
+            r#"<model xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06" "#,
+        );
+        let doc = parse(&xml).expect("parses");
+        assert_eq!(painted(&doc), vec![(1, "8".to_owned())]);
     }
 }

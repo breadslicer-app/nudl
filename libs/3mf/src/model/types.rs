@@ -161,6 +161,11 @@ pub struct TriangleRef {
 pub struct MeshData {
     pub vertices: Vec<Vertex3>,
     pub triangles: Vec<TriangleRef>,
+    /// Painted supports per triangle (nudl): `(triangle index, string)` for
+    /// the triangles carrying Bambu Studio's `paint_supports` attribute (or
+    /// PrusaSlicer's `slic3rpe:custom_supports`), in triangle order. The
+    /// string is `TriangleSelector`'s hex encoding, read by `nudl-paint`.
+    pub support_paint: Vec<(u32, String)>,
 }
 
 /// A `<component>` reference inside a components object.

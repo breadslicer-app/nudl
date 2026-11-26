@@ -166,9 +166,18 @@ pub fn find_supports(mesh: &IndexedMesh) -> Option<Presupported> {
         name: Some(IMPORTED_SUPPORTS_NAME.to_owned()),
         header_comment: None,
         declared_facet_normals: None,
+        support_paint: Vec::new(),
     };
     Some(Presupported {
-        model: sub_mesh(mesh, &model_faces, mesh.meta().clone()),
+        // Face indices change: painting does not carry over.
+        model: sub_mesh(
+            mesh,
+            &model_faces,
+            mesh.meta().clone().map(|m| MeshMetadata {
+                support_paint: Vec::new(),
+                ..m
+            }),
+        ),
         supports: sub_mesh(mesh, &support_faces, Some(supports_meta)),
         model_shells,
         support_shells,

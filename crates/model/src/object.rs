@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use nudl_paint::PaintData;
 use rayon::prelude::*;
 use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
 
@@ -64,6 +65,10 @@ pub struct Object {
     /// slot)` runs in face order, from face 0. One run for a one-filament
     /// object.
     pub filaments: Vec<(usize, usize)>,
+    /// Painted support enforcers and blockers on the mesh's faces (Bambu's
+    /// `paint_supports`, edited with a `nudl_paint::TriangleSelector` on
+    /// `mesh`). Empty when nothing is painted.
+    pub support_paint: Arc<PaintData>,
 }
 
 /// The mesh of an object in bed space, and its bounds.
@@ -95,8 +100,17 @@ impl Object {
                 ..Placement::default()
             },
             filaments: vec![(0, 0)],
+            support_paint: Arc::default(),
         }
     }
+
+    /// Whether the object has painted supports.
+    #[must_use]
+    pub fn has_support_paint(&self) -> bool {
+        !self.support_paint.is_empty()
+    }
+
+
 
     /// Prints the whole object with slot `slot`.
     pub fn set_filament(&mut self, slot: usize) {
@@ -396,6 +410,7 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
     };
     let mut objects = Vec::new();
     for (i, (name, ids)) in groups.into_iter().enumerate() {
+        let paint = crate::leaves_support_paint(graph, &ids);
         let mut parts = Vec::new();
         for leaf in ids {
             parts.push(sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?);
@@ -421,6 +436,7 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
         if let Some(runs) = runs {
             object.filaments = runs;
         }
+        object.support_paint = Arc::new(paint);
         objects.push(object);
     }
     if objects.is_empty() {

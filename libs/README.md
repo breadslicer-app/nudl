@@ -17,3 +17,10 @@ Changes made in nudl:
 - `sl1cer`: `api::slice_mesh_at_heights` (FDM entry point: arbitrary layer heights). It drops faces
   with a zero-length edge before validating, as Bambu drops degenerate facets, instead of refusing
   the mesh.
+- Painted supports: `3mf` keeps each triangle's Bambu `paint_supports` (or PrusaSlicer's
+  `slic3rpe:custom_supports`) in `MeshData::support_paint` and writes it back; its fast triangle
+  run also accepts Bambu's other painting attributes (`paint_color`, `paint_seam`,
+  `paint_fuzzy_skin`, `face_property`), since every element a run refuses restarts it over the rest
+  of the list (a painted project took minutes to load). `mesh-core`'s `MeshMetadata::support_paint`
+  carries it per mesh (cleared where faces are split: shells, presupported); `mesh-formats` fills it
+  from a 3MF object and writes it.

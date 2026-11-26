@@ -119,7 +119,16 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   run's points: keep its output byte-identical (compare `--gcode` before/after) and its work bounded by the input's point
   count; it runs per path in parallel.
 - A 3MF's filament changes by height (`custom_gcode_per_layer.xml`, `nudl_model::filaments::read_3mf_colours`) apply
-  when the plate prints with one filament (`nudl_gcode::multi::split_by_height`); painting is not supported and is told.
+  when the plate prints with one filament (`nudl_gcode::multi::split_by_height`); colour painting is not supported and
+  is told.
+- Painted supports: `crates/paint` is Bambu's `TriangleSelector` (strings, brushes, fills; its crate doc is the API).
+  A 3MF's `paint_supports` rides `MeshMetadata::support_paint` into `Object::support_paint` (per face of the object
+  mesh; mirrored parts are rewritten with `PaintData::with_reversed_winding`). Callers turn it into bed-space
+  triangles (`nudl_model::support_facets_by_slot` / `mesh_support_facets`) for `nudl_engine::slice_plate_painted`;
+  `support/paint.rs` slices them per layer (`PaintLayers`, what every support generator reads) and `overhangs.rs`
+  applies Bambu's rules. Enforcers with supports off are told (`support_paint_note`), never silent. Test projects:
+  `scripts/make_paint_models.py` (paint-* oracles in `oracle_suite.sh`); check a real project's strings with
+  `cargo run --profile quick-release -p nudl-model --example paint_roundtrip -- <file.3mf>`.
 - Multi-filament (`crates/gcode/src/{multi,toolchange,tower}.rs`, `writer/multi_state.rs`): each slot's meshes are
   sliced alone and merged in Bambu's order (`solve_extruder_order_with_forcast`, first layer in slot order); the change
   is the machine's `change_filament_gcode` (flush = matrix x multiplier - `grab_length` x 2.4, >= 100 mm³, split in

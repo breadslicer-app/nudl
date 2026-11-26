@@ -168,6 +168,7 @@ fn to_mesh_data(mesh: &IndexedMesh) -> MeshData {
                 v3: ResourceIndex::new(f.vertices[2].get()).expect("small index"),
             })
             .collect(),
+        support_paint: Vec::new(),
     }
 }
 

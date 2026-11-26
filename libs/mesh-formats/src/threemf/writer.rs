@@ -335,6 +335,7 @@ pub fn mesh_to_model_data(mesh: &IndexedMesh) -> MeshData {
                 v3: vertex_index(f.vertices[2].get()),
             })
             .collect(),
+        support_paint: mesh.meta().as_ref().map(|m| m.support_paint.clone()).unwrap_or_default(),
     }
 }
 

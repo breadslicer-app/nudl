@@ -310,7 +310,7 @@ fn body_meshes_keep_the_name_and_the_declared_normals() {
     mesh.set_meta(Some(MeshMetadata {
         name: Some("Mini".to_owned()),
         header_comment: Some("solid".to_owned()),
-        declared_facet_normals: Some(declared),
+        declared_facet_normals: Some(declared), support_paint: Vec::new(),
     }));
     let meshes = Bodies::of_mesh(&mesh).meshes(&mesh);
     assert_eq!(meshes.len(), 2);

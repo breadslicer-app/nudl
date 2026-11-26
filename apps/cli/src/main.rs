@@ -244,6 +244,13 @@ fn colour_notes(model: &Path, slots: usize) -> nudl_model::filaments::ColourInfo
     info
 }
 
+/// Painted supports that will not print as painted, told on stderr.
+fn support_paint_notes(cfg: &PrintConfig, paint: &nudl_engine::SupportFacets) {
+    if let Some(note) = nudl_engine::support_paint_note(cfg, paint) {
+        eprintln!("warning: {note}");
+    }
+}
+
 fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let a = parse_slice_args(args)?;
     let t_total = Instant::now();
@@ -265,9 +272,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
 
     let t = Instant::now();
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
-    let (mesh, parts) = nudl_model::load_on_bed_parts(&a.model, center)?;
+    let (mesh, parts, paint) = nudl_model::load_on_bed_painted(&a.model, center)?;
+    let paint = nudl_model::mesh_support_facets(&mesh, &paint);
     let t_load = t.elapsed();
     colour_notes(&a.model, 1);
+    support_paint_notes(&cfg, &paint);
 
     let name = a
         .model
@@ -280,11 +289,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     };
 
     if bench {
-        return bench_runs(&mesh, &cfg, &raw, &options, &name, a.runs, t_load);
+        return bench_runs(&mesh, &paint, &cfg, &raw, &options, &name, a.runs, t_load);
     }
 
     let t = Instant::now();
-    let print = nudl_engine::slice_plate(&mesh, &plate_objects(&parts), &cfg)?;
+    let print = nudl_engine::slice_plate_painted(&mesh, &plate_objects(&parts), &paint, &cfg)?;
     let t_slice = t.elapsed();
 
     let t = Instant::now();
@@ -401,9 +410,19 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     } else {
         Vec::new()
     };
+    let paint = nudl_model::plate_support_facets(&objects);
+    let mut all_paint = nudl_engine::SupportFacets::default();
+    for (_, f) in &paint {
+        all_paint.extend(f.clone());
+    }
+    support_paint_notes(&cfg, &all_paint);
+    let no_paint = nudl_engine::SupportFacets::default();
     let prints: Vec<(usize, nudl_engine::SlicedPrint)> = by_slot
         .par_iter()
-        .map(|(slot, mesh)| nudl_engine::slice_plate(mesh, &plate, &cfg).map(|p| (*slot, p)))
+        .map(|(slot, mesh)| {
+            let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
+            nudl_engine::slice_plate_painted(mesh, &plate, painted, &cfg).map(|p| (*slot, p))
+        })
         .collect::<Result<_, _>>()?;
     // A project's filament changes by height (one filament per object).
     let colours = colour_notes(&a.model, slots.len());
@@ -478,8 +497,10 @@ fn plate_objects(parts: &[nudl_model::Footprint]) -> Vec<nudl_engine::PlateObjec
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bench_runs(
     mesh: &sc_mesh_core::IndexedMesh,
+    paint: &nudl_engine::SupportFacets,
     cfg: &PrintConfig,
     raw: &nudl_profile::RawConfig,
     options: &WriterOptions,
@@ -491,7 +512,7 @@ fn bench_runs(
     let mut totals = Vec::with_capacity(runs);
     for _ in 0..runs.max(1) {
         let t = Instant::now();
-        let print = nudl_engine::slice(mesh, cfg)?;
+        let print = nudl_engine::slice_plate_painted(mesh, &[], paint, cfg)?;
         let exported = export_gcode_3mf(&print, cfg, raw, options, name)?;
         let total = t.elapsed();
         totals.push(total);

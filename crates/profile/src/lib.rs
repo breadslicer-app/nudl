@@ -843,8 +843,8 @@ impl ArachneConfig {
 pub struct SupportConfig {
     pub enable: bool,
     /// `support_type`: `normal(auto)`, `tree(auto)`, `normal(manual)`,
-    /// `tree(manual)`. "auto" finds the overhangs; "manual" only uses
-    /// painted enforcers (nudl has none yet, so manual prints no support).
+    /// `tree(manual)`. "auto" finds the overhangs (plus painted enforcers,
+    /// minus painted blockers); "manual" supports only painted enforcers.
     pub kind: String,
     /// `support_style`: `default`, `grid`, `snug`, `tree_slim`,
     /// `tree_strong`, `tree_hybrid`, `tree_organic`.
@@ -854,6 +854,9 @@ pub struct SupportConfig {
     pub on_build_plate_only: bool,
     pub critical_regions_only: bool,
     pub remove_small_overhang: bool,
+    /// `enforce_support_layers`: the first layers get full support (no
+    /// overhang angle).
+    pub enforce_layers: u32,
     pub top_z_distance: f64,
     pub bottom_z_distance: f64,
     pub object_xy_distance: f64,
@@ -1041,6 +1044,7 @@ impl PrintConfig {
                 on_build_plate_only: raw.bool_or("support_on_build_plate_only", false),
                 critical_regions_only: raw.bool_or("support_critical_regions_only", false),
                 remove_small_overhang: raw.bool_or("support_remove_small_overhang", true),
+                enforce_layers: raw.f64_or("enforce_support_layers", 0.0).max(0.0) as u32,
                 top_z_distance: raw.f64_or("support_top_z_distance", 0.2),
                 bottom_z_distance: raw.f64_or("support_bottom_z_distance", 0.2),
                 object_xy_distance: raw.f64_or("support_object_xy_distance", 0.35),

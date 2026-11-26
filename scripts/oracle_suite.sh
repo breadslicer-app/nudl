@@ -3,6 +3,9 @@
 # (made by scripts/make_test_models.py + scripts/bambu_oracle.sh, see the
 # table below), printing the per-feature volumes that differ the most.
 #
+# Painted supports: paint-* (scripts/make_paint_models.py; Bambu's CLI honours
+# `paint_supports` in a 3MF).
+#
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,9 +27,15 @@ benchy-arachne|3DBenchy.stl|wall_generator=arachne
 wedge-arachne|wedge.stl|wall_generator=arachne
 thin-arachne|thin.stl|wall_generator=arachne
 shelf-arachne|shelf.stl|wall_generator=arachne
+paint-slope-enforcer|paint-slope-enforcer.3mf|enable_support=1
+paint-shelf-blocker|paint-shelf-blocker.3mf|enable_support=1
+paint-shelf-tree-manual|paint-shelf-enforcer.3mf|enable_support=1 support_type=tree(manual)
+paint-shelf-normal-manual|paint-shelf-enforcer.3mf|enable_support=1 support_type=normal(manual)
+paint-shelf-split-tree-manual|paint-shelf-split.3mf|enable_support=1 support_type=tree(manual)
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
+[ -f "$M/paint-shelf-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
 echo "$suite" | while IFS='|' read -r name model sets; do
   [ -n "$name" ] || continue
   if [ "$make_oracles" = "--make-oracles" ] || [ ! -f "$O/$name/oracle.gcode.3mf" ]; then

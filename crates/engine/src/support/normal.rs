@@ -10,7 +10,53 @@ use nudl_profile::PrintConfig;
 
 use super::{Layer, SupportLayer};
 
-pub(crate) fn generate(outlines: &[ExPolygons], _layers: &[Layer], overhangs: &[Paths], cfg: &PrintConfig) -> Vec<SupportLayer> {
+/// `enforced` are the painted enforcers' overhangs (empty if none): they
+/// join the automatic ones, except that "on build plate only" does not stop
+/// them (Bambu projects enforcers separately, untrimmed).
+pub(crate) fn generate(
+    outlines: &[ExPolygons],
+    _layers: &[Layer],
+    overhangs: &[Paths],
+    enforced: &[Paths],
+    cfg: &PrintConfig,
+) -> Vec<SupportLayer> {
+    if enforced.iter().all(Vec::is_empty) {
+        return columns(outlines, overhangs, cfg, cfg.support.on_build_plate_only);
+    }
+    let n = outlines.len();
+    let at = |v: &[Paths], l: usize| v.get(l).cloned().unwrap_or_default();
+    if !cfg.support.on_build_plate_only {
+        let merged: Vec<Paths> = (0..n)
+            .map(|l| {
+                let (a, b) = (at(overhangs, l), at(enforced, l));
+                if b.is_empty() { a } else { nudl_geom::union(&[a, b].concat()) }
+            })
+            .collect();
+        return columns(outlines, &merged, cfg, false);
+    }
+    let auto = columns(outlines, overhangs, cfg, true);
+    let forced = columns(outlines, enforced, cfg, false);
+    auto.into_iter()
+        .zip(forced)
+        .map(|(a, b)| {
+            if b.is_empty() {
+                return a;
+            }
+            let roof = nudl_geom::union(&[a.roof, b.roof].concat());
+            let floor = nudl_geom::union(&[a.floor, b.floor].concat());
+            let mut base = nudl_geom::union(&[a.base, b.base].concat());
+            let dense = [roof.clone(), floor.clone()].concat();
+            if !dense.is_empty() {
+                base = nudl_geom::difference(&base, &dense);
+            }
+            SupportLayer { base, roof, floor }
+        })
+        .collect()
+}
+
+/// The columns under `overhangs`; `plate_only` stops them where they land
+/// on the part.
+fn columns(outlines: &[ExPolygons], overhangs: &[Paths], cfg: &PrintConfig, plate_only: bool) -> Vec<SupportLayer> {
     let s = &cfg.support;
     let n = outlines.len();
     let layer_h = cfg.layer_height;
@@ -50,7 +96,7 @@ pub(crate) fn generate(outlines: &[ExPolygons], _layers: &[Layer], overhangs: &[
             let under = &parts[l - z_bottom - 1];
             let landing = nudl_geom::intersection(&column, under);
             if !landing.is_empty() {
-                if s.on_build_plate_only {
+                if plate_only {
                     column.clear();
                 } else {
                     column = nudl_geom::difference(&column, under);

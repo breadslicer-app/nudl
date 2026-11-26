@@ -351,3 +351,51 @@ fn zonal_prepares_the_roof_with_crossed_lines() {
     };
     assert_eq!(segments(&core), segments(&sparse(mid - 1)), "the same trace on every layer");
 }
+
+/// The shelf's left underside (z = 10, x 108..123), facing down, painted.
+fn left_underside() -> Vec<[[f32; 3]; 3]> {
+    vec![
+        [[108.0, 123.0, 10.0], [108.0, 133.0, 10.0], [123.0, 133.0, 10.0]],
+        [[108.0, 123.0, 10.0], [123.0, 133.0, 10.0], [123.0, 123.0, 10.0]],
+    ]
+}
+
+/// The X range of every support point.
+fn support_x(print: &SlicedPrint) -> Option<(f64, f64)> {
+    let xs: Vec<f64> = print
+        .layers
+        .iter()
+        .flat_map(|l| l.paths.iter())
+        .filter(|p| p.role.is_support())
+        .flat_map(|p| p.points.iter().map(|pt| nudl_geom::unscaled(pt.x)))
+        .collect();
+    (!xs.is_empty()).then(|| (xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max)))
+}
+
+fn sliced_painted(sets: &[(&str, &str)], paint: &crate::SupportFacets) -> SlicedPrint {
+    crate::slice_plate_painted(&shelf(), &[], paint, &config_with(sets)).unwrap()
+}
+
+#[test]
+fn painted_supports_follow_bambus_rules() {
+    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new() };
+    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside() };
+    // Manual supports: nothing unpainted, only the enforced side painted.
+    for kind in ["tree(manual)", "normal(manual)"] {
+        let sets = [("enable_support", "1"), ("support_type", kind)];
+        assert!(support_x(&sliced_painted(&sets, &crate::SupportFacets::default())).is_none(), "{kind}");
+        let (lo, hi) = support_x(&sliced_painted(&sets, &enforce)).expect(kind);
+        assert!(lo < 115.0 && hi < 126.0, "{kind}: support from {lo} to {hi}");
+    }
+    // A blocker takes the left side out of automatic supports.
+    let auto = [("enable_support", "1"), ("support_type", "tree(auto)")];
+    let (lo, hi) = support_x(&sliced_painted(&auto, &crate::SupportFacets::default())).unwrap();
+    assert!(lo < 115.0 && hi > 140.0);
+    let (lo, _) = support_x(&sliced_painted(&auto, &block)).unwrap();
+    assert!(lo > 130.0, "blocked side still supported from {lo}");
+    // Enforcers do nothing with supports off, and the caller is told.
+    let off = config_with(&[("enable_support", "0"), ("support_type", "tree(manual)")]);
+    assert!(support_x(&crate::slice_plate_painted(&shelf(), &[], &enforce, &off).unwrap()).is_none());
+    assert_eq!(crate::support_paint_note(&off, &enforce), Some(crate::SupportPaintNote::SupportsOff));
+    assert_eq!(crate::support_paint_note(&off, &block), None);
+}

@@ -44,7 +44,7 @@ use slint::wgpu_30::wgpu;
 mod ui {
     slint::include_modules!();
 }
-use ui::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow};
+use ui::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow, Strings};
 
 fn main() {
     attach_console();

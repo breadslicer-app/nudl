@@ -249,3 +249,83 @@ fn a_bed_slinger_arrange_lays_long_parts_along_y() {
     let mut block = Object::new("block".into(), cuboid([20.0, 21.0, 10.0]), [128.0, 128.0]);
     assert!(!block.align_to_y_axis());
 }
+
+/// A one-box 3MF whose bottom faces carry `paint_supports`, placed by the
+/// build item's `transform`.
+fn painted_box_3mf(name: &str, transform: &str) -> std::path::PathBuf {
+    use std::io::Write as _;
+    let v = [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0], [0, 0, 5], [20, 0, 5], [20, 10, 5], [0, 10, 5]];
+    let f = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+    let paint = |i: usize| match i {
+        0 => r#" paint_supports="40083""#,
+        1 => r#" paint_supports="4""#,
+        _ => "",
+    };
+    let vs: String = v.iter().map(|p| format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, p[0], p[1], p[2])).collect();
+    let ts: String = f
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!(r#"<triangle v1="{}" v2="{}" v3="{}"{}/>"#, t[0], t[1], t[2], paint(i)))
+        .collect();
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>{vs}</vertices><triangles>{ts}</triangles></mesh></object></resources><build><item objectid="1" transform="{transform}"/></build></model>"#
+    );
+    let path = std::env::temp_dir().join(format!("nudl-paint-{name}-{}.3mf", std::process::id()));
+    let file = std::fs::File::create(&path).expect("create");
+    let mut z = zip::ZipWriter::new(file);
+    let opt = zip::write::SimpleFileOptions::default();
+    z.start_file("[Content_Types].xml", opt).expect("zip");
+    z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#).expect("zip");
+    z.start_file("_rels/.rels", opt).expect("zip");
+    z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#).expect("zip");
+    z.start_file("3D/3dmodel.model", opt).expect("zip");
+    z.write_all(model.as_bytes()).expect("zip");
+    z.finish().expect("zip");
+    path
+}
+
+fn facets_area(tris: &[[[f32; 3]; 3]]) -> f64 {
+    tris.iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|p| p.map(f64::from));
+            0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+        })
+        .sum()
+}
+
+fn x_range(tris: &[[[f32; 3]; 3]]) -> (f64, f64) {
+    let xs = tris.iter().flatten().map(|p| f64::from(p[0]));
+    (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max))
+}
+
+#[test]
+fn painted_supports_load_with_the_objects_even_mirrored() {
+    let plain = painted_box_3mf("plain", "1 0 0 0 1 0 0 0 1 0 0 0");
+    let mirrored = painted_box_3mf("mirror", "-1 0 0 0 1 0 0 0 1 0 0 0");
+    let load = |p: &Path| {
+        let (mesh, _, data) = load_on_bed_painted(p, (128.0, 128.0)).expect("load");
+        let objects = load_objects(p, [128.0, 128.0]).expect("objects");
+        (mesh_support_facets(&mesh, &data), objects)
+    };
+    let (a, objects) = load(&plain);
+    let (b, mirrored_objects) = load(&mirrored);
+    let _ = std::fs::remove_file(&plain);
+    let _ = std::fs::remove_file(&mirrored);
+    // Face 1 whole (100 mm²) plus a quarter of face 0; another quarter of it
+    // blocked.
+    assert!((facets_area(&a.enforcers) - 125.0).abs() < 1e-3, "{}", facets_area(&a.enforcers));
+    assert!((facets_area(&a.blockers) - 25.0).abs() < 1e-3);
+    assert!((facets_area(&b.enforcers) - facets_area(&a.enforcers)).abs() < 1e-3);
+    assert!((facets_area(&b.blockers) - 25.0).abs() < 1e-3);
+    // The mirror image (about the bed centre, where both boxes sit).
+    let (lo, hi) = x_range(&a.blockers);
+    let (mlo, mhi) = x_range(&b.blockers);
+    assert!((mlo - (256.0 - hi)).abs() < 1e-3 && (mhi - (256.0 - lo)).abs() < 1e-3, "{lo} {hi} / {mlo} {mhi}");
+    // The objects keep the same painting, and give the same facets.
+    assert!(objects[0].has_support_paint() && mirrored_objects[0].has_support_paint());
+    let by_slot = plate_support_facets(&objects);
+    assert_eq!(by_slot.len(), 1);
+    assert!((facets_area(&by_slot[0].1.enforcers) - facets_area(&a.enforcers)).abs() < 1e-3);
+    let by_slot = plate_support_facets(&mirrored_objects);
+    assert!((facets_area(&by_slot[0].1.blockers) - 25.0).abs() < 1e-3);
+}

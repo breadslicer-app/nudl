@@ -3405,6 +3405,7 @@ dependencies = [
  "boostvoronoi",
  "clipper2-rust",
  "nudl-geom",
+ "nudl-paint",
  "nudl-profile",
  "rayon",
  "sc-mesh-core",
@@ -3472,6 +3473,7 @@ name = "nudl-model"
 version = "0.1.0"
 dependencies = [
  "nudl-geom",
+ "nudl-paint",
  "quick-xml",
  "rayon",
  "sc-mesh-core",
@@ -3480,6 +3482,10 @@ dependencies = [
  "sc-sl1cer",
  "zip",
 ]
+
+[[package]]
+name = "nudl-paint"
+version = "0.1.0"
 
 [[package]]
 name = "nudl-profile"

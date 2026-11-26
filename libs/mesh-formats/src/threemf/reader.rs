@@ -555,8 +555,9 @@ fn convert_mesh(
         let indices = [triangle.v1.get(), triangle.v2.get(), triangle.v3.get()];
         faces.push(IndexedTriangle::from_raw_indices(indices));
     }
-    let meta = object.name.as_ref().map(|name| MeshMetadata {
-        name: Some(name.clone()),
+    let meta = (object.name.is_some() || !data.support_paint.is_empty()).then(|| MeshMetadata {
+        name: object.name.clone(),
+        support_paint: data.support_paint.clone(),
         ..Default::default()
     });
     Ok(IndexedMesh::new(meta, vertices, faces))
