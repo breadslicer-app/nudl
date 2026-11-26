@@ -166,6 +166,19 @@ fn line(state: &str, active: bool, percent: Option<u32>, remaining: Option<u32>,
     line
 }
 
+/// Opens the package in Bambu Connect, Bambu's own sender (for a printer
+/// that is not in Developer Mode); the line to show.
+pub(crate) fn open_in_connect(bytes: &[u8], stem: &str) -> String {
+    use nudl_send::connect;
+    if !connect::is_installed() {
+        return format!("Bambu Connect no está instalado. Bajalo de {}", connect::DOWNLOAD_URL);
+    }
+    match connect::stage(bytes, &format!("{stem}.gcode.3mf")).and_then(|p| connect::open(&p, stem)) {
+        Ok(()) => "Abierto en Bambu Connect: elegí la impresora y tocá Imprimir ahí.".to_owned(),
+        Err(e) => format!("No se pudo abrir Bambu Connect: {e}"),
+    }
+}
+
 /// One line on what the printer is doing.
 pub(crate) fn status(printer: &SavedPrinter) -> Result<String, String> {
     if let Some(line) = status_via_bridge(printer) {

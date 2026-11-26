@@ -225,6 +225,7 @@ impl App {
             app.ui.set_plate_index(i32::try_from(st.saved.plate).unwrap_or(0));
         }
         app.ui.set_send_available(printer::AVAILABLE);
+        app.ui.set_has_sample(crate::platform::sample_model().is_some());
         app.wire();
         app.restore_slots();
         app.refresh_profiles();
@@ -253,8 +254,15 @@ impl App {
             }};
         }
         cb!(on_open_model, |app| app.pick_model(true));
+        cb!(on_open_sample, |app| {
+            if let Some(path) = crate::platform::sample_model() {
+                app.open(path, true);
+            }
+        });
+        cb!(on_pinch, |app, factor: f32, dx: f32, dy: f32| app.pinch(factor, dx, dy));
         cb!(on_add_model, |app| app.pick_model(false));
         cb!(on_export_package, |app| app.export());
+        cb!(on_share_package, |app| app.share());
         cb!(on_profile_picked, |app, kind: i32, index: i32| app.profile_picked(kind, index));
         cb!(on_browse, |app, kind: i32| app.browse(kind));
         cb!(on_browse_filter, |app, q: SharedString| app.browse_filter(&q));
@@ -399,15 +407,11 @@ impl App {
         // Files dropped on the window open on the plate, next to what is
         // there.
         {
-            use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit};
             let weak = Rc::downgrade(self);
-            ui.window().on_winit_window_event(move |_, event| {
-                if let winit::event::WindowEvent::DroppedFile(path) = event
-                    && let Some(app) = weak.upgrade()
-                {
-                    app.open(path.clone(), false);
+            crate::platform::on_dropped_files(ui.window(), move |path| {
+                if let Some(app) = weak.upgrade() {
+                    app.open(path.to_path_buf(), false);
                 }
-                EventResult::Propagate
             });
         }
 
@@ -437,12 +441,14 @@ impl App {
         st.saved.save();
     }
 
-    /// Remembers the window size (physical pixels), saved on exit.
+    /// Remembers the window size (physical pixels), saved on exit (desktop).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn remember_window(&self, size: (u32, u32)) {
         self.st.borrow_mut().saved.window = Some(size);
         self.persist();
     }
 
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn saved_window(&self) -> Option<(u32, u32)> {
         self.st.borrow().saved.window
     }
@@ -450,11 +456,7 @@ impl App {
     // ---------- Models ----------
 
     fn pick_model(self: &Rc<Self>, replace: bool) {
-        let files = rfd::FileDialog::new()
-            .add_filter("Modelos 3D", &["stl", "obj", "3mf"])
-            .pick_files();
-        let Some(files) = files else { return };
-        for (i, path) in files.into_iter().enumerate() {
+        for (i, path) in crate::platform::pick_models().into_iter().enumerate() {
             self.open(path, replace && i == 0);
         }
     }
@@ -1330,16 +1332,16 @@ impl App {
 
     fn export(&self) {
         let Some((bytes, stem)) = self.current_package() else { return };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Bambu .gcode.3mf", &["3mf"])
-            .set_file_name(format!("{stem}.gcode.3mf"))
-            .save_file()
-        else {
-            return;
-        };
-        match std::fs::write(&path, bytes.as_slice()) {
-            Ok(()) => self.set_note(format!("Guardado en {}", path.display())),
-            Err(e) => self.set_note(format!("No se pudo guardar: {e}")),
+        if let Some(note) = crate::platform::save_package(&bytes, &format!("{stem}.gcode.3mf")) {
+            self.set_note(note);
+        }
+    }
+
+    /// Hands the package to another app (the phone's share sheet).
+    fn share(&self) {
+        let Some((bytes, stem)) = self.current_package() else { return };
+        if let Some(note) = crate::platform::share_package(&bytes, &format!("{stem}.gcode.3mf")) {
+            self.set_note(note);
         }
     }
 
@@ -1495,15 +1497,7 @@ impl App {
         let Some((bytes, stem)) = self.current_package() else { return };
         self.ui.set_send_status("Abriendo Bambu Connect…".into());
         std::thread::spawn(move || {
-            use nudl_send::connect;
-            let text = if connect::is_installed() {
-                match connect::stage(&bytes, &format!("{stem}.gcode.3mf")).and_then(|p| connect::open(&p, &stem)) {
-                    Ok(()) => "Abierto en Bambu Connect: elegí la impresora y tocá Imprimir ahí.".to_owned(),
-                    Err(e) => format!("No se pudo abrir Bambu Connect: {e}"),
-                }
-            } else {
-                format!("Bambu Connect no está instalado. Bajalo de {}", connect::DOWNLOAD_URL)
-            };
+            let text = printer::open_in_connect(&bytes, &stem);
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_status(text.into())));
         });
     }
@@ -1595,7 +1589,8 @@ impl App {
         if self.painting() && !paths && self.paint_down(button, x, y, shift) {
             return;
         }
-        if button == 0 && !paths && !self.painting() {
+        // On the phone one finger always turns the view (objects stay put).
+        if button == 0 && !paths && !self.painting() && !self.ui.get_phone() {
             let lay = self.st.borrow().lay_mode;
             let hit = self.pick(x, y);
             if lay {
@@ -1704,6 +1699,17 @@ impl App {
         }
     }
 
+    /// Two fingers on the phone's view: zoom by `factor`, move by `dx`,
+    /// `dy` (they end a one-finger turn).
+    fn pinch(&self, factor: f32, dx: f32, dy: f32) {
+        self.st.borrow_mut().drag = None;
+        let mut cam = self.camera.borrow_mut();
+        cam.zoom_by(factor);
+        cam.pan(dx, dy, self.ui.get_vp_height());
+        drop(cam);
+        self.request_render();
+    }
+
     /// Renders once the current event batch is done (many pointer moves
     /// make one frame).
     pub(crate) fn request_render(&self) {
@@ -1796,6 +1802,10 @@ impl App {
             Err(e) => eprintln!("[nudl-gui] snapshot failed: {e}"),
         };
         let mut wait = Duration::from_millis(500);
+        if self.ui.get_phone() {
+            self.phone_shot(step, &save);
+            return;
+        }
         match step {
             0 => {
                 save("lite.png");
@@ -1936,6 +1946,42 @@ impl App {
         if !wait.is_zero() {
             self.next_shot(wait);
         }
+    }
+}
+
+impl App {
+    /// The phone layout's screenshots (`--phone --screenshot <dir>`): its
+    /// Ajustes tab, the toolpaths, Perfiles, Impresoras.
+    fn phone_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        match step {
+            0 => {
+                save("phone-lite.png");
+                let n = self.ui.get_layer_count();
+                self.ui.set_show_paths(true);
+                self.ui.set_layer_lo(0);
+                self.ui.set_layer_hi((n / 2).max(0));
+                self.update_layer_label();
+                self.request_render();
+            }
+            1 => {
+                save("phone-paths.png");
+                self.ui.set_phone_tab(1);
+            }
+            2 => {
+                save("phone-profiles.png");
+                self.ui.set_phone_tab(2);
+            }
+            3 => {
+                save("phone-printers.png");
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            _ => return,
+        }
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.step += 1;
+        }
+        self.next_shot(Duration::from_millis(500));
     }
 }
 

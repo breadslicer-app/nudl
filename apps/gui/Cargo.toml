@@ -4,7 +4,14 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "nudl's desktop app: open a model, set the few options that matter, see the toolpaths, export for the printer."
+description = "nudl's app (desktop and Android): open a model, set the few options that matter, see the toolpaths, export for the printer."
+
+# The app is a library: the desktop binary is `src/main.rs`; on Android the
+# library is built as the APK's `libnudl_gui.so` (`scripts/build_android.sh`
+# runs `cargo rustc --lib --crate-type cdylib`).
+[lib]
+name = "nudl_gui"
+path = "src/lib.rs"
 
 [[bin]]
 name = "nudl-gui"
@@ -23,13 +30,16 @@ nudl-gcode.workspace = true
 nudl-geom.workspace = true
 nudl-model.workspace = true
 nudl-profile.workspace = true
-nudl-send.workspace = true
-nudl-bridge.workspace = true
 pollster = "0.4"
 rayon.workspace = true
-rfd = "0.17.2"
 sc-mesh-core.workspace = true
 serde_json.workspace = true
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+nudl-bridge.workspace = true
+nudl-send.workspace = true
+rfd = "0.17.2"
 slint = { version = "1.18.1", default-features = false, features = [
     "accessibility",
     "backend-winit",
@@ -41,7 +51,26 @@ slint = { version = "1.18.1", default-features = false, features = [
     "unstable-wgpu-30",
     "unstable-winit-030",
 ] }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+# Android: Slint's android-activity backend (NativeActivity), Skia on the
+# app's own wgpu device (Vulkan). No LAN sending (the phone reaches the
+# printers through the PC's bridge, issue #24) and no file dialogs (the
+# system picker, through `android/java`).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+libc = "0.2"
+# A library Android dlopens cannot use initial-exec TLS (mimalloc's default).
+mimalloc = { workspace = true, features = ["local_dynamic_tls"] }
+slint = { version = "1.18.1", default-features = false, features = [
+    "backend-android-activity-06",
+    "compat-1-2",
+    "image-default-formats",
+    "renderer-skia",
+    "std",
+    "unstable-wgpu-30",
+] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan"] }
+zip.workspace = true
 
 [build-dependencies]
 slint-build = "1.18.1"

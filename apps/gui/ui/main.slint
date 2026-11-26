@@ -10,6 +10,7 @@ import {
     ScLineEdit, ScProgress, ScSlider, Segmented, StatTile, ToolButton, ToolTip, WorkflowTab,
 } from "kit/controls.slint";
 import { Strings } from "strings.slint";
+import { PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton } from "phone.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
 export { Strings }
@@ -181,11 +182,24 @@ export component MainWindow inherits Window {
     background: Theme.ground;
     default-font-family: "Noto Sans";
     default-font-size: Theme.font;
+    // The hidden desktop tree must not hold a phone window to its minimum.
+    min-width: root.phone ? 0px : keys.min-width;
+    min-height: root.phone ? 0px : keys.min-height;
+
+    // The phone layout (Android, `--phone`): the desktop tree hides and the
+    // tree under `if root.phone` (at the end) shows the Lite mode for touch.
+    in property <bool> phone;
+    in-out property <int> phone-tab;
+    // A sample model to open (Android).
+    in property <bool> has-sample;
+    // The phone's 3D view: under its top bar, about half the screen.
+    property <length> phone-bar: 52px;
+    property <length> phone-vp-height: Math.round((root.height - root.safe-area-insets.top - root.safe-area-insets.bottom) * 0.46 / 1px) * 1px;
 
     // 3D view.
     in property <image> viewport;
-    out property <length> vp-width: vp.width;
-    out property <length> vp-height: vp.height;
+    out property <length> vp-width: root.phone ? root.width : vp.width;
+    out property <length> vp-height: root.phone ? root.phone-vp-height : vp.height;
     in property <bool> has-model;
     in property <string> model-name;
     in property <string> note;
@@ -294,7 +308,12 @@ export component MainWindow inherits Window {
 
     callback open-model();
     callback add-model();
+    callback open-sample();
     callback export-package();
+    // The phone's share sheet (the desktop saves instead).
+    callback share-package();
+    // Two fingers on the phone's 3D view: zoom by the factor, move by dx, dy.
+    callback pinch(float, length, length);
     callback profile-picked(int, int);
     callback browse(int);
     callback browse-filter(string);
@@ -681,6 +700,7 @@ export component MainWindow inherits Window {
     }
 
     keys := FocusScope {
+        visible: !root.phone;
         init => { self.focus(); }
         key-pressed(event) => {
             if (event.modifiers.control) {
@@ -1877,6 +1897,557 @@ export component MainWindow inherits Window {
                         font-size: Theme.font-xs;
                         color: Theme.text-soft;
                         vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- The phone layout ----------
+    // Portrait: the top bar, the 3D view (one finger turns, two move and
+    // zoom), the tabs (Ajustes: the Lite settings; Perfiles; Impresoras, for
+    // issue #24), the result bar with Guardar and Compartir.
+    if root.phone: phone-ui := Rectangle {
+        width: root.width;
+        height: root.height;
+        background: Theme.ground;
+
+        // The bottom sheet of choices: which list it shows.
+        property <int> sheet-kind: -1;
+        property <string> sheet-title;
+        property <[string]> sheet-options;
+        property <int> sheet-current;
+
+        function open-sheet(kind: int, title: string, options: [string], current: int) {
+            phone-ui.sheet-kind = kind;
+            phone-ui.sheet-title = title;
+            phone-ui.sheet-options = options;
+            phone-ui.sheet-current = current;
+            sheet.show();
+        }
+
+        // As the desktop's combos: a profile list ends in "Ver todos…".
+        function sheet-picked(i: int) {
+            sheet.close();
+            if (phone-ui.sheet-kind <= 2) {
+                if (i == phone-ui.sheet-options.length - 1) {
+                    root.browse(phone-ui.sheet-kind);
+                    browse-sheet.show();
+                    return;
+                }
+                if (phone-ui.sheet-kind == 0) { root.machine-index = i; }
+                if (phone-ui.sheet-kind == 1) { root.process-index = i; }
+                if (phone-ui.sheet-kind == 2) { root.filament-index = i; }
+                root.profile-picked(phone-ui.sheet-kind, i);
+            } else if (phone-ui.sheet-kind == 3) {
+                root.plate-index = i;
+                root.plate-picked(i);
+            } else if (phone-ui.sheet-kind == 4) {
+                root.brim-index = i;
+                root.brim-picked(i);
+            }
+        }
+
+        VerticalLayout {
+            padding-top: root.safe-area-insets.top;
+            padding-bottom: root.safe-area-insets.bottom;
+            spacing: 0px;
+
+            // Top bar: the mark, the model, Abrir.
+            Rectangle {
+                height: root.phone-bar;
+                background: Theme.chrome;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Icon {
+                        commands: Mark.noodles;
+                        size: 24px;
+                        y: (parent.height - self.height) / 2;
+                        color: Theme.brand;
+                        stroke-width: 2.2px;
+                    }
+                    Text {
+                        text: Strings.brand;
+                        font-size: Theme.font-lg;
+                        font-weight: 600;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.model-name;
+                        font-size: Theme.font;
+                        color: Theme.text-soft;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    ScButton {
+                        y: (parent.height - self.height) / 2;
+                        text: Strings.phone-open;
+                        icon: Icons.folder;
+                        button-height: 40px;
+                        clicked => { root.open-model(); }
+                    }
+                }
+            }
+
+            // 3D view.
+            Rectangle {
+                height: root.phone-vp-height;
+                background: Theme.ground;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.viewport;
+                    image-fit: fill;
+                }
+                ScaleRotateGestureHandler {
+                    width: parent.width;
+                    height: parent.height;
+                    property <float> last-scale: 1;
+                    property <length> last-x;
+                    property <length> last-y;
+                    started => {
+                        self.last-scale = 1;
+                        self.last-x = self.center.x;
+                        self.last-y = self.center.y;
+                        // Ends the one-finger turn.
+                        root.pinch(1, 0px, 0px);
+                    }
+                    updated => {
+                        root.pinch(self.scale / Math.max(0.01, self.last-scale), self.center.x - self.last-x, self.center.y - self.last-y);
+                        self.last-scale = self.scale;
+                        self.last-x = self.center.x;
+                        self.last-y = self.center.y;
+                    }
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
+                                root.pointer(ev.kind == PointerEventKind.down ? 0 : 1, 0, self.mouse-x, self.mouse-y, false);
+                            }
+                        }
+                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y, false); }
+                    }
+                }
+                if !root.has-model: VerticalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    padding: 24px;
+                    Text {
+                        text: Strings.phone-empty;
+                        font-size: Theme.font-lg;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.has-sample: HorizontalLayout {
+                        alignment: center;
+                        ScButton {
+                            text: Strings.phone-sample;
+                            icon: Icons.file;
+                            button-height: 44px;
+                            clicked => { root.open-sample(); }
+                        }
+                    }
+                }
+
+                // Model or toolpaths, once sliced.
+                if root.has-model: Rectangle {
+                    x: 10px;
+                    y: 10px;
+                    width: 220px;
+                    height: 36px;
+                    Segmented {
+                        width: parent.width;
+                        height: parent.height;
+                        options: [Strings.model-view, Strings.paths-view];
+                        enabled: root.layer-count > 0;
+                        current: root.show-paths ? 1 : 0;
+                        picked(i) => { root.show-view(i == 1); }
+                    }
+                }
+                if root.busy: Rectangle {
+                    x: 0;
+                    y: parent.height - 3px;
+                    width: parent.width;
+                    height: 3px;
+                    ScProgress {
+                        width: parent.width;
+                        height: parent.height;
+                        indeterminate: true;
+                    }
+                }
+
+                // The top layer shown.
+                if root.show-paths && root.layer-count > 0: Rectangle {
+                    x: parent.width - self.width - 4px;
+                    y: 54px;
+                    width: 96px;
+                    height: parent.height - 96px;
+                    LayerRuler {
+                        width: parent.width;
+                        height: parent.height;
+                        count: root.layer-count;
+                        value <=> root.hi-f;
+                        changed(v) => {
+                            root.layer-hi = Math.round(v);
+                            if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
+                            root.layers-changed();
+                        }
+                    }
+                }
+                if root.show-paths && root.layer-count > 0: Rectangle {
+                    x: 10px;
+                    y: parent.height - self.height - 10px;
+                    width: Math.min(parent.width - 120px, layer-chip.preferred-width + 20px);
+                    height: 28px;
+                    background: Theme.chrome;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    layer-chip := Text {
+                        text: root.layer-label;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-soft;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // A note (a 3MF opened as geometry only, a file saved...).
+                if root.note != "": Rectangle {
+                    x: 10px;
+                    y: 54px;
+                    width: parent.width - 20px - (root.show-paths && root.layer-count > 0 ? 100px : 0px);
+                    height: Math.max(44px, phone-note.preferred-height + 20px);
+                    background: Theme.raised;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    border-radius: Theme.radius-lg;
+                    phone-note := Text {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 12px - 52px;
+                        text: root.note;
+                        font-size: Theme.font;
+                        color: Theme.text-soft;
+                        wrap: word-wrap;
+                    }
+                    TapButton {
+                        x: parent.width - self.width - 2px;
+                        y: 0px;
+                        icon: Icons.close;
+                        label: "×";
+                        border-width: 0px;
+                        background: transparent;
+                        clicked => { root.dismiss-note(); }
+                    }
+                }
+            }
+
+            PhoneTabs {
+                tabs: Strings.phone-tabs;
+                current: root.phone-tab;
+                picked(i) => { root.phone-tab = i; }
+            }
+
+            // The tab's page.
+            Flickable {
+                vertical-stretch: 1;
+                content-height: page.preferred-height;
+                page := VerticalLayout {
+                    width: parent.width;
+                    padding: 12px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    if root.phone-tab == 0: SwitchRow {
+                        label: Strings.supports;
+                        checked <=> root.supports;
+                        changed: root.supports-changed;
+                        toggled(on) => { root.supports-toggled(on); }
+                    }
+                    if root.phone-tab == 0: PickRow {
+                        label: Strings.brim;
+                        value: Strings.brims[root.brim-index];
+                        changed: root.brim-changed;
+                        clicked => { phone-ui.open-sheet(4, Strings.brim, Strings.brims, root.brim-index); }
+                    }
+                    if root.phone-tab == 0: StepRow {
+                        label: Strings.infill;
+                        unit: "%";
+                        minimum: 0;
+                        maximum: 100;
+                        step: 5;
+                        value: root.infill;
+                        changed: root.infill-changed;
+                        edited(v) => {
+                            root.infill = v;
+                            root.lite-edited("infill", v);
+                        }
+                    }
+                    if root.phone-tab == 0: StepRow {
+                        label: Strings.walls;
+                        minimum: 1;
+                        maximum: 20;
+                        value: root.walls;
+                        changed: root.walls-changed;
+                        edited(v) => {
+                            root.walls = v;
+                            root.lite-edited("walls", v);
+                        }
+                    }
+                    if root.phone-tab == 0: StepRow {
+                        label: Strings.top-layers;
+                        minimum: 0;
+                        maximum: 30;
+                        value: root.top-layers;
+                        changed: root.top-changed;
+                        edited(v) => {
+                            root.top-layers = v;
+                            root.lite-edited("top", v);
+                        }
+                    }
+                    if root.phone-tab == 0: StepRow {
+                        label: Strings.bottom-layers;
+                        minimum: 0;
+                        maximum: 30;
+                        value: root.bottom-layers;
+                        changed: root.bottom-changed;
+                        edited(v) => {
+                            root.bottom-layers = v;
+                            root.lite-edited("bottom", v);
+                        }
+                    }
+                    if root.phone-tab == 0 && root.hidden-changed > 0: Text {
+                        text: root.hidden-changed + Strings.hidden-changed;
+                        font-size: Theme.font-sm;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    if root.phone-tab == 1: PickRow {
+                        label: Strings.printer;
+                        value: root.machine-names.length > 0 ? root.machine-names[root.machine-index] : "";
+                        clicked => { phone-ui.open-sheet(0, Strings.printer, root.machine-names, root.machine-index); }
+                    }
+                    if root.phone-tab == 1: PickRow {
+                        label: Strings.process;
+                        value: root.process-names.length > 0 ? root.process-names[root.process-index] : "";
+                        clicked => { phone-ui.open-sheet(1, Strings.process, root.process-names, root.process-index); }
+                    }
+                    if root.phone-tab == 1: PickRow {
+                        label: Strings.filament;
+                        value: root.filament-names.length > 0 ? root.filament-names[root.filament-index] : "";
+                        clicked => { phone-ui.open-sheet(2, Strings.filament, root.filament-names, root.filament-index); }
+                    }
+                    if root.phone-tab == 1: PickRow {
+                        label: Strings.plate;
+                        value: Strings.plates[root.plate-index];
+                        clicked => { phone-ui.open-sheet(3, Strings.plate, Strings.plates, root.plate-index); }
+                    }
+
+                    // Issue #24: the printers of the PC's bridge.
+                    if root.phone-tab == 2: Rectangle {
+                        height: printers-text.preferred-height + 72px;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Icon {
+                            x: 14px;
+                            y: 16px;
+                            commands: Icons.printer;
+                            size: 22px;
+                            color: Theme.text-muted;
+                        }
+                        Text {
+                            x: 48px;
+                            y: 16px;
+                            text: Strings.phone-printers-title;
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                        }
+                        printers-text := Text {
+                            x: 14px;
+                            y: 50px;
+                            width: parent.width - 28px;
+                            text: Strings.phone-printers-soon;
+                            font-size: Theme.font;
+                            color: Theme.text-soft;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // The result and what to do with it.
+            Rectangle {
+                height: 76px;
+                background: Theme.chrome;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.busy ? Strings.slicing
+                                : root.time-text != "" ? root.time-text + " · " + root.weight-text
+                                : root.has-model ? Strings.not-sliced : "";
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        if root.has-verdict && !root.busy: HorizontalLayout {
+                            spacing: 6px;
+                            Dot {
+                                tint: root.verdict-ok ? Theme.success : Theme.danger;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                    + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
+                                font-size: Theme.font-sm;
+                                color: root.verdict-ok ? Theme.success : Theme.danger;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                    ScButton {
+                        y: (parent.height - self.height) / 2;
+                        text: Strings.phone-save;
+                        icon: Icons.save;
+                        button-height: 48px;
+                        enabled: root.can-export;
+                        clicked => { root.export-package(); }
+                    }
+                    ScButton {
+                        y: (parent.height - self.height) / 2;
+                        text: Strings.share;
+                        icon: Icons.export;
+                        kind: ButtonKind.primary;
+                        button-height: 48px;
+                        enabled: root.can-export;
+                        clicked => { root.share-package(); }
+                    }
+                }
+            }
+        }
+
+        // A list to choose from, from the bottom.
+        sheet := PopupWindow {
+            x: 0;
+            width: root.width;
+            height: Math.min(root.height * 0.75, 64px + phone-ui.sheet-options.length * 52px + root.safe-area-insets.bottom);
+            y: root.height - self.height;
+            close-policy: PopupClosePolicy.close-on-click-outside;
+            Rectangle {
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                border-radius: Theme.radius-lg;
+                VerticalLayout {
+                    padding-bottom: root.safe-area-insets.bottom;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        Text {
+                            height: 56px;
+                            text: phone-ui.sheet-title;
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Flickable {
+                        content-height: sheet-list.preferred-height;
+                        sheet-list := VerticalLayout {
+                            width: parent.width;
+                            for option[i] in phone-ui.sheet-options: SheetRow {
+                                text: option;
+                                current: i == phone-ui.sheet-current;
+                                clicked => { phone-ui.sheet-picked(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // "Ver todos…": every compatible profile, with a search.
+        browse-sheet := PopupWindow {
+            x: 0;
+            y: root.safe-area-insets.top + 24px;
+            width: root.width;
+            height: root.height - self.y;
+            close-policy: PopupClosePolicy.close-on-click-outside;
+            Rectangle {
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                border-radius: Theme.radius-lg;
+                VerticalLayout {
+                    padding: 12px;
+                    padding-bottom: 12px + root.safe-area-insets.bottom;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.browse-title;
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        TapButton {
+                            icon: Icons.close;
+                            label: "×";
+                            clicked => { browse-sheet.close(); }
+                        }
+                    }
+                    ScLineEdit {
+                        height: 44px;
+                        placeholder-text: Strings.see-all-search;
+                        edited(t) => { root.browse-filter(t); }
+                    }
+                    if !root.browse-has-catalog: Text {
+                        text: Strings.phone-no-catalog;
+                        font-size: Theme.font;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                    ListView {
+                        for name in root.browse-names: SheetRow {
+                            text: name;
+                            clicked => {
+                                root.browse-pick(name);
+                                browse-sheet.close();
+                            }
+                        }
                     }
                 }
             }

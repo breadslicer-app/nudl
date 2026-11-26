@@ -30,6 +30,22 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
   saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
+  `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots).
+- Android APK (signed with a debug key only): `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
+  [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk`. Toolchain in `D:\android` (SDK with NDK 29, build-tools
+  35.0.1, platform 35, emulator; `debug.keystore`); JDK 17 from `~/.jdks`. Emulator: set `ANDROID_AVD_HOME=D:\android\avd
+  ANDROID_USER_HOME=D:\android\user`, `emulator -avd nudl -no-window -gpu host` (x86_64 Android 15, WHPX). App log:
+  `adb logcat -s nudl`; a model into a debug build: `adb push m.stl /data/local/tmp/` then `adb shell run-as
+  com.synrgstudio.nudl cp /data/local/tmp/m.stl files/inbox/` (`apps/gui/src/android.rs` doc). In Git Bash set
+  `MSYS_NO_PATHCONV=1` for `adb shell am start -n com.synrgstudio.nudl/.NudlActivity`; `sdkmanager`/`avdmanager` are
+  .bat files that split `;` package names: use `build-tools/35.0.1` or call them from `cmd /c` with quotes.
+- The app is the `nudl_gui` library (`apps/gui/src/lib.rs`): the desktop binary calls `run_desktop`, Android loads it
+  as `libnudl_gui.so` (`android.rs`, Java side in `apps/gui/android/`). What differs lives in `platform.rs` (files,
+  dialogs) and `printer.rs`/`printer_off.rs` (no `nudl-send`/`nudl-bridge` on Android). The phone layout is the `if root.phone`
+  tree at the end of `main.slint` (touch controls in `ui/phone.slint`); the desktop tree only hides, so `MainWindow`'s
+  min size follows `keys` (else a phone window could not be narrower than the desktop's). On Android mimalloc needs
+  `local_dynamic_tls` (Android refuses initial-exec TLS in a dlopened library), and Skia draws through the app's wgpu
+  device on Vulkan only (Slint's Skia-on-wgpu has no GLES path): minSdk 29.
 - The plate (`crates/model`): objects keep their mesh centred and a `Placement`; they always rest on the bed. Arrange
   is Bambu's `Arrange.cpp` + libnest2d NFP placer, auto-orient is `Orient.cpp` with `OrientParamsArea` (what Bambu's
   Orient button uses); keep their constants as in Bambu. The GUI merges the objects for the engine on the slicing
@@ -170,7 +186,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   a plain square (no rib walls), sized like `plan_tower_new`; the A1 purges the colour into the chute.
 - Retraction follows Bambu's `GCode::needs_retraction` (`crates/gcode/src/travel.rs`); remaining extra retractions
   come from path structure (sparse lines not linked along walls), not from the rule.
-- The binaries use mimalloc (`#[global_allocator]` in apps/*/src/main.rs): ~15% faster slicing; keep it in new binaries.
+- The binaries use mimalloc (`#[global_allocator]` in apps/*/src/main.rs, `apps/gui/src/android.rs` for the APK):
+  ~15% faster slicing; keep it in new binaries.
 - Overhang speed limits travel to the writer in `LayerToolpaths.speed_caps`. The A1 profile has one wall on top
   (`only_one_wall_top`): the topmost layer is outer wall only, so a cube test expects no inner wall there.
 - A new failure mode the printer could hit gets a check in `crates/check` (and a test in `gcode.rs`), not just a fix.

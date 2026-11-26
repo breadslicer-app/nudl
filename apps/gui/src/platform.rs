@@ -1,0 +1,113 @@
+//! What differs between the desktop and Android: where the app keeps its
+//! files, how a model is picked and where the package goes.
+//!
+//! Desktop: `%APPDATA%\nudl`, `rfd` dialogs, dropped files. Android: the
+//! app's internal storage, the system picker (its files arrive in the inbox,
+//! `android.rs`), the package saved to Descargas/nudl or shared.
+
+use std::path::{Path, PathBuf};
+
+/// The folder of the app's own files (`state.json`, `used_profiles.json`).
+#[cfg(not(target_os = "android"))]
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl"))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    crate::android::files_dir().map(|d| d.join("nudl"))
+}
+
+/// Asks for models to open. On Android the system picker opens and its
+/// files arrive later through the inbox: this returns none.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn pick_models() -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Modelos 3D", &["stl", "obj", "3mf"])
+        .pick_files()
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn pick_models() -> Vec<PathBuf> {
+    crate::android::pick_models();
+    Vec::new()
+}
+
+/// Saves the sliced package as `file_name`; the note to show, `None` when
+/// the user cancelled.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
+    let path = rfd::FileDialog::new()
+        .add_filter("Bambu .gcode.3mf", &["3mf"])
+        .set_file_name(file_name)
+        .save_file()?;
+    Some(match std::fs::write(&path, bytes) {
+        Ok(()) => format!("Guardado en {}", path.display()),
+        Err(e) => format!("No se pudo guardar: {e}"),
+    })
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
+    Some(match crate::android::save_to_downloads(bytes, file_name) {
+        Ok(place) => format!("Guardado en {place}"),
+        Err(e) => format!("No se pudo guardar: {e}"),
+    })
+}
+
+/// Hands the package to another app (Android's share sheet); the note to
+/// show if that failed. The desktop saves it instead.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
+    save_package(bytes, file_name)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
+    crate::android::share(bytes, file_name).err().map(|e| format!("No se pudo compartir: {e}"))
+}
+
+/// Where to save a 3MF project named `file_name` (`filter` names the file
+/// type in the dialog). Android has no dialog: the app's projects folder.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn project_path(file_name: &str, filter: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(filter, &["3mf"])
+        .set_file_name(file_name)
+        .save_file()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn project_path(file_name: &str, _filter: &str) -> Option<PathBuf> {
+    let dir = data_dir()?.join("projects");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(file_name))
+}
+
+/// The sample model shipped with the app (Android: a Benchy-free test
+/// piece from the APK's assets); none on the desktop.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sample_model() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn sample_model() -> Option<PathBuf> {
+    crate::android::sample_model()
+}
+
+/// Calls `open` with each file dropped on the window (desktop only).
+#[cfg(not(target_os = "android"))]
+pub(crate) fn on_dropped_files(window: &slint::Window, open: impl Fn(&Path) + 'static) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit};
+    window.on_winit_window_event(move |_, event| {
+        if let winit::event::WindowEvent::DroppedFile(path) = event {
+            open(path);
+        }
+        EventResult::Propagate
+    });
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn on_dropped_files(_window: &slint::Window, _open: impl Fn(&Path) + 'static) {}

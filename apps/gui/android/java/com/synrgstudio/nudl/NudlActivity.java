@@ -1,0 +1,219 @@
+// nudl's Android activity: a NativeActivity running libnudl_gui.so (the Rust
+// app, `apps/gui/src/android.rs`), plus what needs Java: the system file
+// picker, models opened or shared from other apps, saving to Downloads and
+// the share sheet. Models are copied into files/inbox (written as ".name",
+// renamed when complete); the Rust side polls that folder.
+
+package com.synrgstudio.nudl;
+
+import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Log;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+public class NudlActivity extends NativeActivity {
+    private static final String TAG = "nudl";
+    private static final int PICK = 41;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state == null) {
+            receive(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        receive(intent);
+    }
+
+    /** "Abrir con" (VIEW) or "Compartir" (SEND, SEND_MULTIPLE) from another app. */
+    @SuppressWarnings("deprecation")
+    private void receive(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            copyToInbox(intent.getData());
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri != null) {
+                copyToInbox(uri);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            java.util.ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (uris != null) {
+                for (Uri uri : uris) {
+                    copyToInbox(uri);
+                }
+            }
+        }
+    }
+
+    /** Called from Rust: the system picker, for STL, OBJ and 3MF files. */
+    public void pickModels() {
+        runOnUiThread(() -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("*/*");
+            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            try {
+                startActivityForResult(pick, PICK);
+            } catch (Exception e) {
+                Log.e(TAG, "no file picker", e);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK || result != RESULT_OK || data == null) {
+            return;
+        }
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                copyToInbox(clip.getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            copyToInbox(data.getData());
+        }
+    }
+
+    /** The name the other app gives the file, made safe as a file name. */
+    private String displayName(Uri uri) {
+        String name = null;
+        if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                    name = c.getString(0);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "no display name for " + uri, e);
+            }
+        }
+        if (name == null) {
+            name = uri.getLastPathSegment();
+        }
+        if (name == null || name.isEmpty()) {
+            name = "modelo";
+        }
+        name = name.replaceAll("[/\\\\:*?\"<>|]", "_");
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
+            String type = getContentResolver().getType(uri);
+            if (type != null && type.contains("3mf") || type != null && type.contains("3dmanufacturing")) {
+                name += ".3mf";
+            } else if (type != null && type.contains("obj")) {
+                name += ".obj";
+            } else {
+                name += ".stl";
+            }
+        }
+        return name;
+    }
+
+    /** Copies a model into files/inbox, off the UI thread. */
+    private void copyToInbox(final Uri uri) {
+        final String name = displayName(uri);
+        final File inbox = new File(getFilesDir(), "inbox");
+        new Thread(() -> {
+            inbox.mkdirs();
+            File part = new File(inbox, "." + name);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(part)) {
+                copy(in, out);
+            } catch (Exception e) {
+                Log.e(TAG, "cannot copy " + uri, e);
+                part.delete();
+                return;
+            }
+            if (!part.renameTo(new File(inbox, name))) {
+                Log.e(TAG, "cannot move " + part);
+            }
+        }, "nudl-inbox").start();
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[1 << 16];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
+    }
+
+    /**
+     * Called from Rust: saves a file into Downloads/nudl. Returns where it
+     * went, or "!" and why it failed.
+     */
+    public String saveToDownloads(String path) {
+        File file = new File(path);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, file.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/nudl");
+        ContentResolver resolver = getContentResolver();
+        Uri uri;
+        try {
+            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        } catch (Exception e) {
+            return "!" + e.getMessage();
+        }
+        if (uri == null) {
+            return "!no se pudo crear el archivo en Descargas";
+        }
+        try (InputStream in = new FileInputStream(file);
+             OutputStream out = resolver.openOutputStream(uri)) {
+            copy(in, out);
+        } catch (Exception e) {
+            resolver.delete(uri, null, null);
+            return "!" + e.getMessage();
+        }
+        String saved = file.getName();
+        try (Cursor c = resolver.query(uri, new String[] {MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                saved = c.getString(0);
+            }
+        } catch (Exception ignored) {
+            // The name asked for is fine to show.
+        }
+        return "Descargas/nudl/" + saved;
+    }
+
+    /** Called from Rust: the share sheet for a file in files/share. */
+    public void share(String path) {
+        final File file = new File(path);
+        runOnUiThread(() -> {
+            Uri uri = SharedFiles.uriFor(file.getName());
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("application/octet-stream");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_TITLE, file.getName());
+            send.setClipData(ClipData.newRawUri(file.getName(), uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivity(Intent.createChooser(send, file.getName()));
+            } catch (Exception e) {
+                Log.e(TAG, "cannot share", e);
+            }
+        });
+    }
+}

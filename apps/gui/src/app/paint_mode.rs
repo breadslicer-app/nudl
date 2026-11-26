@@ -618,11 +618,8 @@ impl App {
                 .to_owned();
             (st.objects.clone(), stem)
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(self.ui.global::<crate::Strings>().get_project_filter().to_string(), &["3mf"])
-            .set_file_name(format!("{stem}.3mf"))
-            .save_file()
-        else {
+        let filter = self.ui.global::<crate::Strings>().get_project_filter().to_string();
+        let Some(path) = crate::platform::project_path(&format!("{stem}.3mf"), &filter) else {
             return;
         };
         self.write_project(objects, path);

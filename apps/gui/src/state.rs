@@ -1,4 +1,5 @@
-//! What the app remembers between sessions, in `%APPDATA%\nudl\state.json`:
+//! What the app remembers between sessions, in `state.json` of the app's
+//! folder (`platform::data_dir`, `%APPDATA%\nudl` on the desktop):
 //! the Lite/Avanzado mode, the plate type, the window size, the user's
 //! overrides for each process profile and the AMS filament slots. The profiles last used are kept by
 //! the catalog (`used_profiles.json`).
@@ -23,7 +24,7 @@ pub(crate) struct Saved {
 }
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl").join("state.json"))
+    crate::platform::data_dir().map(|d| d.join("state.json"))
 }
 
 impl Saved {

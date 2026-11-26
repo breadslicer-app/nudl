@@ -1,0 +1,288 @@
+// Touch controls of the phone layout (Android, `--phone` on the desktop):
+// Breadslicer's look from the kit's `Theme`, sized for a finger (rows of
+// 52 px, buttons of 44 px or more). The layout itself is in `main.slint`,
+// under `if root.phone`.
+
+import { Theme } from "kit/theme.slint";
+import { Icon } from "kit/controls.slint";
+
+// The amber dot of a setting that differs from its profile.
+component PhoneDot inherits Rectangle {
+    in property <bool> on;
+    width: 8px;
+    Rectangle {
+        visible: root.on;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.brand;
+    }
+}
+
+// A tall row that opens a list: the label, the value chosen, a chevron.
+export component PickRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> changed;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 56px;
+    border-radius: Theme.radius-lg;
+    background: touch.pressed ? Theme.hover : Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        PhoneDot { on: root.changed; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.label;
+                font-size: Theme.font-sm;
+                color: Theme.text-muted;
+            }
+            Text {
+                text: root.value;
+                font-size: Theme.font-lg;
+                color: Theme.text;
+                overflow: elide;
+            }
+        }
+        Icon {
+            commands: "M6 9 L12 15 L18 9";
+            size: 20px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.text-muted;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A square button for a finger, with an icon.
+export component TapButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 48px;
+    height: 44px;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: !root.enabled ? Theme.card : touch.pressed ? Theme.hover : Theme.raised;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon {
+        commands: root.icon;
+        size: 20px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A whole number with − and +: what the desktop's Lite fields are.
+export component StepRow inherits Rectangle {
+    in property <string> label;
+    in property <string> unit;
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum;
+    in property <int> step: 1;
+    in property <bool> changed;
+    callback edited(int);
+
+    height: 56px;
+    border-radius: Theme.radius-lg;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        PhoneDot { on: root.changed; }
+        Text {
+            text: root.label;
+            font-size: Theme.font-lg;
+            color: Theme.text-soft;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        TapButton {
+            y: (parent.height - self.height) / 2;
+            icon: "M5 12 L19 12";
+            label: "−";
+            enabled: root.value > root.minimum;
+            clicked => { root.edited(Math.max(root.minimum, root.value - root.step)); }
+        }
+        Text {
+            width: 60px;
+            text: root.value + (root.unit != "" ? " " + root.unit : "");
+            font-size: Theme.font-lg;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TapButton {
+            y: (parent.height - self.height) / 2;
+            icon: "M12 5 L12 19 M5 12 L19 12";
+            label: "+";
+            enabled: root.value < root.maximum;
+            clicked => { root.edited(Math.min(root.maximum, root.value + root.step)); }
+        }
+    }
+}
+
+// On or off, as a switch at the end of a tall row.
+export component SwitchRow inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked;
+    in property <bool> changed;
+    callback toggled(bool);
+
+    height: 56px;
+    border-radius: Theme.radius-lg;
+    background: touch.pressed ? Theme.hover : Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        PhoneDot { on: root.changed; }
+        Text {
+            text: root.label;
+            font-size: Theme.font-lg;
+            color: Theme.text-soft;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 48px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: root.checked ? Theme.action : Theme.border-strong;
+            background: root.checked ? Theme.action : Theme.well;
+            Rectangle {
+                x: root.checked ? parent.width - self.width - 4px : 4px;
+                y: 4px;
+                width: 20px;
+                height: parent.height - 8px;
+                border-radius: Theme.radius;
+                background: root.checked ? Theme.on-action : Theme.text-muted;
+                animate x { duration: 120ms; }
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// The tabs under the 3D view: the one shown is underlined.
+export component PhoneTabs inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> current;
+    callback picked(int);
+
+    height: 48px;
+    background: Theme.chrome;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        for tab[i] in root.tabs: Rectangle {
+            horizontal-stretch: 1;
+            accessible-role: button;
+            accessible-label: tab;
+            Text {
+                text: tab;
+                font-size: Theme.font-lg;
+                font-weight: i == root.current ? 600 : 400;
+                color: i == root.current ? Theme.text : Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if i == root.current: Rectangle {
+                y: parent.height - 3px;
+                x: 16px;
+                width: parent.width - 32px;
+                height: 3px;
+                background: Theme.indicator;
+            }
+            TouchArea {
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}
+
+// One choice of a bottom sheet's list.
+export component SheetRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    callback clicked();
+
+    height: 52px;
+    background: touch.pressed ? Theme.hover : transparent;
+    if root.current: Rectangle {
+        x: 0;
+        width: 3px;
+        background: Theme.indicator;
+    }
+    Text {
+        x: 16px;
+        width: parent.width - 32px;
+        text: root.text;
+        font-size: Theme.font-lg;
+        font-weight: root.current ? 600 : 400;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        x: 16px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.border-soft;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

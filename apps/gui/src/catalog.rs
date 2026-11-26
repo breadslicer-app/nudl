@@ -3,8 +3,11 @@
 //! The pickers show the profiles the user has used (the bundled A1 set the
 //! first time) and "Ver todos…", which lists every compatible profile of an
 //! installed Bambu Studio. Choosing one adds it to the used list, saved in
-//! `%APPDATA%\nudl\used_profiles.json`. The user's own Bambu Studio presets
+//! `used_profiles.json` of the app's folder (`%APPDATA%\nudl` on the
+//! desktop). The user's own Bambu Studio presets
 //! (`%APPDATA%\BambuStudio\user\<id>`) are offered too, from the start.
+//! Android has no Bambu Studio: its catalog is the Bambu system profiles the
+//! APK carries (`android::bundled_vendor`), when the build had them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -41,7 +44,7 @@ fn kind_index(kind: Kind) -> usize {
 }
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nudl").join("used_profiles.json"))
+    crate::platform::data_dir().map(|d| d.join("used_profiles.json"))
 }
 
 impl Catalog {
@@ -49,7 +52,10 @@ impl Catalog {
         let bundled = nudl_profile::bundled::a1_standard_pla()?;
         let name = |r: &RawConfig| r.str("name").unwrap_or_default().to_owned();
         let bundled_names = [name(&bundled.machine), name(&bundled.process), name(&bundled.filament)];
+        #[cfg(not(target_os = "android"))]
         let vendor = VendorDir::installed();
+        #[cfg(target_os = "android")]
+        let vendor = crate::android::bundled_vendor();
         let vendor_root = vendor.as_ref().map(|v| v.root().to_path_buf());
         let mut all: [Vec<String>; 3] = Default::default();
         if let Some(v) = &vendor {

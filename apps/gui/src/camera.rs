@@ -59,6 +59,13 @@ impl OrbitCamera {
         self.target += (-right * dx + up * dy) * per_pixel;
     }
 
+    /// Zooms by a pinch's `factor` (above 1 = closer).
+    pub(crate) fn zoom_by(&mut self, factor: f32) {
+        if factor > 0.0 {
+            self.distance = (self.distance / factor).clamp(5.0, 3000.0);
+        }
+    }
+
     /// Zooms by `steps` wheel notches (positive = closer).
     pub(crate) fn zoom(&mut self, steps: f32) {
         self.distance = (self.distance * 0.88_f32.powf(steps)).clamp(5.0, 3000.0);
