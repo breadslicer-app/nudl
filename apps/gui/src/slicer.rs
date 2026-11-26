@@ -11,6 +11,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use nudl_gcode::WriterOptions;
+
+/// The app's G-code: at the end the head rises 15 mm above the print, then
+/// parks (Bambu's A1 end G-code rises 100 mm at 10 mm/s).
+const WRITER_OPTIONS: WriterOptions = WriterOptions {
+    timelapse: true,
+    end_lift: Some(15.0),
+};
 use rayon::prelude::*;
 use nudl_model::WorldMesh;
 use nudl_profile::{BedType, PrintConfig, RawConfig};
@@ -232,7 +239,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                 &print,
                 &cfg,
                 &job.raw,
-                &WriterOptions::default(),
+                &WRITER_OPTIONS,
                 &job.name,
                 &nudl_gcode::MultiFilament {
                     plan,
@@ -240,7 +247,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                     flush: &m.flush,
                 },
             ),
-            _ => nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &WriterOptions::default(), &job.name),
+            _ => nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &WRITER_OPTIONS, &job.name),
         };
         let exported = match exported {
             Ok(e) => e,

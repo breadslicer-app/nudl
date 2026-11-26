@@ -62,6 +62,8 @@ SLICE OPTIONS:
       --bed <plate>      textured (default), smooth, cool, engineering
       --set key=value    Override a profile option (repeatable), e.g. --set sparse_infill_density=20%
       --no-timelapse     Leave out the timelapse moves
+      --end-lift <mm>    Rise this far above the print at the end, then park
+                         (default: the profile's end G-code, 100 mm on the A1)
       --no-check         Skip the printer-safety check of the output
                          (on by default; exit code 1 when it fails)
       --center X,Y       Where to place the model on the bed, mm (default: bed centre)
@@ -113,6 +115,7 @@ struct SliceArgs {
     bed: BedType,
     sets: Vec<(String, String)>,
     timelapse: bool,
+    end_lift: Option<f64>,
     center: Option<(f64, f64)>,
     runs: usize,
     check: bool,
@@ -130,6 +133,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         bed: BedType::TexturedPei,
         sets: Vec::new(),
         timelapse: true,
+        end_lift: None,
         center: None,
         runs: 5,
         check: true,
@@ -166,6 +170,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
                 out.sets.push((k.to_owned(), v.to_owned()));
             }
             "--no-timelapse" => out.timelapse = false,
+            "--end-lift" => out.end_lift = Some(value(a)?.parse().context("--end-lift takes mm")?),
             "--no-check" => out.check = false,
             "--center" => {
                 let v = value(a)?;
@@ -286,6 +291,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         .to_owned();
     let options = WriterOptions {
         timelapse: a.timelapse,
+        end_lift: a.end_lift,
     };
 
     if bench {
@@ -436,7 +442,10 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     let (print, plan) = nudl_gcode::multi::merge(prints, &flush, slots.len());
     let t_slice = t.elapsed();
     let name = a.model.file_name().and_then(|n| n.to_str()).unwrap_or("model").to_owned();
-    let options = WriterOptions { timelapse: a.timelapse };
+    let options = WriterOptions {
+        timelapse: a.timelapse,
+        end_lift: a.end_lift,
+    };
     let t = Instant::now();
     let multi = nudl_gcode::MultiFilament {
         plan: &plan,

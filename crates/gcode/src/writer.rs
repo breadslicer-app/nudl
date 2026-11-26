@@ -37,12 +37,61 @@ use crate::travel::{
 pub struct WriterOptions {
     /// Insert the timelapse G-code at the end of every layer.
     pub timelapse: bool,
+    /// How far above the print the head rises at the end, mm, in place of
+    /// the machine end G-code's own lift (the A1's: 100 mm, at 10 mm/s,
+    /// before parking). `None` keeps the profile's G-code as it is.
+    pub end_lift: Option<f64>,
 }
 
 impl Default for WriterOptions {
     fn default() -> Self {
-        Self { timelapse: true }
+        Self {
+            timelapse: true,
+            end_lift: None,
+        }
     }
+}
+
+/// The machine end G-code with its big lift above the print (`max_layer_z +
+/// N` with N >= 50, as the A1's `+ 100.0` then `+98.0`) brought down to
+/// `lift`, keeping the offsets between its moves; small offsets (the
+/// `+ 0.4` before the wipe) stay. `None` when there is no such lift.
+fn with_end_lift(src: &str, lift: f64) -> Option<String> {
+    const KEY: &str = "max_layer_z";
+    let top = src
+        .match_indices(KEY)
+        .filter_map(|(i, _)| end_offset(&src[i + KEY.len()..]).map(|(n, _)| n))
+        .filter(|&n| n >= 50.0)
+        .fold(f64::NAN, f64::max);
+    if top.is_nan() {
+        return None;
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(KEY) {
+        let after = &rest[i + KEY.len()..];
+        out.push_str(&rest[..i + KEY.len()]);
+        match end_offset(after) {
+            Some((n, len)) if n >= 50.0 => {
+                let v = (lift - (top - n)).max(0.0);
+                out.push_str(&format!(" + {v}"));
+                rest = &after[len..];
+            }
+            _ => rest = after,
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// `+ 100.0` (spaces optional) at the start of `s`: the number and the
+/// length of the text it takes.
+fn end_offset(s: &str) -> Option<(f64, usize)> {
+    let t = s.trim_start();
+    let t = t.strip_prefix('+')?.trim_start();
+    let digits = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
+    let n = t[..digits].parse().ok()?;
+    Some((n, s.len() - t.len() + digits))
 }
 
 /// Why the G-code could not be written.
@@ -1742,7 +1791,16 @@ fn write_gcode_inner(
     if let Some(t) = parse(raw, "filament_end_gcode")? {
         end.push_str(&render(&t, &vars, "filament_end_gcode")?);
     }
-    if let Some(t) = parse(raw, "machine_end_gcode")? {
+    let lifted = opts
+        .end_lift
+        .and_then(|lift| raw.str("machine_end_gcode").and_then(|src| with_end_lift(src, lift)));
+    let machine_end = match &lifted {
+        Some(src) => Some(
+            Template::parse(src).map_err(|error| GcodeError::Template { which: "machine_end_gcode", error })?,
+        ),
+        None => parse(raw, "machine_end_gcode")?,
+    };
+    if let Some(t) = machine_end {
         end.push_str(&render(&t, &vars, "machine_end_gcode")?);
     }
     let (ex, ey) = mm(pos);
@@ -1893,5 +1951,24 @@ impl std::fmt::Write for ByteWriter<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         self.0.extend_from_slice(s.as_bytes());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod end_lift_tests {
+    use super::*;
+
+    /// The A1's end G-code: the big lift is brought down, its 2 mm drop and
+    /// the 256 mm cap kept, the small lift before the wipe untouched.
+    #[test]
+    fn brings_the_a1_end_lift_down() {
+        let src = "G1 Z{max_layer_z + 0.4} F900\n{if (max_layer_z + 100.0) < 256}\n    G1 Z{max_layer_z + 100.0} F600\n    G1 Z{max_layer_z +98.0}\n{else}\n    G1 Z256 F600\n{endif}\n";
+        let out = with_end_lift(src, 15.0).unwrap();
+        assert_eq!(
+            out,
+            "G1 Z{max_layer_z + 0.4} F900\n{if (max_layer_z + 15) < 256}\n    G1 Z{max_layer_z + 15} F600\n    G1 Z{max_layer_z + 13}\n{else}\n    G1 Z256 F600\n{endif}\n"
+        );
+        assert_eq!(with_end_lift("G1 Z{max_layer_z + 0.4}\n", 15.0), None);
+        assert_eq!(with_end_lift("M104 S0\n", 15.0), None);
     }
 }

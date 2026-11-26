@@ -103,7 +103,7 @@ fn file_has_bambus_blocks_and_one_change_per_layer() {
 fn extrusion_follows_the_flow_model() {
     let (cfg, raw) = a1();
     let print = squares(3, 0.2);
-    let out = write_gcode(&print, &cfg, &raw, &WriterOptions { timelapse: false }).unwrap();
+    let out = write_gcode(&print, &cfg, &raw, &WriterOptions { timelapse: false, end_lift: None }).unwrap();
     // Expected filament: sum over paths of length * mm3/mm / filament area * flow ratio.
     let mut expect = 0.0;
     for l in &print.layers {
@@ -126,7 +126,7 @@ fn extrusion_follows_the_flow_model() {
 #[test]
 fn speed_is_capped_by_volumetric_flow() {
     let (cfg, raw) = a1();
-    let out = write_gcode(&squares_of(3, 0.2, 100.0), &cfg, &raw, &WriterOptions { timelapse: false }).unwrap();
+    let out = write_gcode(&squares_of(3, 0.2, 100.0), &cfg, &raw, &WriterOptions { timelapse: false, end_lift: None }).unwrap();
     let g = String::from_utf8(out.gcode).unwrap();
     // A big layer is not slowed down for cooling. Inner wall 300 mm/s at 0.45 x 0.2 exceeds 21 mm³/s: 21 / 0.081416 = 257.93 mm/s,
     // what Bambu writes for the same wall (F15476.087).
@@ -138,7 +138,7 @@ fn speed_is_capped_by_volumetric_flow() {
 #[test]
 fn short_layers_slow_down_and_cool() {
     let (cfg, raw) = a1();
-    let out = write_gcode(&squares(5, 0.2), &cfg, &raw, &WriterOptions { timelapse: false }).unwrap();
+    let out = write_gcode(&squares(5, 0.2), &cfg, &raw, &WriterOptions { timelapse: false, end_lift: None }).unwrap();
     // A 20 mm square layer takes well under 6 s: it is slowed to about the
     // minimum layer time and gets the full fan.
     let t = out.stats.layer_times_s[3];

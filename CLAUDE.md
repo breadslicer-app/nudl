@@ -117,6 +117,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu. Every layer gets one, the
   last too: the A1's end G-code waits for its frame (a print without it stalled at the last layer, heaters on;
   `nudl check` errors `timelapse-layers`).
+- The app ends 15 mm above the print, then parks (`WriterOptions::end_lift`, CLI `--end-lift MM`): it rewrites the machine
+  end G-code's big `max_layer_z + N` lift (A1: +100 at 10 mm/s). The CLI keeps Bambu's by default, so oracles compare.
 - Wall loops split by overhang get Bambu's speed ramps (`smooth_speed_discontinuity_area`, `crates/gcode/src/smooth.rs`)
   plus nudl's own settling of pieces under 1 mm (never faster than both neighbours). The writer prints a smoothed path
   as its pieces at the same path index (multi-filament runs refer to path indices). Short travels into outer/overhang
