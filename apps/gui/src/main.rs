@@ -1,11 +1,13 @@
 //! nudl's desktop app.
 //!
 //! `nudl-gui [--open <model>]... [--set key=value]... [--screenshot <dir>
-//! [--layer <n>]]`: `--set` changes an option as the Avanzado list does.
-//! With `--screenshot` the app opens the model, takes screenshots of the Lite
-//! panel, the Avanzado list (filtered to the first `--set` option), the
-//! toolpath preview (up to layer `n`, else half the layers), a plate of
-//! several objects and the printer dialog into `<dir>`, and quits.
+//! [--layer <n>] [--only paint]]`: `--set` changes an option as the Avanzado
+//! list does. With `--screenshot` the app opens the model, takes screenshots
+//! of the Lite panel, the Avanzado list (filtered to the first `--set`
+//! option), the toolpath preview (up to layer `n`, else half the layers), a
+//! plate of several objects, the printer dialog and support painting
+//! (scripted strokes, the smart fill, the supports sliced) into `<dir>`, and
+//! quits; `--only paint` takes the painting shots only.
 
 #![windows_subsystem = "windows"]
 
@@ -19,6 +21,7 @@ mod app;
 mod camera;
 mod catalog;
 mod geometry;
+mod paint;
 mod pick;
 mod printer;
 mod render;
@@ -76,6 +79,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut screenshot = None;
     let mut sets: Vec<(String, String)> = Vec::new();
     let mut shot_layer = None;
+    let mut only_paint = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -91,6 +95,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--layer" => {
                 let n = args.next().unwrap_or_default();
                 shot_layer = Some(n.parse::<i32>().map_err(|_| format!("--layer wants a layer number, got {n:?}"))?);
+            }
+            "--only" => {
+                let what = args.next().unwrap_or_default();
+                if what != "paint" {
+                    return Err(format!("--only takes paint, got {what:?}").into());
+                }
+                only_paint = true;
             }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),
             other => return Err(format!("unknown option {other:?}").into()),
@@ -144,7 +155,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(device, queue, &bed);
     let shots = screenshot.is_some();
-    let app = app::App::install(ui, renderer, catalog, started, screenshot.map(|dir| (dir, shot_layer)), &sets);
+    let app = app::App::install(ui, renderer, catalog, started, screenshot.map(|dir| (dir, shot_layer, only_paint)), &sets);
     if !shots && let Some((w, h)) = app.saved_window() {
         app.ui().window().set_size(slint::PhysicalSize::new(w, h));
     }

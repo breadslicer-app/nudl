@@ -135,6 +135,39 @@ component LiteRow inherits HorizontalLayout {
     }
 }
 
+// A slider of the paint panel: its label and value over it.
+component PaintSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <string> unit;
+    in property <float> minimum;
+    in property <float> maximum;
+    // 10 shows one decimal, 1 none.
+    in property <float> precision: 10;
+    in-out property <float> value;
+    callback edited();
+    spacing: 2px;
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            font-size: Theme.font-sm;
+            color: Theme.text-muted;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: (Math.round(root.value * root.precision) / root.precision) + root.unit;
+            font-family: Theme.mono;
+            font-size: Theme.font-sm;
+            color: Theme.text;
+        }
+    }
+    ScSlider {
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed(v) => { root.edited(); }
+    }
+}
+
 // A number of the transform section: label, field and unit.
 component TransformRow inherits NumberField {
     field-width: 92px;
@@ -171,6 +204,18 @@ export component MainWindow inherits Window {
     in property <int> selected-index: -1;
     in property <int> outside-count;
     in-out property <bool> lay-mode;
+    // Support painting: on, the tool (0 circle, 1 sphere, 2 smart fill), the
+    // brush's radius (mm), the fill's angle and the overhang highlight
+    // (degrees), painting only overhangs, and whether the left button blocks.
+    in-out property <bool> paint-mode;
+    in-out property <int> paint-tool;
+    in-out property <float> paint-radius: 1;
+    in-out property <float> paint-fill-angle: 30;
+    in-out property <float> paint-overhang;
+    in-out property <bool> paint-overhangs-only;
+    in-out property <bool> paint-left-blocks;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     in property <float> pos-x;
     in property <float> pos-y;
     in property <float> rot-x;
@@ -260,8 +305,16 @@ export component MainWindow inherits Window {
     callback preview-changed();
     callback layers-changed();
     callback viewport-changed();
-    callback pointer(int, int, length, length);
-    callback scroll(length);
+    // kind (0 down, 1 up, 2 moved pressed, 3 hover), button, x, y, shift.
+    callback pointer(int, int, length, length, bool);
+    // The wheel; true with Alt or Ctrl (the brush's size while painting).
+    callback scroll(length, bool);
+    callback paint-toggle();
+    callback paint-changed();
+    callback paint-clear();
+    callback undo();
+    callback redo();
+    callback save-project();
     callback dismiss-note();
     callback object-clicked(int);
     callback slot-add();
@@ -620,7 +673,47 @@ export component MainWindow inherits Window {
                     root.duplicate-object();
                     return accept;
                 }
+                if (event.text == "z" || event.text == "Z") {
+                    if (event.modifiers.shift) {
+                        root.redo();
+                    } else {
+                        root.undo();
+                    }
+                    return accept;
+                }
+                if (event.text == "y" || event.text == "Y") {
+                    root.redo();
+                    return accept;
+                }
+                if (event.text == "s" || event.text == "S") {
+                    root.save-project();
+                    return accept;
+                }
                 return reject;
+            }
+            if (event.text == "l" || event.text == "L") {
+                if (root.has-model) {
+                    root.paint-toggle();
+                }
+                return accept;
+            }
+            // Bambu's tool keys while painting: C circle, S sphere, F fill.
+            if (root.paint-mode) {
+                if (event.text == "c" || event.text == "C") {
+                    root.paint-tool = 0;
+                    root.paint-changed();
+                    return accept;
+                }
+                if (event.text == "s" || event.text == "S") {
+                    root.paint-tool = 1;
+                    root.paint-changed();
+                    return accept;
+                }
+                if (event.text == "f" || event.text == "F") {
+                    root.paint-tool = 2;
+                    root.paint-changed();
+                    return accept;
+                }
             }
             if (event.text == Key.Delete) {
                 root.delete-object();
@@ -803,10 +896,21 @@ export component MainWindow inherits Window {
                             label: Strings.lay-face;
                             shortcut: "F";
                             active: root.lay-mode;
-                            enabled: root.has-model;
+                            enabled: root.has-model && !root.paint-mode;
                             clicked => {
                                 root.lay-mode = !root.lay-mode;
                                 root.lay-mode-changed();
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.brush;
+                            label: Strings.paint-supports;
+                            shortcut: "L";
+                            active: root.paint-mode;
+                            enabled: root.has-model;
+                            clicked => {
+                                root.paint-toggle();
+                                keys.focus();
                             }
                         }
                         Rectangle {
@@ -842,6 +946,13 @@ export component MainWindow inherits Window {
                                 height: 1px;
                                 background: Theme.border;
                             }
+                        }
+                        ToolButton {
+                            icon: Icons.save;
+                            label: Strings.save-project;
+                            shortcut: "^S";
+                            enabled: root.has-model;
+                            clicked => { root.save-project(); }
                         }
                         ToolButton {
                             icon: Icons.export;
@@ -1086,7 +1197,7 @@ export component MainWindow inherits Window {
                     TouchArea {
                         width: parent.width;
                         height: parent.height;
-                        mouse-cursor: root.lay-mode ? MouseCursor.crosshair : self.pressed ? MouseCursor.grabbing : MouseCursor.default;
+                        mouse-cursor: root.lay-mode || root.paint-mode ? MouseCursor.crosshair : self.pressed ? MouseCursor.grabbing : MouseCursor.default;
                         pointer-event(ev) => {
                             if (ev.kind == PointerEventKind.down) {
                                 keys.focus();
@@ -1096,12 +1207,17 @@ export component MainWindow inherits Window {
                                     ev.kind == PointerEventKind.down ? 0 : 1,
                                     ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.middle ? 1 : 2,
                                     self.mouse-x,
-                                    self.mouse-y);
+                                    self.mouse-y,
+                                    ev.modifiers.shift);
+                            }
+                            // The brush's ring follows the mouse with no button too.
+                            if (ev.kind == PointerEventKind.move && root.paint-mode && !root.show-paths && !self.pressed) {
+                                root.pointer(3, 0, self.mouse-x, self.mouse-y, ev.modifiers.shift);
                             }
                         }
-                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y); }
+                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y, false); }
                         scroll-event(ev) => {
-                            root.scroll(ev.delta-y);
+                            root.scroll(ev.delta-y, ev.modifiers.alt || ev.modifiers.control);
                             accept
                         }
                     }
@@ -1192,6 +1308,134 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // Support painting: Bambu's gizmo panel, in the kit's look.
+                    if root.paint-mode && !root.show-paths: Rectangle {
+                        x: 12px;
+                        y: 12px;
+                        width: 272px;
+                        height: paint-col.preferred-height;
+                        background: Theme.raised;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        border-radius: Theme.radius-lg;
+                        // The panel takes its clicks and wheel, not the view.
+                        TouchArea {
+                            scroll-event(ev) => { accept }
+                        }
+                        paint-col := VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Icon {
+                                    commands: Icons.brush;
+                                    size: 14px;
+                                    y: (parent.height - self.height) / 2;
+                                    color: Theme.brand;
+                                }
+                                Text {
+                                    text: Strings.paint-section;
+                                    font-size: Theme.font-xs;
+                                    font-weight: 600;
+                                    letter-spacing: 0.5px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                IconButton {
+                                    icon: Icons.undo;
+                                    label: Strings.undo;
+                                    enabled: root.can-undo;
+                                    clicked => { root.undo(); }
+                                }
+                                IconButton {
+                                    icon: Icons.redo;
+                                    label: Strings.redo;
+                                    enabled: root.can-redo;
+                                    clicked => { root.redo(); }
+                                }
+                                IconButton {
+                                    icon: Icons.close;
+                                    label: Strings.paint-close;
+                                    clicked => {
+                                        root.paint-toggle();
+                                        keys.focus();
+                                    }
+                                }
+                            }
+                            Segmented {
+                                options: Strings.paint-modes;
+                                current: root.paint-left-blocks ? 1 : 0;
+                                picked(i) => {
+                                    root.paint-left-blocks = i == 1;
+                                    root.paint-changed();
+                                    keys.focus();
+                                }
+                            }
+                            Field {
+                                label: Strings.paint-tool;
+                                Segmented {
+                                    options: Strings.paint-tools;
+                                    current: root.paint-tool;
+                                    picked(i) => {
+                                        root.paint-tool = i;
+                                        root.paint-changed();
+                                        keys.focus();
+                                    }
+                                }
+                            }
+                            if root.paint-tool != 2: PaintSlider {
+                                label: Strings.paint-size;
+                                unit: " mm";
+                                minimum: 0.4;
+                                maximum: 8;
+                                value <=> root.paint-radius;
+                                edited => { root.paint-changed(); }
+                            }
+                            if root.paint-tool == 2: PaintSlider {
+                                label: Strings.paint-fill-angle;
+                                unit: "°";
+                                precision: 1;
+                                minimum: 0;
+                                maximum: 90;
+                                value <=> root.paint-fill-angle;
+                                edited => { root.paint-changed(); }
+                            }
+                            PaintSlider {
+                                label: Strings.paint-overhang;
+                                unit: "°";
+                                precision: 1;
+                                minimum: 0;
+                                maximum: 90;
+                                value <=> root.paint-overhang;
+                                edited => { root.paint-changed(); }
+                            }
+                            ScCheckBox {
+                                text: Strings.paint-overhangs-only;
+                                checked <=> root.paint-overhangs-only;
+                                toggled => {
+                                    root.paint-changed();
+                                    keys.focus();
+                                }
+                            }
+                            ScButton {
+                                text: Strings.paint-clear;
+                                icon: Icons.trash;
+                                kind: ButtonKind.ghost;
+                                clicked => {
+                                    root.paint-clear();
+                                    keys.focus();
+                                }
+                            }
+                            Text {
+                                text: Strings.paint-help;
+                                font-size: Theme.font-xs;
+                                color: Theme.text-faint;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
                     // Lay on face: what to do now.
                     if root.lay-mode: Rectangle {
                         x: (parent.width - self.width) / 2;
@@ -1213,9 +1457,13 @@ export component MainWindow inherits Window {
 
                     // A note (for example: a 3MF opened as geometry only).
                     if root.note != "": Rectangle {
-                        x: (parent.width - self.width) / 2;
+                        // Clear of what sits at the top left: the paint panel,
+                        // the preview's colour toggle.
+                        property <length> left: root.paint-mode && !root.show-paths ? 296px
+                            : root.show-paths && root.layer-count > 0 && root.slots.length > 1 ? 224px : 120px;
+                        x: Math.max(self.left, (parent.width - self.width) / 2);
                         y: 12px;
-                        width: Math.min(parent.width - 240px, 640px);
+                        width: Math.min(parent.width - self.left - 120px, 640px);
                         height: Math.max(36px, note-text.preferred-height + 16px);
                         background: Theme.raised;
                         border-width: 1px;
@@ -1582,6 +1830,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: root.hint != "" ? root.hint
                             : !root.has-model ? Strings.status-empty
+                            : root.paint-mode && !root.show-paths ? Strings.paint-hint
                             : root.show-paths ? Strings.paths-hint : Strings.hint;
                         font-size: Theme.font-xs;
                         color: Theme.text-muted;

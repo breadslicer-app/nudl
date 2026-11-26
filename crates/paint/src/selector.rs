@@ -112,6 +112,10 @@ pub struct TriangleSelector {
     old_cursor_radius_sqr: f32,
     free_triangles_head: i32,
     free_vertices_head: i32,
+    /// nudl's addition (not in Bambu): the original faces brushes, fills
+    /// and `set_facet` may have changed since [`Self::take_touched`], so a
+    /// renderer updates only those.
+    touched: Vec<u32>,
 }
 
 /// A triangle mesh: vertices and the faces' vertex indices.
@@ -142,6 +146,7 @@ impl TriangleSelector {
             old_cursor_radius_sqr: 0.0,
             free_triangles_head: -1,
             free_vertices_head: -1,
+            touched: Vec::new(),
         };
         s.reset();
         s
@@ -285,6 +290,9 @@ impl TriangleSelector {
                     let n = self.face_normals[self.triangles[facet].source as usize];
                     normalized(normal_matrix.mul(n))[2] < highlight_limit
                 };
+                if !visited[facet] && ok_angle {
+                    self.touched.push(facet as u32);
+                }
                 if !visited[facet] && ok_angle && self.select_triangle(facet as i32, new_state, triangle_splitting) {
                     for nb in self.neighbors[facet] {
                         if nb >= 0 && self.cursor.as_ref().is_some_and(|c| c.is_facet_visible(nb as usize, &self.face_normals)) {
@@ -352,6 +360,7 @@ impl TriangleSelector {
         if facet_idx >= self.orig_size_indices as usize {
             return;
         }
+        self.touched.push(facet_idx as u32);
         self.undivide_triangle(facet_idx as i32);
         self.triangles[facet_idx].set_state(state);
     }
@@ -807,6 +816,55 @@ impl TriangleSelector {
         (0..=max.0).map(|s| self.get_facets(State(s))).collect()
     }
 
+    /// The original faces a brush, a fill or [`Self::set_facet`] may have
+    /// changed since the last call, ascending and without repeats (a
+    /// superset: faces a brush looked at but left alone are in it). nudl's
+    /// addition, so a renderer rebuilds only those; [`Self::reset`] and
+    /// [`Self::deserialize`] are not recorded.
+    pub fn take_touched(&mut self) -> Vec<u32> {
+        let mut t = std::mem::take(&mut self.touched);
+        t.sort_unstable();
+        t.dedup();
+        t
+    }
+
+    /// Calls `f(state, marked by the seed fill, corners)` for every leaf of
+    /// original face `facet` (the face itself when it is not split).
+    pub fn for_each_leaf(&self, facet: usize, f: &mut impl FnMut(State, bool, [Vec3; 3])) {
+        if facet < self.orig_size_indices as usize {
+            self.for_each_leaf_rec(facet as i32, f);
+        }
+    }
+
+    fn for_each_leaf_rec(&self, idx: i32, f: &mut impl FnMut(State, bool, [Vec3; 3])) {
+        let t = self.tri(idx);
+        if !t.valid {
+            return;
+        }
+        if t.is_split() {
+            for i in 0..=t.split_sides() {
+                self.for_each_leaf_rec(t.children[i as usize], f);
+            }
+        } else {
+            f(t.state, t.selected_by_seed_fill, t.verts.map(|v| self.vertices[v as usize].v));
+        }
+    }
+
+    /// The original faces with a leaf marked by the seed or bucket fill,
+    /// ascending (what a hover highlight covers).
+    #[must_use]
+    pub fn seed_fill_marked(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .triangles
+            .iter()
+            .filter(|t| t.valid && !t.is_split() && t.selected_by_seed_fill)
+            .map(|t| t.source as u32)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The leaves with `state`, T-joints with finer neighbours split so the
     /// result is a conforming mesh (Bambu's `get_facets_strict`).
     #[must_use]
@@ -942,6 +1000,9 @@ impl TriangleSelector {
     pub fn seed_fill_apply_on_triangles(&mut self, new_state: State) {
         for t in &mut self.triangles {
             if !t.is_split() && t.selected_by_seed_fill {
+                if t.state != new_state {
+                    self.touched.push(t.source as u32);
+                }
                 t.set_state(new_state);
             }
         }

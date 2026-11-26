@@ -196,6 +196,17 @@ impl Object {
         }
     }
 
+    /// The transform from `mesh` to bed space, row-major 3 x 4 (rotation
+    /// and scale, then the offset that puts the object on the bed): what
+    /// [`Self::world_mesh`] applies, and the `trafo` painting brushes take.
+    #[must_use]
+    pub fn world_affine(&self) -> [[f64; 4]; 3] {
+        let pts = self.linear_points();
+        let (off, _, _) = self.offset_for(&pts);
+        let m = self.placement.linear();
+        [0, 1, 2].map(|r| [m[r][0], m[r][1], m[r][2], off[r]])
+    }
+
     /// Bounds in bed space: `(min, max)`.
     #[must_use]
     pub fn world_bounds(&self) -> ([f64; 3], [f64; 3]) {

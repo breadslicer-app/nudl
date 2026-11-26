@@ -47,6 +47,8 @@ pub(crate) struct Job {
     pub(crate) name: String,
     /// When the change that caused the job happened.
     pub(crate) changed_at: Instant,
+    /// The change was to the painted supports.
+    pub(crate) from_paint: bool,
 }
 
 /// The prime tower's box: `(min, max)` corners, mm, and its height.
@@ -64,10 +66,14 @@ pub(crate) struct Preview {
     pub(crate) slice_ms: f64,
     pub(crate) build_ms: f64,
     pub(crate) changed_at: Instant,
+    pub(crate) from_paint: bool,
     /// Settings nudl could not honour, as shown to the user.
     pub(crate) notes: Vec<String>,
     /// The plate has painted support enforcers but supports are off.
     pub(crate) paint_supports_off: bool,
+    /// Supports are on and manual (`normal(manual)`, `tree(manual)`) but
+    /// nothing is painted to enforce: nothing gets supports.
+    pub(crate) manual_unpainted: bool,
 }
 
 pub(crate) struct Exported {
@@ -148,6 +154,9 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             (&w.mesh, &**p, runs)
         }));
         let paint_supports_off = paint.iter().any(|(_, f)| nudl_engine::support_paint_note(&cfg, f).is_some());
+        let manual_unpainted = job.raw.bool_or("enable_support", false)
+            && job.raw.str("support_type").is_some_and(|t| t.ends_with("(manual)"))
+            && paint.iter().all(|(_, f)| f.enforcers.is_empty());
         let no_paint = nudl_engine::SupportFacets::default();
         let sliced: Result<Vec<(usize, nudl_engine::SlicedPrint)>, _> = parts
             .par_iter()
@@ -208,11 +217,13 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             slice_ms,
             build_ms: ms(t),
             changed_at: job.changed_at,
+            from_paint: job.from_paint,
             notes: substitutions
                 .iter()
                 .map(|s| format!("{} = {}: nudl todavía no lo tiene, se imprime con {}.", s.key, s.requested, s.used))
                 .collect(),
             paint_supports_off,
+            manual_unpainted,
         })));
 
         let t = Instant::now();

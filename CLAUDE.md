@@ -25,7 +25,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...
   [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
-  the printer dialog, logs open/change→preview timings, and quits (look at them after UI changes). It ignores the
+  the printer dialog, then support painting (`paint.png`, `paint-fill.png`, `paint-supports.png`, `painted.3mf` read
+  back), logs open/change→preview and paint stroke timings, and quits (look at them after UI changes). `--only paint`
+  takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
   saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
 - The plate (`crates/model`): objects keep their mesh centred and a `Placement`; they always rest on the bed. Arrange
@@ -129,6 +131,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   applies Bambu's rules. Enforcers with supports off are told (`support_paint_note`), never silent. Test projects:
   `scripts/make_paint_models.py` (paint-* oracles in `oracle_suite.sh`); check a real project's strings with
   `cargo run --profile quick-release -p nudl-model --example paint_roundtrip -- <file.3mf>`.
+- The GUI's support brush (L) is Bambu's painter gizmo: `apps/gui/src/paint.rs` (welded mesh + BVH per mesh, overlay
+  in chunks of `CHUNK` faces rebuilt from `TriangleSelector::take_touched`, undo `History`) and `app/paint_mode.rs`
+  (mouse, panel). `Object::support_paint` is written on mouse up only; that is what slices again. Ctrl+S saves the
+  plate as a 3MF (`nudl_model::save_project`, `paint_supports` per triangle); Bambu reads those from any 3MF.
 - Multi-filament (`crates/gcode/src/{multi,toolchange,tower}.rs`, `writer/multi_state.rs`): each slot's meshes are
   sliced alone and merged in Bambu's order (`solve_extruder_order_with_forcast`, first layer in slot order); the change
   is the machine's `change_filament_gcode` (flush = matrix x multiplier - `grab_length` x 2.4, >= 100 mm³, split in
@@ -170,5 +176,6 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   arc). Bambu's own trees pass it; keep it that way when changing the check.
 - Several agents may share this checkout: a plain `git commit` takes whatever is staged, others' files included. Commit
   right after staging; for a file someone else is also editing, stage only your version (`git hash-object -w` of HEAD
-  plus your edits, then `git update-index --cacheinfo`).
+  plus your edits, then `git update-index --cacheinfo`). When their work in progress breaks the build or clippy, check
+  yours in a detached worktree of HEAD (`git worktree add --detach <dir> HEAD`, copy your files in).
 - `.local/` is private scratch (models, oracles, benchmarks); never commit it.

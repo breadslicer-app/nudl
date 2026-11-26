@@ -329,3 +329,29 @@ fn painted_supports_load_with_the_objects_even_mirrored() {
     let by_slot = plate_support_facets(&mirrored_objects);
     assert!((facets_area(&by_slot[0].1.blockers) - 25.0).abs() < 1e-3);
 }
+
+#[test]
+fn a_saved_project_keeps_geometry_placement_and_painting() {
+    let src = painted_box_3mf("save-src", "1 0 0 0 1 0 0 0 1 0 0 0");
+    let mut objects = load_objects(&src, [128.0, 128.0]).expect("objects");
+    let _ = std::fs::remove_file(&src);
+    // Turned and moved, as the user may leave it.
+    objects[0].placement.rotate(&rotation_from_euler_deg([0.0, 0.0, 30.0]));
+    objects[0].placement.position = [100.0, 140.0];
+    let before = plate_support_facets(&objects);
+    let path = std::env::temp_dir().join(format!("nudl-save-{}.3mf", std::process::id()));
+    save_project(&objects, &path).expect("save");
+    let back = load_objects(&path, [100.0, 140.0]).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].mesh.faces().len(), objects[0].mesh.faces().len());
+    assert_eq!(back[0].support_paint.strings(), objects[0].support_paint.strings());
+    let after = plate_support_facets(&back);
+    for (a, b) in [(&before[0].1.enforcers, &after[0].1.enforcers), (&before[0].1.blockers, &after[0].1.blockers)] {
+        assert!((facets_area(a) - facets_area(b)).abs() < 1e-3);
+        // Same place on the bed (the reload is centred where it was).
+        let (alo, ahi) = x_range(a);
+        let (blo, bhi) = x_range(b);
+        assert!((alo - blo).abs() < 1e-2 && (ahi - bhi).abs() < 1e-2, "{alo} {ahi} / {blo} {bhi}");
+    }
+}

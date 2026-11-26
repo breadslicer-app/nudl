@@ -203,3 +203,41 @@ fn extract_and_append_split_by_part() {
     m.append(&b, 5);
     assert_eq!(m, d);
 }
+
+#[test]
+fn touched_and_leaves_follow_the_brush() {
+    let (v, f) = square();
+    let mut sel = TriangleSelector::new(&v, &f);
+    assert!(sel.take_touched().is_empty());
+    let cursor = Cursor::single(CursorKind::Circle, [8.0, 2.0, 0.0], [8.0, 2.0, 50.0], 1.0, &IDENTITY, ClippingPlane::default());
+    sel.select_patch(0, cursor, State::ENFORCER, true, 0.0);
+    let touched = sel.take_touched();
+    assert!(touched.contains(&0));
+    assert!(sel.take_touched().is_empty(), "taking clears the record");
+    // The leaves of face 0 cover it and some are painted; face 1 is whole.
+    let (mut painted, mut total) = (0.0f64, 0.0f64);
+    let tri_area = |t: [Vec3; 3]| {
+        let [a, b, c] = t.map(|p| p.map(f64::from));
+        ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() * 0.5
+    };
+    sel.for_each_leaf(0, &mut |s, _, t| {
+        let a = tri_area(t);
+        total += a;
+        if s == State::ENFORCER {
+            painted += a;
+        }
+    });
+    assert!((total - 50.0).abs() < 1e-3, "leaves cover the face: {total}");
+    assert!(painted > 1.0 && painted < 5.0, "about a unit disc: {painted}");
+    let mut n1 = 0;
+    sel.for_each_leaf(1, &mut |s, _, _| {
+        assert_eq!(s, State::NONE);
+        n1 += 1;
+    });
+    assert_eq!(n1, 1);
+    // A seed fill marks both faces (coplanar); applying it records them.
+    sel.seed_fill_select_triangles([5.0, 5.0, 0.0], 0, &IDENTITY, &ClippingPlane::default(), 30.0, 0.0, true);
+    assert_eq!(sel.seed_fill_marked(), vec![0, 1]);
+    sel.seed_fill_apply_on_triangles(State::BLOCKER);
+    assert_eq!(sel.take_touched(), vec![0, 1]);
+}

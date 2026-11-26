@@ -15,6 +15,7 @@ pub mod filaments;
 mod hull;
 mod object;
 mod orient;
+mod project;
 mod vec3;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use nudl_paint;
 pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange};
 pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot, split_by_slot};
 pub use orient::best_up;
+pub use project::{SaveError, project_scene, save_project, write_project};
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 
 use std::fmt;

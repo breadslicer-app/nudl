@@ -1,5 +1,7 @@
 //! The window's state and every UI callback.
 
+mod paint_mode;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,6 +18,7 @@ use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
 use crate::geometry::{FLAG_OUTSIDE, FLAG_SELECTED};
+use crate::paint::{Brush, Geometry, History};
 use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
 use crate::settings::{self, Overrides};
@@ -94,6 +97,16 @@ struct State {
     height_changes: Vec<(f64, usize)>,
     /// The prime tower of the last slice, as a box on the plate.
     tower: Option<sc_mesh_core::IndexedMesh>,
+    /// Support painting, while on (`app/paint_mode.rs`).
+    paint: Option<paint_mode::PaintMode>,
+    brush: Brush,
+    /// Undo and redo of the painting.
+    paint_history: History,
+    /// Each painted mesh's welded copy and BVH, built once per mesh.
+    geometry_cache: Vec<(Arc<sc_mesh_core::IndexedMesh>, Arc<Geometry>)>,
+    /// When the painting changed, until the slice it schedules (for the
+    /// log).
+    paint_changed_at: Option<Instant>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -102,7 +115,14 @@ struct Shots {
     step: u32,
     /// The last layer the toolpath shot shows (`--layer`).
     layer: Option<i32>,
+    /// `--only paint`: the paint shots only.
+    only_paint: bool,
+    /// The next step waits for the slice in flight to be exported.
+    wait_slice: bool,
 }
+
+/// The first step of the paint shots.
+const PAINT_SHOTS: u32 = 9;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -126,10 +146,10 @@ impl App {
         renderer: Renderer,
         catalog: Catalog,
         started: Instant,
-        screenshot: Option<(PathBuf, Option<i32>)>,
+        screenshot: Option<(PathBuf, Option<i32>, bool)>,
         sets: &[(String, String)],
     ) -> Rc<Self> {
-        let screenshot_dir = screenshot.as_ref().map(|(d, _)| d.clone());
+        let screenshot_dir = screenshot.as_ref().map(|(d, _, _)| d.clone());
         let latest = Arc::new(AtomicU64::new(0));
         let jobs = slicer::spawn(latest.clone(), |outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
@@ -176,6 +196,11 @@ impl App {
                 by_filament: false,
                 height_changes: Vec::new(),
                 tower: None,
+                paint: None,
+                brush: Brush::default(),
+                paint_history: History::default(),
+                geometry_cache: Vec::new(),
+                paint_changed_at: None,
             }),
             catalog: RefCell::new(catalog),
             jobs,
@@ -185,7 +210,13 @@ impl App {
             status_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
-            shots: RefCell::new(screenshot.map(|(dir, layer)| Shots { dir, step: 0, layer })),
+            shots: RefCell::new(screenshot.map(|(dir, layer, only_paint)| Shots {
+                dir,
+                step: 0,
+                layer,
+                only_paint,
+                wait_slice: false,
+            })),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
         {
@@ -274,11 +305,21 @@ impl App {
             app.request_render();
         });
         cb!(on_viewport_changed, |app| app.request_render());
-        cb!(on_pointer, |app, kind: i32, button: i32, x: f32, y: f32| app.pointer(kind, button, x, y));
-        cb!(on_scroll, |app, dy: f32| {
+        cb!(on_pointer, |app, kind: i32, button: i32, x: f32, y: f32, shift: bool| app.pointer(kind, button, x, y, shift));
+        cb!(on_scroll, |app, dy: f32, sized: bool| {
+            if sized && app.painting() {
+                app.paint_wheel(dy);
+                return;
+            }
             app.camera.borrow_mut().zoom(dy / 60.0);
             app.request_render();
         });
+        cb!(on_paint_toggle, |app| app.paint_toggle());
+        cb!(on_paint_changed, |app| app.paint_settings_changed());
+        cb!(on_paint_clear, |app| app.paint_clear());
+        cb!(on_undo, |app| app.paint_undo(false));
+        cb!(on_redo, |app| app.paint_undo(true));
+        cb!(on_save_project, |app| app.save_project());
         cb!(on_dismiss_note, |app| {
             app.st.borrow_mut().note.clear();
             app.ui.set_note(SharedString::new());
@@ -322,7 +363,9 @@ impl App {
             app.st.borrow_mut().lay_mode = on;
         });
         cb!(on_escape, |app| {
-            if app.st.borrow().lay_mode {
+            if app.painting() {
+                app.paint_leave();
+            } else if app.st.borrow().lay_mode {
                 app.st.borrow_mut().lay_mode = false;
                 app.ui.set_lay_mode(false);
             } else {
@@ -441,6 +484,8 @@ impl App {
             path.display(),
             objects.len()
         );
+        self.paint_leave();
+        self.paint_forget_history();
         let first_new;
         {
             let mut st = self.st.borrow_mut();
@@ -641,12 +686,20 @@ impl App {
         }
     }
 
-    fn select(&self, index: Option<usize>) {
-        {
+    fn select(self: &Rc<Self>, index: Option<usize>) {
+        let changed = {
             let mut st = self.st.borrow_mut();
-            st.selected = index.filter(|&i| i < st.objects.len());
-        }
+            let new = index.filter(|&i| i < st.objects.len());
+            let changed = st.selected != new;
+            st.selected = new;
+            changed
+        };
         self.refresh_scene();
+        // Painting follows the selection.
+        if changed && self.painting() {
+            self.paint_leave();
+            self.paint_enter();
+        }
         self.upload_model();
         self.request_render();
     }
@@ -665,6 +718,7 @@ impl App {
             }
         };
         if removed {
+            self.paint_forget_history();
             self.plate_changed();
         }
     }
@@ -679,6 +733,7 @@ impl App {
             st.world.push(w);
             st.objects.len()
         };
+        self.paint_forget_history();
         self.arrange(n - 1);
         self.st.borrow_mut().selected = Some(n - 1);
         self.plate_changed();
@@ -737,6 +792,7 @@ impl App {
     /// a new slice.
     fn plate_changed(self: &Rc<Self>) {
         self.refresh_scene();
+        self.paint_plate_changed();
         self.upload_model();
         {
             let mut st = self.st.borrow_mut();
@@ -822,13 +878,15 @@ impl App {
             self.renderer.borrow_mut().clear_model();
             return;
         }
+        // Painting shows the paint, not the selection's wash.
+        let painting = st.paint.is_some();
         let parts: Vec<(&sc_mesh_core::IndexedMesh, u8)> = st
             .world
             .iter()
             .enumerate()
             .map(|(i, w)| {
                 let mut flags = 0;
-                if st.selected == Some(i) {
+                if st.selected == Some(i) && !painting {
                     flags |= FLAG_SELECTED;
                 }
                 if outside(w, lo, hi, top) {
@@ -1125,6 +1183,9 @@ impl App {
         }
         let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let changed_at = Instant::now();
+        // A slice for a paint change (for the log); any other change takes
+        // it over.
+        let from_paint = self.st.borrow_mut().paint_changed_at.take().is_some();
         self.ui.set_busy(true);
         self.ui.set_can_export(false);
         let weak = Rc::downgrade(self);
@@ -1144,6 +1205,7 @@ impl App {
                     bed: st.bed,
                     name: plate_name(&st.objects),
                     changed_at,
+                    from_paint,
                 }
             };
             let _ = app.jobs.send(job);
@@ -1175,6 +1237,22 @@ impl App {
                 let mut notes = p.notes.clone();
                 if p.paint_supports_off {
                     notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
+                }
+                let manual = self.ui.global::<crate::Strings>().get_manual_unpainted().to_string();
+                if p.manual_unpainted {
+                    notes.push(manual);
+                } else if self.st.borrow().note == manual {
+                    // Painted since: the note no longer holds.
+                    self.st.borrow_mut().note.clear();
+                    self.ui.set_note(SharedString::new());
+                }
+                if p.from_paint {
+                    eprintln!(
+                        "[nudl-gui] paint stroke → preview {:.0} ms (debounce {} ms, slice {:.0} ms)",
+                        p.changed_at.elapsed().as_secs_f64() * 1000.0,
+                        DEBOUNCE.as_millis(),
+                        p.slice_ms
+                    );
                 }
                 if !notes.is_empty() {
                     self.set_note(notes.join(" "));
@@ -1222,8 +1300,10 @@ impl App {
                     if e.ok { "OK to print" } else { "DO NOT PRINT" }
                 );
                 self.maybe_start_screenshots();
+                self.shot_slice_done();
             }
             Outcome::Failed { generation, message } if generation == latest => {
+                self.shot_slice_done();
                 self.ui.set_busy(false);
                 self.ui.set_has_verdict(true);
                 self.ui.set_verdict_ok(false);
@@ -1488,17 +1568,26 @@ impl App {
             .map(|(i, h)| (i, h, ray))
     }
 
-    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32) {
+    /// `kind`: 0 down, 1 up, 2 moved while pressed, 3 moved with no button.
+    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32, shift: bool) {
         match kind {
-            0 => self.pointer_down(button, x, y),
+            0 => self.pointer_down(button, x, y, shift),
             1 => self.pointer_up(),
-            _ => self.pointer_move(x, y),
+            2 => self.pointer_move(x, y),
+            _ => {
+                if self.painting() && self.st.borrow().drag.is_none() {
+                    self.paint_hover(x, y, shift);
+                }
+            }
         }
     }
 
-    fn pointer_down(self: &Rc<Self>, button: i32, x: f32, y: f32) {
+    fn pointer_down(self: &Rc<Self>, button: i32, x: f32, y: f32, shift: bool) {
         let paths = self.ui.get_show_paths();
-        if button == 0 && !paths {
+        if self.painting() && !paths && self.paint_down(button, x, y, shift) {
+            return;
+        }
+        if button == 0 && !paths && !self.painting() {
             let lay = self.st.borrow().lay_mode;
             let hit = self.pick(x, y);
             if lay {
@@ -1532,6 +1621,9 @@ impl App {
     }
 
     fn pointer_up(self: &Rc<Self>) {
+        if self.paint_up() {
+            return;
+        }
         let drag = self.st.borrow_mut().drag.take();
         match drag {
             Some(Drag::Object { moved: true, .. }) => {
@@ -1540,7 +1632,7 @@ impl App {
             }
             // A click on the empty plate drops the selection.
             Some(Drag::View { button: 0, moved: false, .. })
-                if !self.ui.get_show_paths() && self.st.borrow().selected.is_some() =>
+                if !self.ui.get_show_paths() && !self.painting() && self.st.borrow().selected.is_some() =>
             {
                 self.select(None);
             }
@@ -1549,6 +1641,10 @@ impl App {
     }
 
     fn pointer_move(self: &Rc<Self>, x: f32, y: f32) {
+        if self.st.borrow().paint.as_ref().is_some_and(paint_mode::PaintMode::stroking) {
+            self.paint_drag(x, y);
+            return;
+        }
         let Some(drag) = self.st.borrow().drag else { return };
         match drag {
             Drag::View { button, x: lx, y: ly, moved } => {
@@ -1621,6 +1717,7 @@ impl App {
         let view = View {
             show_model: !paths,
             show_paths: paths,
+            show_paint: self.painting() && !paths,
             layers: (
                 usize::try_from(self.ui.get_layer_lo()).unwrap_or(0),
                 usize::try_from(self.ui.get_layer_hi()).unwrap_or(0),
@@ -1634,6 +1731,7 @@ impl App {
             Ok(image) => self.ui.set_viewport(image),
             Err(e) => eprintln!("[nudl-gui] cannot show the 3D view: {e}"),
         }
+        self.paint_frame_done();
     }
 
     // ---------- Screenshots (--screenshot) ----------
@@ -1641,6 +1739,19 @@ impl App {
     fn maybe_start_screenshots(self: &Rc<Self>) {
         let start = self.shots.borrow().as_ref().is_some_and(|s| s.step == 0);
         if start {
+            if let Some(s) = self.shots.borrow_mut().as_mut()
+                && s.only_paint
+            {
+                s.step = PAINT_SHOTS;
+            }
+            self.next_shot(Duration::from_millis(600));
+        }
+    }
+
+    /// A slice was exported: a step waiting for it goes on.
+    fn shot_slice_done(self: &Rc<Self>) {
+        let waiting = self.shots.borrow_mut().as_mut().is_some_and(|s| std::mem::take(&mut s.wait_slice));
+        if waiting {
             self.next_shot(Duration::from_millis(600));
         }
     }
@@ -1655,7 +1766,9 @@ impl App {
     }
 
     fn shot_step(self: &Rc<Self>) {
-        let Some((dir, step, shot_layer)) = self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.layer)) else {
+        let Some((dir, step, shot_layer, only_paint)) =
+            self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.layer, s.only_paint))
+        else {
             return;
         };
         let save = |name: &str| match self.ui.window().take_snapshot() {
@@ -1754,7 +1867,48 @@ impl App {
                 wait = Duration::from_millis(2500);
             }
             9 => {
-                save("ams-paths.png");
+                if !only_paint {
+                    save("ams-paths.png");
+                }
+                // Support painting: the middle object (the whole plate
+                // with --only paint), painted by script.
+                self.paint_shots_begin(only_paint);
+                wait = Duration::from_millis(1200);
+            }
+            10 => {
+                self.paint_script();
+                self.render_now();
+                // The next shot once the stroke's slice is in.
+                wait = Duration::ZERO;
+            }
+            11 => {
+                save("paint.png");
+                // The smart fill's hover mark.
+                self.ui.set_paint_tool(2);
+                self.paint_settings_changed();
+                let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
+                self.pointer(3, 0, w * 0.5, h * 0.45, false);
+                wait = Duration::from_millis(600);
+            }
+            12 => {
+                save("paint-fill.png");
+                self.ui.set_paint_tool(0);
+                self.paint_settings_changed();
+                let objects = self.st.borrow().objects.clone();
+                self.write_project(objects, dir.join("painted.3mf"));
+                // Supports on: the painting in the toolpaths.
+                self.set_override("enable_support", "1");
+                wait = Duration::ZERO;
+            }
+            13 => {
+                self.ui.set_show_paths(true);
+                self.ui.set_layer_lo(0);
+                self.ui.set_layer_hi((self.ui.get_layer_count() - 1).max(0));
+                self.update_layer_label();
+                self.request_render();
+            }
+            14 => {
+                save("paint-supports.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -1762,8 +1916,12 @@ impl App {
         }
         if let Some(s) = self.shots.borrow_mut().as_mut() {
             s.step += 1;
+            // Zero: wait for the slice in flight instead.
+            s.wait_slice = wait.is_zero();
         }
-        self.next_shot(wait);
+        if !wait.is_zero() {
+            self.next_shot(wait);
+        }
     }
 }
 
