@@ -6,8 +6,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M0 · Validación en la impresora real (cierra el MVP)
 
-- [#1](001-probar-nudl-send-y-nudl-status-en-el-a1-en-solo-la.md) Probar `nudl send` y `nudl status` en el A1 en Solo LAN
-- [#2](002-impresiones-fisicas-de-validacion.md) Impresiones físicas de validación (depende de #1)
+- [#2](002-impresiones-fisicas-de-validacion.md) Impresiones físicas de validación
 - [#3](003-app-abrir-un-gcode-3mf-da-scene-has-no-mesh-leaves.md) App: abrir un `.gcode.3mf` da "scene has no mesh leaves"
 
 ## M1 · Paridad con Bambu Studio
@@ -22,6 +21,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
 - [#12](012-benchy-girado-en-y-puente-sobre-aire-en-la-proa-a.md) Benchy girado en Y: puente sobre aire en la proa a z 17.8
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
+- [#29](029-tiempo-estimado-total-nudl-4-min-vs-bambu-8-min-40.md) Tiempo estimado total: nudl 4 min vs Bambu 8 min 40 s en el cubo
 
 ## M2 · Rellenos propios de nudl
 
@@ -31,7 +31,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M3 · Puente remoto y nudl en Android
 
-- [#17](017-nudl-bridge-daemon-puente-a-las-impresoras-de-la-l.md) `nudl bridge`: daemon puente a las impresoras de la LAN (depende de #1)
+- [#17](017-nudl-bridge-daemon-puente-a-las-impresoras-de-la-l.md) `nudl bridge`: daemon puente a las impresoras de la LAN
 - [#18](018-control-completo-por-mqtt.md) Control completo por MQTT (depende de #17)
 - [#19](019-archivos-de-la-sd-por-ftps.md) Archivos de la SD por FTPS (depende de #17)
 - [#20](020-camara-del-a1-por-lan.md) Cámara del A1 por LAN (depende de #17)
@@ -47,7 +47,18 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#27](027-boton-limpiar-cama-empujar-la-impresion-con-el-hot.md) Botón "Limpiar cama": empujar la impresión con el hotend (depende de #18)
 - [#28](028-cola-de-impresion-con-limpieza-automatica.md) Cola de impresión con limpieza automática (depende de #27)
 
-## Probar `nudl send` en Solo LAN (issue #1)
+## M5 · nudl Remoto (servicio) y lanzamiento
+
+- [#30](030-control-de-acceso-del-relevo-solo-usuarios-de-nudl.md) Control de acceso del relevo: solo usuarios de nudl Remoto (depende de #21, #22)
+- [#31](031-cuentas-y-cobro-de-nudl-remoto.md) Cuentas y cobro de nudl Remoto (depende de #30)
+- [#32](032-cumplir-la-agpl-codigo-publico-y-avisos.md) Cumplir la AGPL: código público y avisos
+- [#33](033-terminos-privacidad-y-descargo-de-responsabilidad.md) Términos, privacidad y descargo de responsabilidad
+- [#34](034-distribucion-instalador-de-windows-apk-google-play.md) Distribución: instalador de Windows, APK/Google Play y actualizaciones (depende de #17, #23)
+- [#35](035-otras-impresoras-bambu-a1-mini-p1s-p1p-x1c.md) Otras impresoras Bambu: A1 mini, P1S/P1P, X1C (depende de #2)
+- [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #24, #27, #30)
+- [#37](037-sitio-web-y-guia-de-uso.md) Sitio web y guía de uso (depende de #32)
+
+## Probar `nudl send` en Solo LAN
 
 **Antes de empezar**
 - Tarjeta SD puesta en el A1 (el archivo se sube ahí).

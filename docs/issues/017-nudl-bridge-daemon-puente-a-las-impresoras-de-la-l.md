@@ -2,7 +2,7 @@
 title: `nudl bridge`: daemon puente a las impresoras de la LAN
 milestone: M3 · Puente remoto y nudl en Android
 labels: [puente]
-depends: [#1]
+depends: []
 ---
 ## Qué hacer
 Un daemon en la PC que:

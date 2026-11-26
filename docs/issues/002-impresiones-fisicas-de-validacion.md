@@ -2,8 +2,12 @@
 title: Impresiones físicas de validación
 milestone: M0 · Validación en la impresora real (cierra el MVP)
 labels: [impresora, calidad]
-depends: [#1]
+depends: []
 ---
+## Hecho
+- 2026-11-26: cubo 20×20×2 mm enviado desde la app por LAN: impresión perfecta (tras arreglar TLS, FTP,
+  timelapse de la última capa y la subida final).
+
 ## Qué imprimir
 Los `.gcode.3mf` de `.local/prints` (re-cortados con el HEAD actual):
 - Benchy con el perfil por defecto y con "0.20mm Standard @Damian";
