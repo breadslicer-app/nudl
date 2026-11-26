@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::time::Duration;
 
 use crate::Error;
-use crate::tls::{TlsClient, TlsStream, close};
+use crate::tls::{TlsClient, TlsStream, close, finish_sending};
 
 /// Upload chunk size: also how often `progress` is called.
 const CHUNK: usize = 64 * 1024;
@@ -97,8 +97,9 @@ impl Ftps {
             progress(sent, total);
         }
         data_conn.flush()?;
-        close(data_conn);
+        finish_sending(&mut data_conn)?;
         let (code, msg) = self.read_reply()?;
+        drop(data_conn);
         if !matches!(code, 226 | 250) {
             return Err(Error::Ftp { code, message: msg });
         }
@@ -121,8 +122,10 @@ impl Ftps {
     }
 
     fn command(&mut self, line: &str) -> Result<(u16, String), Error> {
-        self.ctrl.write_all(line.as_bytes())?;
-        self.ctrl.write_all(b"\r\n")?;
+        // One write, so the command and its CRLF go in one TLS record: the
+        // A1's server takes each record as a command, and a lone "\r\n"
+        // record gets its own reply (332), which shifts every later reply.
+        self.ctrl.write_all(format!("{line}\r\n").as_bytes())?;
         self.ctrl.flush()?;
         self.read_reply()
     }

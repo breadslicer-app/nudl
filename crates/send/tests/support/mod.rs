@@ -26,7 +26,8 @@ pub fn server_config() -> Arc<ServerConfig> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()));
     Arc::new(
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
+            // TLS 1.2 only, as the A1 (no TLS 1.3 session tickets to wake a waiting reader).
+            .with_protocol_versions(&[&rustls::version::TLS12])
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)
@@ -75,14 +76,19 @@ fn reply(s: &mut Tls, line: &str) {
     let _ = s.flush();
 }
 
+/// One command, as the A1 reads them: each TLS record is a command, so a
+/// command whose CRLF comes in another record arrives as `SPLIT ...` (the A1
+/// answers the lone CRLF with a 332 that shifts every later reply).
 fn read_line(s: &mut Tls) -> Option<String> {
-    let mut line = Vec::new();
-    let mut b = [0_u8; 1];
-    loop {
-        match s.read(&mut b) {
-            Ok(0) | Err(_) => return None,
-            Ok(_) if b[0] == b'\n' => return Some(String::from_utf8_lossy(&line).trim_end().to_owned()),
-            Ok(_) => line.push(b[0]),
+    let mut buf = [0_u8; 4096];
+    match s.read(&mut buf) {
+        Ok(0) | Err(_) => None,
+        Ok(n) => {
+            let text = String::from_utf8_lossy(&buf[..n]);
+            Some(match text.strip_suffix("\r\n") {
+                Some(line) => line.to_owned(),
+                None => format!("SPLIT {}", text.trim_end()),
+            })
         }
     }
 }
@@ -91,11 +97,15 @@ fn ftps_session(config: &Arc<ServerConfig>, mut s: Tls, password: &str, state: &
     reply(&mut s, "220-Welcome");
     reply(&mut s, "220 Bambu FTP ready");
     let mut data: Option<TcpListener> = None;
+    // Like the A1, data connections are never closed from this side (no
+    // close_notify): a client that waits for one hangs until its timeout.
+    let mut held = Vec::new();
     let mut logged_in = false;
     while let Some(line) = read_line(&mut s) {
         state.commands.lock().unwrap().push(line.clone());
         let (cmd, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         match cmd {
+            "SPLIT" => reply(&mut s, "332 "),
             "USER" => reply(&mut s, "331 password please"),
             "PASS" if arg == password => {
                 logged_in = true;
@@ -126,6 +136,7 @@ fn ftps_session(config: &Arc<ServerConfig>, mut s: Tls, password: &str, state: &
                 let mut body = Vec::new();
                 let _ = d.read_to_end(&mut body);
                 state.files.lock().unwrap().insert(arg.to_owned(), body);
+                held.push(d);
                 reply(&mut s, "226 Transfer complete");
             }
             "QUIT" => {

@@ -49,6 +49,10 @@ fn uploads_and_starts_a_print() {
     // The FTP dialogue: TLS protection on, binary mode, passive.
     let cmds = files.commands.lock().unwrap().join("|");
     assert!(cmds.contains("PBSZ 0|PROT P|TYPE I|PASV|STOR My_Benchy.gcode.3mf"), "{cmds}");
+    assert!(!cmds.contains("SPLIT"), "a command split across TLS records: {cmds}");
+    // The server never closes the data connection (as the A1): the upload
+    // must not wait for it (step timeout 5 s).
+    assert!(sent.upload_time < Duration::from_secs(2), "upload took {:?}", sent.upload_time);
     // The start command.
     let reqs = mqtt.requests.lock().unwrap();
     let pf = &reqs[0]["print"];

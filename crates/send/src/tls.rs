@@ -259,6 +259,20 @@ pub(crate) fn close(mut s: TlsStream) {
     let _ = s.sock.shutdown(std::net::Shutdown::Both);
 }
 
+/// Ends the sending side only: close_notify, then the TCP FIN, without
+/// waiting for the peer's close_notify (the A1's FTP data connection never
+/// sends one: waiting cost a whole read timeout per upload). Keep the stream
+/// until the server confirms the transfer: dropping it with unread bytes
+/// makes Windows reset the connection, which can lose data the server has
+/// not read yet.
+pub(crate) fn finish_sending(s: &mut TlsStream) -> io::Result<()> {
+    s.conn.send_close_notify();
+    while s.conn.wants_write() {
+        s.conn.write_tls(&mut s.sock)?;
+    }
+    s.sock.shutdown(std::net::Shutdown::Write)
+}
+
 /// Reads whatever is available, mapping a timeout to `Ok(None)`.
 pub(crate) fn read_some(s: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
     match s.read(buf) {

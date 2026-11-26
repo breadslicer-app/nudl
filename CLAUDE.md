@@ -158,6 +158,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   150 reply and resumes the control session (one `TlsClient` per server); keep that order.
   The A1's certificates (FTPS and MQTT) are X.509 v1, which webpki refuses (`UnsupportedCertVersion`): `tls.rs` pins
   the leaf and checks handshake signatures against its SubjectPublicKeyInfo alone; never hand the leaf to webpki.
+  The A1's FTP server takes each TLS record as one command: write a command and its CRLF in one write, or it answers
+  the lone CRLF with a 332 and every later reply shifts. It never sends close_notify on the data connection: end it
+  with `tls::finish_sending` (no read) and drop it only after the 226. `tests/support` mimics both, over TLS 1.2 as the A1.
 - Without Developer Mode, prints go through Bambu Connect (`nudl send --connect`, GUI "Enviar con Bambu Connect",
   `crates/send/src/connect.rs`): its only third-party entry is the `bambu-connect://import-file` URL (Bambu wiki,
   "third-party integration"), which opens its window with the file; the user presses Print there (no headless mode).
