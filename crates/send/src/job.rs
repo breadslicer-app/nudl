@@ -58,9 +58,9 @@ pub struct JobOptions {
 impl Default for JobOptions {
     fn default() -> Self {
         Self {
-            timelapse: true,
+            timelapse: false,
             bed_leveling: true,
-            flow_calibration: true,
+            flow_calibration: false,
             vibration_calibration: true,
             layer_inspect: false,
             use_ams: false,

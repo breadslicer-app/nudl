@@ -198,6 +198,9 @@ pub struct Analysis {
     pub commands: BTreeMap<String, usize>,
     pub m73_layer_max: usize,
     pub change_layer_count: usize,
+    /// Timelapse frames in the print body (`M1004 S5`, the A1's shutter),
+    /// one per layer when the file has them.
+    pub timelapse_frames: usize,
     pub issues: Vec<Issue>,
 }
 
@@ -558,6 +561,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                 }
             }
             "M201" | "M203" | "M204" | "M205" => check_machine_limit(cmd, words, lineno, &mut f),
+            "M1004" if part == Part::Body && param(words.clone(), 'S') == Some(5.0) => a.timelapse_frames += 1,
             "M106" => {
                 if let Some(s) = param(words, 'S')
                     && !(0.0..=255.0).contains(&s)
@@ -1049,6 +1053,17 @@ fn final_checks(a: &mut Analysis, last_p: f64, f: &mut Findings) {
             )
         });
     }
+    if a.timelapse_frames > 0 && a.timelapse_frames != a.change_layer_count {
+        f.add(Severity::Error, "timelapse-layers", || {
+            format!(
+                concat!(
+                    "{} timelapse frames for {} layers: with timelapse on, the A1's end G-code waits for the ",
+                    "missing frame and the print stalls before the end (heaters on)"
+                ),
+                a.timelapse_frames, a.change_layer_count
+            )
+        });
+    }
     if a.m73_layer_max > 0 && a.m73_layer_max != a.change_layer_count {
         f.add(Severity::Warning, "m73-layers", || {
             format!(
@@ -1123,6 +1138,16 @@ M104 S0
 
     fn codes(a: &Analysis) -> Vec<&'static str> {
         a.issues.iter().map(|i| i.code).collect()
+    }
+
+    #[test]
+    fn every_layer_needs_its_timelapse_frame() {
+        let frame = "M1004 S5 P1  ; external shutter\nM971 S11 C11 O0\n";
+        assert!(!codes(&analyze(GOOD, None)).contains(&"timelapse-layers"));
+        let one = GOOD.replacen("; FEATURE: Outer wall\n", &format!("{frame}; FEATURE: Outer wall\n"), 1);
+        assert!(codes(&analyze(&one, None)).contains(&"timelapse-layers"));
+        let both = one.replace("G3 X50 Y30 I5 J0 E0.6\n", &format!("G3 X50 Y30 I5 J0 E0.6\n{frame}"));
+        assert!(!codes(&analyze(&both, None)).contains(&"timelapse-layers"));
     }
 
     #[test]

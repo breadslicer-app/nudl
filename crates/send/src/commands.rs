@@ -82,7 +82,11 @@ mod tests {
         assert_eq!(p["bed_type"], "textured_plate");
         assert_eq!(p["bed_leveling"], true);
         assert_eq!(p["auto_bed_leveling"], 1);
-        assert_eq!(p["timelapse"], true);
+        // Off by default, as Bambu's A1 send dialog; flow calibration is for a new filament.
+        assert_eq!(p["timelapse"], false);
+        assert_eq!(p["flow_cali"], false);
+        assert_eq!(p["extrude_cali_flag"], 0);
+        assert_eq!(p["vibration_cali"], true);
         assert_eq!(p["use_ams"], false);
         assert_eq!(p["ams_mapping"], json!([0]));
         for id in ["project_id", "profile_id", "task_id", "subtask_id"] {

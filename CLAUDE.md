@@ -114,7 +114,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed
   with no acceleration, slowdown caps the fastest extrusions first; G-code blocks (the timelapse) are timed from where
   the head is (their first move counts). The A1 timelapse goes between the first island's walls and its infill
-  (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu.
+  (`is_island_fill`), not at the layer end; it is part of the header's model time, as in Bambu. Every layer gets one, the
+  last too: the A1's end G-code waits for its frame (a print without it stalled at the last layer, heaters on;
+  `nudl check` errors `timelapse-layers`).
 - Wall loops split by overhang get Bambu's speed ramps (`smooth_speed_discontinuity_area`, `crates/gcode/src/smooth.rs`)
   plus nudl's own settling of pieces under 1 mm (never faster than both neighbours). The writer prints a smoothed path
   as its pieces at the same path index (multi-filament runs refer to path indices). Short travels into outer/overhang
@@ -161,6 +163,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   The A1's FTP server takes each TLS record as one command: write a command and its CRLF in one write, or it answers
   the lone CRLF with a 332 and every later reply shifts. It never sends close_notify on the data connection: end it
   with `tls::finish_sending` (no read) and drop it only after the 226. `tests/support` mimics both, over TLS 1.2 as the A1.
+  Send defaults: leveling and vibration calibration on, timelapse and flow dynamics calibration off (Bambu's A1 dialog,
+  except vibration, which Bambu always sends off)
+  (`--timelapse`, `--flow-cali`; the app's flow switch turns itself off after a send: it is for a new filament).
 - Without Developer Mode, prints go through Bambu Connect (`nudl send --connect`, GUI "Enviar con Bambu Connect",
   `crates/send/src/connect.rs`): its only third-party entry is the `bambu-connect://import-file` URL (Bambu wiki,
   "third-party integration"), which opens its window with the file; the user presses Print there (no headless mode).

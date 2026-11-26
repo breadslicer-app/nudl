@@ -7,6 +7,15 @@ use std::time::Duration;
 
 use nudl_send::{GcodeState, JobOptions, PrinterStore, store};
 
+/// What the printer does before printing (the send dialog's switches).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Before {
+    pub leveling: bool,
+    pub flow_calibration: bool,
+    pub vibration_calibration: bool,
+    pub timelapse: bool,
+}
+
 /// A printer on the LAN (its access code is never logged: `Debug` hides it).
 pub(crate) type SavedPrinter = nudl_send::Printer;
 
@@ -47,9 +56,16 @@ pub(crate) fn send(
     printer: &SavedPrinter,
     bytes: &[u8],
     file_name: &str,
+    before: Before,
     progress: &dyn Fn(f32),
 ) -> Result<SavedPrinter, String> {
-    let opts = JobOptions::default();
+    let opts = JobOptions {
+        bed_leveling: before.leveling,
+        flow_calibration: before.flow_calibration,
+        vibration_calibration: before.vibration_calibration,
+        timelapse: before.timelapse,
+        ..JobOptions::default()
+    };
     let sent = nudl_send::send(printer, bytes, file_name, &opts, |done, total| {
         if total > 0 {
             progress((done as f64 / total as f64) as f32);

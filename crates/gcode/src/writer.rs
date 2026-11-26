@@ -1485,8 +1485,10 @@ fn write_gcode_inner(
         }
         // Bambu's traditional timelapse on a bed slinger (no wipe tower):
         // between the walls and the infill of the first island with infill
-        // (`GCode::process_layer`), else at the end of the layer.
-        let mut timelapse_done = li == last || ctx.timelapse.is_none() || mf.is_some();
+        // (`GCode::process_layer`), else at the end of the layer. Every
+        // layer, the last one too: the A1's end G-code waits for its frame
+        // (a print missing it stalled at the last layer, heaters on).
+        let mut timelapse_done = ctx.timelapse.is_none() || mf.is_some();
         for (pi, path) in layer.paths.iter().enumerate() {
             if let Some(m) = &mut mf {
                 m.before_path(&mut b, &mut vars, li, pi, layer, top, &limits, &mut tower_done)?;
@@ -1521,12 +1523,13 @@ fn write_gcode_inner(
         {
             m.tower_only(&mut b, li, layer);
         }
+        if !timelapse_done && let Some(tl) = &ctx.timelapse {
+            b.insert_timelapse(tl, &vars, &limits, layer.print_z)?;
+        }
         if li == last {
             b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
             b.retract();
             b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
-        } else if !timelapse_done && let Some(tl) = &ctx.timelapse {
-            b.insert_timelapse(tl, &vars, &limits, layer.print_z)?;
         }
 
         // Slow the layer down if too short and pick the fan, as Bambu's

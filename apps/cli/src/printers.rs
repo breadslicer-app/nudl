@@ -15,8 +15,8 @@ PRINTING OVER THE LAN:
   nudl printers add <ip> <serial> <access code> [--name NAME]
   nudl printers list
   nudl printers remove <name|serial|ip>
-  nudl send <file.gcode.3mf> [--printer NAME] [--no-timelapse] [--no-leveling]
-            [--no-flow-cali] [--no-vibration-cali] [--dir FOLDER] [--force]
+  nudl send <file.gcode.3mf> [--printer NAME] [--timelapse] [--flow-cali] [--no-leveling]
+            [--no-vibration-cali] [--dir FOLDER] [--force]
       Checks the file (refuses one that fails `nudl check` unless --force),
       uploads it to the printer's SD card and starts it.
   nudl send <file.gcode.3mf> --connect
@@ -132,9 +132,9 @@ pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
     let printer = pick(&store, flag_value(args, "--printer"))?.clone();
 
     let opts = JobOptions {
-        timelapse: !has("--no-timelapse"),
+        timelapse: has("--timelapse"),
         bed_leveling: !has("--no-leveling"),
-        flow_calibration: !has("--no-flow-cali"),
+        flow_calibration: has("--flow-cali"),
         vibration_calibration: !has("--no-vibration-cali"),
         remote_dir: flag_value(args, "--dir").unwrap_or("").to_owned(),
         ..JobOptions::default()

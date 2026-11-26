@@ -277,6 +277,12 @@ export component MainWindow inherits Window {
     in property <[PrinterRow]> printers;
     in-out property <int> printer-index;
     in property <bool> send-busy;
+    // What the printer does before printing (as Bambu's send dialog). Flow
+    // calibration is for a new filament: it turns itself off after a send.
+    in-out property <bool> opt-leveling: true;
+    in-out property <bool> opt-flow-cali: false;
+    in-out property <bool> opt-vibration: true;
+    in-out property <bool> opt-timelapse: false;
     in property <float> send-progress;
     in property <string> send-status;
     in property <string> printer-line;
@@ -487,7 +493,7 @@ export component MainWindow inherits Window {
         x: root.width - Theme.inspector-width - 448px;
         y: Theme.topbar-height + 8px;
         width: 440px;
-        height: 540px;
+        height: 650px;
         close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
             background: Theme.raised;
@@ -627,6 +633,27 @@ export component MainWindow inherits Window {
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: Strings.print-options;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                }
+                ScCheckBox {
+                    text: Strings.opt-leveling;
+                    checked <=> root.opt-leveling;
+                }
+                ScCheckBox {
+                    text: Strings.opt-flow-cali;
+                    checked <=> root.opt-flow-cali;
+                }
+                ScCheckBox {
+                    text: Strings.opt-vibration;
+                    checked <=> root.opt-vibration;
+                }
+                ScCheckBox {
+                    text: Strings.opt-timelapse;
+                    checked <=> root.opt-timelapse;
+                }
                 if root.send-busy: ScProgress { progress: root.send-progress; }
                 if root.send-status != "": Text {
                     text: root.send-status;

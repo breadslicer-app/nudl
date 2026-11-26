@@ -85,7 +85,7 @@ nudl slice pieza.stl -o prueba.gcode.3mf --bed textured
 
 **5. Enviar y seguir**
 ```
-nudl send prueba.gcode.3mf --no-timelapse
+nudl send prueba.gcode.3mf
 nudl status --watch
 ```
 `send` chequea el archivo (no envía si falla), lo sube mostrando el porcentaje y lo arranca. Respuestas posibles:
@@ -95,7 +95,7 @@ nudl status --watch
   impresora tiene un diálogo abierto en pantalla.
 
 Primera vez: quedarse cerca de la impresora. La nivelación y la calibración están activadas por defecto
-(`--no-leveling`, `--no-flow-cali` y `--no-vibration-cali` las saltean).
+(`--no-leveling` y `--no-vibration-cali` las saltean; el timelapse y la calibración de flujo dinámico van apagados salvo `--timelapse` o `--flow-cali`).
 
 **6. Desde la app**
 Repetir con el botón "Enviar a la impresora" de `nudl-gui` (la impresora guardada en el paso 2 aparece en el diálogo).

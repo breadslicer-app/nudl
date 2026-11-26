@@ -1447,6 +1447,12 @@ impl App {
         let Some(p) = self.st.borrow().printer.and_then(|i| self.st.borrow().printers.get(i).cloned()) else {
             return;
         };
+        let before = printer::Before {
+            leveling: self.ui.get_opt_leveling(),
+            flow_calibration: self.ui.get_opt_flow_cali(),
+            vibration_calibration: self.ui.get_opt_vibration(),
+            timelapse: self.ui.get_opt_timelapse(),
+        };
         self.ui.set_send_busy(true);
         self.ui.set_send_progress(0.0);
         self.ui.set_send_status(format!("Enviando a {}…", p.ip).into());
@@ -1455,13 +1461,15 @@ impl App {
                 let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_progress(f)));
             };
             let t = Instant::now();
-            let res = printer::send(&p, &bytes, &format!("{stem}.gcode.3mf"), &progress);
+            let res = printer::send(&p, &bytes, &format!("{stem}.gcode.3mf"), before, &progress);
             let secs = t.elapsed().as_secs_f64();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
                     app.ui.set_send_busy(false);
                     let text = match res {
                         Ok(updated) => {
+                            // Flow calibration is for a new filament: once.
+                            app.ui.set_opt_flow_cali(false);
                             // Keep the certificate pins seen.
                             let mut st = app.st.borrow_mut();
                             if let Some(q) = st.printers.iter_mut().find(|q| q.serial == updated.serial)
