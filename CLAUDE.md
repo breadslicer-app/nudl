@@ -156,6 +156,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   Starting prints from third-party software needs LAN Only + Developer Mode on the printer (A1 firmware >= 01.05).
   Never log or print the access code (`Printer`'s `Debug` hides it). The FTP data connection does TLS after `STOR`'s
   150 reply and resumes the control session (one `TlsClient` per server); keep that order.
+  The A1's certificates (FTPS and MQTT) are X.509 v1, which webpki refuses (`UnsupportedCertVersion`): `tls.rs` pins
+  the leaf and checks handshake signatures against its SubjectPublicKeyInfo alone; never hand the leaf to webpki.
 - Without Developer Mode, prints go through Bambu Connect (`nudl send --connect`, GUI "Enviar con Bambu Connect",
   `crates/send/src/connect.rs`): its only third-party entry is the `bambu-connect://import-file` URL (Bambu wiki,
   "third-party integration"), which opens its window with the file; the user presses Print there (no headless mode).

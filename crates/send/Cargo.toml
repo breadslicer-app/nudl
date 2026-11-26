@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 md-5.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The same webpki rustls uses: raw-key signature checks for the A1's X.509 v1 certificates.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
