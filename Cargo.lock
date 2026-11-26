@@ -3370,6 +3370,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nudl-bridge"
+version = "0.1.0"
+dependencies = [
+ "nudl-check",
+ "nudl-send",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "nudl-check"
 version = "0.1.0"
 dependencies = [
@@ -3386,6 +3400,7 @@ dependencies = [
  "anyhow",
  "mimalloc",
  "nudl-bambu",
+ "nudl-bridge",
  "nudl-check",
  "nudl-engine",
  "nudl-gcode",
@@ -3451,6 +3466,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "mimalloc",
+ "nudl-bridge",
  "nudl-check",
  "nudl-engine",
  "nudl-gcode",
