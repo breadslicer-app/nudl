@@ -24,7 +24,11 @@ fn release(tag: &str, pre: bool) -> Value {
 /// A release with its Windows installer, APK and a zip, as GitHub lists
 /// them.
 fn with_assets(tag: &str) -> Value {
-    let mut r = release(tag, false);
+    with_assets_pre(tag, false)
+}
+
+fn with_assets_pre(tag: &str, pre: bool) -> Value {
+    let mut r = release(tag, pre);
     let at = |name: &str| format!("https://github.com/breadslicer-app/nudl/releases/download/{tag}/{name}");
     let v = &tag[1..];
     let zip = format!("nudl-{v}-windows-x64.zip");
@@ -45,10 +49,10 @@ fn with_assets(tag: &str) -> Value {
 #[test]
 fn a_dev_build_hears_of_dev_builds_and_a_release_of_releases() {
     let list = serde_json::json!([
-        release("v0.6.0-dev.3", true),
-        release("v0.5.1", false),
-        release("v0.6.0-dev.2", true),
-        release("v0.5.0-beta.2", false),
+        with_assets_pre("v0.6.0-dev.3", true),
+        with_assets_pre("v0.5.1", false),
+        with_assets_pre("v0.6.0-dev.2", true),
+        with_assets_pre("v0.5.0-beta.2", false),
     ]);
     let e = github();
     assert_eq!(newest("0.6.0-dev.2", &list, &e).unwrap().version, "0.6.0-dev.3");
@@ -86,8 +90,20 @@ fn an_installer_from_elsewhere_or_without_a_digest_is_not_taken() {
 }
 
 #[test]
+fn a_release_without_this_platform_s_installer_is_not_offered() {
+    let e = github();
+    let mut other_only = with_assets("v0.6.0");
+    other_only["assets"].as_array_mut().unwrap().remove(2);
+    // The newest has nothing for this platform: the one before it is offered.
+    let list = serde_json::json!([other_only, with_assets("v0.5.1")]);
+    assert_eq!(newest("0.5.0", &list, &e).unwrap().version, "0.5.1");
+    assert_eq!(newest("0.5.1", &list, &e), None);
+    assert_eq!(newest("0.5.0", &serde_json::json!([release("v0.6.0", false)]), &e), None);
+}
+
+#[test]
 fn a_release_page_from_elsewhere_is_replaced_by_the_releases_page() {
-    let mut r = release("v0.6.0", false);
+    let mut r = with_assets("v0.6.0");
     r["html_url"] = serde_json::json!("https://evil.example/nudl");
     let newer = newest("0.5.0", &serde_json::json!([r]), &github()).unwrap();
     assert_eq!(newer.url, "https://github.com/breadslicer-app/nudl/releases");
@@ -141,9 +157,9 @@ fn versions_order_as_semver_does() {
 #[test]
 fn the_newest_release_after_the_running_one_is_told() {
     let list = serde_json::json!([
-        release("v0.5.0-beta.2", true),
-        release("v0.5.0-beta.1", true),
-        release("v0.4.0-alpha.1", true),
+        with_assets_pre("v0.5.0-beta.2", true),
+        with_assets_pre("v0.5.0-beta.1", true),
+        with_assets_pre("v0.4.0-alpha.1", true),
     ]);
     let newer = newest("0.5.0-beta.1", &list, &github()).unwrap();
     assert_eq!(newer.version, "0.5.0-beta.2");
@@ -153,9 +169,9 @@ fn the_newest_release_after_the_running_one_is_told() {
 
 #[test]
 fn a_release_running_hears_of_no_pre_release_and_of_no_draft() {
-    let mut draft = release("v0.7.0", false);
+    let mut draft = with_assets("v0.7.0");
     draft["draft"] = serde_json::json!(true);
-    let list = serde_json::json!([draft, release("v0.6.0-beta.1", true), release("v0.5.1", false)]);
+    let list = serde_json::json!([draft, with_assets_pre("v0.6.0-beta.1", true), with_assets("v0.5.1")]);
     assert_eq!(newest("0.5.0", &list, &github()).unwrap().version, "0.5.1");
     assert_eq!(newest("0.5.1", &list, &github()), None);
 }

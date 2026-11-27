@@ -678,7 +678,9 @@ fn setup_of(release: &Value, endpoint: &Endpoint) -> Option<Setup> {
 /// The newest release in `releases` (GitHub's list) newer than `current`,
 /// of its channel: a dev build (`X.Y.Z-dev.N`) hears only of dev builds, a
 /// release only of releases. Drafts never; GitHub's pre-releases only while
-/// `current` is one.
+/// `current` is one. A release without this platform's installer (a
+/// Windows-only release, for the phone) is no update here: the button would
+/// have nothing to download.
 fn newest(current: &str, releases: &Value, endpoint: &Endpoint) -> Option<Newer> {
     let running = Version::parse(current)?;
     let mut best: Option<(Version, Newer)> = None;
@@ -702,6 +704,9 @@ fn newest(current: &str, releases: &Value, endpoint: &Endpoint) -> Option<Newer>
         if version <= running || best.as_ref().is_some_and(|(b, _)| version <= *b) {
             continue;
         }
+        let Some(setup) = setup_of(release, endpoint) else {
+            continue;
+        };
         let url = release["html_url"]
             .as_str()
             .filter(|u| u.starts_with(&endpoint.page))
@@ -712,7 +717,7 @@ fn newest(current: &str, releases: &Value, endpoint: &Endpoint) -> Option<Newer>
             Newer {
                 version: name.to_owned(),
                 url,
-                setup: setup_of(release, endpoint),
+                setup: Some(setup),
             },
         ));
     }
