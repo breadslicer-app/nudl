@@ -2377,9 +2377,14 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // The settings panel: a swipe down (with its page at the top) or a
-            // tap on its grip folds it, so the 3D view takes the screen; a
-            // swipe up or a tap unfolds it.
+            // The settings panel: a swipe down on its grip or tabs (or anywhere
+            // on a page too short to scroll) or a tap on its grip folds it, so
+            // the 3D view takes the screen; a swipe up or a tap unfolds it.
+            //
+            // A SwipeGestureHandler holds a press back 100 ms, and a finger
+            // that moves sooner (in a direction it doesn't take) loses that
+            // press, so a page Flickable under it never scrolls: the handler
+            // over the whole panel is off while its page can scroll.
             Rectangle {
                 height: root.phone-panel-height;
                 clip: true;
@@ -2387,16 +2392,9 @@ export component MainWindow inherits Window {
                 SwipeGestureHandler {
                     width: parent.width;
                     height: parent.height;
-                    handle-swipe-down: root.phone-panel-open && page-flick.content-y >= 0px;
-                    handle-swipe-up: !root.phone-panel-open;
+                    enabled: root.phone-panel-open && page-flick.content-height <= page-flick.height;
+                    handle-swipe-down: true;
                     swiped => { root.phone-panel-open = self.current-position.y < self.pressed-position.y; }
-                    PhoneTabs {
-                        y: 22px;
-                        width: parent.width;
-                        tabs: Strings.phone-tabs;
-                        current: root.phone-tab;
-                        picked(i) => { root.phone-tab = i; }
-                    }
 
                     // The tab's page.
                     page-flick := Flickable {
@@ -2522,13 +2520,29 @@ export component MainWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    PanelGrip {
-                        y: 0;
+                    // The grip and the tabs: they don't scroll, so a swipe
+                    // there always folds or unfolds the panel.
+                    SwipeGestureHandler {
                         width: parent.width;
-                        height: root.phone-panel-open ? 22px : root.phone-folded;
-                        open: root.phone-panel-open;
-                        title: Strings.phone-panel;
-                        toggled => { root.phone-panel-open = !root.phone-panel-open; }
+                        height: root.phone-panel-open ? 70px : root.phone-folded;
+                        handle-swipe-down: root.phone-panel-open;
+                        handle-swipe-up: !root.phone-panel-open;
+                        swiped => { root.phone-panel-open = self.current-position.y < self.pressed-position.y; }
+                        PhoneTabs {
+                            y: 22px;
+                            width: parent.width;
+                            tabs: Strings.phone-tabs;
+                            current: root.phone-tab;
+                            picked(i) => { root.phone-tab = i; }
+                        }
+                        PanelGrip {
+                            y: 0;
+                            width: parent.width;
+                            height: root.phone-panel-open ? 22px : root.phone-folded;
+                            open: root.phone-panel-open;
+                            title: Strings.phone-panel;
+                            toggled => { root.phone-panel-open = !root.phone-panel-open; }
+                        }
                     }
                 }
             }

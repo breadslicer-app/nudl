@@ -7,11 +7,13 @@
 ;
 ; It installs for the person running it, with no administrator rights (%LOCALAPPDATA%\Programs\nudl), with a
 ; Start-menu entry; STL and 3MF get nudl in "Abrir con" (optional, without taking them from the program that opens
-; them now). The printer bridge (`nudl bridge`, issue #17) starts at login like `nudl bridge install` does: the
-; HKCU Run value `nudl-bridge` (crates/bridge/src/autostart.rs); it shows its icon in the tray (crates/tray). Before
-; replacing the files the installer stops the bridge running from this folder (by path, so another copy is left
-; alone; asked first, as the tray's "Salir") and starts it again after; the uninstaller stops it and takes the Run
-; value off while it still points here.
+; them now). The "Instalar nudl daemon" box (task `bridge`, on by default) installs nudl-bridge.exe, the printer
+; bridge (`nudl bridge`, issue #17), and starts it at login like `nudl bridge install` does: the HKCU Run value
+; `nudl-bridge` (crates/bridge/src/autostart.rs); it shows its icon in the tray (crates/tray). Without it the daemon
+; is left out (and taken away when an earlier install had it). Before replacing the files the installer stops the
+; bridge running from this folder (by path, so another copy is left alone; asked first, as the tray's "Salir"), and
+; `nudl bridge install` starts it again after; the uninstaller stops it and takes the Run value off while it still
+; points here.
 ;
 ; The app's updater (apps/gui/src/update.rs) downloads nudl-<version>-windows-x64-setup.exe and runs it; it tells
 ; an installed copy from a portable one by unins000.exe beside nudl-gui.exe.
@@ -74,8 +76,8 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 [CustomMessages]
 es.AssocGroup=Archivos:
 es.OpenWith=Agregar nudl a "Abrir con" en los modelos STL y 3MF
-es.BridgeGroup=Impresoras:
-es.Bridge=Iniciar el puente de impresoras (nudl bridge) al iniciar sesión
+es.BridgeGroup=nudl daemon:
+es.Bridge=Instalar nudl daemon (conecta tus impresoras con nudl en el celular; arranca con Windows)
 es.TypeStl=Modelo 3D STL
 es.Type3mf=Modelo 3D 3MF
 
@@ -85,7 +87,12 @@ Name: "openwith"; Description: "{cm:OpenWith}"; GroupDescription: "{cm:AssocGrou
 Name: "bridge"; Description: "{cm:Bridge}"; GroupDescription: "{cm:BridgeGroup}"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "SHA256SUMS.txt"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "SHA256SUMS.txt,{#BridgeExe}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#SourceDir}\{#BridgeExe}"; DestDir: "{app}"; Flags: ignoreversion; Tasks: bridge
+
+[InstallDelete]
+; The daemon of an earlier install, when this one goes without it.
+Type: files; Name: "{app}\{#BridgeExe}"; Tasks: not bridge
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#GuiExe}"
@@ -121,9 +128,6 @@ Filename: "{app}\{#GuiExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValue = 'nudl-bridge';
-
-var
-  BridgeWasRunning: Boolean;
 
 // Stops nudl's own background processes started from {app} (the bridge, a console `nudl bridge`), chosen by
 // path so a copy run from elsewhere keeps running. When the bridge that bridge.json names is one of them, it is
@@ -165,7 +169,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  BridgeWasRunning := StopBridge();
+  StopBridge();
   Result := '';
 end;
 
@@ -181,13 +185,9 @@ begin
     if not Exec(ExpandConstant('{app}\{#CliExe}'), 'bridge install', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       Log(Format('nudl: "nudl bridge install" failed (%d)', [Code]));
   end
-  else
-  begin
-    if RunPointsHere() then
-      RegDeleteValue(HKEY_CURRENT_USER, RunKey, RunValue);
-    if BridgeWasRunning then
-      Exec(ExpandConstant('{app}\{#BridgeExe}'), '', '', SW_HIDE, ewNoWait, Code);
-  end;
+  else if RunPointsHere() then
+    // No daemon: it isn't installed, so it doesn't start at login either.
+    RegDeleteValue(HKEY_CURRENT_USER, RunKey, RunValue);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

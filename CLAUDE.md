@@ -71,7 +71,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - The app is the `nudl_gui` library (`apps/gui/src/lib.rs`): the desktop binary calls `run_desktop`, Android loads it
   as `libnudl_gui.so` (`android.rs`, Java side in `apps/gui/android/`). What differs lives in `platform.rs` (files,
   dialogs) and `printer.rs`/`printer_off.rs` (no `nudl-send` on Android: its printers are the bridge's, below). The phone layout is the `if root.phone`
-  tree at the end of `main.slint` (touch controls in `ui/phone.slint`); the desktop tree only hides, so `MainWindow`'s
+  tree at the end of `main.slint` (touch controls in `ui/phone.slint`). Never put an enabled `SwipeGestureHandler`
+  over a scrolling `Flickable`: it holds the press back 100 ms and a finger that moves sooner loses it, so the page
+  only scrolls from a slow touch; the desktop tree only hides, so `MainWindow`'s
   min size follows `keys` (else a phone window could not be narrower than the desktop's). On Android mimalloc needs
   `local_dynamic_tls` (Android refuses initial-exec TLS in a dlopened library), and Skia draws through the app's wgpu
   device on Vulkan only (Slint's Skia-on-wgpu has no GLES path): minSdk 29.
