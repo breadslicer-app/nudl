@@ -1,6 +1,7 @@
 //! The window's state and every UI callback.
 
 mod paint_mode;
+mod phone_edit;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -56,10 +57,15 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     /// Turning (left) or panning (middle, right) the view; `moved` once the
-    /// pointer went somewhere.
-    View { button: i32, x: f32, y: f32, moved: bool },
-    /// Moving object `index` on the plane `Z = z`.
-    Object { index: usize, z: f32, last: Vec3, moved: bool },
+    /// pointer went somewhere. `tap`: on the phone, what a tap that never
+    /// moved selects (the object under it, or nothing).
+    View { button: i32, x: f32, y: f32, moved: bool, tap: Option<Option<usize>> },
+    /// Moving object `index` on the plane `Z = z`, from `(sx, sy)` on screen.
+    Object { index: usize, z: f32, last: Vec3, moved: bool, sx: f32, sy: f32 },
+    /// Turning object `index` about Z with the phone's handle: the world
+    /// angle (radians) of the handle around `center` at the last event, and
+    /// where the finger is (viewport pixels).
+    Turn { index: usize, center: [f64; 2], angle: f64, at: (f32, f32), moved: bool },
 }
 
 struct State {
@@ -107,6 +113,14 @@ struct State {
     /// When the painting changed, until the slice it schedules (for the
     /// log).
     paint_changed_at: Option<Instant>,
+    /// A two-finger twist on the phone is turning this object; `true` once
+    /// it turned.
+    twist: Option<(usize, bool)>,
+    /// Counts the plate's changes: a fill-bed arrange running in the
+    /// background applies only to the plate it started from.
+    plate_gen: u64,
+    /// A fill-bed arrange is running.
+    filling: bool,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -201,6 +215,9 @@ impl App {
                 paint_history: History::default(),
                 geometry_cache: Vec::new(),
                 paint_changed_at: None,
+                twist: None,
+                plate_gen: 0,
+                filling: false,
             }),
             catalog: RefCell::new(catalog),
             jobs,
@@ -259,7 +276,13 @@ impl App {
                 app.open(path, true);
             }
         });
-        cb!(on_pinch, |app, factor: f32, dx: f32, dy: f32| app.pinch(factor, dx, dy));
+        cb!(on_pinch, |app, factor: f32, degrees: f32, dx: f32, dy: f32| app.pinch(factor, degrees, dx, dy));
+        cb!(on_twist_started, |app, x: f32, y: f32| app.twist_started(x, y));
+        cb!(on_twist_ended, |app| app.twist_ended());
+        cb!(on_rotate_handle, |app, kind: i32, x: f32, y: f32| app.rotate_handle(kind, x, y));
+        cb!(on_set_copies, |app, n: i32| app.set_copies(usize::try_from(n).unwrap_or(1)));
+        cb!(on_fill_bed, |app| app.fill_bed());
+        cb!(on_clear_plate, |app| app.clear_plate());
         cb!(on_add_model, |app| app.pick_model(false));
         cb!(on_export_package, |app| app.export());
         cb!(on_share_package, |app| app.share());
@@ -587,12 +610,26 @@ impl App {
     /// Arranges the objects from `from` on, the others fixed (all of them
     /// when `from` is 0). Returns how many found no room.
     fn arrange(&self, from: usize) -> usize {
+        let placed = self.arrange_where(|i| i < from, true);
+        let no_room = placed.iter().filter(|p| **p == Placed::NoRoom).count();
+        if no_room > 0 {
+            self.set_note(format!(
+                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
+            ));
+        }
+        no_room
+    }
+
+    /// Arranges the objects that are not `fixed` around those that are,
+    /// with or without the final centring (Bambu's `do_final_align`), and
+    /// moves them; returns where each object went.
+    fn arrange_where(&self, fixed: impl Fn(usize) -> bool, final_align: bool) -> Vec<Placed> {
         let (lo, hi) = self.bed_rect();
         // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
         if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
             let mut st = self.st.borrow_mut();
-            for i in from..st.objects.len() {
-                if st.objects[i].align_to_y_axis() {
+            for i in 0..st.objects.len() {
+                if !fixed(i) && st.objects[i].align_to_y_axis() {
                     st.world[i] = Arc::new(st.objects[i].world_mesh());
                 }
             }
@@ -604,36 +641,21 @@ impl App {
                 .enumerate()
                 .map(|(i, o)| ArrangeItem {
                     footprint: o.footprint(),
-                    fixed: i < from,
+                    fixed: fixed(i),
                 })
                 .chain(self.tower_item(&st))
                 .collect()
         };
         let t = Instant::now();
-        let placed = nudl_model::arrange(
-            &items,
-            &ArrangeParams {
-                bed_min: lo,
-                bed_max: hi,
-                spacing: ARRANGE_GAP,
-                edge: 0.0,
-            },
-        );
-        let mut no_room = 0;
+        let mut placed = nudl_model::arrange_with(&items, &arrange_params(lo, hi), final_align);
         {
             let mut st = self.st.borrow_mut();
-            for (i, p) in placed.into_iter().enumerate() {
-                if i >= st.objects.len() {
-                    break;
-                }
-                match p {
-                    Placed::Moved(d) => {
-                        st.objects[i].placement.position[0] += d[0];
-                        st.objects[i].placement.position[1] += d[1];
-                        st.world[i] = Arc::new(st.objects[i].world_mesh());
-                    }
-                    Placed::NoRoom => no_room += 1,
-                    Placed::Fixed => {}
+            placed.truncate(st.objects.len());
+            for (i, p) in placed.iter().enumerate() {
+                if let Placed::Moved(d) = p {
+                    st.objects[i].placement.position[0] += d[0];
+                    st.objects[i].placement.position[1] += d[1];
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
                 }
             }
         }
@@ -642,12 +664,7 @@ impl App {
             items.len(),
             t.elapsed().as_secs_f64() * 1000.0
         );
-        if no_room > 0 {
-            self.set_note(format!(
-                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
-            ));
-        }
-        no_room
+        placed
     }
 
     fn arrange_all(self: &Rc<Self>) {
@@ -793,6 +810,7 @@ impl App {
     /// After objects moved, turned, came or went: the list, the 3D view and
     /// a new slice.
     fn plate_changed(self: &Rc<Self>) {
+        self.st.borrow_mut().plate_gen += 1;
         self.refresh_scene();
         self.paint_plate_changed();
         self.upload_model();
@@ -868,6 +886,7 @@ impl App {
             self.ui.set_size_y(size[1] as f32);
             self.ui.set_size_z(size[2] as f32);
             self.ui.set_scale_pct(scale as f32);
+            self.ui.set_copies(i32::try_from(phone_edit::group_of(&st.objects, i).len()).unwrap_or(1));
         }
     }
 
@@ -1589,8 +1608,10 @@ impl App {
         if self.painting() && !paths && self.paint_down(button, x, y, shift) {
             return;
         }
-        // On the phone one finger always turns the view (objects stay put).
-        if button == 0 && !paths && !self.painting() && !self.ui.get_phone() {
+        // On the phone a finger moves only the selected object; elsewhere it
+        // turns the view, and a tap selects.
+        let phone = self.ui.get_phone();
+        if button == 0 && !paths && !self.painting() {
             let lay = self.st.borrow().lay_mode;
             let hit = self.pick(x, y);
             if lay {
@@ -1606,21 +1627,35 @@ impl App {
                 }
                 return;
             }
-            if let Some((i, h, ray)) = hit {
+            if let Some((i, h, ray)) = hit
+                && (!phone || self.st.borrow().selected == Some(i))
+            {
                 let p = ray.origin + ray.dir * h.t;
                 self.st.borrow_mut().drag = Some(Drag::Object {
                     index: i,
                     z: p.z,
                     last: p,
                     moved: false,
+                    sx: x,
+                    sy: y,
                 });
                 if self.st.borrow().selected != Some(i) {
                     self.select(Some(i));
                 }
                 return;
             }
+            if phone {
+                self.st.borrow_mut().drag = Some(Drag::View {
+                    button,
+                    x,
+                    y,
+                    moved: false,
+                    tap: Some(hit.map(|h| h.0)),
+                });
+                return;
+            }
         }
-        self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved: false });
+        self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved: false, tap: None });
     }
 
     fn pointer_up(self: &Rc<Self>) {
@@ -1629,10 +1664,12 @@ impl App {
         }
         let drag = self.st.borrow_mut().drag.take();
         match drag {
-            Some(Drag::Object { moved: true, .. }) => {
+            Some(Drag::Object { moved: true, .. } | Drag::Turn { moved: true, .. }) => {
                 self.ui.set_hint(SharedString::new());
                 self.plate_changed();
             }
+            // The phone: a tap selects what is under it, or nothing.
+            Some(Drag::View { moved: false, tap: Some(hit), .. }) => self.select(hit),
             // A click on the empty plate drops the selection.
             Some(Drag::View { button: 0, moved: false, .. })
                 if !self.ui.get_show_paths() && !self.painting() && self.st.borrow().selected.is_some() =>
@@ -1650,10 +1687,10 @@ impl App {
         }
         let Some(drag) = self.st.borrow().drag else { return };
         match drag {
-            Drag::View { button, x: lx, y: ly, moved } => {
+            Drag::View { button, x: lx, y: ly, moved, tap } => {
                 let (dx, dy) = (x - lx, y - ly);
                 let moved = moved || dx.abs() + dy.abs() > 2.0;
-                self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved });
+                self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved, tap });
                 let mut cam = self.camera.borrow_mut();
                 if button == 0 {
                     cam.orbit(dx, dy);
@@ -1663,7 +1700,13 @@ impl App {
                 drop(cam);
                 self.request_render();
             }
-            Drag::Object { index, z, last, .. } => {
+            Drag::Turn { .. } => self.turn_drag(x, y),
+            Drag::Object { index, z, last, moved, sx, sy } => {
+                // A finger shakes: on the phone a tap on the selection must
+                // not move it.
+                if !moved && self.ui.get_phone() && (x - sx).abs() + (y - sy).abs() < 8.0 {
+                    return;
+                }
                 let Some(p) = crate::pick::on_plane(self.view_ray(x, y), z) else { return };
                 let d = p - last;
                 {
@@ -1673,6 +1716,8 @@ impl App {
                         z,
                         last: p,
                         moved: true,
+                        sx,
+                        sy,
                     });
                     let (dx, dy) = (f64::from(d.x), f64::from(d.y));
                     let o = &mut st.objects[index];
@@ -1700,9 +1745,12 @@ impl App {
     }
 
     /// Two fingers on the phone's view: zoom by `factor`, move by `dx`,
-    /// `dy` (they end a one-finger turn).
-    fn pinch(&self, factor: f32, dx: f32, dy: f32) {
-        self.st.borrow_mut().drag = None;
+    /// `dy`, or, when the twist began on the selected object, turn it by
+    /// `degrees` (screen clockwise).
+    fn pinch(self: &Rc<Self>, factor: f32, degrees: f32, dx: f32, dy: f32) {
+        if self.twist_by(degrees) {
+            return;
+        }
         let mut cam = self.camera.borrow_mut();
         cam.zoom_by(factor);
         cam.pan(dx, dy, self.ui.get_vp_height());
@@ -1745,6 +1793,7 @@ impl App {
             Ok(image) => self.ui.set_viewport(image),
             Err(e) => eprintln!("[nudl-gui] cannot show the 3D view: {e}"),
         }
+        self.update_overlays();
         self.paint_frame_done();
     }
 
@@ -1951,8 +2000,11 @@ impl App {
 
 impl App {
     /// The phone layout's screenshots (`--phone --screenshot <dir>`): its
-    /// Ajustes tab, the toolpaths, Perfiles, Impresoras.
+    /// Ajustes tab, the toolpaths, Perfiles, Impresoras, then editing the
+    /// plate by touch: an object selected (handle, actions, the bed's
+    /// front), its sheet, 4 copies, the bed filled, the panel folded.
     fn phone_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        let mut wait = Duration::from_millis(500);
         match step {
             0 => {
                 save("phone-lite.png");
@@ -1973,6 +2025,42 @@ impl App {
             }
             3 => {
                 save("phone-printers.png");
+                self.ui.set_phone_tab(0);
+                self.ui.set_show_paths(false);
+                self.select(Some(0));
+                self.request_render();
+                wait = Duration::from_millis(800);
+            }
+            4 => {
+                save("phone-selected.png");
+                // The handle and the twist, driven as a finger would.
+                self.shot_touch_checks();
+                self.ui.set_phone_object_sheet(true);
+                wait = Duration::ZERO;
+            }
+            5 => {
+                save("phone-object-sheet.png");
+                self.ui.set_phone_object_sheet(false);
+                self.set_copies(4);
+                wait = Duration::ZERO;
+            }
+            6 => {
+                save("phone-copies4.png");
+                self.set_copies(1);
+                wait = Duration::ZERO;
+            }
+            7 => {
+                // Its slice comes once the fill (on a thread) is in.
+                self.fill_bed();
+                wait = Duration::ZERO;
+            }
+            8 => {
+                save("phone-filled.png");
+                self.ui.set_phone_panel_open(false);
+                wait = Duration::from_millis(900);
+            }
+            9 => {
+                save("phone-collapsed.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -1980,8 +2068,21 @@ impl App {
         }
         if let Some(s) = self.shots.borrow_mut().as_mut() {
             s.step += 1;
+            s.wait_slice = wait.is_zero();
         }
-        self.next_shot(Duration::from_millis(500));
+        if !wait.is_zero() {
+            self.next_shot(wait);
+        }
+    }
+}
+
+/// The arrange's bed and gap.
+fn arrange_params(lo: [f64; 2], hi: [f64; 2]) -> ArrangeParams {
+    ArrangeParams {
+        bed_min: lo,
+        bed_max: hi,
+        spacing: ARRANGE_GAP,
+        edge: 0.0,
     }
 }
 

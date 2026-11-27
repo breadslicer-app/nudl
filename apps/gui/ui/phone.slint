@@ -286,3 +286,185 @@ export component SheetRow inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+// A number with − and + and a field to type it: the selected object's
+// place, turn and scale.
+export component NumberRow inherits Rectangle {
+    in property <string> label;
+    in property <string> unit;
+    in property <float> value;
+    in property <float> step: 1;
+    in property <float> minimum: -100000;
+    in property <int> decimals: 1;
+    callback edited(float);
+
+    function shown() -> string {
+        return round(root.value * pow(10, root.decimals)) / pow(10, root.decimals);
+    }
+    changed value => {
+        if !input.has-focus {
+            input.text = root.shown();
+        }
+    }
+
+    height: 56px;
+    border-radius: Theme.radius-lg;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        // Lines up with the rows that have a changed dot.
+        Rectangle { width: 8px; }
+        Text {
+            text: root.label;
+            font-size: Theme.font-lg;
+            color: Theme.text-soft;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        TapButton {
+            y: (parent.height - self.height) / 2;
+            icon: "M5 12 L19 12";
+            label: "−";
+            clicked => { root.edited(Math.max(root.minimum, root.value - root.step)); }
+        }
+        Rectangle {
+            width: 84px;
+            height: 44px;
+            y: (parent.height - self.height) / 2;
+            background: Theme.well;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.indicator : Theme.border;
+            border-radius: Theme.radius;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 3px;
+                input := TextInput {
+                    text: root.shown();
+                    font-size: Theme.font-lg;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    single-line: true;
+                    input-type: decimal;
+                    accessible-label: root.label;
+                    accepted => {
+                        if self.text.is-float() {
+                            root.edited(Math.max(root.minimum, self.text.to-float()));
+                        }
+                        self.text = root.shown();
+                        self.clear-focus();
+                    }
+                    changed has-focus => {
+                        if !self.has-focus {
+                            self.text = root.shown();
+                        } else {
+                            self.select-all();
+                        }
+                    }
+                }
+                Text {
+                    text: root.unit;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        TapButton {
+            y: (parent.height - self.height) / 2;
+            icon: "M12 5 L12 19 M5 12 L19 12";
+            label: "+";
+            clicked => { root.edited(root.value + root.step); }
+        }
+    }
+}
+
+// One action of the bar over the 3D view: an icon over its name.
+export component ActionChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 56px;
+    height: 52px;
+    border-radius: Theme.radius-lg;
+    background: touch.pressed ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                commands: root.icon;
+                size: 22px;
+                color: root.danger ? Theme.danger : Theme.text;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.font-xs;
+            color: root.danger ? Theme.danger : Theme.text-soft;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The grip of the settings panel: a bar to pull, and, folded, what it holds.
+export component PanelGrip inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    callback toggled();
+
+    background: touch.pressed ? Theme.hover : Theme.chrome;
+    accessible-role: button;
+    accessible-label: root.title;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+    Rectangle {
+        y: root.open ? 9px : 8px;
+        width: 40px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border-strong;
+    }
+    if !root.open: HorizontalLayout {
+        y: 14px;
+        height: parent.height - 14px;
+        alignment: center;
+        spacing: 6px;
+        Text {
+            text: root.title;
+            font-size: Theme.font;
+            color: Theme.text-soft;
+            vertical-alignment: center;
+        }
+        Icon {
+            commands: "M6 15 L12 9 L18 15";
+            size: 16px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.text-muted;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}

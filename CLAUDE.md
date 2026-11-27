@@ -30,7 +30,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
   saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
-  `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots).
+  `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
+  object selected, its sheet, 4 copies, the bed filled, the panel folded; the `touch:` log line drives tap, drag, the
+  turning handle and a two-finger twist as fingers would). adb can't multi-touch: test twists on the phone by hand.
 - Android APK (signed with a debug key only): `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
   [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk`. Toolchain in `D:\android` (SDK with NDK 29, build-tools
   35.0.1, platform 35, emulator; `debug.keystore`); JDK 17 from `~/.jdks`. Emulator: set `ANDROID_AVD_HOME=D:\android\avd
@@ -49,7 +51,12 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - The plate (`crates/model`): objects keep their mesh centred and a `Placement`; they always rest on the bed. Arrange
   is Bambu's `Arrange.cpp` + libnest2d NFP placer, auto-orient is `Orient.cpp` with `OrientParamsArea` (what Bambu's
   Orient button uses); keep their constants as in Bambu. The GUI merges the objects for the engine on the slicing
-  thread; sending goes through `apps/gui/src/printer.rs` (the only place that knows `nudl-send`).
+  thread; sending goes through `apps/gui/src/printer.rs` (the only place that knows `nudl-send`). Copies are objects
+  sharing the mesh `Arc` (Bambu's instances: "Cantidad de copias", fill bed). "Llenar la cama" is Bambu's
+  `FillBedJob` (`nudl_model::plan_fill_bed`: grid of free cells over 50 cells, else the arrange without final
+  centring); its arrange runs off the UI thread (Android kills an app blocked ~5 s). The arrange's `nfp` merges edges
+  and must equal the hull of all differences (`nfp_by_edges_is_the_full_hull`). The bed's front is −Y (Bambu's bed
+  origin is the front left): amber edge + arrow in `fs_bed`, "FRENTE" label projected in `phone_edit::update_overlays`.
 - The GUI looks like Breadslicer: `apps/gui/ui/kit/` is Breadslicer's kit copied as-is (never edit it here; resync with
   `scripts/sync_breadslicer_kit.sh [SoulCrafted-Slicer dir]`). Use its `Theme` tokens, never raw colours; the 3D view's
   clear colour, plate and model colour in `apps/gui/src/render.rs` / `geometry.rs` mirror Breadslicer's `plate.wgsl`

@@ -150,6 +150,15 @@ fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
     c = mix(c, vec3<f32>(0.122, 0.141, 0.157), minor * fade);
     c = mix(c, vec3<f32>(0.192, 0.224, 0.247), major);
     c = mix(c, vec3<f32>(0.235, 0.271, 0.302), hairline(edge, aa, 1.5));
+    // The front (-Y, where one stands at the A1; Bambu's bed origin is its
+    // front left corner): the edge in the selection's amber #e2a750 and an
+    // arrow pointing at it from the middle.
+    let amber = vec3<f32>(0.886, 0.655, 0.314);
+    let front = i.world.y - u.bed.y;
+    c = mix(c, amber, 0.8 * hairline(front, aa, 2.5));
+    let ax = abs(i.world.x - (u.bed.x + u.bed.z) * 0.5);
+    let tri = max(max(4.0 - front, front - 16.0), (ax - (front - 4.0) * 0.75) * 0.8);
+    c = mix(c, amber, 0.45 * clamp(0.5 - tri / aa, 0.0, 1.0));
     return vec4<f32>(c, 1.0);
 }
 ";

@@ -5,6 +5,7 @@
 //!   objects always rest on the bed.
 //! - [`arrange`]: Bambu's arrange (no-fit polygons, `Arrange.cpp`).
 //! - [`Object::auto_orient`]: Bambu's auto-orient (`Orient.cpp`).
+//! - [`plan_fill_bed`]: Bambu's "Fill bed with copies" (`FillBedJob.cpp`).
 //!
 //! A 3MF from MakerWorld or Bambu Studio carries its author's printer,
 //! filament and process settings; nudl ignores them on purpose, so opening a
@@ -14,6 +15,7 @@
 //! support volumes, objects' settings and layer ranges).
 
 mod arrange;
+mod fill_bed;
 pub mod filaments;
 mod hull;
 mod object;
@@ -26,7 +28,8 @@ pub mod volumes;
 mod tests;
 
 pub use nudl_paint;
-pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange};
+pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange, arrange_with};
+pub use fill_bed::{FillPlan, GRID_MIN_CAPACITY, plan_fill_bed};
 pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot, split_by_slot};
 pub use orient::best_up;
 pub use project::{SaveError, project_scene, save_project, write_project};

@@ -18,6 +18,7 @@
 //! not fit is reported, not moved to a new plate).
 
 use nudl_geom::{Path, Paths, Point, difference_ex, scaled, unscaled};
+use rayon::prelude::*;
 
 /// One object to arrange.
 #[derive(Clone, Debug)]
@@ -135,8 +136,61 @@ fn inflate(hull: &[[f64; 2]], r: f64) -> Vec<[f64; 2]> {
 }
 
 /// The Minkowski sum `a ⊕ (−b)`: the positions of `b`'s reference point
-/// (its origin) at which `b` overlaps `a`. Both convex.
+/// (its origin) at which `b` overlaps `a`. Both convex, counter-clockwise.
+///
+/// The sum's corners are found by merging the two polygons' edges by angle
+/// (libnest2d's `nfpConvexOnly`), O(n + m) instead of the hull of all n·m
+/// differences; the hull is still taken, of those corners and their
+/// neighbours in the merge, so the polygon is the one the full hull gives
+/// (the same points, the same first corner).
 fn nfp(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let (n, m) = (a.len(), b.len());
+    if n < 3 || m < 3 {
+        return nfp_all(a, b);
+    }
+    // −b, as the sum's second polygon; both start at their lowest corner.
+    let c: Vec<[f64; 2]> = b.iter().map(|q| [-q[0], -q[1]]).collect();
+    let lowest = |p: &[[f64; 2]]| {
+        (0..p.len())
+            .min_by(|&i, &j| p[i][1].total_cmp(&p[j][1]).then(p[i][0].total_cmp(&p[j][0])))
+            .unwrap_or(0)
+    };
+    let (ia, ic) = (lowest(a), lowest(&c));
+    let edge = |p: &[[f64; 2]], k: usize| {
+        let (u, v) = (p[k % p.len()], p[(k + 1) % p.len()]);
+        [v[0] - u[0], v[1] - u[1]]
+    };
+    const W: usize = 2;
+    let mut pts = Vec::with_capacity((n + m) * (4 * W + 2));
+    let mut push = |i: usize, j: usize| {
+        let (p, q) = (a[i % n], b[j % m]);
+        pts.push([p[0] - q[0], p[1] - q[1]]);
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        let (ai, cj) = (ia + i, ic + j);
+        // The corner and its neighbours along both polygons (`+ n`, `+ m`
+        // keep the indices positive).
+        for d in 0..=2 * W {
+            push(ai + n + d - W, cj);
+            push(ai, cj + m + d - W);
+        }
+        let (ea, ec) = (edge(a, ai), edge(&c, cj));
+        let cross = ea[0] * ec[1] - ea[1] * ec[0];
+        if j >= m || (i < n && cross > 0.0) {
+            i += 1;
+        } else if i >= n || cross < 0.0 {
+            j += 1;
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    crate::hull::hull_2d(pts)
+}
+
+/// [`nfp`] as the hull of every difference.
+fn nfp_all(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut pts = Vec::with_capacity(a.len() * b.len());
     for p in a {
         for q in b {
@@ -280,6 +334,13 @@ impl Ring {
 /// that moves them to their place.
 #[must_use]
 pub fn arrange(items: &[ArrangeItem], params: &ArrangeParams) -> Vec<Placed> {
+    arrange_with(items, params, true)
+}
+
+/// [`arrange`], with or without the final centring of the pile on the bed
+/// (Bambu's `do_final_align`; its fill bed turns it off).
+#[must_use]
+pub fn arrange_with(items: &[ArrangeItem], params: &ArrangeParams, final_align: bool) -> Vec<Placed> {
     let r = (params.spacing / 2.0).max(0.0);
     let bin = Bb {
         min: [params.bed_min[0] + params.edge, params.bed_min[1] + params.edge],
@@ -386,31 +447,38 @@ pub fn arrange(items: &[ArrangeItem], params: &ArrangeParams) -> Vec<Placed> {
             if n == 0 {
                 continue;
             }
-            for &p in &ring.pts {
-                consider(p, eval(p));
+            // The corners, then a local search from every stride-th corner;
+            // each is computed on its own (in parallel) and they are taken
+            // in this order, so the result does not depend on the threads.
+            let corners: Vec<f64> = ring.pts.par_iter().with_min_len(64).map(|&p| eval(p)).collect();
+            for (&p, &f) in ring.pts.iter().zip(&corners) {
+                consider(p, f);
             }
-            // Local search from every stride-th corner.
-            let s = stride(n);
-            let mut j = 0;
-            while j < n {
-                let mut t = ring.cum[j] / ring.total.max(1e-12);
-                let mut f = eval(ring.at(t));
-                let mut step = 1.0 / n as f64;
-                let mut iters = 0;
-                while step > 1e-5 && iters < 650 {
-                    iters += 1;
-                    let (tl, tr) = ((t - step).max(0.0), (t + step).min(1.0));
-                    let (fl, fr) = (eval(ring.at(tl)), eval(ring.at(tr)));
-                    if fl < f && fl <= fr {
-                        (t, f) = (tl, fl);
-                    } else if fr < f {
-                        (t, f) = (tr, fr);
-                    } else {
-                        step /= 2.0;
+            let starts: Vec<usize> = (0..n).step_by(stride(n)).collect();
+            let found: Vec<([f64; 2], f64)> = starts
+                .par_iter()
+                .map(|&j| {
+                    let mut t = ring.cum[j] / ring.total.max(1e-12);
+                    let mut f = eval(ring.at(t));
+                    let mut step = 1.0 / n as f64;
+                    let mut iters = 0;
+                    while step > 1e-5 && iters < 650 {
+                        iters += 1;
+                        let (tl, tr) = ((t - step).max(0.0), (t + step).min(1.0));
+                        let (fl, fr) = (eval(ring.at(tl)), eval(ring.at(tr)));
+                        if fl < f && fl <= fr {
+                            (t, f) = (tl, fl);
+                        } else if fr < f {
+                            (t, f) = (tr, fr);
+                        } else {
+                            step /= 2.0;
+                        }
                     }
-                }
-                consider(ring.at(t), f);
-                j += s;
+                    (ring.at(t), f)
+                })
+                .collect();
+            for (p, f) in found {
+                consider(p, f);
             }
         }
         let Some((pos, _)) = best else { continue };
@@ -427,6 +495,12 @@ pub fn arrange(items: &[ArrangeItem], params: &ArrangeParams) -> Vec<Placed> {
     // Final align: the pile's middle on the bed's middle (libnest2d's
     // `finalAlign` with `Alignment::CENTER`). With fixed items in the way,
     // the shift is cut back to the longest part of it that stays clear.
+    if !final_align {
+        for (i, d) in moved {
+            out[i] = Placed::Moved(d);
+        }
+        return out;
+    }
     if !moved.is_empty() {
         let movable = &placed[fixed_count..];
         let bb = movable.iter().map(|p| p.bb).reduce(Bb::union).unwrap_or(bin);
@@ -572,6 +646,39 @@ mod tests {
         let shapes = placed(&items, &res);
         for s in &shapes[1..] {
             assert!(gap(&shapes[0], s) >= 6.0 - 0.05, "{}", gap(&shapes[0], s));
+        }
+    }
+
+    #[test]
+    fn nfp_by_edges_is_the_full_hull() {
+        // Convex polygons of many corners, as a model's footprint grown by
+        // the gap, at every relative size and offset.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        fn poly(rnd: &mut impl FnMut() -> f64, count: usize, r: f64) -> Vec<[f64; 2]> {
+            let c = [rnd() * 200.0, rnd() * 200.0];
+            let pts: Vec<[f64; 2]> = (0..count)
+                .map(|_| {
+                    let a = rnd() * std::f64::consts::TAU;
+                    let rr = r * (0.6 + 0.4 * rnd());
+                    [c[0] + rr * a.cos(), c[1] + rr * a.sin()]
+                })
+                .collect();
+            let grow = 3.0 * rnd();
+            inflate(&crate::hull::hull_2d(pts), grow)
+        }
+        for case in 0..200 {
+            let (ra, rb) = (5.0 + 60.0 * rnd(), 5.0 + 60.0 * rnd());
+            let a = poly(&mut rnd, 3 + case % 40, ra);
+            let b = poly(&mut rnd, 3 + (case * 7) % 50, rb);
+            assert_eq!(nfp(&a, &b), nfp_all(&a, &b), "case {case}");
+            let sq = square([rnd() * 100.0, rnd() * 100.0], 10.0);
+            assert_eq!(nfp(&a, &sq), nfp_all(&a, &sq), "square {case}");
         }
     }
 

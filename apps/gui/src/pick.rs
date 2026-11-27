@@ -110,3 +110,13 @@ pub(crate) fn hit_mesh(ray: Ray, mesh: &IndexedMesh, lo: [f64; 3], hi: [f64; 3])
         })
         .min_by(|x, y| x.t.total_cmp(&y.t))
 }
+
+/// Where the world point `p` shows in a viewport `w` x `h` (logical pixels,
+/// y down), if it is in front of the camera.
+pub(crate) fn project(camera: &OrbitCamera, p: Vec3, w: f32, h: f32) -> Option<(f32, f32)> {
+    let c = camera.view_proj(w / h.max(1.0)) * p.extend(1.0);
+    if c.w <= 1e-6 {
+        return None;
+    }
+    Some(((c.x / c.w + 1.0) * 0.5 * w, (1.0 - c.y / c.w) * 0.5 * h))
+}

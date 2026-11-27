@@ -32,7 +32,7 @@ done
 
 sdk=${ANDROID_HOME:-D:/android/sdk}
 [ -d "$sdk" ] || { echo "no Android SDK at $sdk (set ANDROID_HOME)" >&2; exit 1; }
-newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
+newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1 || true; }
 ndk=${ANDROID_NDK_HOME:-$(newest "$sdk"/ndk/*)}
 bt=$(newest "$sdk"/build-tools/*)
 platform=$(newest "$sdk"/platforms/android-*)
