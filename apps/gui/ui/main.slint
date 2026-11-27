@@ -13,9 +13,10 @@ import { Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton } from "phone.slint";
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
+import { Scan } from "scan.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Strings, Updater }
+export { PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Scan, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -2812,6 +2813,7 @@ export component MainWindow inherits Window {
             width: root.width;
             height: root.height;
             can-send: root.can-export;
+            top-inset: root.safe-area-insets.top;
             bottom-inset: root.safe-area-insets.bottom;
             summary: root.time-text != "" ? root.time-text + " · " + root.weight-text : "";
         }

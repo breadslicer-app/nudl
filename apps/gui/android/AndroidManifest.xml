@@ -10,6 +10,10 @@
     <!-- Updates come from nudl's GitHub releases (apps/gui/src/update.rs): the download, then the system installer. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- "Leer QR" (apps/gui/src/scan.rs): the camera, asked at runtime; a phone without one still installs. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:label="@string/app_name"

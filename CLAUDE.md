@@ -119,7 +119,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `NUDL_REMOTE_SHOT_SEND=<serial>`). Without a printer: `cargo run -p nudl-bridge --example standin_bridge` prints a
   stand-in's ticket (run the GUI with `APPDATA` set to a temp dir). The desktop pairs phones from the printer dialog
   ("Vincular celular", `src/pairing.rs`; its `pair.png` shot asks the running bridge with `NUDL_PAIR_SHOT_LIVE=1`). On the phone the QR's `nudl://pair` link reaches Rust through
-  `files/pair-ticket`; try it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. With the screen
+  `files/pair-ticket`; try it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. "Leer QR" is the
+  app's own scanner (`src/scan.rs`, `ui/scan.slint`): Camera2 in `QrScanner.java`, frames into Rust through natives that
+  `android.rs` registers (NativeActivity never calls `System.loadLibrary`, so name lookup fails), decoded with `quircs`
+  (rqrr misses blurred frames); the desktop's `--phone` decodes a picked PNG/JPG; shots `phone-scan-*.png`. With the screen
   off Android cuts the app's network (Doze): test pairing and the live tab with the phone awake and nudl in front.
 - How many MQTT clients a printer takes: `cargo run -p nudl-send --example mqtt_clients -- [N] [seconds]` (read-only).
 - Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by

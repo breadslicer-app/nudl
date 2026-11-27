@@ -2313,6 +2313,25 @@ impl App {
             }
             15 => {
                 save("phone-remote-pair-error.png");
+                // "Leer QR" (`scan::demo`): live on a nudl code, a QR that
+                // is not nudl's, the desktop's image picker, the camera refused.
+                crate::scan::demo(0);
+            }
+            16 => {
+                save("phone-scan-live.png");
+                crate::scan::demo(1);
+            }
+            17 => {
+                save("phone-scan-not-nudl.png");
+                crate::scan::demo(2);
+            }
+            18 => {
+                save("phone-scan-desktop.png");
+                crate::scan::demo(3);
+            }
+            19 => {
+                save("phone-scan-denied.png");
+                crate::scan::demo(4);
                 let _ = slint::quit_event_loop();
                 return;
             }

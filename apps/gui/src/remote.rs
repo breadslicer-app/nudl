@@ -13,9 +13,10 @@
 //! What the phone keeps (`remote-phone.json` in the app's folder, private
 //! storage on Android): its device key, made once (whoever has it *is* this
 //! phone), and the paired PC ([`PairedDaemon`]). A pairing ticket comes
-//! pasted, from `--pair` on the desktop, or from the system camera scanning
-//! the PC's QR code: the `nudl://pair` link opens the app (`NudlActivity`
-//! writes it to `files/pair-ticket`, which `android.rs` polls).
+//! pasted, from `--pair` on the desktop, read by "Leer QR" (`scan.rs`, the
+//! app's own camera view), or from the system camera scanning the PC's QR
+//! code: the `nudl://pair` link opens the app (`NudlActivity` writes it to
+//! `files/pair-ticket`, which `android.rs` polls).
 //!
 //! The desktop runs the same code with `--phone` (it builds wherever the
 //! bridge's client does); a screenshot run starts no worker and shows
@@ -330,9 +331,8 @@ pub(crate) fn set_foreground(front: bool) {
     }
 }
 
-/// A ticket that came from outside (the scanned QR's link): pair with it
-/// and show the tab.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+/// A ticket that came from outside (the system camera's `nudl://` link, or
+/// "Leer QR", `scan.rs`): pair with it and show the tab.
 pub(crate) fn ticket_arrived(text: &str) {
     with_ui(|ui| {
         ui.set_phone_tab(2);

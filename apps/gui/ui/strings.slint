@@ -147,7 +147,7 @@ export global Strings {
     out property <string> phone-no-catalog:"Esta versión trae solo los perfiles del A1 de nudl (0.4, 0.20mm Standard, PLA Basic).";
     // The phone's Impresoras tab, through the PC's bridge (`ui/remote.slint`, `src/remote.rs` fills each `{}`).
     out property <string> pair-title: "Vinculá el celular con tu PC";
-    out property <string> pair-help: "nudl en tu PC tiene las impresoras: desde acá las ves, les mandás lo que cortaste y mirás la cámara, también fuera de casa. En la PC abrí nudl → Impresora → Vincular celular (o corré nudl bridge pair) y escaneá el QR con la cámara del celular.";
+    out property <string> pair-help: "nudl en tu PC tiene las impresoras: desde acá las ves, les mandás lo que cortaste y mirás la cámara, también fuera de casa. En la PC abrí nudl → Impresora → Vincular celular (o corré nudl bridge pair) y tocá Leer QR (también sirve la cámara del celular).";
     out property <string> pair-paste: "O pegá el código (nudl://pair?…)";
     out property <string> pair-go: "Vincular";
     out property <string> pair-busy: "Vinculando…";
@@ -160,6 +160,20 @@ export global Strings {
     out property <string> pair-unreachable: "No se pudo llegar a la PC: ¿está prendida y con el puente de nudl andando? ({})";
     out property <string> unpair: "Desvincular";
     out property <string> unpair-ask: "¿Desvincular este celular de la PC? Para volver a usarla vas a tener que escanear un código nuevo.";
+    // "Leer QR" (`ui/scan.slint`, `src/scan.rs`).
+    out property <string> scan: "Leer QR";
+    out property <string> scan-again: "Leer QR: vincular de nuevo u otra PC";
+    out property <string> scan-hint: "Apuntá al QR que muestra nudl en tu PC";
+    out property <string> scan-starting: "Abriendo la cámara…";
+    out property <string> scan-not-nudl: "Ese QR no es de nudl: apuntá al que muestra la PC en Vincular celular.";
+    out property <string> scan-denied: "nudl necesita la cámara para leer el QR. Permitila en los ajustes de la app (Permisos → Cámara), o cerrá esto y pegá el código.";
+    out property <string> scan-settings: "Abrir ajustes";
+    out property <string> scan-retry: "Probar de nuevo";
+    out property <string> scan-no-camera: "Este celular no tiene una cámara que nudl pueda usar: cerrá esto y pegá el código.";
+    out property <string> scan-failed: "No se pudo abrir la cámara: cerrá las apps que la estén usando y probá de nuevo.";
+    out property <string> scan-desktop: "En la PC no hay cámara: elegí una imagen del QR (PNG o JPG).";
+    out property <string> scan-pick: "Elegir imagen…";
+    out property <string> scan-no-qr: "No se encontró un QR en esa imagen.";
     out property <string> link-connecting: "Conectando con la PC…";
     out property <string> link-direct: "Directo";
     out property <string> link-relay: "Por el relevo";

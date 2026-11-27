@@ -31,6 +31,8 @@ nudl-geom.workspace = true
 nudl-model.workspace = true
 nudl-profile.workspace = true
 pollster = "0.4"
+# "Leer QR" (`src/scan.rs`): quirc in pure Rust (reads blurred camera frames rqrr misses, ~4x faster).
+quircs = "0.10"
 rayon.workspace = true
 sc-mesh-core.workspace = true
 serde_json.workspace = true

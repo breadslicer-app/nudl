@@ -1,0 +1,220 @@
+// "Leer QR" on the phone's Impresoras tab, driven by `apps/gui/src/scan.rs`:
+// a full-screen camera preview with a scan frame (Android: Camera2 in
+// `NudlActivity`/`QrScanner.java`, frames decoded in Rust); the desktop's
+// `--phone` has no camera and decodes a picked image of the QR instead.
+
+import { Theme } from "kit/theme.slint";
+import { ButtonKind, Icon, ScButton, ScProgress } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+// A QR code's glyph for the buttons (the kit has none), on Icon's 24 x 24 grid.
+export global ScanIcon {
+    out property <string> qr: "M4 4 L10 4 L10 10 L4 10 Z M14 4 L20 4 L20 10 L14 10 Z M4 14 L10 14 L10 20 L4 20 Z M7 7 L7 7.1 M17 7 L17 7.1 M7 17 L7 17.1 M14 14 L17 14 L17 17 M20 14 L20 20 L17 20 M14 17 L14 20";
+}
+
+export global Scan {
+    // The scanner is shown.
+    in-out property <bool> open;
+    // 0 opening the camera, 1 live, 2 camera permission denied, 3 no camera,
+    // 4 the camera failed (`failed-why`), 5 the desktop: pick an image.
+    in property <int> state;
+    in property <string> failed-why;
+    // The camera's latest frame, turned upright (downscaled).
+    in property <image> preview;
+    in property <bool> has-preview;
+    // A QR that is not nudl's, or an image without one.
+    in property <string> note;
+    // A nudl code was read: the frame turns green as it closes.
+    in property <bool> found;
+
+    callback start();
+    callback cancel();
+    // Android's settings page of the app (to allow the camera).
+    callback settings();
+    // The desktop: an image of the QR.
+    callback pick-image();
+}
+
+component Corner inherits Rectangle {
+    in property <bool> right;
+    in property <bool> bottom;
+    in property <brush> tint;
+    width: 28px;
+    height: 28px;
+    Rectangle {
+        x: root.right ? parent.width - self.width : 0;
+        y: root.bottom ? parent.height - 4px : 0;
+        width: parent.width;
+        height: 4px;
+        border-radius: 2px;
+        background: root.tint;
+    }
+    Rectangle {
+        x: root.right ? parent.width - 4px : 0;
+        y: 0;
+        width: 4px;
+        height: parent.height;
+        border-radius: 2px;
+        background: root.tint;
+    }
+}
+
+// A line of text on a dark pill, readable over the camera's picture.
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <brush> text-color: Theme.text;
+    height: label.preferred-height + 16px;
+    border-radius: Theme.radius-lg;
+    background: Theme.raised.with-alpha(0.88);
+    label := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.text;
+        font-size: Theme.font-lg;
+        color: root.text-color;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The scanner over the whole window (inside `PhoneRemoteSheets`).
+export component PhoneScanner inherits Rectangle {
+    in property <length> top-inset;
+    in property <length> bottom-inset;
+    property <length> side: Math.min(self.width, self.height) * 0.72;
+    property <length> fx: (self.width - self.side) / 2;
+    property <length> fy: (self.height - self.side) / 2 - 24px;
+    property <brush> dim: Theme.ground.with-alpha(0.55);
+    property <brush> tint: Scan.found ? Theme.success : Theme.accent;
+
+    background: Theme.ground;
+    // Nothing under it takes the taps.
+    TouchArea { }
+
+    if Scan.has-preview: Image {
+        width: parent.width;
+        height: parent.height;
+        source: Scan.preview;
+        image-fit: cover;
+    }
+
+    // Dim around the frame.
+    Rectangle {
+        y: 0;
+        height: root.fy;
+        background: root.dim;
+    }
+    Rectangle {
+        y: root.fy + root.side;
+        height: root.height - self.y;
+        background: root.dim;
+    }
+    Rectangle {
+        x: 0;
+        y: root.fy;
+        width: root.fx;
+        height: root.side;
+        background: root.dim;
+    }
+    Rectangle {
+        x: root.fx + root.side;
+        y: root.fy;
+        width: root.width - self.x;
+        height: root.side;
+        background: root.dim;
+    }
+    Corner {
+        x: root.fx;
+        y: root.fy;
+        tint: root.tint;
+    }
+    Corner {
+        x: root.fx + root.side - self.width;
+        y: root.fy;
+        right: true;
+        tint: root.tint;
+    }
+    Corner {
+        x: root.fx;
+        y: root.fy + root.side - self.height;
+        bottom: true;
+        tint: root.tint;
+    }
+    Corner {
+        x: root.fx + root.side - self.width;
+        y: root.fy + root.side - self.height;
+        right: true;
+        bottom: true;
+        tint: root.tint;
+    }
+
+    Pill {
+        x: 24px;
+        width: root.width - 48px;
+        y: root.top-inset + 24px;
+        text: Strings.scan-hint;
+    }
+
+    // Opening the camera, or why it cannot.
+    if Scan.state != 1: Rectangle {
+        x: root.fx + 12px;
+        width: root.side - 24px;
+        y: root.fy + (root.side - self.height) / 2;
+        height: msg.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: Theme.raised.with-alpha(0.94);
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        msg := VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+            Text {
+                text: Scan.state == 0 ? Strings.scan-starting
+                    : Scan.state == 2 ? Strings.scan-denied
+                    : Scan.state == 3 ? Strings.scan-no-camera
+                    : Scan.state == 4 ? Strings.scan-failed + (Scan.failed-why != "" ? " (" + Scan.failed-why + ")" : "")
+                    : Strings.scan-desktop;
+                font-size: Theme.font;
+                color: Theme.text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if Scan.state == 0: ScProgress { indeterminate: true; }
+            if Scan.state == 2: ScButton {
+                text: Strings.scan-settings;
+                kind: ButtonKind.primary;
+                button-height: 44px;
+                clicked => { Scan.settings(); }
+            }
+            if Scan.state == 2 || Scan.state == 4: ScButton {
+                text: Strings.scan-retry;
+                button-height: 44px;
+                clicked => { Scan.start(); }
+            }
+            if Scan.state == 5: ScButton {
+                text: Strings.scan-pick;
+                kind: ButtonKind.primary;
+                button-height: 44px;
+                clicked => { Scan.pick-image(); }
+            }
+        }
+    }
+
+    if Scan.note != "": Pill {
+        x: 24px;
+        width: root.width - 48px;
+        y: root.fy + root.side + 16px;
+        text: Scan.note;
+        text-color: Theme.warning;
+    }
+
+    ScButton {
+        x: 24px;
+        width: root.width - 48px;
+        y: root.height - root.bottom-inset - 24px - self.height;
+        text: Strings.cancel;
+        button-height: 52px;
+        clicked => { Scan.cancel(); }
+    }
+}

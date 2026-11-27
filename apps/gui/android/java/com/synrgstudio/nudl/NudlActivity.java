@@ -4,6 +4,7 @@
 // the share sheet, and installing an update (`apps/gui/src/update/phone.rs`). Models are copied into files/inbox (written as ".name",
 // renamed when complete); the Rust side polls that folder. A pairing link (nudl://pair?..., the PC's QR code scanned with the
 // system camera) goes to files/pair-ticket the same way (`apps/gui/src/remote.rs`); it holds a secret: never log it.
+// "Leer QR" is the app's own camera view (QrScanner, `apps/gui/src/scan.rs`): the permission is asked here.
 
 package com.synrgstudio.nudl;
 
@@ -14,13 +15,17 @@ import android.content.Context;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.OpenableColumns;
+import android.Manifest;
 import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
@@ -31,6 +36,10 @@ import java.io.OutputStream;
 public class NudlActivity extends NativeActivity {
     private static final String TAG = "nudl";
     private static final int PICK = 41;
+    private static final int CAMERA_ASK = 42;
+    private QrScanner scanner;
+    // The scanner is shown (UI thread only): the camera reopens on resume.
+    private boolean scanWanted;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -45,6 +54,99 @@ public class NudlActivity extends NativeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         receive(intent);
+    }
+
+    @Override
+    protected void onPause() {
+        // The camera is released whenever nudl is not in front.
+        if (scanner != null) {
+            scanner.close();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (scanWanted && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            scanner().open();
+        }
+    }
+
+    private QrScanner scanner() {
+        if (scanner == null) {
+            scanner = new QrScanner(this);
+        }
+        return scanner;
+    }
+
+    /** Called from Rust at start: the class whose native methods it registers. */
+    public Class<?> scannerClass() {
+        return QrScanner.class;
+    }
+
+    /** Called from Rust: "Leer QR" shows; the camera opens, asking for the permission the first time. */
+    public void startScan() {
+        runOnUiThread(() -> {
+            scanWanted = true;
+            if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                QrScanner.state(QrScanner.NO_CAMERA, "");
+            } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                scanner().open();
+            } else {
+                requestPermissions(new String[] {Manifest.permission.CAMERA}, CAMERA_ASK);
+            }
+        });
+    }
+
+    /** Called from Rust: the scanner closed; `found`: a code was read (a short vibration). */
+    public void stopScan(final boolean found) {
+        runOnUiThread(() -> {
+            scanWanted = false;
+            if (scanner != null) {
+                scanner.close();
+            }
+            if (found) {
+                vibrate();
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void vibrate() {
+        try {
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                v.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "no vibration", e);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != CAMERA_ASK || !scanWanted) {
+            return;
+        }
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            scanner().open();
+        } else {
+            QrScanner.state(QrScanner.DENIED, "");
+        }
+    }
+
+    /** Called from Rust: nudl's page in Android's settings (to allow the camera). */
+    public void openAppSettings() {
+        runOnUiThread(() -> {
+            Intent open = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+            try {
+                startActivity(open);
+            } catch (Exception e) {
+                Log.e(TAG, "no app settings", e);
+            }
+        });
     }
 
     /** "Abrir con" (VIEW) or "Compartir" (SEND, SEND_MULTIPLE) from another app. */

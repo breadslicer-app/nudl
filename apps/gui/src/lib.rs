@@ -25,6 +25,7 @@ mod printer;
 mod printer;
 mod remote;
 mod render;
+mod scan;
 mod settings;
 mod sliced;
 mod slicer;
@@ -162,6 +163,7 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     // `--pair` with screenshots shows the real thing (`remote::live_shot`).
     let live = launch.screenshot.is_none() || launch.pair.is_some();
     remote::install(&ui, launch.phone && live, launch.pair);
+    scan::install(&ui);
     #[cfg(not(target_os = "android"))]
     pairing::install(&ui);
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");

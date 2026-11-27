@@ -10,6 +10,7 @@ import { Icons } from "kit/icons.slint";
 import { ButtonKind, Dot, Icon, ScButton, ScLineEdit, ScProgress } from "kit/controls.slint";
 import { Strings } from "strings.slint";
 import { PickRow, SwitchRow, TapButton } from "phone.slint";
+import { PhoneScanner, Scan, ScanIcon } from "scan.slint";
 
 // One printer as the tab shows it.
 export struct RemotePrinter {
@@ -151,6 +152,15 @@ component PairCard inherits RemoteCard {
     title: Strings.pair-title;
     icon: Icons.printer;
     Line { text: Strings.pair-help; }
+    // The phone's camera on the PC's QR (`ui/scan.slint`).
+    ScButton {
+        text: Strings.scan;
+        icon: ScanIcon.qr;
+        kind: ButtonKind.primary;
+        button-height: 52px;
+        enabled: !Remote.pairing-busy;
+        clicked => { Scan.start(); }
+    }
     HorizontalLayout {
         spacing: 8px;
         ScLineEdit {
@@ -170,7 +180,6 @@ component PairCard inherits RemoteCard {
     ScButton {
         text: Remote.pairing-busy ? Strings.pair-busy : Strings.pair-go;
         icon: Icons.check;
-        kind: ButtonKind.primary;
         button-height: 44px;
         enabled: !Remote.pairing-busy && Remote.pair-text != "";
         clicked => { Remote.pair(Remote.pair-text); }
@@ -495,6 +504,22 @@ export component PhonePrinters inherits VerticalLayout {
 
     if !Remote.paired: PairCard { }
     if Remote.paired: PcRow { }
+    // Paired already: the PC's new code, or another PC's (it takes this one's place).
+    if Remote.paired: ScButton {
+        text: Remote.pairing-busy ? Strings.pair-busy : Strings.scan-again;
+        icon: ScanIcon.qr;
+        kind: ButtonKind.ghost;
+        button-height: 40px;
+        enabled: !Remote.pairing-busy;
+        clicked => { Scan.start(); }
+    }
+    if Remote.paired && Remote.pairing-busy: ScProgress { indeterminate: true; }
+    if Remote.paired && Remote.pair-error != "": Text {
+        text: Remote.pair-error;
+        font-size: Theme.font;
+        color: Theme.danger;
+        wrap: word-wrap;
+    }
     if Remote.paired && Remote.connected && Remote.printers.length == 0: Line {
         text: Strings.no-remote-printers;
     }
@@ -521,6 +546,7 @@ export component PhonePrinters inherits VerticalLayout {
 // The send sheet and the confirmations, over the whole window.
 export component PhoneRemoteSheets inherits Rectangle {
     in property <bool> can-send;
+    in property <length> top-inset;
     in property <length> bottom-inset;
     // What the result bar says ("1h 12m · 14.2 g").
     in property <string> summary;
@@ -705,6 +731,12 @@ export component PhoneRemoteSheets inherits Rectangle {
                 }
             }
         }
+    }
+
+    // "Leer QR": the camera over everything.
+    if Scan.open: PhoneScanner {
+        top-inset: root.top-inset;
+        bottom-inset: root.bottom-inset;
     }
 }
 

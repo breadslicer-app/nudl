@@ -9,7 +9,9 @@
 //! provider over `files/share`). The PC's pairing QR, scanned with the
 //! system camera, opens the app with a `nudl://pair` link: Java writes it to
 //! `files/pair-ticket`, polled here like the inbox (`remote.rs` pairs). Try
-//! it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. `adb` can drop a model into the inbox of a
+//! it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. "Leer QR" (`scan.rs`) is the app's own
+//! camera view: `QrScanner.java` (Camera2) calls back into this library
+//! through native methods registered at start ([`register_scanner`]). `adb` can drop a model into the inbox of a
 //! debug build too: `adb push m.stl /data/local/tmp/ && adb shell run-as
 //! com.synrgstudio.nudl cp /data/local/tmp/m.stl files/inbox/`.
 //!
@@ -29,8 +31,10 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use jni::objects::{JObject, JString, JValue};
-use jni::{JavaVM, jni_sig, jni_str};
+use jni::errors::LogErrorAndDefault;
+use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
+use jni::sys::jint;
+use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
 use nudl_profile::VendorDir;
 use slint::ComponentHandle as _;
 use slint::android::AndroidApp;
@@ -60,6 +64,9 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
     // JavaVM, valid for its whole life (Slint's helper does the same).
     let _ = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let _ = APP.set(app.clone());
+    if let Err(e) = register_scanner() {
+        eprintln!("[nudl-gui] scan: no camera callbacks: {e}");
+    }
     let t = Instant::now();
     unpack_assets(&app, &files);
     eprintln!("[nudl-gui] assets ready in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
@@ -202,6 +209,129 @@ pub(crate) fn clipboard_text() -> Option<String> {
     })
     .ok()?;
     Some(text).filter(|t| !t.trim().is_empty())
+}
+
+/// "Leer QR": the camera view opens (Java asks for the permission first).
+pub(crate) fn scan_start() {
+    if let Err(e) = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("startScan"), jni_sig!("()V"), &[])?;
+        Ok(())
+    }) {
+        eprintln!("[nudl-gui] scan: cannot open the camera: {e}");
+        crate::scan::camera_state(crate::scan::State::Failed, e);
+    }
+}
+
+/// The camera view closes and the camera is released; `found` vibrates.
+pub(crate) fn scan_stop(found: bool) {
+    if let Err(e) = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("stopScan"), jni_sig!("(Z)V"), &[JValue::Bool(found)])?;
+        Ok(())
+    }) {
+        eprintln!("[nudl-gui] scan: cannot close the camera: {e}");
+    }
+}
+
+/// Android's settings page of nudl (to allow the camera).
+pub(crate) fn open_app_settings() {
+    if let Err(e) = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("openAppSettings"), jni_sig!("()V"), &[])?;
+        Ok(())
+    }) {
+        eprintln!("[nudl-gui] cannot open the app's settings: {e}");
+    }
+}
+
+/// Binds `QrScanner`'s native methods to this library (NativeActivity
+/// loads it with no `System.loadLibrary`, so the JVM cannot find them by
+/// name). The class comes from the activity (`scannerClass()`): this
+/// thread's `FindClass` would see only the system's classes.
+fn register_scanner() -> Result<(), String> {
+    with_activity(|env, activity| {
+        let class = env
+            .call_method(activity, jni_str!("scannerClass"), jni_sig!("()Ljava/lang/Class;"), &[])?
+            .l()?;
+        let class = env.cast_local::<JClass>(class)?;
+        // Safe: each pointer is an `extern "system"` function whose
+        // parameters match its signature (a static method: the class second).
+        let methods = unsafe {
+            [
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeFrame"),
+                    jni_str!("(Ljava/nio/ByteBuffer;ILjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;IIIII)V"),
+                    native_frame as *mut std::ffi::c_void,
+                ),
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeState"),
+                    jni_str!("(ILjava/lang/String;)V"),
+                    native_state as *mut std::ffi::c_void,
+                ),
+            ]
+        };
+        // Safe: both are static methods and the functions take the class.
+        unsafe { env.register_native_methods(&class, &methods) }
+    })
+}
+
+/// `QrScanner.nativeFrame`: one YUV_420_888 frame, on the camera's thread.
+/// The buffers are the `Image`'s planes, valid until this returns.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_frame<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    y: JByteBuffer<'local>,
+    y_row: jint,
+    u: JByteBuffer<'local>,
+    v: JByteBuffer<'local>,
+    uv_row: jint,
+    uv_pixel: jint,
+    w: jint,
+    h: jint,
+    rotation: jint,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let plane = |b: &JByteBuffer<'_>| -> jni::errors::Result<&[u8]> {
+            let ptr = env.get_direct_buffer_address(b)?;
+            let len = env.get_direct_buffer_capacity(b)?;
+            // Safe: a direct buffer's memory, `len` bytes, which Java keeps
+            // (the `Image` stays open) until this call returns; the slice
+            // does not outlive it.
+            Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+        };
+        let n = |i: jint| usize::try_from(i).unwrap_or(0);
+        let frame = crate::scan::Yuv {
+            y: plane(&y)?,
+            y_row: n(y_row),
+            u: plane(&u)?,
+            v: plane(&v)?,
+            uv_row: n(uv_row),
+            uv_pixel: n(uv_pixel),
+            w: n(w),
+            h: n(h),
+            rotation: u32::try_from(rotation).unwrap_or(0),
+        };
+        crate::scan::camera_frame(&frame);
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `QrScanner.nativeState`: the camera opened, was refused or failed.
+extern "system" fn native_state<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    state: jint,
+    why: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let why = if why.is_null() { String::new() } else { why.try_to_string(env)? };
+        if !why.is_empty() {
+            eprintln!("[nudl-gui] scan: camera {state}: {why}");
+        }
+        crate::scan::camera_state(crate::scan::State::from_java(state), why);
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>()
 }
 
 /// Writes a file to hand to Java in `files/share` (what the app's content
