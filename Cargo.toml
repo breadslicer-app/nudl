@@ -5,7 +5,7 @@ members = ["libs/*", "crates/*", "apps/*"]
 [workspace.package]
 # The app's version (nudl-gui, nudl-cli): X.Y.Z for a release, X.Y.Z-dev.N for a dev build (its updater hears only
 # of dev builds). `scripts/release.sh` names the installer and the APK after it; tag the release vX.Y.Z.
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/breadslicer-app/nudl"

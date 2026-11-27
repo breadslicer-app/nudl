@@ -4593,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "nudl-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "mimalloc",
@@ -4662,7 +4662,7 @@ dependencies = [
 
 [[package]]
 name = "nudl-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "glam",
