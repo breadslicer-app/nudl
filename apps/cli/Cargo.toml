@@ -34,3 +34,7 @@ rayon.workspace = true
 nudl-send.workspace = true
 nudl-bridge.workspace = true
 nudl-tray.workspace = true
+
+[build-dependencies]
+# nudl.exe's and nudl-bridge.exe's icon on Windows (build.rs).
+winresource = "0.1.31"

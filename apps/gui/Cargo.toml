@@ -85,3 +85,6 @@ zip.workspace = true
 
 [build-dependencies]
 slint-build = "1.18.1"
+# The .exe's icon on Windows (build.rs); not a target-specific table, since the
+# Android build runs this build script on the Windows host too.
+winresource = "0.1.31"

@@ -180,6 +180,8 @@ component TransformRow inherits NumberField {
 
 export component MainWindow inherits Window {
     title: Strings.app-title;
+    // The taskbar's and the title bar's icon (packaging/windows/nudl.ico's 256 px image).
+    icon: @image-url("images/nudl.png");
     preferred-width: 1600px;
     preferred-height: 960px;
     background: Theme.ground;
