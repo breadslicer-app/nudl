@@ -30,6 +30,46 @@ pub(super) fn group_of(objects: &[Object], i: usize) -> Vec<usize> {
         .collect()
 }
 
+/// A handle's centre in the view, pixels.
+type Spot = (f32, f32);
+
+/// Half a handle's reach from the view's sides (the handles are 48 px).
+const HANDLE_MARGIN: f32 = 30.0;
+/// What the top controls (Modelo/Recorridos, Todos, Acomodar) take.
+const HANDLE_TOP: f32 = 50.0;
+/// What the action bar takes at the bottom.
+const HANDLE_BOTTOM: f32 = 68.0;
+/// The least distance between the two handles' centres.
+const HANDLE_GAP: f32 = 60.0;
+
+/// A handle's spot kept in the view: off the sides, under the top
+/// controls, above the action bar.
+fn clamp_spot(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    let m = HANDLE_MARGIN;
+    let top = m + HANDLE_TOP - 6.0;
+    (x.clamp(m, (w - m).max(m)), y.clamp(top, (h - m - HANDLE_BOTTOM).max(top)))
+}
+
+/// The move handle's spot `g`, pushed off the turning handle's `t` when
+/// the view's edges brought them together: beside it, on whichever side
+/// has room, else above or below it.
+fn apart(t: (f32, f32), g: (f32, f32), w: f32, h: f32) -> (f32, f32) {
+    if (t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP {
+        return g;
+    }
+    let candidates = [
+        (t.0 - HANDLE_GAP, t.1),
+        (t.0 + HANDLE_GAP, t.1),
+        (t.0, t.1 + HANDLE_GAP),
+        (t.0, t.1 - HANDLE_GAP),
+    ];
+    candidates
+        .into_iter()
+        .map(|(x, y)| clamp_spot(x, y, w, h))
+        .find(|c| (t.0 - c.0).hypot(t.1 - c.1) >= HANDLE_GAP - 0.5)
+        .unwrap_or(g)
+}
+
 /// The angle `a` brought into (−π, π].
 fn wrap(a: f64) -> f64 {
     let t = std::f64::consts::TAU;
@@ -38,21 +78,42 @@ fn wrap(a: f64) -> f64 {
 }
 
 impl App {
-    /// Turns object `i` by `radians` about Z (counter-clockwise seen from
-    /// above) and shows its angle.
-    fn turn_object(&self, i: usize, radians: f64) {
-        let z = {
+    /// Turns the selection by `radians` about Z (counter-clockwise seen
+    /// from above) and shows the angle. One object turns in place; several
+    /// turn together about `center`, as one rigid piece.
+    fn turn_selection(&self, radians: f64, center: [f64; 2]) {
+        let (z, n) = {
             let mut st = self.st.borrow_mut();
-            let Some(o) = st.objects.get_mut(i) else { return };
-            o.placement.rotate(&nudl_model::rotation_from_euler_deg([0.0, 0.0, radians.to_degrees()]));
-            let z = nudl_model::euler_deg(&o.placement.rotation)[2];
-            st.world[i] = Arc::new(st.objects[i].world_mesh());
-            z
+            let which = st.selection.clone();
+            let r = nudl_model::rotation_from_euler_deg([0.0, 0.0, radians.to_degrees()]);
+            let (s, c) = radians.sin_cos();
+            for &i in &which {
+                let o = &mut st.objects[i];
+                o.placement.rotate(&r);
+                if which.len() > 1 {
+                    let p = o.placement.position;
+                    let (dx, dy) = (p[0] - center[0], p[1] - center[1]);
+                    o.placement.position = [center[0] + c * dx - s * dy, center[1] + s * dx + c * dy];
+                }
+                st.world[i] = Arc::new(st.objects[i].world_mesh());
+            }
+            let Some(main) = st.selected() else { return };
+            (nudl_model::euler_deg(&st.objects[main].placement.rotation)[2], which.len())
         };
-        self.ui.set_hint(format!("Rotación Z {z:.0}°").into());
+        self.ui.set_hint(
+            if n > 1 { format!("{n} objetos · Rotación Z {z:.0}°") } else { format!("Rotación Z {z:.0}°") }.into(),
+        );
         self.refresh_scene();
         self.upload_model();
         self.request_render();
+    }
+
+    /// The point the selection turns about: one object's own centre, or
+    /// the centre of several's bounding box.
+    fn turn_center(&self) -> Option<[f64; 2]> {
+        let st = self.st.borrow();
+        let (lo, hi) = super::selection::bounds(&st)?;
+        Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0])
     }
 
     /// The bed-space angle of the point under `(x, y)` around `center`.
@@ -72,15 +133,9 @@ impl App {
     pub(super) fn rotate_handle(self: &Rc<Self>, kind: i32, x: f32, y: f32) {
         match kind {
             0 => {
-                let Some(i) = self.st.borrow().selected else { return };
-                let center = {
-                    let st = self.st.borrow();
-                    let w = &st.world[i];
-                    [(w.min[0] + w.max[0]) / 2.0, (w.min[1] + w.max[1]) / 2.0]
-                };
+                let Some(center) = self.turn_center() else { return };
                 let angle = self.angle_at(x, y, center).unwrap_or_else(|| self.handle_rest_angle());
                 self.st.borrow_mut().drag = Some(Drag::Turn {
-                    index: i,
                     center,
                     angle,
                     at: (x, y),
@@ -100,46 +155,46 @@ impl App {
         }
     }
 
-    /// The handle moved to `(x, y)`: the object turns by the angle it swept.
+    /// The handle moved to `(x, y)`: the selection turns by the angle it
+    /// swept.
     pub(super) fn turn_drag(&self, x: f32, y: f32) {
-        let Some(Drag::Turn { index, center, angle, .. }) = self.st.borrow().drag else { return };
+        let Some(Drag::Turn { center, angle, .. }) = self.st.borrow().drag else { return };
         let Some(a) = self.angle_at(x, y, center) else { return };
         self.st.borrow_mut().drag = Some(Drag::Turn {
-            index,
             center,
             angle: a,
             at: (x, y),
             moved: true,
         });
-        self.turn_object(index, wrap(a - angle));
+        self.turn_selection(wrap(a - angle), center);
     }
 
     /// Two fingers came down at `(x, y)` (their centre): they end what one
-    /// finger started, and turn the selected object when they are on it.
+    /// finger started, and turn the selection when they are on a selected
+    /// object.
     pub(super) fn twist_started(self: &Rc<Self>, x: f32, y: f32) {
         let drag = self.st.borrow_mut().drag.take();
         if matches!(drag, Some(Drag::Object { moved: true, .. } | Drag::Turn { moved: true, .. })) {
             self.ui.set_hint(SharedString::new());
             self.plate_changed();
         }
-        let sel = self.st.borrow().selected;
         let on = !self.ui.get_show_paths()
             && !self.painting()
-            && sel.is_some()
-            && self.pick(x, y).is_some_and(|(i, _, _)| Some(i) == sel);
-        self.st.borrow_mut().twist = sel.filter(|_| on).map(|i| (i, false));
+            && self.pick(x, y).is_some_and(|(i, _, _)| self.st.borrow().selection.contains(&i));
+        let center = self.turn_center().filter(|_| on);
+        self.st.borrow_mut().twist = center.map(|c| (c, false));
     }
 
-    /// A twist of `degrees` (screen clockwise) while it turns an object;
-    /// false when the fingers move the view instead.
+    /// A twist of `degrees` (screen clockwise) while it turns the
+    /// selection; false when the fingers move the view instead.
     pub(super) fn twist_by(&self, degrees: f32) -> bool {
-        let Some((i, _)) = self.st.borrow().twist else { return false };
+        let Some((center, _)) = self.st.borrow().twist else { return false };
         if degrees.abs() > 1e-4 {
             // Clockwise on screen is clockwise seen from above (minus about
             // Z); seen from below it is the other way.
             let sign = if self.camera.borrow().pitch >= 0.0 { -1.0 } else { 1.0 };
-            self.st.borrow_mut().twist = Some((i, true));
-            self.turn_object(i, sign * f64::from(degrees).to_radians());
+            self.st.borrow_mut().twist = Some((center, true));
+            self.turn_selection(sign * f64::from(degrees).to_radians(), center);
         }
         true
     }
@@ -157,7 +212,7 @@ impl App {
     /// fewer drops the last copies, never the selected object.
     pub(super) fn set_copies(self: &Rc<Self>, n: usize) {
         let n = n.clamp(1, MAX_COPIES);
-        let Some(sel) = self.st.borrow().selected else { return };
+        let Some(sel) = self.st.borrow().selected() else { return };
         let group = group_of(&self.st.borrow().objects, sel);
         if n == group.len() {
             return;
@@ -184,7 +239,8 @@ impl App {
                 st.objects.remove(i);
                 st.world.remove(i);
             }
-            st.selected = Some(sel - drop.iter().filter(|&&i| i < sel).count());
+            st.selection = vec![sel - drop.iter().filter(|&&i| i < sel).count()];
+            st.multi = false;
         }
         self.plate_changed();
     }
@@ -194,8 +250,8 @@ impl App {
     /// selected object stays selected. Its arrange path runs on a thread
     /// (seconds on a phone), the grid path at once.
     pub(super) fn fill_bed(self: &Rc<Self>) {
-        let Some(sel) = self.st.borrow().selected else { return };
-        if self.st.borrow().filling {
+        let Some(sel) = self.st.borrow().selected() else { return };
+        if self.st.borrow().filling || self.st.borrow().arranging {
             return;
         }
         let (lo, hi) = self.bed_rect();
@@ -317,7 +373,11 @@ impl App {
             "[nudl-gui] fill bed ({path}): {added} copies in {:.0} ms",
             t.elapsed().as_secs_f64() * 1000.0
         );
-        self.st.borrow_mut().selected = Some(sel);
+        {
+            let mut st = self.st.borrow_mut();
+            st.selection = vec![sel];
+            st.multi = false;
+        }
         if added == 0 {
             self.set_note("No entra ninguna copia más en la cama.".into());
         } else {
@@ -335,7 +395,8 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.objects.clear();
             st.world.clear();
-            st.selected = None;
+            st.selection.clear();
+            st.multi = false;
             st.lay_mode = false;
             st.height_changes.clear();
             st.tower = None;
@@ -351,7 +412,7 @@ impl App {
     /// would (a tap off it and back on it, a drag, the handle a quarter turn
     /// counter-clockwise, a 30° clockwise twist) and logs what came of it.
     pub(super) fn shot_touch_checks(self: &Rc<Self>) {
-        let Some(i) = self.st.borrow().selected else { return };
+        let Some(i) = self.st.borrow().selected() else { return };
         let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
         let rot_z = |app: &Self| nudl_model::euler_deg(&app.st.borrow().objects[i].placement.rotation)[2];
         let pos = |app: &Self| app.st.borrow().objects[i].placement.position;
@@ -369,10 +430,10 @@ impl App {
         // A tap on the empty bed's corner, then on the object.
         self.pointer(0, 0, 4.0, 4.0, false);
         self.pointer(1, 0, 4.0, 4.0, false);
-        let off = self.st.borrow().selected;
+        let off = self.st.borrow().selected();
         self.pointer(0, 0, cx, cy, false);
         self.pointer(1, 0, cx, cy, false);
-        let on = self.st.borrow().selected;
+        let on = self.st.borrow().selected();
         // A drag on it: 40 px right.
         let p0 = pos(self);
         self.pointer(0, 0, cx, cy, false);
@@ -430,36 +491,50 @@ impl App {
             self.ui.set_front_y(y);
         }
 
-        // The handle: to the right of the object out of its bounding
-        // sphere (so it stays put as the object turns), kept in the view
-        // (above the action bar); under the finger while it turns.
-        let handle = {
-            let st = self.st.borrow();
-            let shown = self.ui.get_phone() && !self.ui.get_show_paths() && st.paint.is_none() && !st.lay_mode;
-            st.selected.filter(|_| shown).and_then(|i| {
-                if let Some(Drag::Turn { at, .. }) = st.drag {
-                    return Some(at);
-                }
-                let (o, wm) = (&st.objects[i], &st.world[i]);
-                let center = [(wm.min[0] + wm.max[0]) / 2.0, (wm.min[1] + wm.max[1]) / 2.0];
-                let angle = self.handle_rest_angle();
-                let raw = o.raw_size();
-                let s = o.placement.scale;
-                let r = 0.5 * (raw[0] * s[0]).hypot(raw[1] * s[1]).hypot(raw[2] * s[2]) + 8.0;
-                let p = Vec3::new(
-                    (center[0] + r * angle.cos()) as f32,
-                    (center[1] + r * angle.sin()) as f32,
-                    0.0,
-                );
-                let (x, y) = pick::project(&self.camera.borrow(), p, w, h)?;
-                let m = 30.0;
-                Some((x.clamp(m, (w - m).max(m)), y.clamp(m + 44.0, (h - m - 68.0).max(m + 44.0))))
-            })
-        };
-        self.ui.set_handle_visible(handle.is_some());
-        if let Some((x, y)) = handle {
+        let (turn, grip) = self.handle_spots(w, h);
+        self.ui.set_handle_visible(turn.is_some());
+        if let Some((x, y)) = turn {
             self.ui.set_handle_x(x);
             self.ui.set_handle_y(y);
+        }
+        self.ui.set_move_handle_visible(grip.is_some());
+        if let Some((x, y)) = grip {
+            self.ui.set_move_handle_x(x);
+            self.ui.set_move_handle_y(y);
+        }
+    }
+
+    /// Where the phone's two handles go (viewport pixels): the turning one
+    /// to the right of the selection as seen, the move one to its left,
+    /// both out of a circle that holds the selection however it turns (so
+    /// they stay put as it turns), kept in the view under the top controls
+    /// and above the action bar, and apart. The one a finger drags sits
+    /// under it, and the other hides meanwhile.
+    fn handle_spots(&self, w: f32, h: f32) -> (Option<Spot>, Option<Spot>) {
+        let st = self.st.borrow();
+        let shown = self.ui.get_phone() && !self.ui.get_show_paths() && st.paint.is_none() && !st.lay_mode;
+        if !shown || st.selection.is_empty() {
+            return (None, None);
+        }
+        match st.drag {
+            Some(Drag::Turn { at, .. }) => return (Some(at), None),
+            Some(Drag::Object { at, grip: true, .. }) => return (None, Some(at)),
+            _ => {}
+        }
+        let Some((center, reach)) = super::selection::reach(&st) else { return (None, None) };
+        drop(st);
+        let r = reach + 8.0;
+        let angle = self.handle_rest_angle();
+        let cam = self.camera.borrow();
+        let spot = |a: f64| {
+            let p = Vec3::new((center[0] + r * a.cos()) as f32, (center[1] + r * a.sin()) as f32, 0.0);
+            pick::project(&cam, p, w, h).map(|(x, y)| clamp_spot(x, y, w, h))
+        };
+        let turn = spot(angle);
+        let grip = spot(angle + std::f64::consts::PI);
+        match (turn, grip) {
+            (Some(t), Some(g)) => (Some(t), Some(apart(t, g, w, h))),
+            other => other,
         }
     }
 }
@@ -483,5 +558,22 @@ mod tests {
         let objects = vec![a, c, b];
         assert_eq!(group_of(&objects, 2), vec![2, 0]);
         assert_eq!(group_of(&objects, 1), vec![1]);
+    }
+
+    #[test]
+    fn handles_keep_apart_at_the_edges() {
+        let (w, h) = (412.0, 400.0);
+        // Both pushed to the right edge, at the same height.
+        let t = clamp_spot(500.0, 200.0, w, h);
+        let g = apart(t, clamp_spot(480.0, 205.0, w, h), w, h);
+        assert!((t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP - 0.5, "{t:?} {g:?}");
+        assert!(g.0 >= HANDLE_MARGIN && g.0 <= w - HANDLE_MARGIN);
+        // In a corner: still apart and in the view.
+        let t = clamp_spot(-50.0, 900.0, w, h);
+        let g = apart(t, clamp_spot(-40.0, 950.0, w, h), w, h);
+        assert!((t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP - 0.5, "{t:?} {g:?}");
+        assert!(g.1 <= h - HANDLE_MARGIN - HANDLE_BOTTOM);
+        // Far apart already: left as they are.
+        assert_eq!(apart((100.0, 200.0), (300.0, 200.0), w, h), (300.0, 200.0));
     }
 }

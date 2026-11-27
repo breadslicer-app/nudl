@@ -2,6 +2,7 @@
 
 mod paint_mode;
 mod phone_edit;
+mod selection;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -66,19 +67,31 @@ enum Drag {
     /// pointer went somewhere. `tap`: on the phone, what a tap that never
     /// moved selects (the object under it, or nothing).
     View { button: i32, x: f32, y: f32, moved: bool, tap: Option<Option<usize>> },
-    /// Moving object `index` on the plane `Z = z`, from `(sx, sy)` on screen.
-    Object { index: usize, z: f32, last: Vec3, moved: bool, sx: f32, sy: f32 },
-    /// Turning object `index` about Z with the phone's handle: the world
+    /// Moving the selection (object `index` was grabbed) on the plane
+    /// `Z = z`, from `(sx, sy)` on screen; the finger is at `at`. `grip`:
+    /// by the phone's move handle, not on the object.
+    Object { index: usize, z: f32, last: Vec3, moved: bool, sx: f32, sy: f32, at: (f32, f32), grip: bool },
+    /// Turning the selection about Z with the phone's handle: the world
     /// angle (radians) of the handle around `center` at the last event, and
     /// where the finger is (viewport pixels).
-    Turn { index: usize, center: [f64; 2], angle: f64, at: (f32, f32), moved: bool },
+    Turn { center: [f64; 2], angle: f64, at: (f32, f32), moved: bool },
 }
 
 struct State {
     objects: Vec<Object>,
     /// Bed-space meshes, parallel to `objects`.
     world: Vec<Arc<WorldMesh>>,
-    selected: Option<usize>,
+    /// The selected objects in the order they were picked; the last one is
+    /// what the inspector and the phone's sheet show (`State::selected`).
+    selection: Vec<usize>,
+    /// The phone's multi-select mode (a double tap on an object starts it):
+    /// a tap on an object adds or takes it, a tap off them ends the mode.
+    multi: bool,
+    /// The phone's last tap, on what and when (a double tap is a second
+    /// tap on the same object soon after).
+    last_tap: Option<(Option<usize>, Instant)>,
+    /// "Acomodar" is running in the background.
+    arranging: bool,
     lay_mode: bool,
     names: [String; 3],
     profiles: [RawConfig; 3],
@@ -119,9 +132,9 @@ struct State {
     /// When the painting changed, until the slice it schedules (for the
     /// log).
     paint_changed_at: Option<Instant>,
-    /// A two-finger twist on the phone is turning this object; `true` once
-    /// it turned.
-    twist: Option<(usize, bool)>,
+    /// A two-finger twist on the phone is turning the selection about this
+    /// point; `true` once it turned.
+    twist: Option<([f64; 2], bool)>,
     /// Counts the plate's changes: a fill-bed arrange running in the
     /// background applies only to the plate it started from.
     plate_gen: u64,
@@ -201,7 +214,10 @@ impl App {
             st: RefCell::new(State {
                 objects: Vec::new(),
                 world: Vec::new(),
-                selected: None,
+                selection: Vec::new(),
+                multi: false,
+                last_tap: None,
+                arranging: false,
                 lay_mode: false,
                 names,
                 profiles,
@@ -295,6 +311,8 @@ impl App {
         cb!(on_twist_started, |app, x: f32, y: f32| app.twist_started(x, y));
         cb!(on_twist_ended, |app| app.twist_ended());
         cb!(on_rotate_handle, |app, kind: i32, x: f32, y: f32| app.rotate_handle(kind, x, y));
+        cb!(on_move_handle, |app, kind: i32, x: f32, y: f32| app.move_handle(kind, x, y));
+        cb!(on_select_all, |app| app.select_all());
         cb!(on_set_copies, |app, n: i32| app.set_copies(usize::try_from(n).unwrap_or(1)));
         cb!(on_fill_bed, |app| app.fill_bed());
         cb!(on_clear_plate, |app| app.clear_plate());
@@ -391,10 +409,7 @@ impl App {
         cb!(on_duplicate_object, |app| app.duplicate_selected());
         cb!(on_arrange, |app| app.arrange_all());
         cb!(on_orient, |app| app.orient());
-        cb!(on_center_object, |app| {
-            let c = app.bed_center();
-            app.edit_selected(|o| o.placement.position = c);
-        });
+        cb!(on_center_object, |app| app.center_selection());
         cb!(on_drop_object, |app| {
             app.edit_selected(|o| {
                 o.placement.rotation = nudl_model::rotation_from_euler_deg([0.0; 3]);
@@ -414,6 +429,8 @@ impl App {
             } else if app.st.borrow().lay_mode {
                 app.st.borrow_mut().lay_mode = false;
                 app.ui.set_lay_mode(false);
+            } else if app.st.borrow().multi {
+                app.end_multi();
             } else {
                 app.select(None);
             }
@@ -546,7 +563,8 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.objects.clear();
             st.world.clear();
-            st.selected = None;
+            st.selection.clear();
+            st.multi = false;
             st.lay_mode = false;
             st.drag = None;
             st.twist = None;
@@ -636,7 +654,8 @@ impl App {
                 st.world.push(Arc::new(o.world_mesh()));
                 st.objects.push(o);
             }
-            st.selected = None;
+            st.selection.clear();
+            st.multi = false;
         }
         // New objects go where there is room; a fresh plate keeps the
         // file's own layout when it fits.
@@ -796,23 +815,96 @@ impl App {
         placed
     }
 
+    /// "Acomodar": arranges every object. The NFP arrange takes seconds on
+    /// a phone with many objects (Android kills an app blocked ~5 s), so it
+    /// runs on a thread and applies only to the plate it started from.
     fn arrange_all(self: &Rc<Self>) {
-        if self.st.borrow().objects.is_empty() {
-            return;
+        {
+            let st = self.st.borrow();
+            if st.objects.is_empty() || st.arranging || st.filling {
+                return;
+            }
         }
-        self.arrange(0);
+        let (lo, hi) = self.bed_rect();
+        // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
+        if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
+            let mut st = self.st.borrow_mut();
+            for i in 0..st.objects.len() {
+                if st.objects[i].align_to_y_axis() {
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                }
+            }
+        }
+        let (items, count, generation) = {
+            let mut st = self.st.borrow_mut();
+            st.arranging = true;
+            let items: Vec<ArrangeItem> = st
+                .objects
+                .iter()
+                .map(|o| ArrangeItem {
+                    footprint: o.footprint(),
+                    fixed: false,
+                })
+                .chain(self.tower_item(&st))
+                .collect();
+            (items, st.objects.len(), st.plate_gen)
+        };
+        self.ui.set_busy(true);
+        let params = arrange_params(lo, hi);
+        let t = Instant::now();
+        std::thread::spawn(move || {
+            let placed = nudl_model::arrange_with(&items, &params, true);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| app.arrange_all_done(generation, count, &placed, t));
+            });
+        });
+    }
+
+    /// "Acomodar" is back: the objects move, unless the plate changed.
+    fn arrange_all_done(self: &Rc<Self>, generation: u64, count: usize, placed: &[Placed], t: Instant) {
+        let no_room = {
+            let mut st = self.st.borrow_mut();
+            st.arranging = false;
+            if st.plate_gen != generation || st.objects.len() != count {
+                drop(st);
+                self.ui.set_busy(false);
+                self.set_note("No se acomodó: la placa cambió mientras se acomodaba.".into());
+                return;
+            }
+            let mut no_room = 0;
+            for (i, p) in placed.iter().enumerate().take(count) {
+                if let Placed::Moved(d) = p {
+                    st.objects[i].placement.position[0] += d[0];
+                    st.objects[i].placement.position[1] += d[1];
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                } else if *p == Placed::NoRoom {
+                    no_room += 1;
+                }
+            }
+            no_room
+        };
+        eprintln!(
+            "[nudl-gui] arrange all {count} object(s) in {:.0} ms (background)",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        if no_room > 0 {
+            self.set_note(format!(
+                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
+            ));
+        }
         self.plate_changed();
     }
 
-    /// Auto-orients the selected object, or every object when none is.
+    /// Auto-orients the selected objects, or every object when none is.
     fn orient(self: &Rc<Self>) {
         let angle = self.effective().f64_or("support_threshold_angle", 30.0);
         let t = Instant::now();
         let turned = {
             let mut st = self.st.borrow_mut();
-            let which: Vec<usize> = match st.selected {
-                Some(i) => vec![i],
-                None => (0..st.objects.len()).collect(),
+            let which: Vec<usize> = if st.selection.is_empty() {
+                (0..st.objects.len()).collect()
+            } else {
+                st.selection.clone()
             };
             let mut n = 0;
             for i in which {
@@ -834,12 +926,25 @@ impl App {
         }
     }
 
+    /// Selects object `index` alone (or nothing), ending multi-select.
     fn select(self: &Rc<Self>, index: Option<usize>) {
+        self.st.borrow_mut().multi = false;
+        self.set_selection(index.into_iter().collect());
+    }
+
+    /// The selection becomes `which` (its last one is the main one).
+    fn set_selection(self: &Rc<Self>, which: Vec<usize>) {
         let changed = {
             let mut st = self.st.borrow_mut();
-            let new = index.filter(|&i| i < st.objects.len());
-            let changed = st.selected != new;
-            st.selected = new;
+            let n = st.objects.len();
+            let mut new: Vec<usize> = Vec::with_capacity(which.len());
+            for i in which {
+                if i < n && !new.contains(&i) {
+                    new.push(i);
+                }
+            }
+            let changed = st.selected() != new.last().copied();
+            st.selection = new;
             changed
         };
         self.refresh_scene();
@@ -852,18 +957,18 @@ impl App {
         self.request_render();
     }
 
+    /// Deletes the selected objects.
     fn delete_selected(self: &Rc<Self>) {
         let removed = {
             let mut st = self.st.borrow_mut();
-            match st.selected {
-                Some(i) if i < st.objects.len() => {
-                    st.objects.remove(i);
-                    st.world.remove(i);
-                    st.selected = None;
-                    true
-                }
-                _ => false,
+            let mut which = std::mem::take(&mut st.selection);
+            st.multi = false;
+            which.sort_unstable();
+            for &i in which.iter().rev() {
+                st.objects.remove(i);
+                st.world.remove(i);
             }
+            !which.is_empty()
         };
         if removed {
             self.paint_forget_history();
@@ -871,27 +976,49 @@ impl App {
         }
     }
 
+    /// Duplicates the selected objects: the copies go where there is room
+    /// and become the selection.
     fn duplicate_selected(self: &Rc<Self>) {
-        let n = {
+        let (first_new, n) = {
             let mut st = self.st.borrow_mut();
-            let Some(i) = st.selected else { return };
-            let copy = st.objects[i].clone();
-            let w = st.world[i].clone();
-            st.objects.push(copy);
-            st.world.push(w);
-            st.objects.len()
+            if st.selection.is_empty() {
+                return;
+            }
+            let first_new = st.objects.len();
+            for i in st.selection.clone() {
+                let copy = st.objects[i].clone();
+                let w = st.world[i].clone();
+                st.objects.push(copy);
+                st.world.push(w);
+            }
+            (first_new, st.objects.len())
         };
         self.paint_forget_history();
-        self.arrange(n - 1);
-        self.st.borrow_mut().selected = Some(n - 1);
+        self.arrange(first_new);
+        self.st.borrow_mut().selection = (first_new..n).collect();
         self.plate_changed();
     }
 
-    /// Applies `f` to the selected object and updates the plate.
-    fn edit_selected(self: &Rc<Self>, f: impl FnOnce(&mut Object)) {
+    /// Applies `f` to each selected object and updates the plate.
+    fn edit_selected(self: &Rc<Self>, f: impl Fn(&mut Object)) {
         {
             let mut st = self.st.borrow_mut();
-            let Some(i) = st.selected else { return };
+            if st.selection.is_empty() {
+                return;
+            }
+            for i in st.selection.clone() {
+                f(&mut st.objects[i]);
+                st.world[i] = Arc::new(st.objects[i].world_mesh());
+            }
+        }
+        self.plate_changed();
+    }
+
+    /// Applies `f` to the main selected object and updates the plate.
+    fn edit_main(self: &Rc<Self>, f: impl FnOnce(&mut Object)) {
+        {
+            let mut st = self.st.borrow_mut();
+            let Some(i) = st.selected() else { return };
             f(&mut st.objects[i]);
             st.world[i] = Arc::new(st.objects[i].world_mesh());
         }
@@ -899,7 +1026,7 @@ impl App {
     }
 
     fn transform_edited(self: &Rc<Self>, field: &str, value: f64) {
-        self.edit_selected(|o| {
+        self.edit_main(|o| {
             let p = &mut o.placement;
             match field {
                 "x" => p.position[0] = value,
@@ -982,7 +1109,7 @@ impl App {
                 outside_count += i32::from(out);
                 ObjectRow {
                     name: o.name.clone().into(),
-                    selected: st.selected == Some(i),
+                    selected: st.selection.contains(&i),
                     outside: out,
                     slot: i32::try_from(o.slot()).unwrap_or(0) + 1,
                     colour: slint_colour(&slot_colour(&st, o.slot())),
@@ -998,12 +1125,15 @@ impl App {
             None => plate_name(&st.objects).into(),
         });
         self.ui
-            .set_selected_index(st.selected.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
-        if let Some(i) = st.selected {
+            .set_selected_index(st.selected().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+        self.ui.set_selected_count(i32::try_from(st.selection.len()).unwrap_or(0));
+        self.ui.set_multi_mode(st.multi);
+        if let Some(i) = st.selected() {
             let o = &st.objects[i];
-            let w = &st.world[i];
             let e = nudl_model::euler_deg(&o.placement.rotation);
-            let size = [0, 1, 2].map(|k| w.max[k] - w.min[k]);
+            // Several: the size of their bounding box.
+            let (lo, hi) = selection::bounds(&st).unwrap_or((st.world[i].min, st.world[i].max));
+            let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
             let raw = o.raw_size();
             let scale = if raw.iter().all(|r| *r > 0.0) {
                 (o.placement.scale.iter().sum::<f64>() / 3.0) * 100.0
@@ -1040,7 +1170,7 @@ impl App {
             .enumerate()
             .map(|(i, w)| {
                 let mut flags = 0;
-                if st.selected == Some(i) && !painting {
+                if !painting && st.selection.contains(&i) {
                     flags |= FLAG_SELECTED;
                 }
                 if outside(w, lo, hi, top) {
@@ -1789,16 +1919,20 @@ impl App {
                     {
                         let mut st = self.st.borrow_mut();
                         st.lay_mode = false;
-                        st.selected = Some(i);
+                        st.multi = false;
+                        st.selection = vec![i];
                     }
                     self.ui.set_lay_mode(false);
                     let n = h.normal;
-                    self.edit_selected(|o| o.lay_on_face([f64::from(n.x), f64::from(n.y), f64::from(n.z)]));
+                    self.edit_main(|o| o.lay_on_face([f64::from(n.x), f64::from(n.y), f64::from(n.z)]));
                 }
                 return;
             }
+            // A press on a selected object moves the whole selection; on
+            // the desktop a press on another object selects it alone first.
+            let on_selection = hit.is_some_and(|(i, _, _)| self.st.borrow().selection.contains(&i));
             if let Some((i, h, ray)) = hit
-                && (!phone || self.st.borrow().selected == Some(i))
+                && (!phone || on_selection)
             {
                 let p = ray.origin + ray.dir * h.t;
                 self.st.borrow_mut().drag = Some(Drag::Object {
@@ -1808,8 +1942,10 @@ impl App {
                     moved: false,
                     sx: x,
                     sy: y,
+                    at: (x, y),
+                    grip: false,
                 });
-                if self.st.borrow().selected != Some(i) {
+                if !on_selection {
                     self.select(Some(i));
                 }
                 return;
@@ -1838,11 +1974,20 @@ impl App {
                 self.ui.set_hint(SharedString::new());
                 self.plate_changed();
             }
+            // A tap on a selected object: on the phone a tap (double taps,
+            // multi-select); on the desktop a click picks it alone.
+            Some(Drag::Object { moved: false, index, grip: false, .. }) => {
+                if self.ui.get_phone() {
+                    self.phone_tap(Some(index));
+                } else if self.st.borrow().selection.len() > 1 {
+                    self.select(Some(index));
+                }
+            }
             // The phone: a tap selects what is under it, or nothing.
-            Some(Drag::View { moved: false, tap: Some(hit), .. }) => self.select(hit),
+            Some(Drag::View { moved: false, tap: Some(hit), .. }) => self.phone_tap(hit),
             // A click on the empty plate drops the selection.
             Some(Drag::View { button: 0, moved: false, .. })
-                if !self.ui.get_show_paths() && !self.painting() && self.st.borrow().selected.is_some() =>
+                if !self.ui.get_show_paths() && !self.painting() && !self.st.borrow().selection.is_empty() =>
             {
                 self.select(None);
             }
@@ -1871,7 +2016,7 @@ impl App {
                 self.request_render();
             }
             Drag::Turn { .. } => self.turn_drag(x, y),
-            Drag::Object { index, z, last, moved, sx, sy } => {
+            Drag::Object { index, z, last, moved, sx, sy, grip, .. } => {
                 // A finger shakes: on the phone a tap on the selection must
                 // not move it.
                 if !moved && self.ui.get_phone() && (x - sx).abs() + (y - sy).abs() < 8.0 {
@@ -1879,37 +2024,17 @@ impl App {
                 }
                 let Some(p) = crate::pick::on_plane(self.view_ray(x, y), z) else { return };
                 let d = p - last;
-                {
-                    let mut st = self.st.borrow_mut();
-                    st.drag = Some(Drag::Object {
-                        index,
-                        z,
-                        last: p,
-                        moved: true,
-                        sx,
-                        sy,
-                    });
-                    let (dx, dy) = (f64::from(d.x), f64::from(d.y));
-                    let o = &mut st.objects[index];
-                    o.placement.position[0] += dx;
-                    o.placement.position[1] += dy;
-                    let pos = o.placement.position;
-                    let w = Arc::make_mut(&mut st.world[index]);
-                    for v in &mut w.mesh.vertices {
-                        v[0] += d.x;
-                        v[1] += d.y;
-                    }
-                    w.min[0] += dx;
-                    w.max[0] += dx;
-                    w.min[1] += dy;
-                    w.max[1] += dy;
-                    drop(st);
-                    self.ui
-                        .set_hint(format!("X {:.1} mm · Y {:.1} mm", pos[0], pos[1]).into());
-                }
-                self.refresh_scene();
-                self.upload_model();
-                self.request_render();
+                self.st.borrow_mut().drag = Some(Drag::Object {
+                    index,
+                    z,
+                    last: p,
+                    moved: true,
+                    sx,
+                    sy,
+                    at: (x, y),
+                    grip,
+                });
+                self.move_selection(index, d.x, d.y);
             }
         }
     }
@@ -2264,26 +2389,46 @@ impl App {
             }
             6 => {
                 save("phone-copies4.png");
+                // Several selected by taps, moved by the handle, turned and
+                // centred as a group.
+                self.shot_multi_checks();
+                self.frame_plate();
+                self.request_render();
+                wait = Duration::from_millis(1500);
+            }
+            7 => {
+                save("phone-multi.png");
+                self.select_all();
+                self.request_render();
+            }
+            8 => {
+                save("phone-all.png");
+                self.ui.set_phone_object_sheet(true);
+            }
+            9 => {
+                save("phone-all-sheet.png");
+                self.ui.set_phone_object_sheet(false);
+                self.select(Some(0));
                 self.set_copies(1);
                 wait = Duration::ZERO;
             }
-            7 => {
+            10 => {
                 // Its slice comes once the fill (on a thread) is in.
                 self.fill_bed();
                 wait = Duration::ZERO;
             }
-            8 => {
+            11 => {
                 save("phone-filled.png");
                 self.ui.set_phone_panel_open(false);
                 wait = Duration::from_millis(900);
             }
-            9 => {
+            12 => {
                 save("phone-collapsed.png");
                 self.ui.set_phone_panel_open(true);
                 self.shot_open_sliced(&self.shots.borrow().as_ref().map(|s| s.dir.clone()).unwrap_or_default());
                 wait = Duration::ZERO;
             }
-            10 => {
+            13 => {
                 save("phone-sliced.png");
                 // The Impresoras tab with made-up states of the PC's bridge
                 // (`remote::demo`): paired with a printer idle, printing,
@@ -2291,45 +2436,45 @@ impl App {
                 self.ui.set_phone_tab(2);
                 crate::remote::demo(1);
             }
-            11 => {
+            14 => {
                 save("phone-remote-idle.png");
                 crate::remote::demo(2);
             }
-            12 => {
+            15 => {
                 save("phone-remote-printing.png");
                 crate::remote::demo(3);
                 // Down to the camera.
                 self.ui.set_phone_page_y(-420.0);
                 wait = Duration::from_millis(800);
             }
-            13 => {
+            16 => {
                 save("phone-remote-camera.png");
                 self.ui.set_phone_page_y(0.0);
                 crate::remote::demo(4);
             }
-            14 => {
+            17 => {
                 save("phone-remote-send.png");
                 crate::remote::demo(5);
             }
-            15 => {
+            18 => {
                 save("phone-remote-pair-error.png");
                 // "Leer QR" (`scan::demo`): live on a nudl code, a QR that
                 // is not nudl's, the desktop's image picker, the camera refused.
                 crate::scan::demo(0);
             }
-            16 => {
+            19 => {
                 save("phone-scan-live.png");
                 crate::scan::demo(1);
             }
-            17 => {
+            20 => {
                 save("phone-scan-not-nudl.png");
                 crate::scan::demo(2);
             }
-            18 => {
+            21 => {
                 save("phone-scan-desktop.png");
                 crate::scan::demo(3);
             }
-            19 => {
+            22 => {
                 save("phone-scan-denied.png");
                 crate::scan::demo(4);
                 let _ = slint::quit_event_loop();

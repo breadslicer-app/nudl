@@ -18,6 +18,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
 - [#41](041-app-y-cli-la-misma-malla-al-abrir.md) App y CLI: la misma malla al abrir (G-code idéntico)
+- [#42](042-abrir-un-gcode-3mf-grande-cierra-la-app.md) Abrir un .gcode.3mf grande cierra la app (buffer de recorridos > 256 MB)
 
 ## M2 · Rellenos propios de nudl
 

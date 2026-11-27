@@ -10,7 +10,7 @@ import {
     ScLineEdit, ScProgress, ScSlider, Segmented, StatTile, ToolButton, ToolTip, WorkflowTab,
 } from "kit/controls.slint";
 import { Strings } from "strings.slint";
-import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton } from "phone.slint";
+import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton, ViewChip } from "phone.slint";
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
@@ -220,6 +220,10 @@ export component MainWindow inherits Window {
     in property <bool> handle-visible;
     in property <length> handle-x;
     in property <length> handle-y;
+    // The phone's move handle (drag it: the selection moves on the bed).
+    in property <bool> move-handle-visible;
+    in property <length> move-handle-x;
+    in property <length> move-handle-y;
     in property <bool> front-visible;
     in property <length> front-x;
     in property <length> front-y;
@@ -247,6 +251,10 @@ export component MainWindow inherits Window {
     in property <string> changes-text;
     property <int> palette-slot;
     in property <int> selected-index: -1;
+    // How many objects are selected (`selected-index` is the main one).
+    in property <int> selected-count;
+    // The phone's multi-select mode: taps add or take objects.
+    in property <bool> multi-mode;
     in property <int> outside-count;
     in-out property <bool> lay-mode;
     // Support painting: on, the tool (0 circle, 1 sphere, 2 smart fill), the
@@ -351,6 +359,10 @@ export component MainWindow inherits Window {
     callback twist-ended();
     // The phone's turning handle: 0 down, 1 up, 2 moved, in the view.
     callback rotate-handle(int, length, length);
+    // The phone's move handle: 0 down, 1 up, 2 moved, in the view.
+    callback move-handle(int, length, length);
+    // Every object selected (phone "Todos", Ctrl+A).
+    callback select-all();
     callback set-copies(int);
     callback fill-bed();
     callback clear-plate();
@@ -790,6 +802,10 @@ export component MainWindow inherits Window {
                 }
                 if (event.text == "d" || event.text == "D") {
                     root.duplicate-object();
+                    return accept;
+                }
+                if (event.text == "a" || event.text == "A") {
+                    root.select-all();
                     return accept;
                 }
                 if (event.text == "z" || event.text == "Z") {
@@ -2183,7 +2199,8 @@ export component MainWindow inherits Window {
                 if root.has-model: Rectangle {
                     x: 10px;
                     y: 10px;
-                    width: 220px;
+                    // Narrower beside Todos and Acomodar.
+                    width: root.show-paths || root.sliced-file ? 220px : 180px;
                     height: 36px;
                     Segmented {
                         width: parent.width;
@@ -2192,6 +2209,28 @@ export component MainWindow inherits Window {
                         enabled: root.layer-count > 0;
                         current: root.show-paths ? 1 : 0;
                         picked(i) => { root.show-view(i == 1); }
+                    }
+                }
+                // Every object selected, and arrange them all (Bambu's
+                // arrange: the objects never pile up).
+                if root.has-model && !root.show-paths && !root.sliced-file: HorizontalLayout {
+                    x: 0;
+                    y: 10px;
+                    width: parent.width;
+                    height: 36px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: end;
+                    ViewChip {
+                        icon: Icons.select;
+                        label: Strings.select-all;
+                        active: root.objects.length > 1 && root.selected-count == root.objects.length;
+                        clicked => { root.select-all(); }
+                    }
+                    ViewChip {
+                        icon: Icons.arrange;
+                        label: Strings.arrange;
+                        clicked => { root.arrange(); }
                     }
                 }
                 if root.busy: Rectangle {
@@ -2284,8 +2323,39 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // What the finger is doing (moving, turning, laying on a face).
-                if (root.hint != "" || root.lay-mode) && !root.show-paths: Rectangle {
+                // The move handle: drag it, the selection moves on the bed.
+                if root.move-handle-visible && root.selected-index >= 0 && !root.show-paths: Rectangle {
+                    x: root.move-handle-x - 24px;
+                    y: root.move-handle-y - 24px;
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: move-touch.pressed ? Theme.accent-hover : Theme.accent;
+                    border-width: 2px;
+                    border-color: Theme.ground;
+                    accessible-role: button;
+                    accessible-label: Strings.move-handle;
+                    Icon {
+                        commands: Icons.move;
+                        size: 26px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        color: Theme.on-accent;
+                        stroke-width: 2.2px;
+                    }
+                    move-touch := TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
+                                root.move-handle(ev.kind == PointerEventKind.down ? 0 : 1, parent.x + self.mouse-x, parent.y + self.mouse-y);
+                            }
+                        }
+                        moved => { root.move-handle(2, parent.x + self.mouse-x, parent.y + self.mouse-y); }
+                    }
+                }
+
+                // What the finger is doing (moving, turning, laying on a face,
+                // picking several).
+                if (root.hint != "" || root.lay-mode || root.multi-mode) && !root.show-paths: Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: parent.height - self.height - (root.selected-index >= 0 ? 76px : 12px);
                     width: Math.min(parent.width - 20px, phone-hint.preferred-width + 24px);
@@ -2295,7 +2365,7 @@ export component MainWindow inherits Window {
                     border-color: Theme.border-strong;
                     border-radius: Theme.radius-lg;
                     phone-hint := Text {
-                        text: root.lay-mode ? Strings.lay-face-tap : root.hint;
+                        text: root.lay-mode ? Strings.lay-face-tap : root.hint != "" ? root.hint : Strings.multi-hint;
                         font-size: Theme.font;
                         color: Theme.text;
                         horizontal-alignment: center;
@@ -2327,10 +2397,16 @@ export component MainWindow inherits Window {
                             label: Strings.duplicate;
                             clicked => { root.duplicate-object(); }
                         }
-                        ActionChip {
+                        // Copies of one object; several: centred as a group.
+                        if root.selected-count <= 1: ActionChip {
                             icon: Icons.arrange;
                             label: Strings.phone-fill-short;
                             clicked => { root.fill-bed(); }
+                        }
+                        if root.selected-count > 1: ActionChip {
+                            icon: Icons.target;
+                            label: Strings.center;
+                            clicked => { root.center-object(); }
                         }
                         ActionChip {
                             icon: Icons.orient;
@@ -2648,7 +2724,8 @@ export component MainWindow inherits Window {
                                 spacing: 2px;
                                 horizontal-stretch: 1;
                                 Text {
-                                    text: root.selected-index < root.objects.length ? root.objects[root.selected-index].name : "";
+                                    text: root.selected-count > 1 ? root.selected-count + Strings.objects-suffix
+                                        : root.selected-index < root.objects.length ? root.objects[root.selected-index].name : "";
                                     font-size: Theme.font-lg;
                                     font-weight: 600;
                                     color: Theme.text;
@@ -2666,28 +2743,28 @@ export component MainWindow inherits Window {
                                 clicked => { root.phone-object-sheet = false; }
                             }
                         }
-                        StepRow {
+                        if root.selected-count <= 1: StepRow {
                             label: Strings.copies;
                             minimum: 1;
                             maximum: 1000;
                             value: root.copies;
                             edited(v) => { root.set-copies(v); }
                         }
-                        NumberRow {
+                        if root.selected-count <= 1: NumberRow {
                             label: Strings.pos-x;
                             unit: "mm";
                             step: 5;
                             value: root.pos-x;
                             edited(v) => { root.transform-edited("x", v); }
                         }
-                        NumberRow {
+                        if root.selected-count <= 1: NumberRow {
                             label: Strings.pos-y;
                             unit: "mm";
                             step: 5;
                             value: root.pos-y;
                             edited(v) => { root.transform-edited("y", v); }
                         }
-                        NumberRow {
+                        if root.selected-count <= 1: NumberRow {
                             label: Strings.rot-z;
                             unit: "°";
                             step: 15;
@@ -2695,7 +2772,7 @@ export component MainWindow inherits Window {
                             value: root.rot-z;
                             edited(v) => { root.transform-edited("rz", v); }
                         }
-                        NumberRow {
+                        if root.selected-count <= 1: NumberRow {
                             label: Strings.scale;
                             unit: "%";
                             step: 10;
@@ -2705,7 +2782,7 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            ScButton {
+                            if root.selected-count <= 1: ScButton {
                                 horizontal-stretch: 1;
                                 text: Strings.lay-face;
                                 icon: Icons.orient;
@@ -2743,7 +2820,7 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            ScButton {
+                            if root.selected-count <= 1: ScButton {
                                 horizontal-stretch: 1;
                                 text: Strings.fill-bed;
                                 icon: Icons.arrange;

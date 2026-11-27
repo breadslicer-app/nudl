@@ -34,9 +34,15 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   (`apps/gui/src/sliced.rs`: its G-code back as paths, header time/weight) and is exported or sent as it is.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
-  object selected, its sheet, 4 copies, the bed filled, the panel folded, the Impresoras tab with made-up states; the
-  `touch:` log line drives tap, drag, the turning handle and a two-finger twist as fingers would). adb can't
+  object selected, its sheet, 4 copies, several selected (`phone-multi`, `phone-all`, `phone-all-sheet`), the bed
+  filled, the panel folded, the Impresoras tab with made-up states; the `touch:` log line drives tap, drag, the turning
+  handle and a two-finger twist as fingers would, `touch multi:` double tap, taps, the move handle, a group twist and
+  "Centrar"). Use a small model (`.local/models/wedge.stl`): a Benchy bed reopened as `.gcode.3mf` hits #42. adb can't
   multi-touch: test twists on the phone by hand.
+- Selection (`apps/gui/src/app/selection.rs`): `State::selection` (last = main object, what the inspector/sheet show);
+  the phone's double tap starts multi-select (`State::multi`); delete, duplicate, move, turn (rigid, about the
+  selection's box centre), orient and "Centrar" (box to the bed centre) take every selected object. "Acomodar" (arrange
+  all) runs on a thread, as fill bed.
 - Android APK: `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
   [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
   profile, not debuggable, signed with the release key below). Toolchain in `D:\android` (SDK with NDK 29, build-tools

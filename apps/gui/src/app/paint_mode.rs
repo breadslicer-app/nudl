@@ -107,7 +107,11 @@ impl App {
             if n == 0 {
                 return;
             }
-            let which: Vec<usize> = st.selected.map_or_else(|| (0..n).collect(), |i| vec![i]);
+            let which: Vec<usize> = if st.selection.is_empty() {
+                (0..n).collect()
+            } else {
+                st.selection.clone()
+            };
             st.geometry_cache.retain(|(m, _)| Arc::strong_count(m) > 1);
             let mut missing: Vec<Arc<IndexedMesh>> = Vec::new();
             for &i in &which {
