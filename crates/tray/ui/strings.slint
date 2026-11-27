@@ -1,0 +1,70 @@
+// The tray's texts (Spanish). `{}` is filled in from Rust, in order.
+export global Strings {
+    // The icon.
+    out property <string> tooltip: "nudl · puente activo · {} · {}";
+    out property <string> printers-one: "1 impresora";
+    out property <string> printers-many: "{} impresoras";
+    out property <string> devices-one: "1 dispositivo";
+    out property <string> devices-many: "{} dispositivos";
+    // Its menu.
+    out property <string> menu-panel: "Abrir panel";
+    out property <string> menu-app: "Abrir nudl";
+    out property <string> menu-autostart: "Iniciar con Windows";
+    out property <string> menu-quit: "Salir";
+
+    // The panel.
+    out property <string> title: "Puente de impresoras";
+    out property <string> running: "Activo";
+    out property <string> version: "nudl {}";
+    out property <string> close: "Cerrar";
+    out property <string> pair-title: "Vincular celular";
+    out property <string> pair-help: "Escaneá con nudl en el celular (Impresoras → Leer QR) o con la cámara";
+    out property <string> pair-asking: "Pidiendo un código…";
+    out property <string> pair-expires: "Vence en {}";
+    out property <string> pair-once: "Sirve una vez";
+    out property <string> pair-done: "Vinculado: {}";
+    out property <string> pair-remote-off: "El acceso remoto está apagado: {}";
+    out property <string> pair-failed: "No se pudo pedir un código: {}";
+    out property <string> pair-new: "Código nuevo";
+    out property <string> printers: "Impresoras";
+    out property <string> no-printers: "Ninguna guardada (nudl printers add)";
+    out property <string> remote: "Acceso remoto";
+    out property <string> relay-ok: "Alcanzable desde afuera";
+    out property <string> relay-down: "No alcanzable desde afuera";
+    out property <string> relay-down-detail: "El relay no está conectado: solo conexiones directas en esta red";
+    out property <string> relay-none: "Sin relay: solo conexiones directas en esta red";
+    out property <string> remote-off: "Apagado";
+    out property <string> connected: "Conectados ahora";
+    out property <string> nobody: "Nadie";
+    out property <string> this-pc: "{} (esta PC)";
+    out property <string> app-name: "nudl";
+    out property <string> cli-name: "nudl CLI";
+    out property <string> direct: "directo";
+    out property <string> relayed: "por el relay";
+    out property <string> rtt: "{} ms";
+    out property <string> since-now: "recién";
+    out property <string> since-min: "hace {} min";
+    out property <string> since-hours: "hace {} h";
+    out property <string> devices: "Dispositivos vinculados";
+    out property <string> no-devices: "Ninguno todavía";
+    out property <string> paired-at: "Vinculado el {}";
+    out property <string> device-online: " · conectado";
+    out property <string> revoke: "Revocar";
+    out property <string> revoke-ask: "¿Revocar {}? Deja de poder conectarse.";
+    out property <string> revoke-yes: "Revocar";
+    out property <string> revoke-no: "Cancelar";
+    out property <string> revoked: "Revocado: {}";
+    out property <string> revoke-failed: "No se pudo revocar: {}";
+    out property <string> open-app: "Abrir nudl";
+    // Printer states (as the app's printer dialog).
+    out property <string> st-connecting: "conectando";
+    out property <string> st-offline: "sin conexión: {}";
+    out property <string> st-ready: "lista";
+    out property <string> st-preparing: "preparando";
+    out property <string> st-printing: "imprimiendo";
+    out property <string> st-paused: "en pausa";
+    out property <string> st-failed: "falló la impresión";
+    out property <string> st-online: "conectada";
+    out property <string> st-left: "faltan {}";
+    out property <string> st-warnings: "{} avisos";
+}

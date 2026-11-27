@@ -1,11 +1,13 @@
 //! `nudl-bridge`: the bridge daemon without a console window, what
-//! `nudl bridge install` runs at login. `nudl bridge` runs the same daemon
-//! in a console. Logs go to `%APPDATA%\nudl\bridge.log`. Flags as
-//! `nudl bridge`: `--port N`, `--relay URL|none`, `--no-remote`,
-//! `--start-separately`.
+//! `nudl bridge install` runs at login, with its icon in the tray
+//! (`nudl-tray`). `nudl bridge` runs the same daemon in a console. Logs go
+//! to `%APPDATA%\nudl\bridge.log`. Flags as `nudl bridge`: `--port N`,
+//! `--relay URL|none`, `--no-remote`, `--start-separately`, `--no-tray`.
 
 // No console window (Windows); elsewhere the attribute does nothing.
 #![windows_subsystem = "windows"]
+
+use std::sync::Arc;
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -21,9 +23,11 @@ fn main() {
     if let Some(r) = value("--relay") {
         settings.relay = Some(r.clone());
     }
+    let log = Arc::new(nudl_bridge::log::Log::new(Some(nudl_bridge::default_log_path()), false));
     let mut opts = nudl_bridge::RunOptions {
         port,
         echo: false,
+        log_handle: Some(Arc::clone(&log)),
         ..nudl_bridge::RunOptions::default()
     };
     opts.remote = if has("--no-remote") || settings.remote == Some(false) {
@@ -32,8 +36,15 @@ fn main() {
         Some(nudl_bridge::RemoteOptions::from_settings(&settings))
     };
     opts.config.start_on_link = !has("--start-separately");
+    // The tray runs beside the daemon, on a thread of its own: if it fails,
+    // the daemon goes on without it.
+    let tray = if has("--no-tray") { None } else { nudl_tray::start(log) };
+    let result = nudl_bridge::run(opts);
+    if let Some(t) = tray {
+        t.stop();
+    }
     // The error is in the log already.
-    if nudl_bridge::run(opts).is_err() {
+    if result.is_err() {
         std::process::exit(1);
     }
 }

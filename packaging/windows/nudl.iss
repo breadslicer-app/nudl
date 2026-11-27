@@ -8,9 +8,10 @@
 ; It installs for the person running it, with no administrator rights (%LOCALAPPDATA%\Programs\nudl), with a
 ; Start-menu entry; STL and 3MF get nudl in "Abrir con" (optional, without taking them from the program that opens
 ; them now). The printer bridge (`nudl bridge`, issue #17) starts at login like `nudl bridge install` does: the
-; HKCU Run value `nudl-bridge` (crates/bridge/src/autostart.rs). Before replacing the files the installer stops
-; the bridge running from this folder (by path, so another copy is left alone) and starts it again after; the
-; uninstaller stops it and takes the Run value off while it still points here.
+; HKCU Run value `nudl-bridge` (crates/bridge/src/autostart.rs); it shows its icon in the tray (crates/tray). Before
+; replacing the files the installer stops the bridge running from this folder (by path, so another copy is left
+; alone; asked first, as the tray's "Salir") and starts it again after; the uninstaller stops it and takes the Run
+; value off while it still points here.
 ;
 ; The app's updater (apps/gui/src/update.rs) downloads nudl-<version>-windows-x64-setup.exe and runs it; it tells
 ; an installed copy from a portable one by unins000.exe beside nudl-gui.exe.
@@ -53,6 +54,8 @@ OutputDir={#OutputDir}
 OutputBaseFilename=nudl-{#AppVersion}-windows-x64-setup
 LicenseFile={#SourceDir}\LICENSE.md
 UninstallDisplayIcon={app}\{#GuiExe}
+; nudl's mark (scripts/make_icon.py).
+SetupIconFile=nudl.ico
 UninstallDisplayName={#AppName}
 WizardStyle=modern
 Compression=lzma2/max
@@ -123,8 +126,9 @@ var
   BridgeWasRunning: Boolean;
 
 // Stops nudl's own background processes started from {app} (the bridge, a console `nudl bridge`), chosen by
-// path so a copy run from elsewhere keeps running. Not `nudl bridge stop`: that stops whichever bridge answers
-// on its port. True when the bridge was running from here.
+// path so a copy run from elsewhere keeps running. When the bridge that bridge.json names is one of them, it is
+// first asked to stop as the tray's "Salir" and `nudl bridge stop` do (it closes its connections and takes its
+// tray icon away); what is still running after 10 s is ended. True when the bridge was running from here.
 function StopBridge(): Boolean;
 var
   Dir, Script: string;
@@ -137,6 +141,10 @@ begin
     '$p=@(Get-Process -Name nudl-bridge,nudl -ErrorAction SilentlyContinue | ' +
     'Where-Object { $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); ' +
     '$b=@($p | Where-Object { $_.ProcessName -eq ''nudl-bridge'' }).Count; ' +
+    '$e=$null; try { $e=Get-Content -Raw ($env:APPDATA+''\nudl\bridge.json'') | ConvertFrom-Json } catch {}; ' +
+    'if ($e -and @($p | Where-Object { $_.Id -eq $e.pid }).Count -gt 0 -and (Test-Path ($d+''nudl.exe''))) { ' +
+    '& ($d+''nudl.exe'') bridge stop | Out-Null; $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; ' +
+    '$p=@($p | Where-Object { -not $_.HasExited }); ' +
     '$p | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
     '$p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue; ' +
     'if ($b -gt 0) { exit 10 } else { exit 0 }';

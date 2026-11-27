@@ -49,8 +49,13 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - Release: the version is `[workspace.package] version` in `Cargo.toml` (`X.Y.Z`; `X.Y.Z-dev.N` is the dev channel);
   `scripts/release.sh [--publish]` builds `nudl-<v>-windows-x64-setup.exe` (Inno Setup 6, per-user;
   `packaging/windows/nudl.iss`) and `nudl-<v>-android-arm64.apk` and prints their SHA-256; `--publish` is `gh
-  release create v<v> ... --repo breadslicer-app/nudl` (push `main` first). The installer stops the bridge run from its
-  folder (by path, PowerShell) before copying, then `nudl bridge install` (task "puente", Run key) or restarts it.
+  release create v<v> ... --repo breadslicer-app/nudl` (push `main` first). It builds `nudl-cli` apart from `nudl-gui`:
+  together cargo unifies Slint's features and the bridge's tray would link the app's Skia. The installer stops the
+  bridge run from its folder (by path, PowerShell; asked first with `nudl bridge stop` when `bridge.json` names it, so
+  its tray icon goes) before copying, then `nudl bridge install` (task "puente", Run key) or restarts it. Silent
+  install: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,openwith,bridge"` (not PowerShell's
+  `Start-Process -Wait`: it waits for the bridge it starts). Icon: `python -I scripts/make_icon.py` →
+  `packaging/windows/nudl.ico` (every size; the tray picks 16 px × scale).
   Try an installer without touching yours: `setup.exe /VERYSILENT /DIR=<tmp> /MERGETASKS="!openwith"` with `APPDATA`
   set to a temp dir (the bridge it starts reads no printers), then `<tmp>\unins000.exe /VERYSILENT`.
 - Updater (`apps/gui/src/update.rs`, Breadslicer's; UI `ui/update.slint`): asks `breadslicer-app/nudl`'s releases 4 s
@@ -101,13 +106,21 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   real printer is needed, but nothing there proves what the A1 accepts.
 - Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
 - Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
-  [--port N] [--relay URL|none] [--no-remote]` (console), `nudl bridge install|uninstall|stop|status|pair|devices|
-  revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|
+  [--port N] [--relay URL|none] [--no-remote] [--no-tray]` (console), `nudl bridge install|uninstall|stop|status|pair|
+  devices|revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|
   delete|reprint|camera` (`nudl bridge help`). `cargo build -p nudl-cli` also builds `nudl-bridge.exe` (same daemon,
   no console window: what login starts). Protocol: `crates/bridge/src/protocol.rs` (versioned JSON; additive changes
   only within a version) in `frame.rs` frames; a transport is a listener calling `session::serve`. Local transport:
   `127.0.0.1:47118` only, port and token in `%APPDATA%\nudl\bridge.json`; log `%APPDATA%\nudl\bridge.log` (rotated,
-  codes redacted). Remote transport: iroh (`crates/bridge/src/remote/`), see the rules below.
+  codes redacted). Remote transport: iroh (`crates/bridge/src/remote/`), see the rules below. Who is connected:
+  `sessions` request (local clients past `hello`, each device's iroh connection with relay/rtt); `nudl bridge status`.
+- The bridge's tray (`crates/tray`, Windows only; `nudl-bridge.exe` and `nudl bridge` unless `--no-tray`): a client of
+  the daemon's local API on its own thread (a failure there is logged, the daemon goes on). Icon and menu: `tray-icon`;
+  panel: Slint's software renderer, window made on open and dropped on close, the app's kit imported from
+  `apps/gui/ui/kit/`, texts in `crates/tray/ui/strings.slint`. Pairing logic shared with the app's dialog:
+  `nudl_bridge::pairing`. Screenshot: `NUDL_TRAY_SHOT=<dir>` opens the panel and saves `tray-panel.png`
+  (`SLINT_SCALE_FACTOR=1.5` for 150 %). Try it on a dev bridge: `APPDATA=<tmp>` and `--port 47119`. New icons land
+  in Windows 11's tray overflow (^) until the user drags them out.
 - The phone's side of the bridge must keep building for Android: `cargo check -p nudl-bridge --no-default-features
   --features remote --target aarch64-linux-android` (NDK env as `scripts/build_android.sh`). Features: none =
   protocol + `Client`, `remote` = iroh client + pairing, `daemon` (default) = everything; gate daemon-only code.

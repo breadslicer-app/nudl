@@ -6,7 +6,8 @@
 #   scripts/release.sh [--out <dir>] [--skip-windows] [--skip-android] [--publish] [--repo owner/repo]
 #
 # Out: <dir>/nudl-<version>-windows-x64-setup.exe and <dir>/nudl-<version>-android-arm64.apk (default dir:
-# <target dir>/dist). Windows: `cargo build --release --locked -p nudl-gui -p nudl-cli`, then Inno Setup 6
+# <target dir>/dist). Windows: `cargo build --release --locked -p nudl-gui`, then the same for `-p nudl-cli` (apart:
+# built together, Slint's features unify and the bridge's tray would carry the app's Skia), then Inno Setup 6
 # (ISCC.exe on the PATH or in %LOCALAPPDATA%\Programs\Inno Setup 6) on packaging/windows/nudl.iss, with the
 # Visual C++ runtime beside the exes. Android: `scripts/build_android.sh --abi arm64 --release` (the release key,
 # see that script). The app's updater (apps/gui/src/update.rs) finds both by these names and checks the SHA-256
@@ -47,7 +48,10 @@ files=()
 
 if [ "$windows" = 1 ]; then
     echo "== Windows: nudl-gui, nudl, nudl-bridge (release)"
-    CARGO_TARGET_DIR=$target_dir cargo build --manifest-path "$root/Cargo.toml" --release --locked -p nudl-gui -p nudl-cli
+    # Two builds: together, cargo unifies Slint's features and nudl-bridge.exe's tray (software renderer only)
+    # would link the app's Skia renderer too.
+    CARGO_TARGET_DIR=$target_dir cargo build --manifest-path "$root/Cargo.toml" --release --locked -p nudl-gui
+    CARGO_TARGET_DIR=$target_dir cargo build --manifest-path "$root/Cargo.toml" --release --locked -p nudl-cli
     bin=$target_dir/release
     stage=$out/nudl-$version-windows-x64
     rm -rf "$stage"

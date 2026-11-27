@@ -33,3 +33,4 @@ nudl-model.workspace = true
 rayon.workspace = true
 nudl-send.workspace = true
 nudl-bridge.workspace = true
+nudl-tray.workspace = true

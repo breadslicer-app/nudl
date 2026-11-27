@@ -1,0 +1,366 @@
+// The tray's panel: a flyout above the taskbar, as Windows' own (no frame,
+// on top, it goes when it loses the focus or on Esc). Drawn with
+// Breadslicer's kit (`apps/gui/ui/kit/`, never edited here) and its Theme
+// tokens, as the app.
+
+import { Theme } from "../../../apps/gui/ui/kit/theme.slint";
+import { Icons } from "../../../apps/gui/ui/kit/icons.slint";
+import { ButtonKind, Dot, Icon, ScButton, ScProgress } from "../../../apps/gui/ui/kit/controls.slint";
+import { Strings } from "strings.slint";
+import "../../../apps/gui/assets/fonts/NotoSans-Variable.ttf";
+
+export { Strings }
+
+// A line of a list: what, how it is, and its dot (0 good, 1 waiting, 2
+// off, 3 wrong).
+export struct Row {
+    name: string,
+    detail: string,
+    tint: int,
+}
+
+export struct Device {
+    name: string,
+    detail: string,
+    connected: bool,
+}
+
+// nudl's mark (the app's `Mark.noodles`).
+global Mark {
+    out property <string> noodles: "M3 7.5 C6 4.5 9 10.5 12 7.5 C15 4.5 18 10.5 21 7.5 M3 12.5 C6 9.5 9 15.5 12 12.5 C15 9.5 18 15.5 21 12.5 M3 17.5 C6 14.5 9 20.5 12 17.5 C15 14.5 18 20.5 21 17.5";
+}
+
+component Section inherits Text {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: Theme.text-faint;
+}
+
+component RowView inherits HorizontalLayout {
+    in property <Row> item;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 5px;
+        Dot {
+            tint: root.item.tint == 0 ? Theme.success : root.item.tint == 1 ? Theme.warning : root.item.tint == 3 ? Theme.danger : Theme.text-faint;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        Text {
+            text: root.item.name;
+            color: Theme.text;
+            overflow: elide;
+        }
+        if root.item.detail != "": Text {
+            text: root.item.detail;
+            font-size: Theme.font-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component Panel inherits Window {
+    // The pairing code.
+    in property <image> qr;
+    in property <bool> has-qr;
+    in property <length> qr-size: 200px;
+    in property <bool> busy;
+    in property <string> countdown;
+    in property <string> pair-status;
+    in property <string> version;
+    in property <[Row]> printers;
+    in property <Row> remote;
+    in property <[Row]> sessions;
+    in property <[Device]> devices;
+    // The device whose "Revocar" waits for a yes (-1: none).
+    in-out property <int> confirm: -1;
+    in property <string> confirm-text;
+    in property <string> note;
+    // Windows 10 draws no border around a window without a frame.
+    in property <bool> draw-border;
+
+    out property <length> natural-height: col.preferred-height;
+
+    callback dismiss();
+    callback new-code();
+    callback ask-revoke(int);
+    callback revoke(int);
+    callback open-app();
+    // The content's height changed: the window follows, kept on the taskbar.
+    callback resized();
+    changed natural-height => { root.resized(); }
+
+    title: Strings.title;
+    no-frame: true;
+    always-on-top: true;
+    width: 360px;
+    background: Theme.raised;
+    default-font-family: "Noto Sans";
+    default-font-size: Theme.font;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if root.confirm >= 0 {
+                    root.confirm = -1;
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.draw-border: Rectangle {
+        border-color: Theme.border-strong;
+        border-width: 1px;
+    }
+
+    col := VerticalLayout {
+        padding: 16px;
+        padding-top: 12px;
+        spacing: 10px;
+
+        // Header: the mark, what this is, that it runs.
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 7px;
+                background: #171a1d;
+                Icon {
+                    size: 22px;
+                    commands: Mark.noodles;
+                    color: Theme.brand;
+                    stroke-width: 2.4px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: Strings.title;
+                    font-size: Theme.font-lg;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot { tint: Theme.success; }
+                    }
+                    Text {
+                        text: Strings.running + " · " + root.version;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-muted;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ScButton {
+                    icon: Icons.close;
+                    kind: ButtonKind.ghost;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+
+        // The pairing code.
+        Rectangle {
+            background: Theme.card;
+            border-radius: 8px;
+            border-color: Theme.border;
+            border-width: 1px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    Text {
+                        text: Strings.pair-title;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    ScButton {
+                        text: Strings.pair-new;
+                        icon: Icons.rotate;
+                        kind: ButtonKind.ghost;
+                        enabled: !root.busy;
+                        clicked => { root.new-code(); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: root.qr-size;
+                        height: root.qr-size;
+                        // A QR code reads dark on light, whatever the theme.
+                        background: root.has-qr ? #ffffff : Theme.well;
+                        border-radius: 6px;
+                        clip: true;
+                        if root.has-qr: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.qr;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                        if !root.has-qr: Text {
+                            width: parent.width - 24px;
+                            text: root.busy ? Strings.pair-asking : root.pair-status;
+                            font-size: Theme.font-sm;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.busy: ScProgress { indeterminate: true; }
+                if root.has-qr: HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: root.countdown;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: "· " + Strings.pair-once;
+                        color: Theme.text-muted;
+                    }
+                }
+                if root.has-qr && root.pair-status != "": Text {
+                    text: root.pair-status;
+                    font-size: Theme.font-sm;
+                    color: Theme.success;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: Strings.pair-help;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-soft;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // The printers and the way in from outside.
+        Section { text: Strings.printers; }
+        if root.printers.length == 0: Text {
+            text: Strings.no-printers;
+            font-size: Theme.font-sm;
+            color: Theme.text-faint;
+        }
+        for p in root.printers: RowView { item: p; }
+        Section { text: Strings.remote; }
+        RowView { item: root.remote; }
+
+        // Who is here.
+        Section { text: Strings.connected; }
+        if root.sessions.length == 0: Text {
+            text: Strings.nobody;
+            font-size: Theme.font-sm;
+            color: Theme.text-faint;
+        }
+        for s in root.sessions: RowView { item: s; }
+
+        // The paired devices.
+        Section { text: Strings.devices; }
+        if root.devices.length == 0: Text {
+            text: Strings.no-devices;
+            font-size: Theme.font-sm;
+            color: Theme.text-faint;
+        }
+        for d[i] in root.devices: VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: d.name;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: d.detail;
+                        font-size: Theme.font-xs;
+                        color: d.connected ? Theme.success : Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+                if root.confirm != i: VerticalLayout {
+                    alignment: center;
+                    ScButton {
+                        text: Strings.revoke;
+                        icon: Icons.trash;
+                        clicked => { root.ask-revoke(i); }
+                    }
+                }
+            }
+            if root.confirm == i: Rectangle {
+                background: Theme.card;
+                border-radius: 6px;
+                border-color: Theme.danger;
+                border-width: 1px;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Text {
+                        text: root.confirm-text;
+                        font-size: Theme.font-sm;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        ScButton {
+                            text: Strings.revoke-no;
+                            kind: ButtonKind.ghost;
+                            clicked => { root.confirm = -1; }
+                        }
+                        ScButton {
+                            text: Strings.revoke-yes;
+                            icon: Icons.trash;
+                            primary: true;
+                            clicked => { root.revoke(i); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.note != "": Text {
+            text: root.note;
+            font-size: Theme.font-sm;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+
+        // Footer.
+        Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            alignment: end;
+            ScButton {
+                text: Strings.open-app;
+                icon: Icons.export;
+                clicked => { root.open-app(); }
+            }
+        }
+    }
+}

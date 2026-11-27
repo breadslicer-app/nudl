@@ -33,6 +33,7 @@ nudl-model = { path = "crates/model" }
 nudl-paint = { path = "crates/paint" }
 nudl-profile = { path = "crates/profile" }
 nudl-send = { path = "crates/send" }
+nudl-tray = { path = "crates/tray" }
 
 any_ascii = "0.3.3"
 anyhow = "1.0.102"

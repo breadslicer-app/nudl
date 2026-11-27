@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use nudl_bridge::peers::Peers;
 use nudl_bridge::protocol::{
     Axis, Confirmation, ControlCommand, Event, Fan, FilesOp, Link, PrintOptions, PrintStage, PrinterInfo,
-    PrinterState,
+    PrinterState, SessionKind,
 };
 use nudl_bridge::remote::{self, DeviceKey, PairedDaemon, Ticket};
 use nudl_bridge::{Client, ClientError, LocalClient, ReadTimeout, RemoteOptions, RunOptions, Settings, autostart};
@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const USAGE: &str = "\
 THE BRIDGE (one connection per printer, for every client):
-  nudl bridge [--port N] [--relay URL|none] [--no-remote] [--start-separately]
-                               Run the daemon in this console (Ctrl+C stops it)
+  nudl bridge [--port N] [--relay URL|none] [--no-remote] [--start-separately] [--no-tray]
+                               Run the daemon in this console (Ctrl+C stops it),
+                               with its icon in the tray (as at login) unless --no-tray
   nudl bridge install          Start it at every Windows login (and now)
   nudl bridge uninstall        Stop starting it at login, and stop it
   nudl bridge stop | status
@@ -85,13 +86,20 @@ fn run(args: &[String]) -> Result<()> {
         ..RunOptions::default()
     };
     apply_flags(&mut opts, args);
+    let log = std::sync::Arc::new(nudl_bridge::log::Log::new(Some(nudl_bridge::default_log_path()), true));
+    opts.log_handle = Some(std::sync::Arc::clone(&log));
     outln!("nudl bridge on 127.0.0.1:{port}; log in {}", nudl_bridge::default_log_path().display());
-    nudl_bridge::run(opts)?;
+    let tray = if args.iter().any(|a| a == "--no-tray") { None } else { nudl_tray::start(log) };
+    let result = nudl_bridge::run(opts);
+    if let Some(t) = tray {
+        t.stop();
+    }
+    result?;
     Ok(())
 }
 
-/// `--no-remote`, `--relay URL|none`, `--start-separately` (shared with
-/// `nudl-bridge.exe`).
+/// `--no-remote`, `--relay URL|none`, `--start-separately` (as
+/// `nudl-bridge.exe`; the caller reads `--no-tray`).
 pub(crate) fn apply_flags(opts: &mut RunOptions, args: &[String]) {
     let mut settings = Settings::load_default();
     if let Some(r) = flag_value(args, "--relay") {
@@ -137,6 +145,23 @@ fn status() -> Result<()> {
                 }
                 Ok(r) => outln!("Remote access: off{}", r.error.map(|e| format!(" ({e})")).unwrap_or_default()),
                 Err(e) => outln!("Remote access: ? ({e})"),
+            }
+            // An older daemon does not know `sessions`.
+            if let Ok(sessions) = c.sessions() {
+                outln!("Connected now:");
+                for s in sessions.iter().filter(|s| s.client != CLIENT) {
+                    match s.kind {
+                        SessionKind::Local => outln!("  {} (this PC), {} s", s.client, s.connected_s),
+                        _ => outln!(
+                            "  {} ({}), {}{}, {} s",
+                            s.device.as_deref().unwrap_or("?"),
+                            s.client,
+                            if s.relayed == Some(true) { "through the relay" } else { "direct" },
+                            s.rtt_ms.map(|ms| format!(", rtt {ms} ms")).unwrap_or_default(),
+                            s.connected_s
+                        ),
+                    }
+                }
             }
         }
         Err(ClientError::NotRunning) => outln!("Not running."),
