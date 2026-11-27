@@ -45,7 +45,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#32](032-cumplir-la-agpl-codigo-publico-y-avisos.md) Cumplir la AGPL: código público y avisos
 - [#33](033-terminos-privacidad-y-descargo-de-responsabilidad.md) Términos, privacidad y descargo de responsabilidad
 - [#34](034-distribucion-instalador-de-windows-apk-google-play.md) Distribución: instalador firmado y Google Play
-- [#35](035-otras-impresoras-bambu-a1-mini-p1s-p1p-x1c.md) Otras impresoras Bambu: A1 mini, P1S/P1P, X1C (depende de #2)
+- [#35](035-otras-impresoras-bambu-a1-mini-p1s-p1p-x1c.md) Otras impresoras Bambu: P1S/P1P, X1C (depende de #2; el A1 mini ya está)
 - [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #27, #30)
 - [#37](037-sitio-web-y-guia-de-uso.md) Sitio web y guía de uso (depende de #32)
 - [#40](040-publicar-la-primera-version.md) Publicar la primera versión (instalador de Windows y APK) y estrenar el actualizador

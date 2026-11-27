@@ -166,7 +166,8 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     scan::install(&ui);
     #[cfg(not(target_os = "android"))]
     pairing::install(&ui);
-    let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
+    let machine = catalog.used[0].first().and_then(|m| catalog.profile(nudl_profile::Kind::Machine, m).ok());
+    let bed = machine.map(|m| m.points("printable_area")).unwrap_or_default();
     let renderer = render::Renderer::new(gpu.device.clone(), gpu.queue.clone(), &bed);
     Ok(app::App::install(ui, renderer, catalog, launch.started, launch.screenshot, launch.export, &launch.sets))
 }

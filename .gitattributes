@@ -3,3 +3,4 @@
 *.stl binary
 *.3mf binary
 *.ttf binary
+*.gz binary

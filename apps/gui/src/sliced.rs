@@ -19,6 +19,8 @@ pub(crate) struct SlicedFile {
     pub(crate) ok: bool,
     /// The first error (or warning) of the check, empty when there is none.
     pub(crate) finding: String,
+    /// The printer model it was sliced for (`printer_model`), when it says.
+    pub(crate) printer_model: Option<String>,
 }
 
 /// Whether `path` names a sliced package (`*.gcode.3mf`).
@@ -57,6 +59,12 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
         .find(|i| i.severity >= nudl_check::Severity::Warning)
         .map_or_else(String::new, |i| i.message.clone());
     let print = toolpaths(&text);
+    let printer_model = report
+        .package
+        .as_ref()
+        .and_then(|p| p.settings.as_ref())
+        .map(|l| l.printer_model.clone())
+        .filter(|m| !m.is_empty());
     let h = &report.gcode.header;
     let p = report.package.as_ref();
     Ok(SlicedFile {
@@ -69,6 +77,7 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
         ok: report.passes(),
         finding,
         print,
+        printer_model,
         package: Arc::new(bytes),
     })
 }

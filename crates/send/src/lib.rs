@@ -173,6 +173,40 @@ impl Printer {
         }
     }
 
+    /// The printer's model (`Bambu Lab A1 mini`), from the model code or,
+    /// without one, the serial (A1 `039`, A1 mini `030`); `None` when
+    /// neither tells.
+    #[must_use]
+    pub fn model_name(&self) -> Option<&str> {
+        if !self.model.is_empty() {
+            return Some(model_name(&self.model));
+        }
+        if self.serial.starts_with("039") {
+            Some("Bambu Lab A1")
+        } else if self.serial.starts_with("030") {
+            Some("Bambu Lab A1 mini")
+        } else {
+            None
+        }
+    }
+
+    /// Refuses `package` when it was sliced for another printer model
+    /// (its `printer_model`, e.g. A1 G-code on an A1 mini: another bed,
+    /// another start G-code). Passes when either side is not known.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OtherPrinter`].
+    pub fn check_package(&self, info: &PlateInfo) -> Result<(), Error> {
+        match (info.printer_model.as_deref(), self.model_name()) {
+            (Some(sliced), Some(printer)) if sliced != printer => Err(Error::OtherPrinter {
+                sliced: sliced.to_owned(),
+                printer: printer.to_owned(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn request_topic(&self) -> String {
         format!("device/{}/request", self.serial)
     }
@@ -237,6 +271,8 @@ pub enum Error {
     Rejected { reason: String, code: Option<i64> },
     /// The file is not a sliced `.gcode.3mf`.
     Package(String),
+    /// The package was sliced for another printer model.
+    OtherPrinter { sliced: String, printer: String },
 }
 
 impl fmt::Display for Error {
@@ -261,6 +297,9 @@ impl fmt::Display for Error {
                 None => write!(f, "the printer refused the print: {reason}"),
             },
             Self::Package(e) => write!(f, "not a printable package: {e}"),
+            Self::OtherPrinter { sliced, printer } => {
+                write!(f, "this file was sliced for a {sliced}, but the printer is a {printer}: slice it for the {printer}")
+            }
         }
     }
 }

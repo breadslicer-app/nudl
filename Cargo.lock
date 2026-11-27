@@ -4687,7 +4687,6 @@ dependencies = [
  "slint-build",
  "ureq",
  "wgpu",
- "zip",
  "zune-jpeg",
 ]
 
@@ -4715,6 +4714,7 @@ version = "0.1.0"
 name = "nudl-profile"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde_json",
 ]
 

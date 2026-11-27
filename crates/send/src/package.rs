@@ -19,6 +19,9 @@ pub struct PlateInfo {
     /// The project filaments the plate uses, 0-based (`filament_ids` of
     /// `Metadata/plate_<n>.json`; `[0]` when it does not say).
     pub filament_ids: Vec<usize>,
+    /// The printer model it was sliced for (`printer_model` of
+    /// `Metadata/project_settings.config`, e.g. `Bambu Lab A1 mini`).
+    pub printer_model: Option<String>,
 }
 
 impl PlateInfo {
@@ -65,11 +68,16 @@ pub fn plate_info(package: &[u8]) -> Result<PlateInfo, Error> {
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| "auto".to_owned());
     let gcode_md5 = read(&format!("Metadata/plate_{plate}.gcode.md5")).map(|s| s.trim().to_owned());
+    let printer_model = read("Metadata/project_settings.config")
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+        .and_then(|v| v.get("printer_model")?.as_str().map(str::to_owned))
+        .filter(|m| !m.is_empty());
     Ok(PlateInfo {
         plate,
         bed_type,
         gcode_md5,
         filament_ids,
+        printer_model,
     })
 }
 
@@ -102,6 +110,26 @@ mod tests {
         assert_eq!(info.bed_type, "cool_plate");
         assert_eq!(info.ams_mapping(), [0]);
         assert_eq!(info.gcode_md5.as_deref(), Some("ABC"));
+        assert_eq!(info.printer_model, None);
+    }
+
+    /// A1 G-code is not sent to an A1 mini (nor the other way round); an
+    /// unknown side passes.
+    #[test]
+    fn refuses_another_printer_model() {
+        let p = package(&[
+            ("Metadata/plate_1.gcode", "G28"),
+            ("Metadata/project_settings.config", r#"{"printer_model":"Bambu Lab A1"}"#),
+        ]);
+        let info = plate_info(&p).unwrap();
+        assert_eq!(info.printer_model.as_deref(), Some("Bambu Lab A1"));
+        let mut mini = crate::Printer::new("mini", "127.0.0.1", "0300AA000000000", "12345678");
+        assert_eq!(mini.model_name(), Some("Bambu Lab A1 mini"));
+        assert!(matches!(mini.check_package(&info), Err(Error::OtherPrinter { .. })));
+        mini.model = "N2S".into();
+        assert!(mini.check_package(&info).is_ok());
+        let unknown = crate::Printer::new("?", "127.0.0.1", "XYZ", "12345678");
+        assert!(unknown.check_package(&info).is_ok());
     }
 
     #[test]

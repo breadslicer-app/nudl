@@ -32,6 +32,21 @@ pub(crate) fn new_printer(name: &str, ip: &str, serial: &str, access_code: &str)
     nudl_send::Printer::new(name, ip, serial, access_code)
 }
 
+/// The printer's model code (`N1`), empty when not known.
+pub(crate) fn model_code(p: &SavedPrinter) -> &str {
+    &p.model
+}
+
+/// The printer's model name (`Bambu Lab A1 mini`), from its code or serial.
+pub(crate) fn model_name(p: &SavedPrinter) -> Option<&str> {
+    p.model_name()
+}
+
+/// `p` is the printer `found` on the LAN: keeps the model it announced.
+pub(crate) fn copy_model(p: &mut SavedPrinter, found: &SavedPrinter) {
+    p.model.clone_from(&found.model);
+}
+
 pub(crate) fn load() -> Vec<SavedPrinter> {
     PrinterStore::load(&store::default_path())
         .map(|s| s.printers)

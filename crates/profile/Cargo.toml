@@ -10,4 +10,5 @@ description = "Printer, process and filament profiles: Bambu Studio JSON (inheri
 workspace = true
 
 [dependencies]
+flate2.workspace = true
 serde_json.workspace = true

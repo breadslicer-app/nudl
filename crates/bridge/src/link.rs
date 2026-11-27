@@ -127,7 +127,8 @@ impl PrinterLink {
             id: p.serial.clone(),
             name: if p.name.is_empty() { p.serial.clone() } else { p.name.clone() },
             model: p.model.clone(),
-            model_name: if p.model.is_empty() { String::new() } else { nudl_send::model_name(&p.model).to_owned() },
+            // Without a model code, the serial tells the A1 from the A1 mini.
+            model_name: p.model_name().unwrap_or_default().to_owned(),
             link: snap.link.clone(),
             state: snap.status.as_ref().map(PrinterState::from_status),
         }

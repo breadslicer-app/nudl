@@ -287,9 +287,10 @@ export component MainWindow inherits Window {
     in-out property <int> process-index;
     in-out property <int> filament-index;
     in-out property <int> plate-index;
+    // The plates the machine takes (a subset of Strings.plates), set by Rust.
+    in property <[string]> plate-names: Strings.plates;
     in property <[string]> browse-names;
     in property <string> browse-title;
-    in property <bool> browse-has-catalog;
 
     // Settings.
     in-out property <bool> advanced;
@@ -533,12 +534,6 @@ export component MainWindow inherits Window {
                 ScLineEdit {
                     placeholder-text: Strings.see-all-search;
                     edited(t) => { root.browse-filter(t); }
-                }
-                if !root.browse-has-catalog: Text {
-                    text: Strings.see-all-none;
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
                 }
                 ListView {
                     for name in root.browse-names: TouchArea {
@@ -1700,7 +1695,7 @@ export component MainWindow inherits Window {
                             Field {
                                 label: Strings.plate;
                                 ScComboBox {
-                                    model: Strings.plates;
+                                    model: root.plate-names;
                                     current-index <=> root.plate-index;
                                     selected => { root.plate-picked(self.current-index); }
                                 }
@@ -2567,8 +2562,8 @@ export component MainWindow inherits Window {
                             }
                             if root.phone-tab == 1: PickRow {
                                 label: Strings.plate;
-                                value: Strings.plates[root.plate-index];
-                                clicked => { phone-ui.open-sheet(3, Strings.plate, Strings.plates, root.plate-index); }
+                                value: root.plate-names[root.plate-index];
+                                clicked => { phone-ui.open-sheet(3, Strings.plate, root.plate-names, root.plate-index); }
                             }
                             if root.phone-tab == 1: UpdateRows {}
 
@@ -2987,12 +2982,6 @@ export component MainWindow inherits Window {
                         height: 44px;
                         placeholder-text: Strings.see-all-search;
                         edited(t) => { root.browse-filter(t); }
-                    }
-                    if !root.browse-has-catalog: Text {
-                        text: Strings.phone-no-catalog;
-                        font-size: Theme.font;
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
                     }
                     ListView {
                         for name in root.browse-names: SheetRow {

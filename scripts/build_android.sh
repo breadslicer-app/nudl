@@ -6,8 +6,8 @@
 # arm64 is for phones, x86_64 for the emulator; the default is both in one APK. The app is `apps/gui`'s library
 # built as `libnudl_gui.so` (`cargo rustc --lib --crate-type cdylib`), packed with no Gradle: javac + d8 for
 # `apps/gui/android/java`, aapt2 for the manifest and resources, zipalign, apksigner. Assets: a sample model
-# (`scripts/make_test_models.py`'s arch) and, when this PC has Bambu Studio, its BBL system profiles (the phone's
-# "Ver todos…" catalog). Default profile quick-release, debuggable (`run-as` works), debug key.
+# (`scripts/make_test_models.py`'s arch); Bambu's profiles are inside the library (`profiles/bbl-system.gz`).
+# Default profile quick-release, debuggable (`run-as` works), debug key.
 #
 # --release: the release profile, not debuggable, versionName = the workspace version, signed with the release key
 # (an update installs over the app only when signed with the same key). The key: NUDL_RELEASE_KEYSTORE (default
@@ -100,28 +100,6 @@ import sys
 data = open(sys.argv[1], "rb").read()
 open(sys.argv[2], "wb").write(b"Arco (ejemplo)".ljust(80, b" ") + data[80:])
 EOF
-bbl=
-if [ -n "${APPDATA:-}" ] && [ -d "$APPDATA/BambuStudio/system/BBL/machine" ]; then
-    bbl=$APPDATA/BambuStudio/system/BBL
-fi
-if [ -n "$bbl" ]; then
-    python -I - "$bbl" "$stage/assets/bbl-profiles.zip" <<'EOF'
-import os, sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-n = 0
-with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-    for kind in ("machine", "process", "filament"):
-        for d, _, files in os.walk(os.path.join(src, kind)):
-            for f in sorted(files):
-                if f.endswith(".json"):
-                    p = os.path.join(d, f)
-                    z.write(p, "BBL/" + os.path.relpath(p, src).replace(os.sep, "/"))
-                    n += 1
-print(f"bbl-profiles.zip: {n} Bambu profiles, {os.path.getsize(dst) // 1024} KB")
-EOF
-else
-    echo "no Bambu Studio profiles on this PC: the APK has nudl's bundled A1 set only"
-fi
 
 echo "== java, dex, resources"
 mapfile -t java < <(find "$root/apps/gui/android/java" -name '*.java')

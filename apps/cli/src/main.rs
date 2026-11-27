@@ -40,7 +40,8 @@ nudl: a fast FDM slicer for Bambu Lab printers
 USAGE:
   nudl slice <model.stl|.obj|.3mf> [options]
   nudl bench <model> [--runs N] [options]
-  nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]
+  nudl profiles import <Bambu vendor dir|bundled> <out dir> [machine] [process] [filament]
+  nudl profiles list [machine|process|filament] [--for <machine>]
   nudl check <file.gcode.3mf|.gcode>...
   nudl compare <reference> <candidate> [--strict]
   nudl printers | send | status    Print over the LAN (`nudl printers` for help)
@@ -59,9 +60,11 @@ SLICE OPTIONS:
       --gcode <file>     Also write the plain G-code
       --profiles <dir>   Flattened machine.json/process.json/filament.json
                          (default: bundled A1 0.4 / 0.20mm Standard / PLA Basic)
-      --machine <name>   A profile by name from the installed Bambu Studio,
-      --process <name>   your own presets included (replaces that one of
-      --filament <name>  the bundled or --profiles set)
+      --machine <name>   A profile by name: Bambu's system profiles (bundled
+      --process <name>   in nudl) or your own Bambu Studio presets (replaces
+      --filament <name>  that one of the bundled or --profiles set). A new
+                         machine alone brings the same process and filament
+                         for it (e.g. --machine \"Bambu Lab A1 mini 0.4 nozzle\")
       --bed <plate>      textured (default), smooth, cool, engineering
       --set key=value    Override a profile option (repeatable), e.g. --set sparse_infill_density=20%
       --no-timelapse     Leave out the timelapse moves
@@ -94,6 +97,7 @@ fn run() -> Result<()> {
         Some("profiles") if args.get(1).map(String::as_str) == Some("import") => {
             profiles_import(&args[2..])
         }
+        Some("profiles") if args.get(1).map(String::as_str) == Some("list") => profiles_list(&args[2..]),
         Some("check") => check_cmd(&args[1..]),
         Some("compare") => compare_cmd(&args[1..]),
         Some("printers") => printers::printers_cmd(&args[1..]),
@@ -271,6 +275,13 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         None => nudl_profile::bundled::a1_standard_pla()?,
     };
     apply_named_profiles(&mut set, &a.named)?;
+    if !BedType::supported_by(&set.machine).contains(&a.bed) {
+        eprintln!(
+            "warning: {} does not take the {} (Bambu's not_support_bed_type)",
+            set.machine.str("printer_model").unwrap_or("this printer"),
+            a.bed.bambu_name()
+        );
+    }
     if a.filaments.len() > 1 && !bench {
         return slice_multi(&a, &set, t_total);
     }
@@ -584,35 +595,109 @@ fn bench_runs(
     Ok(())
 }
 
-/// `--machine`, `--process`, `--filament`: profiles by name from the
-/// installed Bambu Studio, the user's own presets included.
+/// `--machine`, `--process`, `--filament`: profiles by name from Bambu's
+/// system profiles (bundled) and the user's own Bambu Studio presets. A
+/// machine given alone brings the process and filament of the same name for
+/// it (`@BBL A1` -> `@BBL A1M`), else its default ones.
 fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Result<()> {
     if named.iter().all(Option::is_none) {
         return Ok(());
     }
-    let vendor = VendorDir::installed()
-        .context("--machine/--process/--filament need Bambu Studio installed (its profiles are read from it)")?;
+    let vendor = VendorDir::standard();
+    let mut named = named.clone();
+    if let Some(machine) = &named[0] {
+        let raw = vendor
+            .flatten(Kind::Machine, machine)
+            .with_context(|| format!("profile {machine:?} not found in Bambu's machine profiles or your presets"))?;
+        let system = vendor
+            .inherited_value(Kind::Machine, machine, "inherits")
+            .filter(|_| vendor.is_user_preset(Kind::Machine, machine))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| machine.clone());
+        for (i, kind, current, default_key) in [
+            (1, Kind::Process, &set.process, "default_print_profile"),
+            (2, Kind::Filament, &set.filament, "default_filament_profile"),
+        ] {
+            if named[i].is_some() {
+                continue;
+            }
+            let name = current.str("name").unwrap_or_default();
+            let base = name.split(" @").next().unwrap_or_default().trim();
+            let same = nudl_profile::compat_suffix(&system)
+                .map(|suffix| format!("{base} {suffix}"))
+                .filter(|n| vendor.system_profile(kind, n).is_ok());
+            named[i] = same.or_else(|| raw.str(default_key).map(str::to_owned));
+        }
+    }
     let slots = [(Kind::Machine, &mut set.machine), (Kind::Process, &mut set.process), (Kind::Filament, &mut set.filament)];
-    for ((kind, raw), name) in slots.into_iter().zip(named) {
+    for ((kind, raw), name) in slots.into_iter().zip(&named) {
         if let Some(name) = name {
             *raw = vendor
                 .flatten(kind, name)
-                .with_context(|| format!("profile {name:?} not found in Bambu Studio's {} profiles or your presets", kind.folder()))?;
+                .with_context(|| format!("profile {name:?} not found in Bambu's {} profiles or your presets", kind.folder()))?;
         }
+    }
+    let machine = set.machine.str("name").unwrap_or_default().to_owned();
+    for (kind, raw) in [(Kind::Process, &set.process), (Kind::Filament, &set.filament)] {
+        let name = raw.str("name").unwrap_or_default();
+        let fits = match raw.get("compatible_printers").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+            Some(list) => list.iter().any(|m| m.as_str() == Some(machine.as_str())),
+            None => true,
+        };
+        if !fits {
+            eprintln!("warning: the {} {name:?} is not made for {machine:?}", kind.folder());
+        }
+    }
+    Ok(())
+}
+
+/// `nudl profiles list [kind] [--for <machine>]`: the system profiles nudl
+/// carries that can be picked (no bases or templates), then the user's own
+/// Bambu Studio presets; with `--for`, the processes and filaments made for
+/// that machine.
+fn profiles_list(args: &[String]) -> Result<()> {
+    let at = args.iter().position(|a| a == "--for");
+    let machine = at.and_then(|i| args.get(i + 1));
+    let kind_arg = args.iter().enumerate().find(|(i, _)| at.is_none_or(|f| *i != f && *i != f + 1)).map(|(_, a)| a);
+    let kind = match kind_arg.map(String::as_str) {
+        None | Some("machine") => Kind::Machine,
+        Some("process") => Kind::Process,
+        Some("filament") => Kind::Filament,
+        Some(other) => bail!("usage: nudl profiles list [machine|process|filament] [--for <machine>] (not {other:?})"),
+    };
+    let vendor = VendorDir::standard();
+    outln!("Bambu's BBL profiles {} (bundled)", nudl_profile::system::bundled().version());
+    for name in vendor.system_names(kind) {
+        let raw = vendor.system_profile(kind, &name)?;
+        if raw.str("instantiation") != Some("true") {
+            continue;
+        }
+        if let Some(m) = machine.filter(|_| kind != Kind::Machine) {
+            let list = vendor.inherited_value(kind, &name, "compatible_printers");
+            let fits = list.as_ref().and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(m)));
+            if !fits {
+                continue;
+            }
+        }
+        outln!("{name}");
+    }
+    for name in vendor.user_presets(kind) {
+        outln!("{name} (your preset)");
     }
     Ok(())
 }
 
 fn profiles_import(args: &[String]) -> Result<()> {
     let [vendor, out, rest @ ..] = args else {
-        bail!("usage: nudl profiles import <Bambu vendor dir> <out dir> [machine] [process] [filament]");
+        bail!("usage: nudl profiles import <Bambu vendor dir|bundled> <out dir> [machine] [process] [filament]");
     };
     let names = [
-        rest.first().map_or("Bambu Lab A1 0.4 nozzle", String::as_str),
-        rest.get(1).map_or("0.20mm Standard @BBL A1", String::as_str),
-        rest.get(2).map_or("Bambu PLA Basic @BBL A1", String::as_str),
+        rest.first().map_or(nudl_profile::bundled::A1_MACHINE, String::as_str),
+        rest.get(1).map_or(nudl_profile::bundled::A1_PROCESS, String::as_str),
+        rest.get(2).map_or(nudl_profile::bundled::A1_FILAMENT, String::as_str),
     ];
-    let vendor = VendorDir::new(vendor).with_user(nudl_profile::bambu_user_dirs(&nudl_profile::bambu_user_root()));
+    let user = nudl_profile::bambu_user_dirs(&nudl_profile::bambu_user_root());
+    let vendor = if vendor == "bundled" { VendorDir::bundled() } else { VendorDir::new(vendor) }.with_user(user);
     let set = ProfileSet {
         machine: vendor.flatten(Kind::Machine, names[0])?,
         process: vendor.flatten(Kind::Process, names[1])?,

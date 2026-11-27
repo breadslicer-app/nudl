@@ -1,6 +1,6 @@
 # nudl
 
-Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
+Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-later.
 
 ## Commands
 
@@ -43,8 +43,8 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   the phone's double tap starts multi-select (`State::multi`); delete, duplicate, move, turn (rigid, about the
   selection's box centre), orient and "Centrar" (box to the bed centre) take every selected object. "Acomodar" (arrange
   all) runs on a thread, as fill bed.
-- Android APK: `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
-  [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
+- Android APK: `CARGO_TARGET_DIR=C:/nudl-build/android scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
+  [--install]` → `$CARGO_TARGET_DIR/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
   profile, not debuggable, signed with the release key below). Toolchain in `D:\android` (SDK with NDK 29, build-tools
   35.0.1, platform 35, emulator; `debug.keystore`); JDK 17 from `~/.jdks`. Emulator: set `ANDROID_AVD_HOME=D:\android\avd
   ANDROID_USER_HOME=D:\android\user`, `emulator -avd nudl -no-window -gpu host` (x86_64 Android 15, WHPX). App log:
@@ -112,7 +112,17 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   [--watch]`; saved printers in `%APPDATA%\nudl\printers.json` (set `APPDATA` to a temp dir to try the CLI without
   touching yours). Its tests run the whole path against stand-in FTPS/MQTT servers (`crates/send/tests/support`); no
   real printer is needed, but nothing there proves what the A1 accepts.
-- Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
+- Profiles: Bambu's whole BBL system set is built in (`profiles/bbl-system.gz`, `nudl_profile::system`, resolved by
+  `VendorDir::standard()`: the bundle always, the user's Bambu Studio presets on top, the installed folder only for a
+  name the bundle lacks), so every PC and the phone slice alike. Refresh it from a newer Bambu Studio with
+  `python -I scripts/bundle_bbl_profiles.py` (default `%APPDATA%/BambuStudio/system/BBL`), then re-flatten the A1 set
+  the oracle scripts use: `nudl profiles import bundled profiles/bbl-a1-0.4` (a test keeps the two equal; update
+  NOTICE's version). `nudl profiles list [process|filament] [--for <machine>]` lists them.
+- Printers offered: `nudl_profile::PRINTERS` (A1, A1 mini: model, `@BBL` tag, LAN code, serial prefix) is the one
+  list the pickers, `compat_suffix` and the printer-to-profile match follow; extend it there. Plates follow the model's
+  `not_support_bed_type` (`BedType::supported_by`). `nudl_send` refuses a package whose `printer_model` is not the
+  printer's (`Printer::check_package`). A1 mini oracle: `PROFILES=<flattened A1 mini set> scripts/bambu_oracle.sh`;
+  slice nudl with `--machine "Bambu Lab A1 mini 0.4 nozzle"` (brings the `@BBL A1M` process and filament).
 - Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
   [--port N] [--relay URL|none] [--no-remote] [--no-tray]` (console), `nudl bridge install|uninstall|stop|status|pair|
   devices|revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|
@@ -158,7 +168,7 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
 - `libs/` are Breadslicer crates: change them freely, and list each change in `libs/README.md`.
 - Bambu Studio's CLI accepts our flattened profiles only with `"from": "system"` and `"type"` set (the oracle script does it).
 - The user's own Bambu Studio presets live in `%APPDATA%/BambuStudio/user/<account id>/{machine,process,filament}`;
-  `VendorDir::installed()` reads them before the system profiles (a user preset `inherits` a system one, never another
+  `VendorDir::standard()` reads them before the system profiles (a user preset `inherits` a system one, never another
   preset) and compatibility follows the inherited system profile. Slice with them: `nudl slice <model> --process "<name>"
   --filament "<name>" [--machine "<name>"]`; the GUI pickers list the compatible ones from the start.
 - Machine limits: Bambu's GUI writes the profile's (A1: `M201 X12000 Y12000`, `GCode.cpp` `print_machine_envelope`);

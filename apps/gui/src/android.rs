@@ -15,9 +15,8 @@
 //! debug build too: `adb push m.stl /data/local/tmp/ && adb shell run-as
 //! com.synrgstudio.nudl cp /data/local/tmp/m.stl files/inbox/`.
 //!
-//! The APK's assets: `sample/*.stl` (the sample model) and, when the build
-//! machine had Bambu Studio, `bbl-profiles.zip` (its `system/BBL` machine,
-//! process and filament profiles: the catalog of "Ver todos…").
+//! The APK's assets: `sample/*.stl` (the sample model). Bambu's profiles are
+//! inside the library (`nudl_profile::system`), as on the desktop.
 
 // The C entry point, JNI and the stderr pipe need unsafe calls; each says why
 // it holds.
@@ -35,7 +34,6 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::jint;
 use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
-use nudl_profile::VendorDir;
 use slint::ComponentHandle as _;
 use slint::android::AndroidApp;
 
@@ -116,13 +114,6 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
 /// The app's internal storage (`Context.getFilesDir()`).
 pub(crate) fn files_dir() -> Option<PathBuf> {
     FILES.get().cloned()
-}
-
-/// The Bambu system profiles the APK carries, unpacked; `None` when the
-/// build had no Bambu Studio to take them from.
-pub(crate) fn bundled_vendor() -> Option<VendorDir> {
-    let root = files_dir()?.join("profiles").join("BBL");
-    root.join("machine").is_dir().then(|| VendorDir::new(root))
 }
 
 /// The sample model, unpacked from the assets.
@@ -391,8 +382,7 @@ fn take_inbox(inbox: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Unpacks the sample model and the Bambu profiles from the APK when they
-/// are missing or the APK changed.
+/// Unpacks the sample model from the APK when it is missing or changed.
 fn unpack_assets(app: &AndroidApp, files: &Path) {
     let assets = app.asset_manager();
     let read = |name: &CStr| -> Option<Vec<u8>> {
@@ -409,27 +399,8 @@ fn unpack_assets(app: &AndroidApp, files: &Path) {
             let _ = std::fs::write(&path, &bytes);
         }
     }
-    if let Some(bytes) = read(c"bbl-profiles.zip") {
-        let dir = files.join("profiles");
-        let stamp = dir.join("stamp");
-        let mark = format!("{} {:016x}", bytes.len(), fnv1a(&bytes));
-        if std::fs::read_to_string(&stamp).ok().as_deref() != Some(mark.as_str()) {
-            let _ = std::fs::remove_dir_all(&dir);
-            match zip::ZipArchive::new(std::io::Cursor::new(bytes)).and_then(|mut z| z.extract(&dir)) {
-                Ok(()) => {
-                    let _ = std::fs::write(&stamp, mark);
-                }
-                Err(e) => eprintln!("[nudl-gui] cannot unpack the Bambu profiles: {e}"),
-            }
-        }
-    }
-}
-
-/// FNV-1a: tells one APK's profiles from the next.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    // Older APKs unpacked Bambu's profiles here; they are built in now.
+    let _ = std::fs::remove_dir_all(files.join("profiles"));
 }
 
 #[link(name = "log")]

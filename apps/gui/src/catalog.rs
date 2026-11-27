@@ -1,36 +1,42 @@
 //! The printer, process and filament profiles the pickers offer.
 //!
-//! The pickers show the profiles the user has used (the bundled A1 set the
-//! first time) and "Ver todos…", which lists every compatible profile of an
-//! installed Bambu Studio. Choosing one adds it to the used list, saved in
-//! `used_profiles.json` of the app's folder (`%APPDATA%\nudl` on the
-//! desktop). The user's own Bambu Studio presets
+//! The pickers show the profiles the user has used (the A1 0.4 / 0.20mm
+//! Standard / PLA Basic set the first time) and "Ver todos…", which lists
+//! every compatible profile among Bambu's system profiles nudl carries
+//! (`nudl_profile::system`, the same on the desktop and the phone) for the
+//! printers in `nudl_profile::PRINTERS`. Choosing one adds it to the used
+//! list, saved in `used_profiles.json` of the app's folder (`%APPDATA%\nudl`
+//! on the desktop). The user's own Bambu Studio presets
 //! (`%APPDATA%\BambuStudio\user\<id>`) are offered too, from the start.
-//! Android has no Bambu Studio: its catalog is the Bambu system profiles the
-//! APK carries (`android::bundled_vendor`), when the build had them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use nudl_profile::{Kind, ProfileError, ProfileSet, RawConfig, VendorDir};
+use nudl_profile::{Kind, ProfileError, RawConfig, VendorDir};
 
 /// `compatible_printers` by profile kind and name.
 type CompatCache = HashMap<(usize, String), Option<Vec<String>>>;
 
 pub(crate) const KINDS: [Kind; 3] = [Kind::Machine, Kind::Process, Kind::Filament];
 
+/// The first-time set.
+const DEFAULTS: [&str; 3] = [
+    nudl_profile::bundled::A1_MACHINE,
+    nudl_profile::bundled::A1_PROCESS,
+    nudl_profile::bundled::A1_FILAMENT,
+];
+
 #[derive(Debug)]
 pub(crate) struct Catalog {
-    bundled: ProfileSet,
-    bundled_names: [String; 3],
-    vendor: Option<VendorDir>,
-    vendor_root: Option<PathBuf>,
+    vendor: VendorDir,
     /// `compatible_printers` of the profiles looked at, by kind and name
     /// (`None`: the profile does not say).
     compat: RefCell<CompatCache>,
-    /// Every profile of the installed Bambu Studio, by kind (names).
+    /// Every system profile and user preset, by kind (names).
     all: [Vec<String>; 3],
+    /// The user's own presets, by kind (names).
+    mine: [Vec<String>; 3],
     /// What the user has used, most recent first.
     pub(crate) used: [Vec<String>; 3],
 }
@@ -47,36 +53,28 @@ fn state_file() -> Option<PathBuf> {
     crate::platform::data_dir().map(|d| d.join("used_profiles.json"))
 }
 
+/// Whether the system process or filament `name` is made for one of
+/// `nudl_profile::PRINTERS` (its `@BBL <tag>` suffix: `@BBL A1` is not
+/// `@BBL A1M`).
+fn for_supported_printer(name: &str) -> bool {
+    let Some((_, after)) = name.rsplit_once("@BBL ") else { return false };
+    nudl_profile::PRINTERS
+        .iter()
+        .any(|p| after.strip_prefix(p.tag).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
 impl Catalog {
     pub(crate) fn load() -> Result<Self, ProfileError> {
-        let bundled = nudl_profile::bundled::a1_standard_pla()?;
-        let name = |r: &RawConfig| r.str("name").unwrap_or_default().to_owned();
-        let bundled_names = [name(&bundled.machine), name(&bundled.process), name(&bundled.filament)];
-        #[cfg(not(target_os = "android"))]
-        let vendor = VendorDir::installed();
-        #[cfg(target_os = "android")]
-        let vendor = crate::android::bundled_vendor();
-        let vendor_root = vendor.as_ref().map(|v| v.root().to_path_buf());
-        let mut all: [Vec<String>; 3] = Default::default();
-        if let Some(v) = &vendor {
-            for (i, kind) in KINDS.iter().enumerate() {
-                if let Ok(dir) = std::fs::read_dir(v.root().join(kind.folder())) {
-                    all[i] = dir
-                        .filter_map(|e| {
-                            let p = e.ok()?.path();
-                            if p.extension()?.to_str()? != "json" {
-                                return None;
-                            }
-                            Some(p.file_stem()?.to_str()?.to_owned())
-                        })
-                        .collect();
-                }
-                all[i].extend(v.user_presets(*kind));
-                all[i].sort();
-                all[i].dedup();
-            }
-        }
-        let mut used = bundled_names.clone().map(|n| vec![n]);
+        let vendor = VendorDir::standard();
+        let mine: [Vec<String>; 3] = KINDS.map(|kind| vendor.user_presets(kind));
+        let all: [Vec<String>; 3] = KINDS.map(|kind| {
+            let mut names = vendor.system_names(kind);
+            names.extend(mine[kind_index(kind)].iter().cloned());
+            names.sort();
+            names.dedup();
+            names
+        });
+        let mut used = DEFAULTS.map(|n| vec![n.to_owned()]);
         if let Some(text) = state_file().and_then(|p| std::fs::read_to_string(p).ok())
             && let Ok(serde_json::Value::Array(kinds)) = serde_json::from_str(&text)
         {
@@ -91,31 +89,51 @@ impl Catalog {
             }
         }
         let mut cat = Self {
-            bundled,
-            bundled_names,
             vendor,
-            vendor_root,
             compat: RefCell::new(HashMap::new()),
             all,
+            mine,
             used,
         };
+        // A printer nudl no longer offers (or a profile gone) is not the
+        // starting one.
+        let machines: Vec<String> = cat.used[0].iter().filter(|n| cat.offered_machine(n)).cloned().collect();
+        cat.used[0] = machines;
+        if cat.used[0].is_empty() {
+            cat.used[0].push(DEFAULTS[0].to_owned());
+        }
         cat.offer_user_presets();
         Ok(cat)
+    }
+
+    /// Whether `name` is one of the user's own presets.
+    fn is_mine(&self, kind: Kind, name: &str) -> bool {
+        self.mine[kind_index(kind)].iter().any(|n| n == name)
+    }
+
+    /// Whether the machine `name` (a system profile or a user preset) is one
+    /// the pickers offer: a nozzle of a printer in `nudl_profile::PRINTERS`.
+    fn offered_machine(&self, name: &str) -> bool {
+        self.base_name(Kind::Machine, name)
+            .is_some_and(|base| base.ends_with(" nozzle") && nudl_profile::printer_of(&base).is_some())
     }
 
     /// Adds the user's own Bambu Studio presets that fit the current machine
     /// to the pickers (after what was used), so they show without browsing.
     fn offer_user_presets(&mut self) {
-        let Some(v) = &self.vendor else { return };
         let machine = self.used[0].first().cloned().unwrap_or_default();
         for (i, kind) in KINDS.iter().enumerate() {
-            let mine: Vec<String> = v
-                .user_presets(*kind)
-                .into_iter()
+            let mine: Vec<String> = self.mine[i]
+                .iter()
                 .filter(|n| !self.used[i].contains(n) && self.base_name(*kind, n).is_some())
+                .cloned()
                 .collect();
             for n in mine {
-                if self.compatible(*kind, &n, &machine) {
+                let fits = match kind {
+                    Kind::Machine => self.offered_machine(&n),
+                    _ => self.compatible(*kind, &n, &machine),
+                };
+                if fits {
                     self.used[i].push(n);
                 }
             }
@@ -125,12 +143,13 @@ impl Catalog {
     /// The system profile a profile stands for: itself, or for a user preset
     /// the system profile it inherits. `None` when it inherits nothing.
     fn base_name(&self, kind: Kind, name: &str) -> Option<String> {
-        match &self.vendor {
-            Some(v) if v.is_user_preset(kind, name) => v
+        if self.is_mine(kind, name) {
+            self.vendor
                 .inherited_value(kind, name, "inherits")
                 .and_then(|p| p.as_str().map(str::to_owned))
-                .filter(|p| !p.is_empty()),
-            _ => Some(name.to_owned()),
+                .filter(|p| !p.is_empty())
+        } else {
+            Some(name.to_owned())
         }
     }
 
@@ -138,26 +157,23 @@ impl Catalog {
     pub(crate) fn browse(&self, kind: Kind, machine: &str, query: &str) -> Vec<String> {
         let i = kind_index(kind);
         let q = query.to_lowercase();
-        let mut out: Vec<String> = Vec::new();
-        if !self.all[i].contains(&self.bundled_names[i]) {
-            out.push(self.bundled_names[i].clone());
-        }
-        out.extend(self.all[i].iter().filter(|n| {
-            let Some(base) = self.base_name(kind, n) else { return false };
-            match kind {
-                Kind::Machine => base.starts_with("Bambu Lab A1 ") && base.ends_with("nozzle") && !base.contains("mini"),
+        self.all[i]
+            .iter()
+            .filter(|n| match kind {
+                Kind::Machine => self.offered_machine(n),
                 // A user preset is offered when it fits, whatever its name.
                 Kind::Process | Kind::Filament => {
-                    base != **n || (n.contains("@BBL A1") && !n.contains("@BBL A1M"))
+                    self.is_mine(kind, n) && self.base_name(kind, n).is_some()
+                        || for_supported_printer(n)
                 }
-            }
-        }).cloned());
-        out.retain(|n| (q.is_empty() || n.to_lowercase().contains(&q)) && self.compatible(kind, n, machine));
-        out
+            })
+            .filter(|n| (q.is_empty() || n.to_lowercase().contains(&q)) && self.compatible(kind, n, machine))
+            .cloned()
+            .collect()
     }
 
-    /// The `compatible_printers` a profile lists: the bundled profile's own,
-    /// or the vendor file's (the leaf file, which Bambu writes it in).
+    /// The `compatible_printers` a profile lists: the leaf file's (which
+    /// Bambu writes it in); a user preset keeps its system profile's.
     fn compatible_printers(&self, kind: Kind, name: &str) -> Option<Vec<String>> {
         let i = kind_index(kind);
         let key = (i, name.to_owned());
@@ -169,22 +185,13 @@ impl Catalog {
                 .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>())
                 .filter(|a| !a.is_empty())
         };
-        let found = if name == self.bundled_names[i] {
-            let raw = match kind {
-                Kind::Machine => &self.bundled.machine,
-                Kind::Process => &self.bundled.process,
-                Kind::Filament => &self.bundled.filament,
-            };
-            raw.get("compatible_printers").and_then(list)
-        } else if let Some(v) = self.vendor.as_ref().filter(|v| v.is_user_preset(kind, name)) {
-            // A user preset keeps the list of the system profile it inherits.
-            v.inherited_value(kind, name, "compatible_printers").as_ref().and_then(list)
+        let found = if self.is_mine(kind, name) {
+            self.vendor.inherited_value(kind, name, "compatible_printers").as_ref().and_then(list)
         } else {
-            self.vendor_root
-                .as_ref()
-                .and_then(|root| std::fs::read_to_string(root.join(kind.folder()).join(format!("{name}.json"))).ok())
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|v| list(&v["compatible_printers"]))
+            self.vendor
+                .system_profile(kind, name)
+                .ok()
+                .and_then(|raw| raw.get("compatible_printers").and_then(list))
         };
         self.compat.borrow_mut().insert(key, found.clone());
         found
@@ -201,7 +208,7 @@ impl Catalog {
         let Some(base) = self.base_name(kind, name) else { return false };
         match self.compatible_printers(kind, name) {
             Some(list) => list.contains(&machine),
-            None => base.ends_with(&compat_suffix(&machine)),
+            None => nudl_profile::compat_suffix(&machine).is_some_and(|s| base.ends_with(&s)),
         }
     }
 
@@ -230,18 +237,7 @@ impl Catalog {
 
     /// The profile `name` of `kind`, flattened.
     pub(crate) fn profile(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
-        let i = kind_index(kind);
-        if name == self.bundled_names[i] {
-            return Ok(match kind {
-                Kind::Machine => self.bundled.machine.clone(),
-                Kind::Process => self.bundled.process.clone(),
-                Kind::Filament => self.bundled.filament.clone(),
-            });
-        }
-        match &self.vendor {
-            Some(v) => v.flatten(kind, name),
-            None => Err(ProfileError::Missing { key: name.to_owned() }),
-        }
+        self.vendor.flatten(kind, name)
     }
 
     /// Moves `name` to the front of the used list of `kind` and saves it.
@@ -258,24 +254,6 @@ impl Catalog {
             let _ = std::fs::write(path, v.to_string());
         }
     }
-
-    pub(crate) fn has_vendor(&self) -> bool {
-        self.vendor.is_some()
-    }
-}
-
-/// The suffix Bambu gives process and filament profiles for a machine:
-/// `@BBL A1` for the 0.4 nozzle, `@BBL A1 0.6 nozzle` for the others.
-fn compat_suffix(machine: &str) -> String {
-    let nozzle = machine
-        .trim_start_matches("Bambu Lab A1 ")
-        .trim_end_matches(" nozzle")
-        .trim();
-    if nozzle == "0.4" || nozzle.is_empty() {
-        "@BBL A1".to_owned()
-    } else {
-        format!("@BBL A1 {nozzle} nozzle")
-    }
 }
 
 #[cfg(test)]
@@ -283,32 +261,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn suffix_follows_the_nozzle() {
-        assert_eq!(compat_suffix("Bambu Lab A1 0.4 nozzle"), "@BBL A1");
-        assert_eq!(compat_suffix("Bambu Lab A1 0.6 nozzle"), "@BBL A1 0.6 nozzle");
+    fn suffix_picks_the_printer() {
+        assert!(for_supported_printer("0.20mm Standard @BBL A1"));
+        assert!(for_supported_printer("0.20mm Standard @BBL A1M"));
+        assert!(for_supported_printer("0.18mm Fine @BBL A1M 0.6 nozzle"));
+        assert!(!for_supported_printer("0.20mm Standard @BBL P1P"));
+        assert!(!for_supported_printer("0.20mm Standard @BBL A1X"));
+        assert!(!for_supported_printer("Bambu PLA Basic @base"));
     }
 
-    /// With Bambu Studio installed, every process offered for the A1 0.4
-    /// flattens and reads into a print configuration.
+    /// The pickers offer every nozzle of the A1 and the A1 mini, only them,
+    /// and each machine's processes and filaments, which flatten and read.
     #[test]
-    fn installed_profiles_load() {
-        let Ok(cat) = Catalog::load() else { return };
-        if !cat.has_vendor() {
-            return;
+    fn a1_and_a1_mini_profiles_load() {
+        let cat = Catalog::load().expect("catalog");
+        let machines: Vec<String> =
+            cat.browse(Kind::Machine, "", "").into_iter().filter(|n| !cat.is_mine(Kind::Machine, n)).collect();
+        let want: Vec<String> = ["Bambu Lab A1", "Bambu Lab A1 mini"]
+            .iter()
+            .flat_map(|m| ["0.2", "0.4", "0.6", "0.8"].map(|d| format!("{m} {d} nozzle")))
+            .collect();
+        let mut sorted = want.clone();
+        sorted.sort();
+        assert_eq!(machines, sorted);
+        for machine in &want {
+            let processes = cat.browse(Kind::Process, machine, "");
+            assert!(processes.len() > 3, "{machine}: {processes:?}");
+            let mut set = nudl_profile::ProfileSet {
+                machine: cat.profile(Kind::Machine, machine).expect("machine"),
+                ..nudl_profile::ProfileSet::default()
+            };
+            let filaments = cat.browse(Kind::Filament, machine, "PLA Basic");
+            assert!(!filaments.is_empty(), "{machine}");
+            set.filament = cat.profile(Kind::Filament, &filaments[0]).expect("filament");
+            for name in processes.iter().filter(|n| !cat.is_mine(Kind::Process, n)) {
+                assert_eq!(name.contains("@BBL A1M"), machine.contains("mini"), "{machine}: {name}");
+                set.process = cat.profile(Kind::Process, name).expect("flatten");
+                let cfg = nudl_profile::PrintConfig::from_raw(&set.merged(), nudl_profile::BedType::TexturedPei);
+                assert!(cfg.is_ok(), "{name}: {cfg:?}");
+            }
         }
-        let machine = "Bambu Lab A1 0.4 nozzle";
-        let processes = cat.browse(Kind::Process, machine, "");
-        assert!(processes.len() > 3, "{processes:?}");
-        for name in processes {
-            let mut set = nudl_profile::bundled::a1_standard_pla().expect("bundled");
-            set.process = cat.profile(Kind::Process, &name).expect("flatten");
-            let cfg = nudl_profile::PrintConfig::from_raw(&set.merged(), nudl_profile::BedType::TexturedPei);
-            assert!(cfg.is_ok(), "{name}: {cfg:?}");
-        }
-        let filaments = cat.browse(Kind::Filament, machine, "PLA");
-        assert!(!filaments.is_empty());
-        for name in filaments.iter().take(10) {
-            assert!(cat.profile(Kind::Filament, name).is_ok(), "{name}");
-        }
+        let mini = "Bambu Lab A1 mini 0.4 nozzle";
+        assert_eq!(
+            cat.pick_compatible(Kind::Process, mini, "0.20mm Standard @BBL A1").as_deref(),
+            Some("0.20mm Standard @BBL A1M")
+        );
+        assert_eq!(
+            cat.pick_compatible(Kind::Filament, mini, "Bambu PLA Basic @BBL A1").as_deref(),
+            Some("Bambu PLA Basic @BBL A1M")
+        );
+        assert!(!cat.compatible(Kind::Process, "0.20mm Standard @BBL A1", mini));
     }
 }

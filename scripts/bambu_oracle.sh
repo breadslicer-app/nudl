@@ -2,6 +2,9 @@
 # Slices a model with the installed Bambu Studio CLI, using nudl's bundled A1
 # profiles, and unpacks the result as the reference ("oracle") nudl is
 # compared against. Prints the wall time and Bambu's own stage timings.
+# PROFILES=<dir> takes another flattened set instead (e.g. the A1 mini's, from
+# `nudl profiles import bundled <dir> "Bambu Lab A1 mini 0.4 nozzle" "0.20mm Standard @BBL A1M"
+# "Bambu PLA Basic @BBL A1M"`).
 #
 # Usage: scripts/bambu_oracle.sh <model.stl> <out dir> [key=value...] [extra Bambu CLI args...]
 # Each key=value overrides that option in the profile written for Bambu (the
@@ -19,7 +22,7 @@ mkdir -p "$out/profiles"
 # Bambu's CLI only accepts a process preset for a printer whose name it lists,
 # and only when the files say they are system presets.
 colours="${FILAMENTS:-}"
-python -I - "$here/profiles/bbl-a1-0.4" "$out/profiles" "$colours" "${overrides[@]}" <<'PY'
+python -I - "${PROFILES:-$here/profiles/bbl-a1-0.4}" "$out/profiles" "$colours" "${overrides[@]}" <<'PY'
 import json, os, sys
 src, dst, colours = sys.argv[1], sys.argv[2], sys.argv[3]
 sets = dict(a.split("=", 1) for a in sys.argv[4:])

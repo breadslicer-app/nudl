@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use nudl_model::{ArrangeItem, ArrangeParams, Object, Placed, WorldMesh};
 use nudl_profile::{BedType, ProfileSet, RawConfig};
-use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
@@ -29,12 +29,6 @@ use crate::state::Saved;
 use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
-const PLATES: [BedType; 4] = [
-    BedType::TexturedPei,
-    BedType::SmoothPei,
-    BedType::CoolPlate,
-    BedType::EngineeringPlate,
-];
 /// Bambu's brim types, in the order of the Lite combo (`Strings.brims`).
 const BRIMS: [&str; 5] = ["auto_brim", "no_brim", "outer_only", "inner_only", "outer_and_inner"];
 /// Gap arrange keeps between objects, mm (Bambu's automatic spacing on a
@@ -58,6 +52,20 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
 /// (the phone's Impresoras tab, `remote.rs`).
 pub(crate) fn current_package() -> Option<(Arc<Vec<u8>>, String)> {
     APP.with(|a| a.borrow().as_ref().and_then(|app| app.current_package()))
+}
+
+/// Why the current package must not go to a printer of model `printer`
+/// (`Bambu Lab A1 mini`), in Spanish; `None` when it may (or a side is not
+/// known).
+pub(crate) fn wrong_printer(printer: &str) -> Option<String> {
+    APP.with(|a| a.borrow().as_ref().and_then(|app| app.wrong_printer(printer)))
+}
+
+/// The printer to send to is model `model` (code or name; empty: its
+/// `serial` tells): picks that printer's machine profile when the current
+/// one is for another (the phone's Impresoras tab).
+pub(crate) fn follow_printer(model: &str, serial: &str) {
+    with_app(|app| app.follow_printer(model, serial));
 }
 
 /// What a press in the 3D view started.
@@ -98,6 +106,9 @@ struct State {
     overrides: Overrides,
     saved: Saved,
     bed: BedType,
+    /// The plates the machine takes (`BedType::supported_by`), as the plate
+    /// picker lists them.
+    plates: Vec<BedType>,
     search: String,
     browse_kind: usize,
     drag: Option<Drag>,
@@ -143,6 +154,8 @@ struct State {
     /// A `.gcode.3mf` is open as it is (its name without the extension):
     /// `package` is that file, the plate is empty and nothing slices.
     sliced: Option<String>,
+    /// The printer model that file was sliced for, when it says.
+    sliced_model: Option<String>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -222,7 +235,8 @@ impl App {
                 names,
                 profiles,
                 overrides,
-                bed: PLATES[saved.plate.min(3)],
+                bed: BedType::ALL[saved.plate.min(3)],
+                plates: BedType::ALL.to_vec(),
                 saved,
                 search,
                 browse_kind: 0,
@@ -248,6 +262,7 @@ impl App {
                 plate_gen: 0,
                 filling: false,
                 sliced: None,
+                sliced_model: None,
             }),
             catalog: RefCell::new(catalog),
             jobs,
@@ -270,7 +285,6 @@ impl App {
         {
             let st = app.st.borrow();
             app.ui.set_advanced(st.saved.advanced);
-            app.ui.set_plate_index(i32::try_from(st.saved.plate).unwrap_or(0));
         }
         app.ui.set_send_available(printer::AVAILABLE);
         app.ui.set_has_sample(crate::platform::sample_model().is_some());
@@ -324,11 +338,13 @@ impl App {
         cb!(on_browse_filter, |app, q: SharedString| app.browse_filter(&q));
         cb!(on_browse_pick, |app, name: SharedString| app.choose_profile(None, &name));
         cb!(on_plate_picked, |app, index: i32| {
-            let i = usize::try_from(index).unwrap_or(0).min(3);
             {
                 let mut st = app.st.borrow_mut();
-                st.bed = PLATES[i];
-                st.saved.plate = i;
+                let i = usize::try_from(index).unwrap_or(0).min(st.plates.len().saturating_sub(1));
+                if let Some(&bed) = st.plates.get(i) {
+                    st.bed = bed;
+                    st.saved.plate = BedType::ALL.iter().position(|b| *b == bed).unwrap_or(0);
+                }
             }
             app.persist();
             app.schedule_slice();
@@ -573,6 +589,7 @@ impl App {
             st.opened_at = None;
             st.plate_gen += 1;
             st.sliced = Some(stem);
+            st.sliced_model.clone_from(&file.printer_model);
             st.package = Some((generation, file.package.clone()));
             st.layer_z = file.print.layers.iter().map(|l| l.print_z).collect();
         }
@@ -1241,9 +1258,44 @@ impl App {
         self.ui.set_filament_index(index(2));
     }
 
+    /// The bed of the machine: its shape, the plates it takes and, with
+    /// nothing on it, the camera on the whole bed.
     fn refresh_bed(&self) {
         let pts = self.st.borrow().profiles[0].points("printable_area");
         self.renderer.borrow_mut().set_bed(&pts);
+        self.refresh_plates();
+        if self.st.borrow().world.is_empty() {
+            let (lo, hi) = self.bed_rect();
+            *self.camera.borrow_mut() = OrbitCamera::framing(
+                Vec3::new(lo[0] as f32, lo[1] as f32, 0.0),
+                Vec3::new(hi[0] as f32, hi[1] as f32, 40.0),
+            );
+        }
+    }
+
+    /// The plate picker: the plates the machine takes (the A1 mini has no
+    /// Cool or Engineering Plate). The saved plate comes back when the
+    /// machine takes it, else the first (Textured PEI, Bambu's default).
+    fn refresh_plates(&self) {
+        let all = self.ui.global::<crate::Strings>().get_plates();
+        let (names, index) = {
+            let mut st = self.st.borrow_mut();
+            let mut plates = BedType::supported_by(&st.profiles[0]);
+            if plates.is_empty() {
+                plates = BedType::ALL.to_vec();
+            }
+            let want = BedType::ALL[st.saved.plate.min(3)];
+            st.bed = if plates.contains(&want) { want } else { plates[0] };
+            let names: Vec<SharedString> = plates
+                .iter()
+                .filter_map(|b| all.row_data(BedType::ALL.iter().position(|a| a == b)?))
+                .collect();
+            let index = plates.iter().position(|b| *b == st.bed).unwrap_or(0);
+            st.plates = plates;
+            (names, index)
+        };
+        self.ui.set_plate_names(ModelRc::new(VecModel::from(names)));
+        self.ui.set_plate_index(i32::try_from(index).unwrap_or(0));
     }
 
     fn profile_picked(self: &Rc<Self>, kind: i32, index: i32) {
@@ -1264,7 +1316,6 @@ impl App {
         self.st.borrow_mut().browse_kind = k;
         let title = ["Impresoras", "Procesos", "Filamentos"][k];
         self.ui.set_browse_title(format!("{title}: todos los compatibles").into());
-        self.ui.set_browse_has_catalog(self.catalog.borrow().has_vendor());
         self.browse_filter("");
         // The combo box now shows "Ver todos…"; put the current profile back.
         self.refresh_profiles();
@@ -1305,6 +1356,7 @@ impl App {
     /// ones in use do not (never on opening a model).
     fn choose_profile(self: &Rc<Self>, kind: Option<usize>, name: &str) {
         let k = kind.unwrap_or_else(|| self.st.borrow().browse_kind);
+        let old_center = self.bed_center();
         if let Err(e) = self.load_profile(k, name) {
             self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
             self.refresh_profiles();
@@ -1330,6 +1382,18 @@ impl App {
             }
             if !switched.is_empty() {
                 self.set_note(format!("Para {name}: {}.", switched.join(" y ")));
+            }
+            // A bed of another size (A1 <-> A1 mini): the objects keep their
+            // place from the bed's centre.
+            let center = self.bed_center();
+            if center != old_center {
+                let mut guard = self.st.borrow_mut();
+                let st = &mut *guard;
+                for (o, w) in st.objects.iter_mut().zip(st.world.iter_mut()) {
+                    o.placement.position[0] += center[0] - old_center[0];
+                    o.placement.position[1] += center[1] - old_center[1];
+                    *w = Arc::new(o.world_mesh());
+                }
             }
             self.refresh_bed();
             self.refresh_scene();
@@ -1632,6 +1696,53 @@ impl App {
     }
 
     /// The current package and the name to give it, if it is up to date.
+    /// The printer model the current package is for: the opened file's, or
+    /// the machine profile's.
+    fn package_printer_model(&self) -> Option<String> {
+        let st = self.st.borrow();
+        if st.sliced.is_some() {
+            st.sliced_model.clone()
+        } else {
+            st.profiles[0].str("printer_model").filter(|m| !m.is_empty()).map(str::to_owned)
+        }
+    }
+
+    fn wrong_printer(&self, printer: &str) -> Option<String> {
+        let sliced = self.package_printer_model()?;
+        if printer.is_empty() || sliced == printer {
+            return None;
+        }
+        let text = self.ui.global::<crate::Strings>().get_wrong_printer().to_string();
+        Some(text.replacen("{}", &sliced, 1).replace("{}", printer))
+    }
+
+    /// Picks the machine profile of printer model `model` (code or name;
+    /// empty: the `serial` tells) when the current machine is for another
+    /// supported printer: the same nozzle, else the 0.4. A `.gcode.3mf` open
+    /// as it is stays (it is not sliced again).
+    fn follow_printer(self: &Rc<Self>, model: &str, serial: &str) {
+        let Some(p) = nudl_profile::printer_for_device(model, serial) else { return };
+        let (current, nozzle, sliced) = {
+            let st = self.st.borrow();
+            let m = &st.profiles[0];
+            (m.str("printer_model").unwrap_or_default().to_owned(), m.str("nozzle_diameter").unwrap_or("0.4").to_owned(), st.sliced.is_some())
+        };
+        if current == p.model || sliced {
+            return;
+        }
+        let offered = self.catalog.borrow().browse(nudl_profile::Kind::Machine, "", "");
+        let same = format!("{} {nozzle} nozzle", p.model);
+        let name = if offered.contains(&same) { same } else { format!("{} 0.4 nozzle", p.model) };
+        self.choose_profile(Some(0), &name);
+        let picked = self.st.borrow().names[0].clone();
+        if picked == name {
+            let text = self.ui.global::<crate::Strings>().get_printer_profile().to_string();
+            let note = text.replacen("{}", p.model, 1).replacen("{}", &name, 1);
+            let more = self.st.borrow().note.clone();
+            self.set_note(if more.starts_with("Para ") { format!("{note} {more}") } else { note });
+        }
+    }
+
     fn current_package(&self) -> Option<(Arc<Vec<u8>>, String)> {
         let st = self.st.borrow();
         let (generation, bytes) = st.package.clone()?;
@@ -1688,7 +1799,7 @@ impl App {
 
     /// A saved printer becomes the one to send to; a printer found on the
     /// LAN fills the form, for its access code.
-    fn printer_picked(&self, index: i32) {
+    fn printer_picked(self: &Rc<Self>, index: i32) {
         let i = usize::try_from(index).unwrap_or(usize::MAX);
         let found = {
             let mut st = self.st.borrow_mut();
@@ -1707,13 +1818,25 @@ impl App {
             self.refresh_printers();
             return;
         }
+        self.follow_selected_printer();
         self.poll_status();
     }
 
-    fn save_printer(&self, name: &str, ip: &str, serial: &str, code: &str) {
+    /// The machine profile follows the printer chosen to send to.
+    fn follow_selected_printer(self: &Rc<Self>) {
+        let p = self.st.borrow().printer.and_then(|i| self.st.borrow().printers.get(i).cloned());
+        if let Some(p) = p {
+            self.follow_printer(printer::model_code(&p), &p.serial);
+        }
+    }
+
+    fn save_printer(self: &Rc<Self>, name: &str, ip: &str, serial: &str, code: &str) {
         {
             let mut st = self.st.borrow_mut();
-            let p = printer::new_printer(name.trim(), ip.trim(), serial.trim(), code.trim());
+            let mut p = printer::new_printer(name.trim(), ip.trim(), serial.trim(), code.trim());
+            if let Some(f) = st.found.iter().find(|q| q.serial == p.serial) {
+                printer::copy_model(&mut p, f);
+            }
             st.printers.retain(|q| q.serial != p.serial);
             st.found.retain(|q| q.serial != p.serial);
             st.printers.insert(0, p);
@@ -1724,6 +1847,7 @@ impl App {
         self.ui.set_form_ip(SharedString::new());
         self.ui.set_form_serial(SharedString::new());
         self.refresh_printers();
+        self.follow_selected_printer();
         self.poll_status();
     }
 
@@ -1768,6 +1892,10 @@ impl App {
         let Some(p) = self.st.borrow().printer.and_then(|i| self.st.borrow().printers.get(i).cloned()) else {
             return;
         };
+        if let Some(why) = printer::model_name(&p).and_then(|m| self.wrong_printer(m)) {
+            self.ui.set_send_status(why.into());
+            return;
+        }
         let before = printer::Before {
             leveling: self.ui.get_opt_leveling(),
             flow_calibration: self.ui.get_opt_flow_cali(),

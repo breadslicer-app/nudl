@@ -40,6 +40,16 @@ pub(crate) fn new_printer(name: &str, ip: &str, serial: &str, _access_code: &str
     }
 }
 
+pub(crate) fn model_code(_p: &SavedPrinter) -> &str {
+    ""
+}
+
+pub(crate) fn model_name(_p: &SavedPrinter) -> Option<&str> {
+    None
+}
+
+pub(crate) fn copy_model(_p: &mut SavedPrinter, _found: &SavedPrinter) {}
+
 pub(crate) fn load() -> Vec<SavedPrinter> {
     Vec::new()
 }

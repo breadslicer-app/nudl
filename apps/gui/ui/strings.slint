@@ -55,7 +55,6 @@ export global Strings {
     out property <string> see-all: "Ver todos…";
     out property <string> see-all-title: "Todos los perfiles compatibles";
     out property <string> see-all-search: "Buscar…";
-    out property <string> see-all-none: "Instalá Bambu Studio para ver su catálogo completo.";
     // Inspector sections, in small caps as Breadslicer's.
     out property <string> print-section: "IMPRESIÓN";
     out property <string> settings-section: "AJUSTES";
@@ -66,6 +65,10 @@ export global Strings {
     out property <string> paint-supports-off: "El modelo tiene soportes forzados pintados, pero los soportes están apagados: activalos para imprimirlos.";
     // A .gcode.3mf opened as it is.
     out property <string> sliced-section: "ARCHIVO YA CORTADO";
+    // {} = the package's printer model, then the printer's (3 times in all).
+    out property <string> wrong-printer: "Esto está cortado para la {} y la impresora es una {}: elegí el perfil de la {} y cortalo de nuevo.";
+    // {} = the printer's model, then the machine profile picked for it.
+    out property <string> printer-profile: "La impresora es una {}: perfil {}.";
     out property <string> sliced-note: "Archivo ya cortado: se envía tal cual, sin volver a cortar. Sus ajustes no se pueden cambiar; abrí un modelo para cortar de nuevo.";
     out property <string> volume-supports-off: "El modelo tiene volúmenes de forzar soporte, pero los soportes están apagados: activalos para imprimirlos.";
     // Bambu's modifiers, negative volumes and support volumes in a 3MF.
@@ -149,7 +152,6 @@ export global Strings {
     out property <string> cancel: "Cancelar";
     out property <string> lay-face-tap: "Tocá la cara que va contra la cama";
     out property <string> phone-panel: "Ajustes · Perfiles · Impresoras";
-    out property <string> phone-no-catalog:"Esta versión trae solo los perfiles del A1 de nudl (0.4, 0.20mm Standard, PLA Basic).";
     // The phone's Impresoras tab, through the PC's bridge (`ui/remote.slint`, `src/remote.rs` fills each `{}`).
     out property <string> pair-title: "Vinculá el celular con tu PC";
     out property <string> pair-help: "nudl en tu PC tiene las impresoras: desde acá las ves, les mandás lo que cortaste y mirás la cámara, también fuera de casa. En la PC abrí nudl → Impresora → Vincular celular (o corré nudl bridge pair) y tocá Leer QR (también sirve la cámara del celular).";

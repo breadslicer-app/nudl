@@ -152,6 +152,7 @@ pub fn upload(
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Uploaded, Error> {
     let info = package::plate_info(package)?;
+    printer.check_package(&info)?;
     let opts = with_ams(&info, opts);
     let file = clean_file_name(file_name);
     let remote = match opts.remote_dir.trim_matches('/') {
@@ -214,6 +215,7 @@ pub fn prepare_sd_print(printer: &Printer, path: &str, opts: &JobOptions) -> Res
     })?;
     sd.close();
     let info = package::plate_info(&bytes)?;
+    printer.check_package(&info)?;
     let opts = with_ams(&info, opts);
     Ok(Uploaded {
         file: path.trim_matches('/').to_owned(),

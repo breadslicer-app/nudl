@@ -243,6 +243,7 @@ pub(crate) fn install(ui: &MainWindow, start: bool, ticket: Option<String>) {
                 s.selected = Some(id.clone());
                 s.files.clear();
             });
+            follow_selected();
             refresh_printers();
             refresh_files();
             // The camera follows the printer shown.
@@ -354,9 +355,37 @@ fn options(r: &Remote<'_>) -> PrintOptions {
 
 /// "Enviar e imprimir" in the send sheet: what the phone sliced, to the
 /// printer shown.
+/// The machine profile follows the printer shown (an A1 mini picks the A1
+/// mini's profile).
+fn follow_selected() {
+    let printer = with_state(|s| {
+        let id = s.selected.as_ref()?;
+        s.printers.iter().find(|p| &p.id == id).map(|p| (p.model_name.clone(), p.model.clone(), p.id.clone()))
+    })
+    .flatten();
+    if let Some((name, code, serial)) = printer {
+        crate::app::follow_printer(if name.is_empty() { &code } else { &name }, &serial);
+    }
+}
+
+/// The model of the printer `id` (its name, else from its code or serial).
+fn printer_model(id: &str) -> String {
+    with_state(|s| {
+        let p = s.printers.iter().find(|p| p.id == id)?;
+        let named = (!p.model_name.is_empty()).then(|| p.model_name.clone());
+        named.or_else(|| nudl_profile::printer_for_device(&p.model, &p.id).map(|q| q.model.to_owned()))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 fn send_package() {
     let Some(id) = selected() else { return };
     let Some((bytes, stem)) = crate::app::current_package() else { return };
+    if let Some(why) = crate::app::wrong_printer(&printer_model(&id)) {
+        with_ui(|ui| ui.global::<Remote>().set_send_status(why.into()));
+        return;
+    }
     let Some(options) = with_ui(|ui| {
         let r = ui.global::<Remote>();
         r.set_send_busy(true);
@@ -421,13 +450,18 @@ fn apply(post: Post) {
         }
         Post::Link(l) => refresh_link(&l),
         Post::Printers(list) => {
-            with_state(|s| {
-                if s.selected.as_ref().is_none_or(|id| !list.iter().any(|p| &p.id == id)) {
+            let newly = with_state(|s| {
+                let newly = s.selected.as_ref().is_none_or(|id| !list.iter().any(|p| &p.id == id));
+                if newly {
                     s.selected = list.first().map(|p| p.id.clone());
                 }
                 s.printers = list;
+                newly
             });
             refresh_printers();
+            if newly == Some(true) {
+                follow_selected();
+            }
         }
         Post::Printer(p) => {
             with_state(|s| match s.printers.iter_mut().find(|q| q.id == p.id) {
