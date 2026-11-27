@@ -2,12 +2,15 @@
 // app, `apps/gui/src/android.rs`), plus what needs Java: the system file
 // picker, models opened or shared from other apps, saving to Downloads and
 // the share sheet, and installing an update (`apps/gui/src/update/phone.rs`). Models are copied into files/inbox (written as ".name",
-// renamed when complete); the Rust side polls that folder.
+// renamed when complete); the Rust side polls that folder. A pairing link (nudl://pair?..., the PC's QR code scanned with the
+// system camera) goes to files/pair-ticket the same way (`apps/gui/src/remote.rs`); it holds a secret: never log it.
 
 package com.synrgstudio.nudl;
 
 import android.app.NativeActivity;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -51,7 +54,9 @@ public class NudlActivity extends NativeActivity {
             return;
         }
         String action = intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null && "nudl".equals(intent.getData().getScheme())) {
+            writePairTicket(intent.getData().toString());
+        } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             copyToInbox(intent.getData());
         } else if (Intent.ACTION_SEND.equals(action)) {
             Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -65,6 +70,37 @@ public class NudlActivity extends NativeActivity {
                     copyToInbox(uri);
                 }
             }
+        }
+    }
+
+    /** A pairing link for the Rust side: files/pair-ticket, written whole (".pair-ticket", then renamed). */
+    private void writePairTicket(String ticket) {
+        File part = new File(getFilesDir(), ".pair-ticket");
+        try (OutputStream out = new FileOutputStream(part)) {
+            out.write(ticket.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "cannot keep the pairing link", e);
+            part.delete();
+            return;
+        }
+        if (!part.renameTo(new File(getFilesDir(), "pair-ticket"))) {
+            Log.e(TAG, "cannot move the pairing link");
+        }
+    }
+
+    /** Called from Rust: the clipboard's text ("Pegar" on the pairing card), or "" when it has none. */
+    public String clipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = cm == null ? null : cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return "";
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? "" : text.toString();
+        } catch (Exception e) {
+            Log.w(TAG, "no clipboard", e);
+            return "";
         }
     }
 

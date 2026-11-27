@@ -1,0 +1,833 @@
+// The printers of the PC's bridge (#24), driven by `apps/gui/src/remote.rs`:
+// the phone's Impresoras tab (pairing, the printers' live state, sending
+// what the phone sliced, pause/resume/stop, speed and light, the camera,
+// the SD card) and its sheets; and the desktop's "Vincular celular" panel
+// (`apps/gui/src/pairing.rs`): the QR code of a pairing ticket and the
+// paired phones.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { ButtonKind, Dot, Icon, ScButton, ScLineEdit, ScProgress } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+import { PickRow, SwitchRow, TapButton } from "phone.slint";
+
+// One printer as the tab shows it.
+export struct RemotePrinter {
+    name: string,
+    model: string,
+    online: bool,
+    // What it does ("Imprimiendo"), or why the PC does not reach it.
+    state: string,
+    offline-why: string,
+    active: bool,
+    paused: bool,
+    // -1: not known.
+    percent: int,
+    remaining: string,
+    // "Capa 57 de 140 · benchy".
+    detail: string,
+    nozzle: string,
+    bed: string,
+    // HMS codes and the print error, one per line.
+    warnings: string,
+}
+
+// A file on the printer's SD card.
+export struct RemoteFile {
+    name: string,
+    detail: string,
+    // A `.gcode.3mf` (what the printer can print as it is).
+    printable: bool,
+}
+
+// A phone paired with this PC (the desktop panel).
+export struct PairedDevice {
+    name: string,
+    detail: string,
+}
+
+export global Remote {
+    // Pairing.
+    in property <bool> paired;
+    in property <bool> pairing-busy;
+    in property <string> pair-error;
+    in-out property <string> pair-text;
+    // The system clipboard can be read (Android).
+    in property <bool> can-paste;
+    // The PC and the path to it.
+    in property <string> pc-name;
+    in property <bool> connected;
+    in property <bool> relayed;
+    in property <string> link-text;
+    in property <[RemotePrinter]> printers;
+    in property <int> selected: -1;
+    // How the last command went.
+    in property <string> note;
+    // The send sheet and its switches (the desktop's defaults; flow
+    // calibration turns itself off after a send).
+    in-out property <bool> send-sheet;
+    in-out property <bool> opt-leveling: true;
+    in-out property <bool> opt-flow-cali: false;
+    in-out property <bool> opt-vibration: true;
+    in-out property <bool> opt-timelapse: false;
+    in property <bool> send-busy;
+    in property <float> send-progress;
+    in property <string> send-status;
+    // The camera: the switch, the latest frame.
+    in-out property <bool> camera-on;
+    in property <image> frame;
+    in property <bool> has-frame;
+    in property <string> camera-note;
+    // The SD card.
+    in property <[RemoteFile]> files;
+    in property <bool> files-listed;
+    in property <bool> files-busy;
+    in property <string> files-status;
+    // What asks first: 0 nothing, 1 stop, 2 delete a file, 3 print a file, 4 unpair.
+    in-out property <int> confirm;
+    in-out property <int> confirm-file: -1;
+
+    callback pair(string);
+    callback paste();
+    callback unpair();
+    callback retry();
+    callback pick(int);
+    callback send();
+    callback pause();
+    callback resume();
+    callback stop();
+    // 1 silent … 4 ludicrous.
+    callback speed(int);
+    callback light(bool);
+    // The camera in sight or not (the tab shown and the switch on).
+    callback camera(bool);
+    callback refresh-files();
+    callback print-file(int);
+    callback delete-file(int);
+}
+
+// A card of the tab: a title and what it holds.
+component RemoteCard inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    border-radius: Theme.radius-lg;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        if root.title != "": HorizontalLayout {
+            spacing: 10px;
+            if root.icon != "": Icon {
+                commands: root.icon;
+                size: 20px;
+                y: (parent.height - self.height) / 2;
+                color: Theme.text-muted;
+            }
+            Text {
+                text: root.title;
+                font-size: Theme.font-lg;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+}
+
+component Line inherits Text {
+    font-size: Theme.font;
+    color: Theme.text-soft;
+    wrap: word-wrap;
+}
+
+// Not paired: how to, and the field to paste a code into.
+component PairCard inherits RemoteCard {
+    title: Strings.pair-title;
+    icon: Icons.printer;
+    Line { text: Strings.pair-help; }
+    HorizontalLayout {
+        spacing: 8px;
+        ScLineEdit {
+            height: 44px;
+            placeholder-text: Strings.pair-paste;
+            text <=> Remote.pair-text;
+            enabled: !Remote.pairing-busy;
+            accepted(t) => { Remote.pair(t); }
+        }
+        if Remote.can-paste: TapButton {
+            icon: Icons.import;
+            label: Strings.pair-paste;
+            enabled: !Remote.pairing-busy;
+            clicked => { Remote.paste(); }
+        }
+    }
+    ScButton {
+        text: Remote.pairing-busy ? Strings.pair-busy : Strings.pair-go;
+        icon: Icons.check;
+        kind: ButtonKind.primary;
+        button-height: 44px;
+        enabled: !Remote.pairing-busy && Remote.pair-text != "";
+        clicked => { Remote.pair(Remote.pair-text); }
+    }
+    if Remote.pairing-busy: ScProgress { indeterminate: true; }
+    if Remote.pair-error != "": Text {
+        text: Remote.pair-error;
+        font-size: Theme.font;
+        color: Theme.danger;
+        wrap: word-wrap;
+    }
+}
+
+// The PC: its name, the path (direct or relay, its rtt), unpairing.
+component PcRow inherits Rectangle {
+    height: 52px;
+    border-radius: Theme.radius-lg;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Dot {
+            y: (parent.height - self.height) / 2;
+            tint: Remote.connected ? (Remote.relayed ? Theme.warning : Theme.success) : Theme.danger;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: Remote.pc-name;
+                font-size: Theme.font-lg;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: Remote.link-text;
+                font-size: Theme.font-sm;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+        if !Remote.connected: ScButton {
+            y: (parent.height - self.height) / 2;
+            text: Strings.link-retry;
+            button-height: 40px;
+            clicked => { Remote.retry(); }
+        }
+        ScButton {
+            y: (parent.height - self.height) / 2;
+            text: Strings.unpair;
+            kind: ButtonKind.ghost;
+            button-height: 40px;
+            clicked => { Remote.confirm = 4; }
+        }
+    }
+}
+
+// A big state line, a bar while printing, temperatures and warnings.
+component PrinterCard inherits RemoteCard {
+    in property <RemotePrinter> p;
+    in property <bool> can-send;
+    callback pick-speed();
+
+    title: root.p.name + (root.p.model != "" ? " · " + root.p.model : "");
+    icon: Icons.printer;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.p.state;
+            font-size: 20px;
+            font-weight: 600;
+            color: root.p.online ? Theme.text : Theme.warning;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.p.active && root.p.percent >= 0: Text {
+            text: root.p.percent + "%";
+            font-size: 20px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    if root.p.offline-why != "": Text {
+        text: root.p.offline-why;
+        font-size: Theme.font-sm;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    if root.p.active: ScProgress {
+        height: 6px;
+        progress: root.p.percent >= 0 ? root.p.percent / 100 : 0;
+        indeterminate: root.p.percent < 0;
+    }
+    if root.p.active && (root.p.remaining != "" || root.p.detail != ""): Text {
+        text: root.p.remaining + (root.p.remaining != "" && root.p.detail != "" ? " · " : "") + root.p.detail;
+        font-size: Theme.font;
+        color: Theme.text-soft;
+        wrap: word-wrap;
+    }
+    if root.p.nozzle != "" || root.p.bed != "": Text {
+        text: root.p.nozzle + (root.p.nozzle != "" && root.p.bed != "" ? "   ·   " : "") + root.p.bed;
+        font-size: Theme.font;
+        color: Theme.text-soft;
+    }
+    if root.p.warnings != "": Rectangle {
+        height: warn.preferred-height + 16px;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.warning;
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            Icon {
+                commands: Icons.warning;
+                size: 18px;
+                color: Theme.warning;
+            }
+            warn := Text {
+                text: root.p.warnings;
+                font-size: Theme.font-sm;
+                color: Theme.warning;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+    // While printing: pause or resume, stop (asks first), speed.
+    if root.p.active: HorizontalLayout {
+        spacing: 8px;
+        ScButton {
+            horizontal-stretch: 1;
+            text: root.p.paused ? Strings.resume : Strings.pause;
+            button-height: 48px;
+            enabled: Remote.connected;
+            clicked => {
+                if (root.p.paused) {
+                    Remote.resume();
+                } else {
+                    Remote.pause();
+                }
+            }
+        }
+        ScButton {
+            horizontal-stretch: 1;
+            text: Strings.stop;
+            icon: Icons.close;
+            button-height: 48px;
+            enabled: Remote.connected;
+            clicked => { Remote.confirm = 1; }
+        }
+    }
+    if root.p.active: PickRow {
+        label: Strings.speed;
+        value: Strings.speed-pick;
+        enabled: Remote.connected;
+        clicked => { root.pick-speed(); }
+    }
+    if root.p.online: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: Strings.light;
+            font-size: Theme.font-lg;
+            color: Theme.text-soft;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        ScButton {
+            text: Strings.light-on;
+            button-height: 44px;
+            enabled: Remote.connected;
+            clicked => { Remote.light(true); }
+        }
+        ScButton {
+            text: Strings.light-off;
+            button-height: 44px;
+            enabled: Remote.connected;
+            clicked => { Remote.light(false); }
+        }
+    }
+    if Remote.note != "": Text {
+        text: Remote.note;
+        font-size: Theme.font-sm;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    ScButton {
+        text: Strings.send-sliced;
+        icon: Icons.printer;
+        kind: ButtonKind.primary;
+        button-height: 48px;
+        enabled: Remote.connected && root.p.online && !root.p.active;
+        clicked => { Remote.send-sheet = true; }
+    }
+    if !root.can-send && !root.p.active: Text {
+        text: Strings.send-need-slice;
+        font-size: Theme.font-sm;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+// The live view: only while the switch is on and the tab in sight.
+component CameraCard inherits RemoteCard {
+    SwitchRow {
+        label: Strings.camera;
+        checked <=> Remote.camera-on;
+    }
+    if Remote.camera-on: Rectangle {
+        // The A1's camera is 1536×1080.
+        height: self.width * 1080 / 1536;
+        background: Theme.well;
+        border-radius: Theme.radius;
+        clip: true;
+        if Remote.has-frame: Image {
+            width: parent.width;
+            height: parent.height;
+            source: Remote.frame;
+            image-fit: contain;
+        }
+        if !Remote.has-frame: Text {
+            text: Strings.camera-waiting;
+            font-size: Theme.font;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if Remote.camera-on && Remote.camera-note != "": Text {
+        text: Remote.camera-note;
+        font-size: Theme.font-sm;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+// The SD card: print again, delete (both ask first).
+component FilesCard inherits RemoteCard {
+    title: Strings.files-title;
+    icon: Icons.folder;
+    ScButton {
+        text: Remote.files-listed ? Strings.files-refresh : Strings.files-list;
+        icon: Icons.history;
+        button-height: 44px;
+        enabled: Remote.connected && !Remote.files-busy;
+        clicked => { Remote.refresh-files(); }
+    }
+    if Remote.files-busy: ScProgress { indeterminate: true; }
+    if Remote.files-status != "": Text {
+        text: Remote.files-status;
+        font-size: Theme.font-sm;
+        color: Theme.danger;
+        wrap: word-wrap;
+    }
+    if Remote.files-listed && Remote.files.length == 0 && !Remote.files-busy: Text {
+        text: Strings.files-empty;
+        font-size: Theme.font;
+        color: Theme.text-muted;
+    }
+    for f[i] in Remote.files: Rectangle {
+        height: 56px;
+        border-radius: Theme.radius;
+        background: Theme.well;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 4px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: f.name;
+                    font-size: Theme.font;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: f.detail;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+            if f.printable: TapButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.printer;
+                label: Strings.files-print;
+                enabled: Remote.connected;
+                clicked => {
+                    Remote.confirm-file = i;
+                    Remote.confirm = 3;
+                }
+            }
+            TapButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.trash;
+                label: Strings.files-delete;
+                enabled: Remote.connected;
+                clicked => {
+                    Remote.confirm-file = i;
+                    Remote.confirm = 2;
+                }
+            }
+        }
+    }
+}
+
+// The Impresoras tab's page (inside the panel's Flickable, as a column).
+export component PhonePrinters inherits VerticalLayout {
+    // A package is sliced and up to date.
+    in property <bool> can-send;
+    // Opens the speed list (the phone's bottom sheet lives in main.slint).
+    callback pick-speed();
+    spacing: 8px;
+
+    if !Remote.paired: PairCard { }
+    if Remote.paired: PcRow { }
+    if Remote.paired && Remote.connected && Remote.printers.length == 0: Line {
+        text: Strings.no-remote-printers;
+    }
+    // Several printers: a row each to pick from.
+    if Remote.paired && Remote.printers.length > 1: HorizontalLayout {
+        spacing: 6px;
+        for p[i] in Remote.printers: ScButton {
+            horizontal-stretch: 1;
+            text: p.name;
+            kind: i == Remote.selected ? ButtonKind.primary : ButtonKind.normal;
+            button-height: 40px;
+            clicked => { Remote.pick(i); }
+        }
+    }
+    if Remote.paired && Remote.selected >= 0 && Remote.selected < Remote.printers.length: PrinterCard {
+        p: Remote.printers[Remote.selected];
+        can-send: root.can-send;
+        pick-speed => { root.pick-speed(); }
+    }
+    if Remote.paired && Remote.selected >= 0 && Remote.printers[Remote.selected].online: CameraCard { }
+    if Remote.paired && Remote.selected >= 0 && Remote.printers[Remote.selected].online: FilesCard { }
+}
+
+// The send sheet and the confirmations, over the whole window.
+export component PhoneRemoteSheets inherits Rectangle {
+    in property <bool> can-send;
+    in property <length> bottom-inset;
+    // What the result bar says ("1h 12m · 14.2 g").
+    in property <string> summary;
+
+    // The send sheet, from the bottom.
+    if Remote.send-sheet: Rectangle {
+        Rectangle {
+            background: Theme.ground;
+            opacity: 0.55;
+            TouchArea {
+                clicked => {
+                    if (!Remote.send-busy) {
+                        Remote.send-sheet = false;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - self.height;
+            height: send-page.preferred-height + root.bottom-inset;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            border-radius: Theme.radius-lg;
+            TouchArea { }
+            send-page := VerticalLayout {
+                y: 0;
+                height: parent.height - root.bottom-inset;
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: Strings.send-title;
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: (Remote.selected >= 0 && Remote.selected < Remote.printers.length ? Remote.printers[Remote.selected].name : "")
+                                + (root.summary != "" ? " · " + root.summary : "");
+                            font-size: Theme.font-sm;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                    TapButton {
+                        icon: Icons.close;
+                        label: Strings.close;
+                        enabled: !Remote.send-busy;
+                        clicked => { Remote.send-sheet = false; }
+                    }
+                }
+                Text {
+                    text: Strings.print-options;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    letter-spacing: 1px;
+                    color: Theme.text-faint;
+                }
+                SwitchRow {
+                    label: Strings.opt-leveling;
+                    checked <=> Remote.opt-leveling;
+                }
+                SwitchRow {
+                    label: Strings.opt-vibration;
+                    checked <=> Remote.opt-vibration;
+                }
+                SwitchRow {
+                    label: Strings.opt-flow-cali-short;
+                    checked <=> Remote.opt-flow-cali;
+                }
+                SwitchRow {
+                    label: Strings.opt-timelapse;
+                    checked <=> Remote.opt-timelapse;
+                }
+                Text {
+                    text: Strings.flow-cali-note;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if Remote.send-busy: ScProgress {
+                    height: 6px;
+                    progress: Remote.send-progress;
+                }
+                if Remote.send-status != "": Text {
+                    text: Remote.send-status;
+                    font-size: Theme.font;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                if !root.can-send: Text {
+                    text: Strings.send-need-slice;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                ScButton {
+                    text: Strings.send-now;
+                    icon: Icons.printer;
+                    kind: ButtonKind.primary;
+                    button-height: 52px;
+                    enabled: root.can-send && Remote.connected && !Remote.send-busy
+                        && Remote.selected >= 0 && Remote.selected < Remote.printers.length
+                        && Remote.printers[Remote.selected].online && !Remote.printers[Remote.selected].active;
+                    clicked => { Remote.send(); }
+                }
+            }
+        }
+    }
+
+    // Stop, delete, print a file, unpair: asked first.
+    if Remote.confirm > 0: Rectangle {
+        Rectangle {
+            background: Theme.ground;
+            opacity: 0.6;
+            TouchArea {
+                clicked => { Remote.confirm = 0; }
+            }
+        }
+        Rectangle {
+            x: 24px;
+            width: parent.width - 48px;
+            height: ask.preferred-height;
+            y: (parent.height - self.height) / 2;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            border-radius: Theme.radius-lg;
+            TouchArea { }
+            ask := VerticalLayout {
+                padding: 16px;
+                spacing: 16px;
+                Text {
+                    text: Remote.confirm == 1 ? Strings.stop-ask
+                        : Remote.confirm == 2 ? Strings.files-delete-ask
+                        : Remote.confirm == 3 ? Strings.files-print-ask
+                        : Strings.unpair-ask;
+                    font-size: Theme.font-lg;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if (Remote.confirm == 2 || Remote.confirm == 3) && Remote.confirm-file >= 0 && Remote.confirm-file < Remote.files.length: Text {
+                    text: Remote.files[Remote.confirm-file].name;
+                    font-size: Theme.font;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    ScButton {
+                        text: Strings.cancel;
+                        button-height: 44px;
+                        clicked => { Remote.confirm = 0; }
+                    }
+                    ScButton {
+                        text: Remote.confirm == 1 ? Strings.stop
+                            : Remote.confirm == 2 ? Strings.files-delete
+                            : Remote.confirm == 3 ? Strings.files-print
+                            : Strings.unpair;
+                        kind: ButtonKind.primary;
+                        button-height: 44px;
+                        clicked => {
+                            if (Remote.confirm == 1) {
+                                Remote.stop();
+                            } else if (Remote.confirm == 2) {
+                                Remote.delete-file(Remote.confirm-file);
+                            } else if (Remote.confirm == 3) {
+                                Remote.print-file(Remote.confirm-file);
+                            } else {
+                                Remote.unpair();
+                            }
+                            Remote.confirm = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- The desktop: "Vincular celular" ----------
+
+export global PcPair {
+    in property <bool> busy;
+    in property <image> qr;
+    in property <bool> has-qr;
+    in property <string> countdown;
+    in property <string> status;
+    in property <[PairedDevice]> devices;
+    // Asks the running bridge for a ticket (and lists the paired phones).
+    callback start();
+    callback revoke(int);
+    callback closed();
+}
+
+export component PcPairPanel inherits Rectangle {
+    callback close();
+    background: Theme.raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+    preferred-height: col.preferred-height;
+    col := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Strings.pc-pair-title;
+                font-size: Theme.font-lg;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            ScButton {
+                text: Strings.close;
+                icon: Icons.close;
+                kind: ButtonKind.ghost;
+                clicked => { root.close(); }
+            }
+        }
+        Text {
+            text: Strings.pc-pair-help;
+            font-size: Theme.font-sm;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        if PcPair.has-qr: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 240px;
+                height: 240px;
+                // A QR code reads dark on light, whatever the theme.
+                background: #ffffff;
+                border-radius: Theme.radius;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: PcPair.qr;
+                    image-fit: contain;
+                    image-rendering: pixelated;
+                }
+            }
+        }
+        if PcPair.busy: ScProgress { indeterminate: true; }
+        if PcPair.countdown != "": Text {
+            text: PcPair.countdown;
+            font-size: Theme.font;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        if PcPair.status != "": Text {
+            text: PcPair.status;
+            font-size: Theme.font-sm;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        ScButton {
+            text: Strings.pc-pair-new;
+            icon: Icons.rotate;
+            enabled: !PcPair.busy;
+            clicked => { PcPair.start(); }
+        }
+        Text {
+            text: Strings.pc-devices;
+            font-size: 10.5px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            color: Theme.text-faint;
+        }
+        if PcPair.devices.length == 0: Text {
+            text: Strings.pc-no-devices;
+            font-size: Theme.font-sm;
+            color: Theme.text-faint;
+        }
+        for d[i] in PcPair.devices: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: d.name;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: d.detail;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+            ScButton {
+                horizontal-stretch: 0;
+                text: Strings.pc-revoke;
+                icon: Icons.trash;
+                clicked => { PcPair.revoke(i); }
+            }
+        }
+    }
+}

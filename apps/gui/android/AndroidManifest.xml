@@ -31,6 +31,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The pairing QR of the PC's bridge (nudl://pair?...): scanned with the system camera, it opens nudl. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nudl" android:host="pair" />
+            </intent-filter>
             <!-- "Abrir con" and "Compartir" for STL, OBJ and 3MF (file managers often say octet-stream). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

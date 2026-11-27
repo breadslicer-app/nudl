@@ -12,9 +12,10 @@ import {
 import { Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton } from "phone.slint";
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
+import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Strings, Updater }
+export { PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -202,12 +203,16 @@ export component MainWindow inherits Window {
     property <length> phone-folded: 44px;
     in-out property <bool> phone-panel-open: true;
     property <length> phone-panel-target: root.phone-panel-open ? Math.max(root.phone-folded, root.phone-avail - root.phone-open-vp) : root.phone-folded;
-    // What shows while it slides; the view renders at its final size.
-    property <length> phone-panel-height: root.phone-panel-target;
+    // What shows while it slides; the view renders at its final size. The
+    // Impresoras tab takes the 3D view's place too (the view keeps its size
+    // underneath, so nothing renders anew).
+    property <length> phone-panel-height: root.phone-tab == 2 && root.phone-panel-open ? root.phone-avail : root.phone-panel-target;
     animate phone-panel-height { duration: 220ms; easing: ease-out; }
     property <length> phone-vp-height: root.phone-avail - root.phone-panel-target;
     // The selected object's sheet (place, turn, scale, copies).
     in-out property <bool> phone-object-sheet;
+    // How far the settings panel's page is scrolled (the screenshot run sets it).
+    in-out property <length> phone-page-y;
     // The selected object's copies, itself included.
     in property <int> copies: 1;
     // Where the turning handle and the bed's "FRENTE" show in the 3D view.
@@ -408,12 +413,19 @@ export component MainWindow inherits Window {
     public function close-popups() {
         browse-popup.close();
         printer-popup.close();
+        pair-popup.close();
     }
 
     /// Opens the printer dialog.
     public function show-printer() {
         root.printer-dialog-opened();
         printer-popup.show();
+    }
+
+    /// Opens "Vincular celular" as it is (for the screenshot run).
+    public function show-pair() {
+        printer-popup.close();
+        pair-popup.show();
     }
 
     /// Gives the keyboard to the window's shortcuts.
@@ -566,6 +578,16 @@ export component MainWindow inherits Window {
                         color: Theme.text;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
+                    }
+                    ScButton {
+                        text: Strings.pc-pair;
+                        icon: Icons.plus;
+                        enabled: root.send-available;
+                        clicked => {
+                            printer-popup.close();
+                            PcPair.start();
+                            pair-popup.show();
+                        }
                     }
                     ScButton {
                         text: root.discovering ? Strings.discovering : Strings.discover;
@@ -729,6 +751,21 @@ export component MainWindow inherits Window {
                     enabled: root.can-export && !root.send-busy;
                     clicked => { root.send-to-connect(); }
                 }
+            }
+        }
+    }
+
+    // "Vincular celular": the QR code of a pairing ticket, the paired phones.
+    pair-popup := PopupWindow {
+        x: root.width - Theme.inspector-width - 408px;
+        y: Theme.topbar-height + 8px;
+        width: 400px;
+        height: min(pair-panel.preferred-height, root.height - self.y - 8px);
+        close-policy: PopupClosePolicy.no-auto-close;
+        pair-panel := PcPairPanel {
+            close => {
+                PcPair.closed();
+                pair-popup.close();
             }
         }
     }
@@ -1979,6 +2016,9 @@ export component MainWindow inherits Window {
         property <int> sheet-current;
         // "Borrar todo" asks first.
         property <bool> confirm-clear;
+        // The printer's camera streams only while it is in sight.
+        property <bool> camera-live: root.phone-tab == 2 && root.phone-panel-open && Remote.paired && Remote.camera-on;
+        changed camera-live => { Remote.camera(self.camera-live); }
 
         function open-sheet(kind: int, title: string, options: [string], current: int) {
             phone-ui.sheet-kind = kind;
@@ -2007,6 +2047,8 @@ export component MainWindow inherits Window {
             } else if (phone-ui.sheet-kind == 4) {
                 root.brim-index = i;
                 root.brim-picked(i);
+            } else if (phone-ui.sheet-kind == 5) {
+                Remote.speed(i + 1);
             }
         }
 
@@ -2358,6 +2400,7 @@ export component MainWindow inherits Window {
                     // The tab's page.
                     page-flick := Flickable {
                         y: 70px;
+                        content-y <=> root.phone-page-y;
                         width: parent.width;
                         height: Math.max(0px, parent.height - 70px);
                         content-height: page.preferred-height;
@@ -2454,37 +2497,10 @@ export component MainWindow inherits Window {
                             }
                             if root.phone-tab == 1: UpdateRows {}
 
-                            // Issue #24: the printers of the PC's bridge.
-                            if root.phone-tab == 2: Rectangle {
-                                height: printers-text.preferred-height + 72px;
-                                border-radius: Theme.radius-lg;
-                                background: Theme.card;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                Icon {
-                                    x: 14px;
-                                    y: 16px;
-                                    commands: Icons.printer;
-                                    size: 22px;
-                                    color: Theme.text-muted;
-                                }
-                                Text {
-                                    x: 48px;
-                                    y: 16px;
-                                    text: Strings.phone-printers-title;
-                                    font-size: Theme.font-lg;
-                                    font-weight: 600;
-                                    color: Theme.text;
-                                }
-                                printers-text := Text {
-                                    x: 14px;
-                                    y: 50px;
-                                    width: parent.width - 28px;
-                                    text: Strings.phone-printers-soon;
-                                    font-size: Theme.font;
-                                    color: Theme.text-soft;
-                                    wrap: word-wrap;
-                                }
+                            // Issue #24: the printers of the PC's bridge (`ui/remote.slint`).
+                            if root.phone-tab == 2: PhonePrinters {
+                                can-send: root.can-export;
+                                pick-speed => { phone-ui.open-sheet(5, Strings.speed, Strings.speeds, -1); }
                             }
                         }
                     }
@@ -2789,6 +2805,15 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+
+        // Sending to a printer of the PC's bridge, and what asks first there.
+        PhoneRemoteSheets {
+            width: root.width;
+            height: root.height;
+            can-send: root.can-export;
+            bottom-inset: root.safe-area-insets.bottom;
+            summary: root.time-text != "" ? root.time-text + " · " + root.weight-text : "";
         }
 
         // A list to choose from, from the bottom.

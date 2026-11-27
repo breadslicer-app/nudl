@@ -53,6 +53,12 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     });
 }
 
+/// The package to send and its name, when one is sliced and up to date
+/// (the phone's Impresoras tab, `remote.rs`).
+pub(crate) fn current_package() -> Option<(Arc<Vec<u8>>, String)> {
+    APP.with(|a| a.borrow().as_ref().and_then(|app| app.current_package()))
+}
+
 /// What a press in the 3D view started.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -2098,6 +2104,15 @@ impl App {
                 self.ui.set_send_busy(false);
                 self.ui.set_send_status("".into());
                 self.ui.invoke_close_popups();
+                // "Vincular celular", made up; with `NUDL_PAIR_SHOT_LIVE` set,
+                // the running bridge's real code and paired phones.
+                #[cfg(not(target_os = "android"))]
+                if std::env::var_os("NUDL_PAIR_SHOT_LIVE").is_some() {
+                    self.ui.global::<crate::ui::PcPair>().invoke_start();
+                } else {
+                    crate::pairing::demo();
+                }
+                self.ui.invoke_show_pair();
                 // AMS: a second filament in red, the middle object on it.
                 self.slot_add();
                 self.slot_colour(1, 2);
@@ -2106,6 +2121,8 @@ impl App {
                 wait = Duration::from_millis(2500);
             }
             8 => {
+                save("pair.png");
+                self.ui.invoke_close_popups();
                 save("ams-plate.png");
                 self.ui.set_show_paths(true);
                 self.ui.set_colour_by_filament(true);
@@ -2191,6 +2208,20 @@ impl App {
     /// plate by touch: an object selected (handle, actions, the bed's
     /// front), its sheet, 4 copies, the bed filled, the panel folded.
     fn phone_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        if crate::remote::running() {
+            match crate::remote::live_shot(step, save) {
+                Some((next, wait)) => {
+                    if let Some(s) = self.shots.borrow_mut().as_mut() {
+                        s.step = next;
+                    }
+                    self.next_shot(wait);
+                }
+                None => {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            return;
+        }
         let mut wait = Duration::from_millis(500);
         match step {
             0 => {
@@ -2254,6 +2285,34 @@ impl App {
             }
             10 => {
                 save("phone-sliced.png");
+                // The Impresoras tab with made-up states of the PC's bridge
+                // (`remote::demo`): paired with a printer idle, printing,
+                // its camera, the send sheet, a refused pairing.
+                self.ui.set_phone_tab(2);
+                crate::remote::demo(1);
+            }
+            11 => {
+                save("phone-remote-idle.png");
+                crate::remote::demo(2);
+            }
+            12 => {
+                save("phone-remote-printing.png");
+                crate::remote::demo(3);
+                // Down to the camera.
+                self.ui.set_phone_page_y(-420.0);
+                wait = Duration::from_millis(800);
+            }
+            13 => {
+                save("phone-remote-camera.png");
+                self.ui.set_phone_page_y(0.0);
+                crate::remote::demo(4);
+            }
+            14 => {
+                save("phone-remote-send.png");
+                crate::remote::demo(5);
+            }
+            15 => {
+                save("phone-remote-pair-error.png");
                 let _ = slint::quit_event_loop();
                 return;
             }

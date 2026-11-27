@@ -29,9 +29,8 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 - [#18](018-control-completo-por-mqtt.md) Control completo por MQTT: probarlo en el A1 real
 - [#22](022-relevo-propio-iroh-relay-en-un-vps.md) Relevo propio (iroh-relay en un VPS)
-- [#24](024-android-pestana-impresoras-a-traves-del-puente.md) Android: pestaña Impresoras a través del puente
 - [#25](025-android-abrir-modelos-desde-compartir-archivos-y-m.md) Android: abrir modelos desde "Compartir", archivos y MakerWorld
-- [#26](026-notificaciones-en-el-celular.md) Notificaciones en el celular (depende de #24)
+- [#26](026-notificaciones-en-el-celular.md) Notificaciones en el celular
 
 ## M4 · Limpieza de cama y cola de impresión
 
@@ -46,7 +45,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#33](033-terminos-privacidad-y-descargo-de-responsabilidad.md) Términos, privacidad y descargo de responsabilidad
 - [#34](034-distribucion-instalador-de-windows-apk-google-play.md) Distribución: instalador firmado y Google Play
 - [#35](035-otras-impresoras-bambu-a1-mini-p1s-p1p-x1c.md) Otras impresoras Bambu: A1 mini, P1S/P1P, X1C (depende de #2)
-- [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #24, #27, #30)
+- [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #27, #30)
 - [#37](037-sitio-web-y-guia-de-uso.md) Sitio web y guía de uso (depende de #32)
 - [#40](040-publicar-la-primera-version.md) Publicar la primera versión (instalador de Windows y APK) y estrenar el actualizador
 

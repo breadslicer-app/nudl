@@ -38,6 +38,8 @@ sha2.workspace = true
 # The updater (`src/update.rs`): GitHub's releases over HTTPS (rustls on ring, Mozilla's roots built in).
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+# The printer's camera through the bridge (#24): its JPEG frames, decoded for Slint.
+zune-jpeg = "0.5"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 nudl-bridge.workspace = true
@@ -56,10 +58,12 @@ slint = { version = "1.18.1", default-features = false, features = [
 ] }
 
 # Android: Slint's android-activity backend (NativeActivity), Skia on the
-# app's own wgpu device (Vulkan). No LAN sending (the phone reaches the
-# printers through the PC's bridge, issue #24) and no file dialogs (the
-# system picker, through `android/java`).
+# app's own wgpu device (Vulkan). No LAN sending: the phone reaches the
+# printers through the PC's bridge over iroh (issue #24, the bridge's
+# `remote` client without the daemon). No file dialogs (the system picker,
+# through `android/java`).
 [target.'cfg(target_os = "android")'.dependencies]
+nudl-bridge = { workspace = true, default-features = false, features = ["remote"] }
 jni = "0.22"
 libc = "0.2"
 # A library Android dlopens cannot use initial-exec TLS (mimalloc's default).

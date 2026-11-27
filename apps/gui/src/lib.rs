@@ -5,13 +5,17 @@
 //! library is the APK's `libnudl_gui.so` and `android::android_main` starts
 //! it with the phone layout (`ui/phone.slint`). Both share the whole app
 //! (`app.rs`): only `platform` (files, dialogs, where the state lives) and
-//! `printer` (LAN sending, desktop only) differ.
+//! `printer` (LAN sending, desktop only) differ. The phone's printers go
+//! through the PC's bridge over iroh (`remote`, both builds: the desktop
+//! runs it with `--phone`); the desktop pairs phones (`pairing`).
 
 mod app;
 mod camera;
 mod catalog;
 mod geometry;
 mod paint;
+#[cfg(not(target_os = "android"))]
+mod pairing;
 mod pick;
 mod platform;
 #[cfg(not(target_os = "android"))]
@@ -19,6 +23,7 @@ mod printer;
 #[cfg(target_os = "android")]
 #[path = "printer_off.rs"]
 mod printer;
+mod remote;
 mod render;
 mod settings;
 mod sliced;
@@ -142,6 +147,8 @@ struct Launch {
     /// `--export <file>`: write the first package sliced there and quit.
     export: Option<PathBuf>,
     sets: Vec<(String, String)>,
+    /// `--pair <ticket>`: the phone layout pairs with it first.
+    pair: Option<String>,
 }
 
 /// Builds the window and the app on a Slint platform already selected.
@@ -151,14 +158,20 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     ui.set_phone(launch.phone);
     // Screenshot runs never ask GitHub.
     update::install(&ui, launch.screenshot.is_none());
+    // The phone's printers: a screenshot run shows made-up states instead.
+    // `--pair` with screenshots shows the real thing (`remote::live_shot`).
+    let live = launch.screenshot.is_none() || launch.pair.is_some();
+    remote::install(&ui, launch.phone && live, launch.pair);
+    #[cfg(not(target_os = "android"))]
+    pairing::install(&ui);
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(gpu.device.clone(), gpu.queue.clone(), &bed);
     Ok(app::App::install(ui, renderer, catalog, launch.started, launch.screenshot, launch.export, &launch.sets))
 }
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
-/// [--phone] [--screenshot <dir> [--layer <n>] [--only paint]] [--export
-/// <file.gcode.3mf>]`.
+/// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
+/// [--only paint]] [--export <file.gcode.3mf>]`.
 ///
 /// `--set` changes an option as the Avanzado list does. With `--screenshot`
 /// the app opens the model, takes screenshots of the Lite panel, the
@@ -167,7 +180,8 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 /// objects, the printer dialog and support painting (scripted strokes, the
 /// smart fill, the supports sliced) into `<dir>`, and quits; `--only paint`
 /// takes the painting shots only. `--phone` shows the Android layout in a
-/// phone-sized window (with `--screenshot`: its own shots). `--export`
+/// phone-sized window (with `--screenshot`: its own shots); `--pair` pairs
+/// its Impresoras tab with a bridge's ticket (implies `--phone`). `--export`
 /// slices the model as the app does (from the default profiles, whatever
 /// was saved), writes the package and quits.
 #[cfg(not(target_os = "android"))]
@@ -180,12 +194,17 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     let mut only_paint = false;
     let mut phone = false;
     let mut export = None;
+    let mut pair = None;
     let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--open" => open.extend(args.next().map(PathBuf::from)),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--phone" => phone = true,
+            "--pair" => {
+                phone = true;
+                pair = args.next();
+            }
             "--export" => export = args.next().map(PathBuf::from),
             "--set" => {
                 let kv = args.next().unwrap_or_default();
@@ -221,6 +240,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
             screenshot: screenshot.map(|dir| (dir, shot_layer, only_paint)),
             export,
             sets,
+            pair,
         },
     )?;
     if phone {

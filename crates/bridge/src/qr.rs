@@ -42,6 +42,19 @@ pub fn terminal(text: &str) -> io::Result<String> {
     Ok(out)
 }
 
+/// The code's modules, row by row (`true` = dark), and its side, without a
+/// quiet zone: for an app to draw it.
+///
+/// # Errors
+///
+/// When the text does not fit in a QR code.
+pub fn modules(text: &str) -> io::Result<(usize, Vec<bool>)> {
+    let qr = code(text)?;
+    let size = qr.size();
+    let dark = (0..size).flat_map(|y| (0..size).map(move |x| (x, y))).map(|(x, y)| qr.get_module(x, y));
+    Ok((usize::try_from(size).unwrap_or(0), dark.collect()))
+}
+
 /// Writes the code as a grayscale PNG, `scale` pixels per module.
 ///
 /// # Errors
@@ -87,6 +100,9 @@ mod tests {
         png(&text, &path, 4).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.starts_with(b"\x89PNG"));
+        let (side, dark) = modules(&text).unwrap();
+        assert_eq!(dark.len(), side * side);
+        assert!(dark[0] && dark[side - 1], "finder patterns in the corners");
         let _ = std::fs::remove_file(&path);
     }
 }

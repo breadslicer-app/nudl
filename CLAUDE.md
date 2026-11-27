@@ -34,8 +34,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   (`apps/gui/src/sliced.rs`: its G-code back as paths, header time/weight) and is exported or sent as it is.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
-  object selected, its sheet, 4 copies, the bed filled, the panel folded; the `touch:` log line drives tap, drag, the
-  turning handle and a two-finger twist as fingers would). adb can't multi-touch: test twists on the phone by hand.
+  object selected, its sheet, 4 copies, the bed filled, the panel folded, the Impresoras tab with made-up states; the
+  `touch:` log line drives tap, drag, the turning handle and a two-finger twist as fingers would). adb can't
+  multi-touch: test twists on the phone by hand.
 - Android APK: `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
   [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
   profile, not debuggable, signed with the release key below). Toolchain in `D:\android` (SDK with NDK 29, build-tools
@@ -64,7 +65,7 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   needs one uninstall before the first release APK.
 - The app is the `nudl_gui` library (`apps/gui/src/lib.rs`): the desktop binary calls `run_desktop`, Android loads it
   as `libnudl_gui.so` (`android.rs`, Java side in `apps/gui/android/`). What differs lives in `platform.rs` (files,
-  dialogs) and `printer.rs`/`printer_off.rs` (no `nudl-send`/`nudl-bridge` on Android). The phone layout is the `if root.phone`
+  dialogs) and `printer.rs`/`printer_off.rs` (no `nudl-send` on Android: its printers are the bridge's, below). The phone layout is the `if root.phone`
   tree at the end of `main.slint` (touch controls in `ui/phone.slint`); the desktop tree only hides, so `MainWindow`'s
   min size follows `keys` (else a phone window could not be narrower than the desktop's). On Android mimalloc needs
   `local_dynamic_tls` (Android refuses initial-exec TLS in a dlopened library), and Skia draws through the app's wgpu
@@ -112,6 +113,14 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   protocol + `Client`, `remote` = iroh client + pairing, `daemon` (default) = everything; gate daemon-only code.
 - Try the remote path from this PC as a phone would: `nudl remote pair --local` (pairs a key kept in
   `%APPDATA%\nudl\remote-device.json`), then `nudl remote --via iroh status|camera --seconds 10|files`.
+- The phone's Impresoras tab (`apps/gui/src/remote.rs`: one worker thread owns the `RemoteClient`; `ui/remote.slint`)
+  runs on the desktop too: `nudl-gui --pair <ticket>` (phone layout, key in `%APPDATA%\nudl\remote-phone.json`);
+  with `--screenshot <dir>` it takes live `phone-live-*.png` shots (read-only; send, pause and stop only when
+  `NUDL_REMOTE_SHOT_SEND=<serial>`). Without a printer: `cargo run -p nudl-bridge --example standin_bridge` prints a
+  stand-in's ticket (run the GUI with `APPDATA` set to a temp dir). The desktop pairs phones from the printer dialog
+  ("Vincular celular", `src/pairing.rs`; its `pair.png` shot asks the running bridge with `NUDL_PAIR_SHOT_LIVE=1`). On the phone the QR's `nudl://pair` link reaches Rust through
+  `files/pair-ticket`; try it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. With the screen
+  off Android cuts the app's network (Doze): test pairing and the live tab with the phone awake and nudl in front.
 - How many MQTT clients a printer takes: `cargo run -p nudl-send --example mqtt_clients -- [N] [seconds]` (read-only).
 - Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by
   deleting its file in the fixing commit. To GitHub: `python -I scripts/issues_to_github.py --repo OWNER/REPO [--yes]`.

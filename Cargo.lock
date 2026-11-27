@@ -4658,6 +4658,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "zip",
+ "zune-jpeg",
 ]
 
 [[package]]

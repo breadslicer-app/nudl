@@ -6,7 +6,10 @@
 //! activity: the system file picker, "Abrir con"/"Compartir" from other apps
 //! (both copy the model into `files/inbox`, which this side polls), saving to
 //! Descargas/nudl (MediaStore) and the share sheet (its own content
-//! provider over `files/share`). `adb` can drop a model into the inbox of a
+//! provider over `files/share`). The PC's pairing QR, scanned with the
+//! system camera, opens the app with a `nudl://pair` link: Java writes it to
+//! `files/pair-ticket`, polled here like the inbox (`remote.rs` pairs). Try
+//! it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. `adb` can drop a model into the inbox of a
 //! debug build too: `adb push m.stl /data/local/tmp/ && adb shell run-as
 //! com.synrgstudio.nudl cp /data/local/tmp/m.stl files/inbox/`.
 //!
@@ -72,17 +75,30 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
             screenshot: None,
             export: None,
             sets: Vec::new(),
+            pair: None,
         },
     )?;
 
-    // Models from the picker, other apps or adb: the first replaces the plate.
+    // Models from the picker, other apps or adb: the first replaces the
+    // plate. A pairing link from the PC's QR code: the Impresoras tab pairs.
     let inbox = files.join("inbox");
+    let ticket = files.join("pair-ticket");
     let weak = Rc::downgrade(&nudl);
     let poll = slint::Timer::default();
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
         let Some(nudl) = weak.upgrade() else { return };
         for (i, path) in take_inbox(&inbox).into_iter().enumerate() {
             nudl.open(path, i == 0);
+        }
+        if let Ok(text) = std::fs::read_to_string(&ticket) {
+            let _ = std::fs::remove_file(&ticket);
+            crate::remote::ticket_arrived(&text);
+        }
+        // In front or not: the printer's camera streams only while seen.
+        if let Ok(front) = with_activity(|env, activity| {
+            env.call_method(activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?.z()
+        }) {
+            crate::remote::set_foreground(front);
         }
     });
     nudl.request_render();
@@ -160,6 +176,32 @@ pub(crate) fn share(bytes: &[u8], name: &str) -> Result<(), String> {
         )?;
         Ok(())
     })
+}
+
+/// The phone's model (`ro.product.model`, "SM-A546E"): its name on the PC.
+pub(crate) fn device_model() -> String {
+    let mut buf = [0 as std::ffi::c_char; 92];
+    // Safe: the name is NUL-terminated and the buffer has the room
+    // `PROP_VALUE_MAX` (92) asks for.
+    let n = unsafe { libc::__system_property_get(c"ro.product.model".as_ptr(), buf.as_mut_ptr()) };
+    if n <= 0 {
+        return "Android".to_owned();
+    }
+    // Safe: the call wrote a NUL-terminated string into `buf`.
+    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// The clipboard's text ("Pegar" on the pairing card).
+pub(crate) fn clipboard_text() -> Option<String> {
+    let text = with_activity(|env, activity| {
+        let r = env
+            .call_method(activity, jni_str!("clipboardText"), jni_sig!("()Ljava/lang/String;"), &[])?
+            .l()?;
+        let text = env.cast_local::<JString>(r)?;
+        text.try_to_string(env)
+    })
+    .ok()?;
+    Some(text).filter(|t| !t.trim().is_empty())
 }
 
 /// Writes a file to hand to Java in `files/share` (what the app's content

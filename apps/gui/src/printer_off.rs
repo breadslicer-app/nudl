@@ -1,7 +1,8 @@
-//! Sending to the printer on Android: not here yet. The phone will reach
-//! the printers through the PC's bridge (issue #24, the "Impresoras" tab),
+//! The desktop's LAN printers on Android: none. The phone reaches the
+//! printers through the PC's bridge (the "Impresoras" tab, `remote.rs`),
 //! not over the LAN itself, so this build has no `nudl-send`. Same API as
-//! `printer.rs`, with nothing saved and every call failing.
+//! `printer.rs` (the desktop's printer dialog, hidden on the phone), with
+//! nothing saved and every call failing.
 
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ pub(crate) struct SavedPrinter {
 /// Whether sending works in this build.
 pub(crate) const AVAILABLE: bool = false;
 
-const OFF: &str = "Enviar a la impresora desde el celular llega con la pestaña Impresoras.";
+const OFF: &str = "En el celular, las impresoras están en la pestaña Impresoras (a través de nudl en tu PC).";
 
 pub(crate) fn new_printer(name: &str, ip: &str, serial: &str, _access_code: &str) -> SavedPrinter {
     SavedPrinter {
