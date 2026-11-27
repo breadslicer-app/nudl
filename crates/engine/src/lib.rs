@@ -218,7 +218,7 @@ pub fn slice_plate_volumes(
             let negative = if volumes.negatives.is_empty() {
                 None
             } else {
-                Some(volumes::slice_volumes(&volumes.negatives, &specs, cfg.resolution)?)
+                Some(volumes::slice_volumes(&volumes.negatives, &specs, cfg.resolution, cfg.slice_closing_radius)?)
             };
             let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg, negative.as_deref())?;
             let mut specs = specs.clone();
@@ -237,7 +237,7 @@ pub fn slice_plate_volumes(
                         .modifiers
                         .par_iter()
                         .enumerate()
-                        .map(|(m, v)| if r.modifier_used(m) { volumes::slice_modifier(v, &specs, cfg.resolution) } else { Ok(Vec::new()) })
+                        .map(|(m, v)| if r.modifier_used(m) { volumes::slice_modifier(v, &specs, cfg.resolution, cfg.slice_closing_radius) } else { Ok(Vec::new()) })
                         .collect::<Result<Vec<_>, _>>()?;
                     r.split(&slices, &cuts)
                 }
@@ -382,8 +382,8 @@ pub fn slice_plate_volumes(
     let mut painted = support::paint::project(paint, &slice_z);
     if !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
         let (enforcers, blockers) = rayon::join(
-            || volumes::slice_volumes(&volumes.enforcers, &specs, cfg.resolution),
-            || volumes::slice_volumes(&volumes.blockers, &specs, cfg.resolution),
+            || volumes::slice_volumes(&volumes.enforcers, &specs, cfg.resolution, 0.0),
+            || volumes::slice_volumes(&volumes.blockers, &specs, cfg.resolution, 0.0),
         );
         painted.add_volumes(enforcers?, blockers?);
     }

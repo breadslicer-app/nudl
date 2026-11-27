@@ -173,7 +173,7 @@ pub(crate) fn slice_layers(
         .into_par_iter()
         .enumerate()
         .map(|(i, paths)| {
-            let mut polys = nudl_geom::union_ex(&paths);
+            let mut polys = close_slices(nudl_geom::union_ex(&paths), cfg.slice_closing_radius);
             if let Some(neg) = negative.and_then(|n| n.get(i)).filter(|n| !n.is_empty()) {
                 polys = nudl_geom::difference_ex(&nudl_geom::to_paths(&polys), neg);
             }
@@ -199,6 +199,17 @@ pub(crate) fn slice_layers(
         })
         .collect();
     Ok((layers, first_uncompensated))
+}
+
+/// Bambu's `make_expolygons`: a layer's united cut closed by
+/// `slice_closing_radius` (mm), so slivers and gaps narrower than twice it
+/// merge (a sliver beside a wall is not an island of its own).
+pub(crate) fn close_slices(polys: ExPolygons, radius: f64) -> ExPolygons {
+    let r = scaled(radius) as f64;
+    if r <= 0.0 || polys.is_empty() {
+        return polys;
+    }
+    nudl_geom::offset2_ex(&polys, r, -r, nudl_geom::Join::Miter)
 }
 
 /// The rings of `mesh` cut at every layer's `slice_z`, simplified by
@@ -292,5 +303,19 @@ mod tests {
         assert_eq!(specs.len(), 240);
         assert!((specs[239].top - 48.0).abs() < 1e-9);
         assert!((specs[0].slice_z - 0.1).abs() < 1e-9);
+    }
+
+    /// Bambu's slice closing: a sliver 0.05 mm off a wall joins it (it
+    /// would be a sharp tail for the tree supports); 0.2 mm apart stays.
+    #[test]
+    fn closing_merges_slivers_next_to_a_wall() {
+        let rect = |x0: f64, x1: f64| {
+            let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+            vec![p(x0, 0.0), p(x1, 0.0), p(x1, 5.0), p(x0, 5.0)]
+        };
+        let near = nudl_geom::union_ex(&vec![rect(0.0, 10.0), rect(10.05, 10.6)]);
+        assert_eq!(close_slices(near, 0.049).len(), 1);
+        let far = nudl_geom::union_ex(&vec![rect(0.0, 10.0), rect(10.2, 10.8)]);
+        assert_eq!(close_slices(far, 0.049).len(), 2);
     }
 }

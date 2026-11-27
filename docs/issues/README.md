@@ -17,10 +17,8 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#9](009-rellenos-que-faltan-crosshatch-adaptive-support-cu.md) Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales
 - [#10](010-soportes-balsa-planchado-del-soporte-y-bases-light.md) Soportes: balsa, planchado del soporte y base honeycomb
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
-- [#12](012-benchy-girado-en-y-puente-sobre-aire-en-la-proa-a.md) Benchy girado en Y: puente sobre aire en la proa a z 17.8
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
 - [#38](038-app-aplicar-los-modificadores-de-bambu.md) App: aplicar los modificadores de Bambu y guardarlos
-- [#39](039-hybrid-solo-regiones-criticas-soporte-de-mas-en-benchy.md) Hybrid con solo regiones críticas: nudl pone soporte en Benchy, Bambu ninguno
 
 ## M2 · Rellenos propios de nudl
 

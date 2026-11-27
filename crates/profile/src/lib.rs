@@ -624,6 +624,9 @@ pub struct PrintConfig {
     /// (`travel_short_distance_acceleration`; Bambu's VFA guard).
     pub travel_short_accel: f64,
     pub resolution: f64,
+    /// `slice_closing_radius`, mm: the slices are closed by it (gaps and
+    /// slivers narrower than twice it merge).
+    pub slice_closing_radius: f64,
     pub elephant_foot_compensation: f64,
     pub seam_position: String,
 
@@ -975,6 +978,7 @@ impl PrintConfig {
             default_accel,
             travel_short_accel: raw.f64_or("travel_short_distance_acceleration", 0.0),
             resolution: raw.f64_or("resolution", 0.012),
+            slice_closing_radius: raw.f64_or("slice_closing_radius", 0.049),
             elephant_foot_compensation: raw.f64_or("elefant_foot_compensation", 0.0),
             seam_position: raw.str("seam_position").unwrap_or("aligned").to_owned(),
 

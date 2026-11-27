@@ -145,6 +145,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   object, and `SlicedPrint::leveling_bounds` (Bambu's `first_layer_projection`) is the A1's G29 area.
 - Classic outer wall = plain offset, no opening (Bambu with `detect_thin_wall` off); narrow, short islands get Bambu's
   thinner outer line. Elephant foot compensation is Bambu's width-aware port (`elephant_foot.rs`), not a uniform shrink.
+- Slices are closed by `slice_closing_radius` (0.049 mm, Bambu's `make_expolygons`): the object, its negative volumes
+  and modifiers, not support enforcers/blockers (`layers::close_slices`). Without it slivers beside a wall became
+  islands of their own, which the trees took for sharp tails (Benchy along Y grew 2 extra trees from the bed).
 - Per-path lists in `LayerToolpaths` (`speed_caps`, `overhang_degrees`) stay parallel to `paths`: pad them whenever
   paths are put in front (`pad_front` / `insert_zeros` in `crates/engine/src/lib.rs`).
 - Cooling is Bambu's CoolingBuffer model (`cooling_time` in `crates/gcode/src/writer.rs`): layer time = length/feed

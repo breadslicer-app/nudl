@@ -326,10 +326,11 @@ impl Regions {
     }
 }
 
-/// Modifier `m`'s cuts on every layer (empty where it is not).
-pub(crate) fn slice_modifier(m: &Modifier, specs: &[LayerSpec], resolution: f64) -> Result<Vec<Paths>, SliceError> {
+/// Modifier `m`'s cuts on every layer (empty where it is not), closed by
+/// `closing` mm as Bambu slices model volumes.
+pub(crate) fn slice_modifier(m: &Modifier, specs: &[LayerSpec], resolution: f64, closing: f64) -> Result<Vec<Paths>, SliceError> {
     match &m.shape {
-        VolumeShape::Mesh(mesh) => slice_volume(mesh, specs, resolution),
+        VolumeShape::Mesh(mesh) => slice_volume(mesh, specs, resolution, closing),
         VolumeShape::Prism { footprint, min_z, max_z } => {
             let ring: nudl_geom::Path = footprint.iter().map(|p| nudl_geom::point_mm(p[0], p[1])).collect();
             // Grown a little so the parts' outlines along it are not cut
@@ -343,23 +344,33 @@ pub(crate) fn slice_modifier(m: &Modifier, specs: &[LayerSpec], resolution: f64)
     }
 }
 
-/// A volume's cuts on every layer, united.
-pub(crate) fn slice_volume(mesh: &IndexedMesh, specs: &[LayerSpec], resolution: f64) -> Result<Vec<Paths>, SliceError> {
+/// A volume's cuts on every layer, united and closed by `closing` mm
+/// (Bambu's `slice_closing_radius` for model volumes, 0 for support
+/// enforcers and blockers).
+pub(crate) fn slice_volume(mesh: &IndexedMesh, specs: &[LayerSpec], resolution: f64, closing: f64) -> Result<Vec<Paths>, SliceError> {
     let Some(b) = Box3::of_mesh(mesh) else { return Ok(vec![Paths::new(); specs.len()]) };
     let cut = crate::layers::cut_layers(mesh, specs, resolution)?;
     Ok(cut
         .into_par_iter()
         .zip(specs.par_iter())
-        .map(|(p, s)| if p.is_empty() || s.slice_z < b.lo[2] || s.slice_z > b.hi[2] { Paths::new() } else { nudl_geom::union(&p) })
+        .map(|(p, s)| {
+            if p.is_empty() || s.slice_z < b.lo[2] || s.slice_z > b.hi[2] {
+                Paths::new()
+            } else if closing > 0.0 {
+                nudl_geom::to_paths(&crate::layers::close_slices(nudl_geom::union_ex(&p), closing))
+            } else {
+                nudl_geom::union(&p)
+            }
+        })
         .collect())
 }
 
 /// Several volumes' cuts on every layer, united (Bambu's
 /// `slice_support_volumes`); empty when there are none.
-pub(crate) fn slice_volumes(meshes: &[IndexedMesh], specs: &[LayerSpec], resolution: f64) -> Result<Vec<Paths>, SliceError> {
+pub(crate) fn slice_volumes(meshes: &[IndexedMesh], specs: &[LayerSpec], resolution: f64, closing: f64) -> Result<Vec<Paths>, SliceError> {
     let mut out: Vec<Paths> = Vec::new();
     for mesh in meshes {
-        let cuts = slice_volume(mesh, specs, resolution)?;
+        let cuts = slice_volume(mesh, specs, resolution, closing)?;
         if out.is_empty() {
             out = cuts;
             continue;
