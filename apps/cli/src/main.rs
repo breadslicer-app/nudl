@@ -24,6 +24,7 @@ macro_rules! outln {
 
 mod bridge;
 mod printers;
+mod volumes;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -284,7 +285,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let model = nudl_model::load_on_bed_volumes(&a.model, center)?;
     let (mesh, parts) = (model.mesh, model.parts);
     let paint = nudl_model::mesh_support_facets(&mesh, &model.paint);
-    let volumes = engine_volumes(model.volumes.iter(), &raw, a.bed, true);
+    let volumes = volumes::engine_volumes(model.volumes.iter(), &raw, a.bed, true);
     let t_load = t.elapsed();
     colour_notes(&a.model, 1);
     support_paint_notes(&cfg, &paint);
@@ -435,16 +436,7 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     let object_only = nudl_model::volumes::object_only_settings(
         objects.iter().map(|o| (o.name.as_str(), o.settings.as_slice(), o.layer_ranges.as_slice())),
     );
-    let slot_volumes: Vec<nudl_engine::Volumes> = by_slot
-        .iter()
-        .map(|(slot, _)| {
-            let mut v = engine_volumes(bed_volumes.iter().flat_map(|(_, v)| v.iter()), &raw, a.bed, false);
-            let own = engine_volumes(bed_volumes.iter().filter(|(s, _)| s == slot).flat_map(|(_, v)| v.iter()), &raw, a.bed, true);
-            v.enforcers = own.enforcers;
-            v.blockers = own.blockers;
-            v
-        })
-        .collect();
+    let slot_volumes = volumes::slot_volumes(&bed_volumes, by_slot.iter().map(|(s, _)| *s), &raw, a.bed);
     if let Some(v) = slot_volumes.first() {
         let mut all = v.clone();
         all.enforcers = slot_volumes.iter().flat_map(|v| v.enforcers.iter().cloned()).collect();
@@ -518,42 +510,6 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         }
     }
     Ok(())
-}
-
-/// The engine's volumes from a 3MF's (bed space): modifiers (with `raw`,
-/// the configuration `cfg` was made from, for their regions) and negative
-/// volumes, and the support volumes when `supports`.
-fn engine_volumes<'a>(
-    volumes: impl IntoIterator<Item = &'a nudl_model::BedVolume>,
-    raw: &nudl_profile::RawConfig,
-    bed: BedType,
-    supports: bool,
-) -> nudl_engine::Volumes {
-    use nudl_model::{BedShape, VolumeKind};
-    let mut out = nudl_engine::Volumes {
-        base: Some((raw.clone(), bed)),
-        ..nudl_engine::Volumes::default()
-    };
-    for v in volumes {
-        match (&v.shape, v.kind) {
-            (shape, VolumeKind::Modifier) => out.modifiers.push(nudl_engine::Modifier {
-                shape: match shape {
-                    BedShape::Mesh(m) => nudl_engine::VolumeShape::Mesh(m.clone()),
-                    BedShape::Prism { hull, min_z, max_z } => nudl_engine::VolumeShape::Prism {
-                        footprint: hull.clone(),
-                        min_z: *min_z,
-                        max_z: *max_z,
-                    },
-                },
-                settings: v.settings.as_ref().clone(),
-            }),
-            (BedShape::Mesh(m), VolumeKind::Negative) => out.negatives.push(m.clone()),
-            (BedShape::Mesh(m), VolumeKind::SupportEnforcer) if supports => out.enforcers.push(m.clone()),
-            (BedShape::Mesh(m), VolumeKind::SupportBlocker) if supports => out.blockers.push(m.clone()),
-            _ => {}
-        }
-    }
-    out
 }
 
 /// Tells what of a 3MF's volumes and settings cannot take effect.

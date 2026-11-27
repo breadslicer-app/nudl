@@ -21,6 +21,7 @@ mod printer;
 mod printer;
 mod render;
 mod settings;
+mod sliced;
 mod slicer;
 mod state;
 mod update;
@@ -138,6 +139,8 @@ struct Launch {
     phone: bool,
     /// `--screenshot <dir>`, `--layer`, `--only paint`.
     screenshot: Option<(PathBuf, Option<i32>, bool)>,
+    /// `--export <file>`: write the first package sliced there and quit.
+    export: Option<PathBuf>,
     sets: Vec<(String, String)>,
 }
 
@@ -150,11 +153,12 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     update::install(&ui, launch.screenshot.is_none());
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(gpu.device.clone(), gpu.queue.clone(), &bed);
-    Ok(app::App::install(ui, renderer, catalog, launch.started, launch.screenshot, &launch.sets))
+    Ok(app::App::install(ui, renderer, catalog, launch.started, launch.screenshot, launch.export, &launch.sets))
 }
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
-/// [--phone] [--screenshot <dir> [--layer <n>] [--only paint]]`.
+/// [--phone] [--screenshot <dir> [--layer <n>] [--only paint]] [--export
+/// <file.gcode.3mf>]`.
 ///
 /// `--set` changes an option as the Avanzado list does. With `--screenshot`
 /// the app opens the model, takes screenshots of the Lite panel, the
@@ -163,7 +167,9 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 /// objects, the printer dialog and support painting (scripted strokes, the
 /// smart fill, the supports sliced) into `<dir>`, and quits; `--only paint`
 /// takes the painting shots only. `--phone` shows the Android layout in a
-/// phone-sized window (with `--screenshot`: its own shots).
+/// phone-sized window (with `--screenshot`: its own shots). `--export`
+/// slices the model as the app does (from the default profiles, whatever
+/// was saved), writes the package and quits.
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
@@ -173,12 +179,14 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     let mut shot_layer = None;
     let mut only_paint = false;
     let mut phone = false;
+    let mut export = None;
     let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--open" => open.extend(args.next().map(PathBuf::from)),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--phone" => phone = true,
+            "--export" => export = args.next().map(PathBuf::from),
             "--set" => {
                 let kv = args.next().unwrap_or_default();
                 let Some((k, v)) = kv.split_once('=') else {
@@ -204,13 +212,14 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
 
     let gpu = Gpu::new(started)?;
     gpu.select(Some("winit"))?;
-    let shots = screenshot.is_some();
+    let shots = screenshot.is_some() || export.is_some();
     let app = launch(
         &gpu,
         Launch {
             started,
             phone,
             screenshot: screenshot.map(|dir| (dir, shot_layer, only_paint)),
+            export,
             sets,
         },
     )?;

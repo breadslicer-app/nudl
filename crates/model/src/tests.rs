@@ -393,3 +393,50 @@ fn a_3mf_keeps_bambus_modifiers_and_support_volumes_apart() {
     assert!((lo[0] - 124.0).abs() < 1e-3 && (hi[1] - 122.0).abs() < 1e-3 && (lo[2] - 10.0).abs() < 1e-3, "{lo:?} {hi:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_saved_project_keeps_bambus_volumes() {
+    let dir = std::env::temp_dir().join(format!("nudl-model-save-volumes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/make_volume_models.py");
+    let ok = std::process::Command::new("python")
+        .args(["-I", script, dir.to_str().unwrap()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("python not available: skipped");
+        return;
+    }
+    for name in ["vol-walls.3mf", "vol-negative.3mf", "vol-enforcer.3mf"] {
+        let mut objects = load_objects(&dir.join(name), [128.0, 128.0]).unwrap();
+        assert!(objects[0].has_volumes(), "{name}");
+        // Turned and moved: the volumes go with the object.
+        objects[0].placement.rotate(&rotation_from_euler_deg([0.0, 0.0, 30.0]));
+        objects[0].placement.position = [100.0, 140.0];
+        let path = dir.join(format!("saved-{name}"));
+        save_project(&objects, &path).expect("save");
+        let back = load_objects(&path, [100.0, 140.0]).expect("reload");
+        assert_eq!(back.len(), objects.len(), "{name}");
+        for (a, b) in objects.iter().zip(&back) {
+            assert_eq!(a.mesh.faces().len(), b.mesh.faces().len(), "{name}");
+            assert_eq!(a.volumes.len(), b.volumes.len(), "{name}");
+            assert_eq!(*a.settings, *b.settings, "{name}");
+            assert_eq!(*a.layer_ranges, *b.layer_ranges, "{name}");
+            for (va, vb) in a.volumes.iter().zip(b.volumes.iter()) {
+                assert_eq!(va.kind, vb.kind, "{name}");
+                assert_eq!(va.name, vb.name, "{name}");
+                assert_eq!(*va.settings, *vb.settings, "{name}");
+                assert_eq!(va.mesh.faces().len(), vb.mesh.faces().len(), "{name}");
+            }
+            // Same place on the bed.
+            for (va, vb) in a.bed_volumes().iter().zip(&b.bed_volumes()) {
+                let (BedShape::Mesh(ma), BedShape::Mesh(mb)) = (&va.shape, &vb.shape) else { continue };
+                let ((alo, ahi), (blo, bhi)) = (bounds(ma), bounds(mb));
+                for k in 0..3 {
+                    assert!((alo[k] - blo[k]).abs() < 1e-2 && (ahi[k] - bhi[k]).abs() < 1e-2, "{name}: {alo:?} {ahi:?} / {blo:?} {bhi:?}");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

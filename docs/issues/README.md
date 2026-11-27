@@ -7,7 +7,6 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 ## M0 · Validación en la impresora real (cierra el MVP)
 
 - [#2](002-impresiones-fisicas-de-validacion.md) Impresiones físicas de validación
-- [#3](003-app-abrir-un-gcode-3mf-da-scene-has-no-mesh-leaves.md) App: abrir un `.gcode.3mf` da "scene has no mesh leaves"
 
 ## M1 · Paridad con Bambu Studio
 
@@ -18,7 +17,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#10](010-soportes-balsa-planchado-del-soporte-y-bases-light.md) Soportes: balsa, planchado del soporte y base honeycomb
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
-- [#38](038-app-aplicar-los-modificadores-de-bambu.md) App: aplicar los modificadores de Bambu y guardarlos
+- [#41](041-app-y-cli-la-misma-malla-al-abrir.md) App y CLI: la misma malla al abrir (G-code idéntico)
 
 ## M2 · Rellenos propios de nudl
 

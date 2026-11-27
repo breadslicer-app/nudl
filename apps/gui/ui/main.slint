@@ -223,6 +223,9 @@ export component MainWindow inherits Window {
     out property <length> vp-width: root.phone ? root.width : vp.width;
     out property <length> vp-height: root.phone ? root.phone-vp-height : vp.height;
     in property <bool> has-model;
+    // A .gcode.3mf is open: its paths are shown, it is sent as it is and
+    // nothing can be set (opening a model leaves this).
+    in property <bool> sliced-file;
     in property <string> model-name;
     in property <string> note;
     in property <string> hint;
@@ -1604,7 +1607,17 @@ export component MainWindow inherits Window {
                         padding: 12px;
                         spacing: 4px;
 
-                        Card {
+                        // A .gcode.3mf opened as it is: nothing to set.
+                        if root.sliced-file: Card {
+                            title: Strings.sliced-section;
+                            Text {
+                                text: Strings.sliced-note;
+                                font-size: Theme.font;
+                                color: Theme.text-soft;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if !root.sliced-file: Card {
                             title: Strings.print-section;
                             Field {
                                 label: Strings.printer;
@@ -1640,7 +1653,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        Card {
+                        if !root.sliced-file: Card {
                             title: Strings.filaments-section;
                             note: root.slots.length > 1 ? "AMS" : "";
                             for sl[k] in root.slots: HorizontalLayout {
@@ -1697,7 +1710,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        Card {
+                        if !root.sliced-file: Card {
                             title: Strings.settings-section;
                             Segmented {
                                 options: Strings.modes;
@@ -1805,7 +1818,7 @@ export component MainWindow inherits Window {
                         }
 
                         // Every option, when Avanzado: the list takes what is left.
-                        if root.advanced: ListView {
+                        if root.advanced && !root.sliced-file: ListView {
                             vertical-stretch: 1;
                             for row in root.options: HorizontalLayout {
                                 height: 30px;
@@ -1844,7 +1857,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        if !root.advanced: Rectangle { vertical-stretch: 1; }
+                        if !root.advanced || root.sliced-file: Rectangle { vertical-stretch: 1; }
 
                         Card {
                             title: Strings.result-section;
@@ -2473,6 +2486,23 @@ export component MainWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                             }
+                        }
+                    }
+                    // A .gcode.3mf opened as it is: nothing to set.
+                    if root.sliced-file && root.phone-tab < 2: Rectangle {
+                        y: 70px;
+                        width: parent.width;
+                        height: Math.max(0px, parent.height - 70px);
+                        background: Theme.ground;
+                        TouchArea { }
+                        Text {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            text: Strings.sliced-note;
+                            font-size: Theme.font;
+                            color: Theme.text-soft;
+                            wrap: word-wrap;
                         }
                     }
                     PanelGrip {

@@ -25,6 +25,10 @@ use nudl_profile::{BedType, PrintConfig, RawConfig};
 use crate::geometry;
 use crate::render::Vertex;
 
+/// The engine's volumes from the objects' (`nudl slice` shares it).
+#[path = "../../cli/src/volumes.rs"]
+mod volumes;
+
 /// Several filaments (two or more slots): what each slot prints with and
 /// which faces of each object it prints.
 pub(crate) struct MultiJob {
@@ -49,6 +53,9 @@ pub(crate) struct Job {
     pub(crate) meshes: Vec<Arc<WorldMesh>>,
     /// Each object's painted supports (parallel to `meshes`).
     pub(crate) support_paint: Vec<Arc<nudl_model::nudl_paint::PaintData>>,
+    /// The plate's objects (parallel to `meshes`), for their modifiers,
+    /// negative and support volumes, put on the bed on the worker.
+    pub(crate) objects: Vec<nudl_model::Object>,
     pub(crate) raw: RawConfig,
     pub(crate) bed: BedType,
     pub(crate) name: String,
@@ -78,6 +85,8 @@ pub(crate) struct Preview {
     pub(crate) notes: Vec<String>,
     /// The plate has painted support enforcers but supports are off.
     pub(crate) paint_supports_off: bool,
+    /// The plate has support enforcer volumes but supports are off.
+    pub(crate) volume_supports_off: bool,
     /// Supports are on and manual (`normal(manual)`, `tree(manual)`) but
     /// nothing is painted to enforce: nothing gets supports.
     pub(crate) manual_unpainted: bool,
@@ -161,15 +170,27 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             (&w.mesh, &**p, runs)
         }));
         let paint_supports_off = paint.iter().any(|(_, f)| nudl_engine::support_paint_note(&cfg, f).is_some());
+        // Modifiers, negative and support volumes, as `nudl slice` takes
+        // them: with one filament all of them; with several, each slot's.
+        let bed_volumes: Vec<(usize, Vec<nudl_model::BedVolume>)> =
+            job.objects.par_iter().map(|o| (o.slot(), o.bed_volumes())).collect();
+        let slot_volumes: Vec<nudl_engine::Volumes> = if job.multi.is_some() {
+            volumes::slot_volumes(&bed_volumes, parts.iter().map(|(s, _)| *s), &job.raw, job.bed)
+        } else {
+            vec![volumes::engine_volumes(bed_volumes.iter().flat_map(|(_, v)| v.iter()), &job.raw, job.bed, true)]
+        };
+        let volume_supports_off = slot_volumes.iter().any(|v| nudl_engine::support_volume_note(&cfg, v).is_some());
         let manual_unpainted = job.raw.bool_or("enable_support", false)
             && job.raw.str("support_type").is_some_and(|t| t.ends_with("(manual)"))
-            && paint.iter().all(|(_, f)| f.enforcers.is_empty());
+            && paint.iter().all(|(_, f)| f.enforcers.is_empty())
+            && slot_volumes.iter().all(|v| v.enforcers.is_empty());
         let no_paint = nudl_engine::SupportFacets::default();
         let sliced: Result<Vec<(usize, nudl_engine::SlicedPrint)>, _> = parts
             .par_iter()
-            .map(|(slot, mesh)| {
+            .zip(&slot_volumes)
+            .map(|((slot, mesh), volumes)| {
                 let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
-                nudl_engine::slice_plate_painted(mesh, &plate, painted, &cfg).map(|p| (*slot, p))
+                nudl_engine::slice_plate_volumes(mesh, &plate, painted, volumes, &cfg).map(|p| (*slot, p))
             })
             .collect();
         let sliced = match sliced {
@@ -230,6 +251,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                 .map(|s| format!("{} = {}: nudl todavía no lo tiene, se imprime con {}.", s.key, s.requested, s.used))
                 .collect(),
             paint_supports_off,
+            volume_supports_off,
             manual_unpainted,
         })));
 

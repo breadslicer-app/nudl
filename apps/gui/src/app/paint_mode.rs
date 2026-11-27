@@ -637,10 +637,16 @@ impl App {
                 let same = nudl_model::load_objects(&path, [128.0, 128.0]).is_ok_and(|back| {
                     back.len() == objects.len()
                         && back.iter().zip(&objects).all(|(b, o)| {
-                            b.mesh.faces().len() == o.mesh.faces().len() && b.support_paint.strings() == o.support_paint.strings()
+                            b.mesh.faces().len() == o.mesh.faces().len()
+                                && b.support_paint.strings() == o.support_paint.strings()
+                                && b.volumes.len() == o.volumes.len()
+                                && b.volumes.iter().zip(o.volumes.iter()).all(|(x, y)| x.kind == y.kind && x.settings == y.settings)
                         })
                 });
-                eprintln!("[nudl-gui] project read back: {}", if same { "same faces and painting" } else { "DIFFERS" });
+                eprintln!(
+                    "[nudl-gui] project read back: {}",
+                    if same { "same faces, painting and volumes" } else { "DIFFERS" }
+                );
             }
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {

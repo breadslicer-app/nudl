@@ -121,6 +121,9 @@ struct State {
     plate_gen: u64,
     /// A fill-bed arrange is running.
     filling: bool,
+    /// A `.gcode.3mf` is open as it is (its name without the extension):
+    /// `package` is that file, the plate is empty and nothing slices.
+    sliced: Option<String>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -152,6 +155,8 @@ pub(crate) struct App {
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
+    /// `--export <file>`: where the first package goes before quitting.
+    export_to: RefCell<Option<PathBuf>>,
 }
 
 impl App {
@@ -161,9 +166,11 @@ impl App {
         catalog: Catalog,
         started: Instant,
         screenshot: Option<(PathBuf, Option<i32>, bool)>,
+        export: Option<PathBuf>,
         sets: &[(String, String)],
     ) -> Rc<Self> {
         let screenshot_dir = screenshot.as_ref().map(|(d, _, _)| d.clone());
+        let fresh = screenshot_dir.is_some() || export.is_some();
         let latest = Arc::new(AtomicU64::new(0));
         let jobs = slicer::spawn(latest.clone(), |outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
@@ -171,7 +178,7 @@ impl App {
         let names: [String; 3] = catalog.used.clone().map(|l| l.first().cloned().unwrap_or_default());
         let profiles = [0, 1, 2].map(|i| catalog.profile(KINDS[i], &names[i]).unwrap_or_default());
         // A screenshot run starts from the defaults, whatever was saved.
-        let saved = if screenshot_dir.is_some() { Saved::default() } else { Saved::load() };
+        let saved = if fresh { Saved::default() } else { Saved::load() };
         let mut overrides = Overrides {
             map: saved.overrides.get(&names[1]).cloned().unwrap_or_default(),
         };
@@ -218,6 +225,7 @@ impl App {
                 twist: None,
                 plate_gen: 0,
                 filling: false,
+                sliced: None,
             }),
             catalog: RefCell::new(catalog),
             jobs,
@@ -234,6 +242,7 @@ impl App {
                 only_paint,
                 wait_slice: false,
             })),
+            export_to: RefCell::new(export),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
         {
@@ -492,15 +501,110 @@ impl App {
         let t = Instant::now();
         self.st.borrow_mut().opened_at.get_or_insert(t);
         std::thread::spawn(move || {
-            let loaded = nudl_model::load_objects(&path, center);
+            let loaded = open_file(&path, center);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| match loaded {
-                    Ok(objects) => app.objects_loaded(&path, objects, replace, ms),
-                    Err(e) => app.set_note(format!("No se pudo abrir: {e}")),
+                    Ok(Opened::Model(objects)) => app.objects_loaded(&path, objects, replace, ms),
+                    Ok(Opened::Sliced(file)) => app.sliced_loaded(&path, *file, ms),
+                    Err(e) => {
+                        app.st.borrow_mut().opened_at = None;
+                        app.set_note(format!("No se pudo abrir: {e}"));
+                    }
                 });
             });
         });
+    }
+
+    /// A `.gcode.3mf` opened as it is: the plate empties, its paths show
+    /// and it is what export and send take, until a model is opened.
+    fn sliced_loaded(self: &Rc<Self>, path: &Path, file: crate::sliced::SlicedFile, load_ms: f64) {
+        eprintln!(
+            "[nudl-gui] opened sliced {} ({} layers, {} paths) in {load_ms:.0} ms",
+            path.display(),
+            file.print.layers.len(),
+            file.print.layers.iter().map(|l| l.paths.len()).sum::<usize>()
+        );
+        self.paint_leave();
+        self.paint_forget_history();
+        self.debounce.stop();
+        // Whatever slice is in flight no longer applies.
+        let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("archivo.gcode.3mf").to_owned();
+        let stem = name
+            .get(..name.len().saturating_sub(".gcode.3mf".len()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("archivo")
+            .to_owned();
+        {
+            let mut st = self.st.borrow_mut();
+            st.objects.clear();
+            st.world.clear();
+            st.selected = None;
+            st.lay_mode = false;
+            st.drag = None;
+            st.twist = None;
+            st.tower = None;
+            st.height_changes.clear();
+            st.opened_at = None;
+            st.plate_gen += 1;
+            st.sliced = Some(stem);
+            st.package = Some((generation, file.package.clone()));
+            st.layer_z = file.print.layers.iter().map(|l| l.print_z).collect();
+        }
+        self.ui.set_lay_mode(false);
+        self.ui.set_sliced_file(true);
+        self.refresh_scene();
+        self.upload_model();
+        let (vertices, indices, starts) = crate::geometry::toolpath_mesh(&file.print, None, None);
+        let count = i32::try_from(starts.len().saturating_sub(1)).unwrap_or(0);
+        self.renderer.borrow_mut().set_paths(&vertices, &indices, starts);
+        self.ui.set_layer_count(count);
+        self.ui.set_layer_lo(0);
+        self.ui.set_layer_hi((count - 1).max(0));
+        self.ui.set_show_paths(true);
+        self.ui.set_busy(false);
+        self.ui.set_time_text(hms(file.time_s).into());
+        self.ui.set_weight_text(format!("{:.1} g", file.grams).into());
+        self.ui.set_layers_text(file.layers.to_string().into());
+        self.ui.set_changes_text(SharedString::new());
+        self.ui.set_has_verdict(true);
+        self.ui.set_verdict_ok(file.ok);
+        self.ui.set_verdict_detail(file.finding.into());
+        self.ui.set_can_export(true);
+        let ((x0, y0, z0), (x1, y1, z1)) = file.print.bounds;
+        if x1 > x0 {
+            *self.camera.borrow_mut() =
+                OrbitCamera::framing(Vec3::new(x0 as f32, y0 as f32, z0 as f32), Vec3::new(x1 as f32, y1 as f32, z1 as f32));
+        }
+        self.set_note(self.ui.global::<crate::Strings>().get_sliced_note().to_string());
+        self.update_layer_label();
+        self.request_render();
+        self.maybe_start_screenshots();
+        self.shot_slice_done();
+        self.maybe_export();
+    }
+
+    /// Leaves the sliced-file mode (a model opened, the plate cleared).
+    fn leave_sliced(&self) {
+        let was = self.st.borrow_mut().sliced.take().is_some();
+        if !was {
+            return;
+        }
+        self.st.borrow_mut().package = None;
+        self.ui.set_sliced_file(false);
+        self.renderer.borrow_mut().clear_paths();
+        self.ui.set_layer_count(0);
+        self.ui.set_show_paths(false);
+        self.ui.set_has_verdict(false);
+        self.ui.set_can_export(false);
+        self.ui.set_time_text(SharedString::new());
+        self.ui.set_weight_text(SharedString::new());
+        self.ui.set_layers_text(SharedString::new());
+        let sliced_note = self.ui.global::<crate::Strings>().get_sliced_note().to_string();
+        if self.st.borrow().note == sliced_note {
+            self.set_note(String::new());
+        }
     }
 
     fn objects_loaded(self: &Rc<Self>, path: &Path, objects: Vec<Object>, replace: bool, load_ms: f64) {
@@ -511,6 +615,9 @@ impl App {
         );
         self.paint_leave();
         self.paint_forget_history();
+        // A model ends the sliced file: it starts a fresh plate.
+        let replace = replace || self.st.borrow().sliced.is_some();
+        self.leave_sliced();
         let first_new;
         {
             let mut st = self.st.borrow_mut();
@@ -543,6 +650,22 @@ impl App {
             if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
                 note.push(' ');
                 note.push_str(&self.ui.global::<crate::Strings>().get_paint_supports_loaded());
+            }
+            if self.st.borrow().objects[first_new..].iter().any(Object::has_volumes) {
+                note.push(' ');
+                note.push_str(&self.ui.global::<crate::Strings>().get_volumes_loaded());
+            }
+            let object_only = {
+                let st = self.st.borrow();
+                nudl_model::volumes::object_only_settings(
+                    st.objects[first_new..].iter().map(|o| (o.name.as_str(), o.settings.as_slice(), o.layer_ranges.as_slice())),
+                )
+            };
+            for (name, keys) in &object_only {
+                note.push_str(&format!(
+                    " {name}: sus ajustes propios ({}) no se aplican (nudl corta la cama con un solo juego; los de región sí).",
+                    keys.join(", ")
+                ));
             }
             if !colours.tool_changes.is_empty() {
                 if colours.multi_as_single {
@@ -810,6 +933,7 @@ impl App {
     /// After objects moved, turned, came or went: the list, the 3D view and
     /// a new slice.
     fn plate_changed(self: &Rc<Self>) {
+        self.leave_sliced();
         self.st.borrow_mut().plate_gen += 1;
         self.refresh_scene();
         self.paint_plate_changed();
@@ -862,8 +986,11 @@ impl App {
             .collect();
         self.ui.set_objects(ModelRc::new(VecModel::from(rows)));
         self.ui.set_outside_count(outside_count);
-        self.ui.set_has_model(!st.objects.is_empty());
-        self.ui.set_model_name(plate_name(&st.objects).into());
+        self.ui.set_has_model(!st.objects.is_empty() || st.sliced.is_some());
+        self.ui.set_model_name(match &st.sliced {
+            Some(stem) => format!("{stem}.gcode.3mf").into(),
+            None => plate_name(&st.objects).into(),
+        });
         self.ui
             .set_selected_index(st.selected.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
         if let Some(i) = st.selected {
@@ -919,6 +1046,20 @@ impl App {
             .collect();
         let (vertices, indices) = crate::geometry::plate_mesh(&parts);
         self.renderer.borrow_mut().set_model(&vertices, &indices);
+        // Bambu's modifiers, negative and support volumes, see-through.
+        let volumes: Vec<(sc_mesh_core::IndexedMesh, nudl_model::VolumeKind)> = st
+            .objects
+            .iter()
+            .filter(|o| !o.volumes.is_empty())
+            .flat_map(Object::bed_volumes)
+            .filter_map(|v| match v.shape {
+                nudl_model::BedShape::Mesh(m) => Some((m, v.kind)),
+                nudl_model::BedShape::Prism { .. } => None,
+            })
+            .collect();
+        let refs: Vec<(&sc_mesh_core::IndexedMesh, nudl_model::VolumeKind)> = volumes.iter().map(|(m, k)| (m, *k)).collect();
+        let (vertices, indices) = crate::geometry::volumes_mesh(&refs);
+        self.renderer.borrow_mut().set_volumes(&vertices, &indices);
     }
 
     fn frame_plate(&self) {
@@ -1222,6 +1363,7 @@ impl App {
                     multi: app.multi_job(&st),
                     meshes: st.world.clone(),
                     support_paint: st.objects.iter().map(|o| o.support_paint.clone()).collect(),
+                    objects: st.objects.clone(),
                     raw: app.effective(),
                     bed: st.bed,
                     name: plate_name(&st.objects),
@@ -1258,6 +1400,9 @@ impl App {
                 let mut notes = p.notes.clone();
                 if p.paint_supports_off {
                     notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
+                }
+                if p.volume_supports_off {
+                    notes.push(self.ui.global::<crate::Strings>().get_volume_supports_off().to_string());
                 }
                 let manual = self.ui.global::<crate::Strings>().get_manual_unpainted().to_string();
                 if p.manual_unpainted {
@@ -1322,6 +1467,7 @@ impl App {
                 );
                 self.maybe_start_screenshots();
                 self.shot_slice_done();
+                self.maybe_export();
             }
             Outcome::Failed { generation, message } if generation == latest => {
                 self.shot_slice_done();
@@ -1334,12 +1480,30 @@ impl App {
         }
     }
 
+    /// `--export`: writes the package just sliced and quits.
+    fn maybe_export(&self) {
+        let Some(path) = self.export_to.borrow_mut().take() else { return };
+        let names = self.st.borrow().names.clone();
+        eprintln!("[nudl-gui] export: profiles {names:?}");
+        match self.current_package() {
+            Some((bytes, _)) => match std::fs::write(&path, &*bytes) {
+                Ok(()) => eprintln!("[nudl-gui] exported {}", path.display()),
+                Err(e) => eprintln!("[nudl-gui] cannot write {}: {e}", path.display()),
+            },
+            None => eprintln!("[nudl-gui] export: no package"),
+        }
+        let _ = slint::quit_event_loop();
+    }
+
     /// The current package and the name to give it, if it is up to date.
     fn current_package(&self) -> Option<(Arc<Vec<u8>>, String)> {
         let st = self.st.borrow();
         let (generation, bytes) = st.package.clone()?;
         if generation != self.latest.load(Ordering::Acquire) {
             return None;
+        }
+        if let Some(stem) = &st.sliced {
+            return Some((bytes, stem.clone()));
         }
         let stem = Path::new(&plate_name(&st.objects))
             .file_stem()
@@ -1811,6 +1975,17 @@ impl App {
         }
     }
 
+    /// Writes the current package to `dir` and opens it as a sliced file
+    /// (for the screenshots).
+    fn shot_open_sliced(self: &Rc<Self>, dir: &Path) {
+        let Some((bytes, _)) = self.current_package() else { return };
+        let path = dir.join("sliced.gcode.3mf");
+        let _ = std::fs::create_dir_all(dir);
+        if std::fs::write(&path, &*bytes).is_ok() {
+            self.open(path, true);
+        }
+    }
+
     /// A slice was exported: a step waiting for it goes on.
     fn shot_slice_done(self: &Rc<Self>) {
         let waiting = self.shots.borrow_mut().as_mut().is_some_and(|s| std::mem::take(&mut s.wait_slice));
@@ -1982,6 +2157,18 @@ impl App {
             }
             14 => {
                 save("paint-supports.png");
+                // The package opened as a sliced file (issue #3).
+                self.shot_open_sliced(&dir);
+                wait = Duration::ZERO;
+            }
+            15 => {
+                save("sliced.png");
+                // A model ends it: the project saved above, read back.
+                self.open(dir.join("painted.3mf"), true);
+                wait = Duration::ZERO;
+            }
+            16 => {
+                save("sliced-left.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -2061,6 +2248,12 @@ impl App {
             }
             9 => {
                 save("phone-collapsed.png");
+                self.ui.set_phone_panel_open(true);
+                self.shot_open_sliced(&self.shots.borrow().as_ref().map(|s| s.dir.clone()).unwrap_or_default());
+                wait = Duration::ZERO;
+            }
+            10 => {
+                save("phone-sliced.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -2072,6 +2265,40 @@ impl App {
         }
         if !wait.is_zero() {
             self.next_shot(wait);
+        }
+    }
+}
+
+/// What a file opened as.
+enum Opened {
+    Model(Vec<Object>),
+    /// A sliced package (`.gcode.3mf`), opened as it is.
+    Sliced(Box<crate::sliced::SlicedFile>),
+}
+
+/// Opens `path` off the UI thread: a model's objects, or a sliced package
+/// (by its name, or a 3MF with no model that holds a plate G-code). Errors
+/// are in Spanish, for the note.
+fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
+    let sliced = |bytes: Vec<u8>| crate::sliced::read(bytes).map(|f| Opened::Sliced(Box::new(f)));
+    if crate::sliced::is_sliced_name(path) {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        return sliced(bytes);
+    }
+    match nudl_model::load_objects(path, center) {
+        Ok(objects) => Ok(Opened::Model(objects)),
+        Err(e) => {
+            if nudl_model::is_project_file(path)
+                && let Ok(bytes) = std::fs::read(path)
+                && crate::sliced::has_plate_gcode(&bytes)
+            {
+                return sliced(bytes);
+            }
+            let text = e.to_string();
+            if text.contains("no mesh leaves") || text.ends_with("no triangles") {
+                return Err(format!("{}: no tiene ninguna pieza para cortar.", path.display()));
+            }
+            Err(text)
         }
     }
 }

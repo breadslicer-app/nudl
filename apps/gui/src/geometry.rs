@@ -66,6 +66,39 @@ pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8)]) -> (Vec<Vertex>, Vec<u3
     (vertices, indices)
 }
 
+/// Bambu's colours for the parts that do not print (`GLVolume`'s
+/// `MODEL_MIDIFIER_COL`, `MODEL_NEGTIVE_COL`, `SUPPORT_ENFORCER_COL`,
+/// `SUPPORT_BLOCKER_COL`), alpha included: they are drawn see-through.
+#[must_use]
+pub(crate) fn volume_color(kind: nudl_model::VolumeKind) -> [u8; 4] {
+    use nudl_model::VolumeKind;
+    match kind {
+        VolumeKind::Modifier => [255, 255, 0, 153],
+        VolumeKind::Negative => [77, 77, 77, 102],
+        VolumeKind::SupportEnforcer => [77, 77, 255, 102],
+        VolumeKind::SupportBlocker => [255, 77, 77, 102],
+        VolumeKind::Part => MODEL_COLOR,
+    }
+}
+
+/// The plate's volumes (bed space) as one triangle list in their colours.
+#[must_use]
+pub(crate) fn volumes_mesh(volumes: &[(&IndexedMesh, nudl_model::VolumeKind)]) -> (Vec<Vertex>, Vec<u32>) {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for (mesh, kind) in volumes {
+        let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+        let color = volume_color(*kind);
+        vertices.extend(mesh.vertices().iter().map(|v| Vertex { pos: [v[0], v[1], v[2]], color }));
+        indices.extend(
+            mesh.faces()
+                .iter()
+                .flat_map(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0) + base)),
+        );
+    }
+    (vertices, indices)
+}
+
 /// The toolpaths as boxes: per segment the top face and the 2 sides
 /// (8 vertices, 18 indices). Returns the vertices, the indices and the first
 /// index of every layer (plus the end), so a layer range is one draw.

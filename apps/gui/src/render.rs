@@ -124,6 +124,21 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
+// Bambu's modifiers, negative and support volumes: lit as the model, in
+// their own colour (`GLVolume::MODEL_MIDIFIER_COL`...) with its alpha,
+// blended over what is behind.
+@fragment
+fn fs_glass(i: VOut) -> @location(0) vec4<f32> {
+    var n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    let v = normalize(u.eye.xyz - i.world);
+    if (dot(n, v) < 0.0) { n = -n; }
+    let l = normalize(vec3<f32>(0.5, 0.7, 1.0));
+    let hemi = mix(0.20, 0.34, n.z * 0.5 + 0.5);
+    let key = abs(dot(n, l));
+    let c = i.color.rgb * min(hemi + 0.72 * key, 1.0);
+    return vec4<f32>(c, i.color.a);
+}
+
 // Breadslicer's plate (`plate.wgsl`), drawn as a technical plan: a floor a
 // shade off the background, hairlines every 10 mm and every 50 mm, and the
 // outline in `border-strong`. Colours are its theme tokens written as-is:
@@ -212,12 +227,16 @@ pub(crate) struct Renderer {
     lit: wgpu::RenderPipeline,
     /// `fs_lit` drawn just in front of the model: the paint overlay.
     paint_pipeline: wgpu::RenderPipeline,
+    /// `fs_glass`, blended and without depth writes: the volumes.
+    glass_pipeline: wgpu::RenderPipeline,
     bed_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     bed: GpuMesh,
     bed_rect: [f32; 4],
     model: Option<GpuMesh>,
+    /// The objects' modifiers, negative and support volumes.
+    volumes: Option<GpuMesh>,
     paths: Option<GpuPaths>,
     /// The paint overlay, by chunk (`paint::CHUNK` faces of an object);
     /// `None` where a chunk has nothing painted.
@@ -277,7 +296,7 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
         };
-        let make = |fs: &str, label: &str, overlay: bool| {
+        let make = |fs: &str, label: &str, overlay: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -294,7 +313,7 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(!glass),
                     depth_compare: Some(if overlay {
                         wgpu::CompareFunction::LessEqual
                     } else {
@@ -323,7 +342,7 @@ impl Renderer {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
-                        blend: None,
+                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -331,9 +350,10 @@ impl Renderer {
                 cache: None,
             })
         };
-        let lit = make("fs_lit", "nudl lit", false);
-        let paint_pipeline = make("fs_lit", "nudl paint", true);
-        let bed_pipeline = make("fs_bed", "nudl bed", false);
+        let lit = make("fs_lit", "nudl lit", false, false);
+        let paint_pipeline = make("fs_lit", "nudl paint", true, false);
+        let glass_pipeline = make("fs_glass", "nudl volumes", false, true);
+        let bed_pipeline = make("fs_bed", "nudl bed", false, false);
 
         let (lo, hi) = bed_rect(bed);
         let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
@@ -342,12 +362,14 @@ impl Renderer {
             queue,
             lit,
             paint_pipeline,
+            glass_pipeline,
             bed_pipeline,
             uniforms,
             bind_group,
             bed,
             bed_rect: [lo.0, lo.1, hi.0, hi.1],
             model: None,
+            volumes: None,
             paths: None,
             paint: Vec::new(),
             cursor: None,
@@ -366,6 +388,12 @@ impl Renderer {
 
     pub(crate) fn clear_model(&mut self) {
         self.model = None;
+        self.volumes = None;
+    }
+
+    /// The volumes, drawn see-through after the model (no triangles: none).
+    pub(crate) fn set_volumes(&mut self, vertices: &[Vertex], indices: &[u32]) {
+        self.volumes = (!indices.is_empty()).then(|| upload(&self.device, vertices, indices, "volumes"));
     }
 
     pub(crate) fn set_model(&mut self, vertices: &[Vertex], indices: &[u32]) {
@@ -542,6 +570,13 @@ impl Renderer {
                     pass.set_vertex_buffer(0, soup.vertices.slice(..));
                     pass.draw(0..soup.count, 0..1);
                 }
+                pass.set_pipeline(&self.lit);
+            }
+            if view.show_model
+                && let Some(m) = &self.volumes
+            {
+                pass.set_pipeline(&self.glass_pipeline);
+                draw(&mut pass, m, 0..m.index_count);
                 pass.set_pipeline(&self.lit);
             }
             if view.show_paths

@@ -29,6 +29,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   back), logs open/change→preview and paint stroke timings, and quits (look at them after UI changes). `--only paint`
   takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
   saved state. The app remembers mode, plate type, window size and per-process overrides in `%APPDATA%\nudl\state.json`.
+  `--export <file.gcode.3mf>` slices as the app does (default profiles, their names logged), writes it and quits:
+  compare with `nudl slice --end-lift 15 --machine/--process/--filament <those names>`. A `.gcode.3mf` opens read-only
+  (`apps/gui/src/sliced.rs`: its G-code back as paths, header time/weight) and is exported or sent as it is.
   UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
   object selected, its sheet, 4 copies, the bed filled, the panel folded; the `touch:` log line drives tap, drag, the
@@ -212,6 +215,9 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   keys are told, not applied. Test projects: `scripts/make_volume_models.py` (vol-* in `oracle_suite.sh`; their
   Application must not be Bambu's: its CLI crashes on a "Bambu" 3MF without `project_settings.config`). See what nudl
   reads: `cargo run --profile quick-release -p nudl-model --example volumes -- <file.3mf>`.
+  The app slices them with the CLI's `apps/cli/src/volumes.rs` (`#[path]` in `apps/gui/src/slicer.rs`, no new crate
+  dependency), draws them in Bambu's translucent colours, and `save_project` writes them back (an object of
+  components + `Metadata/model_settings.config` subtypes). App = CLI byte for byte only on whole-mm meshes (#41).
 - Known normal-support gap with enforcers (painted or volume): Bambu's support reaches ~1.5 mm past the enforced area
   and adds layers of its own (vol-enforcer-normal: body -47%, 171 vs 115 layers); the tree support has no such gap.
 - The GUI's support brush (L) is Bambu's painter gizmo: `apps/gui/src/paint.rs` (welded mesh + BVH per mesh, overlay

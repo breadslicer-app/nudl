@@ -4,19 +4,31 @@
 //! painting (it reads `paint_supports` from any 3MF and bakes a single
 //! instance's transform into the mesh), and so does nudl.
 //!
-//! Only geometry and painting are written: no printer, filament or process
-//! settings (nudl never reads them back either), and an object's filament
-//! slots are not kept.
+//! An object with Bambu's volumes (modifiers, negative and support
+//! volumes) is written as Bambu does: one object of components, its printed
+//! mesh first, then each volume, with `Metadata/model_settings.config`
+//! giving each part's `subtype` and settings, and the object's own
+//! settings; its layer ranges go to `Metadata/layer_config_ranges.xml`.
+//! nudl reads them back the same ([`crate::volumes`]).
+//!
+//! Only geometry, painting and the model's own settings are written: no
+//! printer, filament or process settings (nudl never reads them back
+//! either), and an object's filament slots are not kept.
 
 use std::fmt;
-use std::io::Write;
+use std::fmt::Write as _;
+use std::io::{Cursor, Write};
 use std::sync::Arc;
+
+use quick_xml::escape::escape;
+use quick_xml::events::Event;
 
 use sc_mesh_core::MeshMetadata;
 use sc_mesh_core::transform::{AffineTransform3D, Transform3D};
 use sc_scene::{LeafPayload, Scene, SceneMetadata};
 
 use crate::Object;
+use crate::volumes::VolumeKind;
 
 /// Why the project could not be written.
 #[derive(Debug)]
@@ -49,16 +61,162 @@ pub fn project_scene(objects: &[Object]) -> Result<Scene, SaveError> {
         let linear = [0, 1, 2].map(|r| [a[r][0], a[r][1], a[r][2]]);
         let translation = [a[0][3], a[1][3], a[2][3]];
         let transform = Transform3D::Affine(AffineTransform3D::from_linear_and_translation(linear, translation));
-        let name = Some(SceneMetadata {
-            name: Some(o.name.clone()),
-            comment: None,
-        });
+        let name = |n: &str| {
+            Some(SceneMetadata {
+                name: Some(n.to_owned()),
+                comment: None,
+            })
+        };
+        if o.volumes.is_empty() {
+            let leaf = scene
+                .add_leaf(name(&o.name), transform, LeafPayload::Mesh(Arc::new(mesh)))
+                .map_err(|e| err(&e))?;
+            scene.add_root(leaf).map_err(|e| err(&e))?;
+            continue;
+        }
+        // The parts share the object's transform: they are in its frame.
+        let group = scene.add_group(name(&o.name), transform);
         let leaf = scene
-            .add_leaf(name, transform, LeafPayload::Mesh(Arc::new(mesh)))
+            .add_leaf(name(&o.name), Transform3D::Identity, LeafPayload::Mesh(Arc::new(mesh)))
             .map_err(|e| err(&e))?;
-        scene.add_root(leaf).map_err(|e| err(&e))?;
+        scene.add_child(group, leaf).map_err(|e| err(&e))?;
+        for v in o.volumes.iter() {
+            let mut mesh = v.mesh.clone();
+            mesh.set_meta(Some(MeshMetadata {
+                name: Some(v.name.clone()),
+                ..MeshMetadata::default()
+            }));
+            let leaf = scene
+                .add_leaf(name(&v.name), Transform3D::Identity, LeafPayload::Mesh(Arc::new(mesh)))
+                .map_err(|e| err(&e))?;
+            scene.add_child(group, leaf).map_err(|e| err(&e))?;
+        }
+        scene.add_root(group).map_err(|e| err(&e))?;
     }
     Ok(scene)
+}
+
+/// Bambu's `subtype` of a part.
+fn subtype(kind: VolumeKind) -> &'static str {
+    match kind {
+        VolumeKind::Part => "normal_part",
+        VolumeKind::Negative => "negative_part",
+        VolumeKind::Modifier => "modifier_part",
+        VolumeKind::SupportEnforcer => "support_enforcer",
+        VolumeKind::SupportBlocker => "support_blocker",
+    }
+}
+
+/// Whether the plate has anything for `model_settings.config`.
+fn has_model_settings(objects: &[Object]) -> bool {
+    objects
+        .iter()
+        .any(|o| !o.volumes.is_empty() || !o.settings.is_empty() || !o.layer_ranges.is_empty())
+}
+
+/// The model's object resources in file order, each with its components'
+/// object ids (empty for a mesh object), and the build items' object ids.
+fn written_objects(model: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let attr = |e: &quick_xml::events::BytesStart<'_>, key: &[u8]| {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.as_ref() == key)
+            .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+    };
+    let mut reader = quick_xml::Reader::from_str(model);
+    let (mut objects, mut build): (Vec<(String, Vec<String>)>, Vec<String>) = (Vec::new(), Vec::new());
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                b"object" => objects.extend(attr(&e, b"id").map(|id| (id, Vec::new()))),
+                b"component" => {
+                    if let (Some(o), Some(id)) = (objects.last_mut(), attr(&e, b"objectid")) {
+                        o.1.push(id);
+                    }
+                }
+                b"item" => build.extend(attr(&e, b"objectid")),
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (objects, build)
+}
+
+/// `model_settings.config` and `layer_config_ranges.xml` (empty when no
+/// object has layer ranges) for `objects`, written as the 3MF `model`
+/// (their build items in order).
+fn model_settings(objects: &[Object], model: &str) -> (String, String) {
+    let (resources, build) = written_objects(model);
+    let meta = |out: &mut String, indent: &str, key: &str, value: &str| {
+        let _ = writeln!(out, r#"{indent}<metadata key="{}" value="{}"/>"#, escape(key), escape(value));
+    };
+    let mut config = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
+    let mut ranges = String::new();
+    for (o, id) in objects.iter().zip(&build) {
+        let Some(index) = resources.iter().position(|(r, _)| r == id) else { continue };
+        let components = &resources[index].1;
+        let _ = writeln!(config, r#"  <object id="{}">"#, escape(id.as_str()));
+        meta(&mut config, "    ", "name", &o.name);
+        for (k, v) in o.settings.iter() {
+            meta(&mut config, "    ", k, v);
+        }
+        // The printed mesh, then the volumes, as `project_scene` wrote them.
+        let parts = std::iter::once((VolumeKind::Part, o.name.as_str(), &[][..]))
+            .chain(o.volumes.iter().map(|v| (v.kind, v.name.as_str(), v.settings.as_slice())));
+        for (k, (kind, name, settings)) in parts.enumerate() {
+            let part_id = components.get(k).unwrap_or(id);
+            let _ = writeln!(config, r#"    <part id="{}" subtype="{}">"#, escape(part_id.as_str()), subtype(kind));
+            meta(&mut config, "      ", "name", name);
+            for (k, v) in settings {
+                meta(&mut config, "      ", k, v);
+            }
+            config.push_str("    </part>\n");
+        }
+        config.push_str("  </object>\n");
+        if !o.layer_ranges.is_empty() {
+            // Keyed by the object's 1-based index among the model's objects.
+            let _ = writeln!(ranges, r#"  <object id="{}">"#, index + 1);
+            for r in o.layer_ranges.iter() {
+                let _ = writeln!(ranges, r#"    <range min_z="{}" max_z="{}">"#, r.min_z, r.max_z);
+                for (k, v) in &r.settings {
+                    let _ = writeln!(ranges, r#"      <option opt_key="{}">{}</option>"#, escape(k.as_str()), escape(v.as_str()));
+                }
+                ranges.push_str("    </range>\n");
+            }
+            ranges.push_str("  </object>\n");
+        }
+    }
+    config.push_str("</config>\n");
+    if !ranges.is_empty() {
+        ranges = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n{ranges}</objects>\n");
+    }
+    (config, ranges)
+}
+
+/// Adds the model's settings files to the 3MF package in `package`.
+fn add_model_settings(objects: &[Object], package: Vec<u8>) -> Result<Vec<u8>, SaveError> {
+    use std::io::Read as _;
+    let err = |e: &dyn fmt::Display| SaveError(e.to_string());
+    let mut model = String::new();
+    zip::ZipArchive::new(Cursor::new(&package))
+        .map_err(|e| err(&e))?
+        .by_name("3D/3dmodel.model")
+        .map_err(|e| err(&e))?
+        .read_to_string(&mut model)
+        .map_err(|e| err(&e))?;
+    let (config, ranges) = model_settings(objects, &model);
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(package)).map_err(|e| err(&e))?;
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, text) in [("Metadata/model_settings.config", &config), ("Metadata/layer_config_ranges.xml", &ranges)] {
+        if text.is_empty() {
+            continue;
+        }
+        zip.start_file(name, options).map_err(|e| err(&e))?;
+        zip.write_all(text.as_bytes()).map_err(|e| err(&e))?;
+    }
+    Ok(zip.finish().map_err(|e| err(&e))?.into_inner())
 }
 
 /// Writes the plate as a 3MF project to `out`.
@@ -68,7 +226,12 @@ pub fn project_scene(objects: &[Object]) -> Result<Scene, SaveError> {
 /// When the package cannot be built or written.
 pub fn write_project(objects: &[Object], out: &mut impl Write) -> Result<(), SaveError> {
     let scene = project_scene(objects)?;
-    sc_mesh_formats::threemf::write_threemf(&scene, out).map_err(|e| SaveError(e.to_string()))
+    let mut package = Vec::new();
+    sc_mesh_formats::threemf::write_threemf(&scene, &mut package).map_err(|e| SaveError(e.to_string()))?;
+    if has_model_settings(objects) {
+        package = add_model_settings(objects, package)?;
+    }
+    out.write_all(&package).map_err(|e| SaveError(e.to_string()))
 }
 
 /// Writes the plate as a 3MF project at `path` (through a temporary file,

@@ -70,6 +70,7 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
             started,
             phone: true,
             screenshot: None,
+            export: None,
             sets: Vec::new(),
         },
     )?;
