@@ -237,6 +237,17 @@ struct Open {
     key: String,
     name: String,
     conn: Connection,
+    since: Instant,
+}
+
+/// A device connected now ([`RemoteShared::connections`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Connected {
+    pub(crate) name: String,
+    pub(crate) key: String,
+    pub(crate) relayed: bool,
+    pub(crate) rtt: Option<Duration>,
+    pub(crate) since: Instant,
 }
 
 /// What the daemon's core reaches of the remote side.
@@ -332,6 +343,20 @@ impl RemoteShared {
             .devices
             .iter()
             .map(|d| d.info(open.iter().any(|o| o.key.eq_ignore_ascii_case(&d.key))))
+            .collect()
+    }
+
+    /// The devices' open connections, with the path each uses now.
+    pub(crate) fn connections(&self) -> Vec<Connected> {
+        lock(&self.open)
+            .iter()
+            .map(|o| Connected {
+                name: o.name.clone(),
+                key: o.key.clone(),
+                relayed: relayed(&o.conn),
+                rtt: o.conn.paths().iter().find(iroh::endpoint::Path::is_selected).map(|p| p.rtt()),
+                since: o.since,
+            })
             .collect()
     }
 
@@ -505,6 +530,7 @@ async fn serve(conn: Connection, bridge: Bridge, shared: Arc<RemoteShared>, hand
         key: key.clone(),
         name: device.name.clone(),
         conn: conn.clone(),
+        since: Instant::now(),
     });
     while let Ok((send, recv)) = conn.accept_bi().await {
         let (b, h, c) = (bridge.clone(), handle.clone(), conn.clone());
@@ -574,9 +600,10 @@ async fn watch(shared: Arc<RemoteShared>) {
             () = &mut closed => return,
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
-        if shared.gate.refresh() {
-            shared.close_revoked();
-        }
+        // Whoever reads the changed file first (this loop, a `devices`
+        // request, the handshake hook), a device no longer in it goes now.
+        shared.gate.refresh();
+        shared.close_revoked();
         shared.gate.pairing_open();
         if shared.relay.is_some() {
             let up = shared.endpoint.home_relay_status().get().iter().any(|s| s.is_connected());

@@ -28,7 +28,8 @@
 //!   device's key and `Auth::Trusted`, from a QUIC stream's halves.
 //! - [`Client`]: the other end, over any reader and writer too
 //!   ([`remote::connect`] gives one over iroh).
-//! - [`log`]: the rotating log; [`autostart`]: start at login.
+//! - [`log`]: the rotating log; [`autostart`]: start at login;
+//!   [`pairing`]: pairing a phone from this PC's windows (the app, the tray).
 //!
 //! # Features
 //!
@@ -50,6 +51,8 @@ mod link;
 pub mod local;
 #[cfg(feature = "daemon")]
 pub mod log;
+#[cfg(feature = "daemon")]
+pub mod pairing;
 #[cfg(feature = "daemon")]
 pub mod peers;
 pub mod protocol;
@@ -91,6 +94,9 @@ pub struct RunOptions {
     /// Also print the log on stderr (running in a console).
     pub echo: bool,
     pub log: Option<PathBuf>,
+    /// A log already open (the tray writes to it too); `log` and `echo`
+    /// are then ignored.
+    pub log_handle: Option<Arc<log::Log>>,
     pub endpoint: PathBuf,
     pub config: Config,
     /// The remote transport (iroh); `None`: local only.
@@ -104,6 +110,7 @@ impl Default for RunOptions {
             port: DEFAULT_PORT,
             echo: true,
             log: Some(default_log_path()),
+            log_handle: None,
             endpoint: default_endpoint_path(),
             config: Config::default(),
             remote: Some(RemoteOptions::from_settings(&Settings::load_default())),
@@ -120,7 +127,10 @@ impl Default for RunOptions {
 /// When the port is taken (another daemon is running?).
 #[cfg(feature = "daemon")]
 pub fn run(opts: RunOptions) -> io::Result<()> {
-    let log = Arc::new(log::Log::new(opts.log.clone(), opts.echo));
+    let log = opts
+        .log_handle
+        .clone()
+        .unwrap_or_else(|| Arc::new(log::Log::new(opts.log.clone(), opts.echo)));
     log.info(&format!("nudl bridge {} starting (protocol {})", env!("CARGO_PKG_VERSION"), protocol::VERSION));
     let bridge = Bridge::start(opts.config, Arc::clone(&log));
     let server = match LocalServer::start(&bridge, opts.port, Some(opts.endpoint)) {

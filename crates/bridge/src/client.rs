@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use crate::frame::{self, DATA_CHUNK, Frame, FrameReader, Next};
 use crate::protocol::{
     Answer, Body, CameraOp, ControlCommand, DeviceInfo, Envelope, ErrorCode, Event, Failure, FileEntry, FilesOp,
-    MAX_DOWNLOAD, Message, Outcome, PrintOptions, PrintStage, Printed, PrinterInfo, RemoteStatus, Request, VERSION,
+    MAX_DOWNLOAD, Message, Outcome, PrintOptions, PrintStage, Printed, PrinterInfo, RemoteStatus, Request, SessionInfo,
+    VERSION,
 };
 
 /// Why a request failed.
@@ -385,6 +386,18 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
     pub fn devices(&mut self) -> Result<Vec<DeviceInfo>, ClientError> {
         match self.request(Request::Devices)? {
             Answer::Devices { devices } => Ok(devices),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
+    }
+
+    /// Who is connected now (local transport only).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::request`]; an older daemon answers `unknown_request`.
+    pub fn sessions(&mut self) -> Result<Vec<SessionInfo>, ClientError> {
+        match self.request(Request::Sessions)? {
+            Answer::Sessions { sessions } => Ok(sessions),
             other => Err(ClientError::Protocol(format!("{other:?}"))),
         }
     }

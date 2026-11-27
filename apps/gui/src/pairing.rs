@@ -1,9 +1,7 @@
-//! The desktop's "Vincular celular" (#24): asks the running bridge for a
-//! pairing ticket as `nudl bridge pair` does (`LocalClient::pairing`, local
-//! transport only), shows it as a QR code with its 10-minute countdown,
-//! waits for the phone (`Event::Paired`), lists the paired phones and
-//! revokes one (`bridge-peers.json`, as `nudl bridge revoke`; the daemon
-//! watches the file and closes that phone at once).
+//! The desktop's "Vincular celular" (#24): the window side of
+//! [`nudl_bridge::pairing`] (the tray's panel uses it too): a QR code from
+//! the running bridge with its 10-minute countdown, the wait for the phone,
+//! the paired phones and "Revocar".
 //!
 //! The ticket holds a secret: it lives only in the QR image and goes when
 //! the code is used, expires or the panel closes; it is never logged.
@@ -13,9 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nudl_bridge::peers::{self, Peers};
-use nudl_bridge::protocol::{DeviceInfo, ErrorCode, Event};
-use nudl_bridge::{ClientError, LocalClient};
+use nudl_bridge::pairing::{self, QrPixels, Update};
+use nudl_bridge::protocol::DeviceInfo;
 use slint::{ComponentHandle as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 
 use crate::ui::{MainWindow, PairedDevice, PcPair, Strings};
@@ -69,21 +66,7 @@ pub(crate) fn install(ui: &MainWindow) {
     });
 }
 
-/// What the thread posts.
-#[derive(Debug)]
-enum Msg {
-    NotRunning,
-    RemoteOff(String),
-    Failed(String),
-    Devices(Vec<DeviceInfo>),
-    /// The QR code and how long it is good for.
-    Code(SharedPixelBuffer<Rgb8Pixel>, u64),
-    Paired(DeviceInfo),
-    /// The wait ended without a phone (the panel closed, the link broke).
-    Over,
-}
-
-fn post(m: Msg) {
+fn post(m: Update) {
     let _ = slint::invoke_from_event_loop(move || apply(m));
 }
 
@@ -106,104 +89,53 @@ fn start() {
         g.set_countdown(SharedString::new());
         g.set_status(ui.global::<Strings>().get_pc_pair_asking());
     });
-    let spawned = std::thread::Builder::new().name("pair-phone".into()).spawn(move || ask(&cancel));
+    let spawned = std::thread::Builder::new()
+        .name("pair-phone".into())
+        .spawn(move || pairing::run(CLIENT, &cancel, post));
     if let Err(e) = spawned {
-        post(Msg::Failed(e.to_string()));
+        post(Update::Failed(e.to_string()));
     }
 }
 
-/// On its thread: the ticket, then the wait for the phone.
-fn ask(cancel: &AtomicBool) {
-    let mut c = match LocalClient::connect_local(CLIENT) {
-        Ok(c) => c,
-        Err(ClientError::NotRunning) => return post(Msg::NotRunning),
-        Err(e) => return post(Msg::Failed(e.to_string())),
-    };
-    if let Ok(d) = c.devices() {
-        post(Msg::Devices(d));
-    }
-    let (ticket, ttl) = match c.pairing() {
-        Ok(t) => t,
-        Err(e) if e.code() == Some(ErrorCode::Unavailable) => return post(Msg::RemoteOff(e.to_string())),
-        Err(e) => return post(Msg::Failed(e.to_string())),
-    };
-    match qr_image(&ticket) {
-        Some(qr) => post(Msg::Code(qr, ttl)),
-        None => return post(Msg::Failed("QR".into())),
-    }
-    drop(ticket);
-    let deadline = Instant::now() + Duration::from_secs(ttl);
-    while Instant::now() < deadline && !cancel.load(Ordering::SeqCst) {
-        match c.next_event(Duration::from_secs(1)) {
-            Ok(Some(Event::Paired { device })) => {
-                post(Msg::Paired(device));
-                if let Ok(d) = c.devices() {
-                    post(Msg::Devices(d));
-                }
-                return;
-            }
-            Ok(_) => {}
-            Err(_) => break,
-        }
-    }
-    if !cancel.load(Ordering::SeqCst) {
-        post(Msg::Over);
-    }
+/// The QR code as a Slint image.
+fn qr_image(qr: QrPixels) -> SharedPixelBuffer<Rgb8Pixel> {
+    SharedPixelBuffer::clone_from_slice(&qr.rgb, qr.side, qr.side)
 }
 
-/// The ticket as a QR code, 8 pixels a module with a quiet zone of 4.
-fn qr_image(text: &str) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let (side, dark) = nudl_bridge::qr::modules(text).ok()?;
-    let (scale, quiet) = (8, 4);
-    let px = (side + 2 * quiet) * scale;
-    let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(u32::try_from(px).ok()?, u32::try_from(px).ok()?);
-    let white = Rgb8Pixel { r: 255, g: 255, b: 255 };
-    let black = Rgb8Pixel { r: 0, g: 0, b: 0 };
-    for (i, p) in buf.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = ((i % px) / scale, (i / px) / scale);
-        let on = x >= quiet && y >= quiet && x < quiet + side && y < quiet + side && dark[(y - quiet) * side + x - quiet];
-        *p = if on { black } else { white };
-    }
-    Some(buf)
-}
-
-fn apply(m: Msg) {
+fn apply(m: Update) {
     with_ui(|ui| {
         let t = ui.global::<Strings>();
         let g = ui.global::<PcPair>();
         match m {
-            Msg::NotRunning => {
+            Update::NotRunning => {
                 g.set_busy(false);
                 g.set_status(t.get_pc_pair_not_running());
                 // Who is paired, from the file.
-                let list = Peers::load(&peers::default_path())
-                    .map(|p| p.devices.iter().map(|d| d.info(false)).collect())
-                    .unwrap_or_default();
-                set_devices(ui, list);
+                set_devices(ui, pairing::paired_from_file());
             }
-            Msg::RemoteOff(why) => {
+            Update::RemoteOff(why) => {
                 g.set_busy(false);
                 g.set_status(fill(t.get_pc_pair_remote_off(), why).into());
             }
-            Msg::Failed(why) => {
+            Update::Failed(why) => {
                 g.set_busy(false);
                 g.set_status(fill(t.get_pc_pair_failed(), why).into());
             }
-            Msg::Devices(list) => set_devices(ui, list),
-            Msg::Code(qr, ttl) => {
+            Update::Devices(list) => set_devices(ui, list),
+            Update::Code(qr, ttl) => {
                 g.set_busy(false);
-                g.set_qr(Image::from_rgb8(qr));
+                g.set_qr(Image::from_rgb8(qr_image(qr)));
                 g.set_has_qr(true);
                 g.set_status(SharedString::new());
                 with_state(|s| s.deadline = Some(Instant::now() + Duration::from_secs(ttl)));
                 tick();
                 with_state(|s| s.timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), tick));
             }
-            Msg::Paired(device) => {
+            Update::Paired(device) => {
                 hide_code(ui);
                 g.set_status(fill(t.get_pc_pair_done(), &device.name).into());
             }
-            Msg::Over => {
+            Update::Over => {
                 hide_code(ui);
                 g.set_status(t.get_pc_pair_expired());
             }
@@ -259,12 +191,7 @@ fn set_devices(ui: &MainWindow, list: Vec<DeviceInfo>) {
 /// Removes phone `i` from the paired ones.
 fn revoke(i: usize) {
     let Some(Some(d)) = with_state(|s| s.devices.get(i).cloned()) else { return };
-    let path = peers::default_path();
-    let res = Peers::load(&path).map_err(|e| e.to_string()).and_then(|mut p| {
-        p.remove(&d.key)?;
-        p.save(&path).map_err(|e| e.to_string())?;
-        Ok(p)
-    });
+    let res = pairing::revoke(&d.key);
     with_ui(|ui| {
         let t = ui.global::<Strings>();
         match res {
@@ -300,8 +227,8 @@ pub(crate) fn demo() {
     let ticket = "nudl://pair?v=1&id=0000000000000000000000000000000000000000000000000000000000000000&s=00000000000000000000000000000000&e=0&n=PC";
     with_ui(|ui| {
         let g = ui.global::<PcPair>();
-        if let Some(qr) = qr_image(ticket) {
-            g.set_qr(Image::from_rgb8(qr));
+        if let Some(qr) = pairing::qr_pixels(ticket, 8, 4) {
+            g.set_qr(Image::from_rgb8(qr_image(qr)));
             g.set_has_qr(true);
         }
         g.set_busy(false);
@@ -325,22 +252,4 @@ pub(crate) fn demo() {
             ],
         );
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn draws_the_code_with_a_quiet_zone() {
-        let text = "nudl://pair?v=1&id=0000&s=00000000000000000000000000000000&e=0";
-        let (side, _) = nudl_bridge::qr::modules(text).unwrap();
-        let qr = qr_image(text).unwrap();
-        assert_eq!(qr.width() as usize, (side + 8) * 8);
-        let px = qr.as_slice();
-        // White around, the finder pattern's black corner inside it.
-        assert_eq!(px[0], Rgb8Pixel { r: 255, g: 255, b: 255 });
-        let corner = 4 * 8 * qr.width() as usize + 4 * 8;
-        assert_eq!(px[corner], Rgb8Pixel { r: 0, g: 0, b: 0 });
-    }
 }

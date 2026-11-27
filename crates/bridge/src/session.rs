@@ -118,6 +118,7 @@ pub fn serve_with<R: Read, W: Write + Send + 'static>(
         auth: auth.clone(),
         options: options.clone(),
         authed: false,
+        registered: None,
         subscription: None,
         uploads: HashMap::new(),
         cameras: Vec::new(),
@@ -140,6 +141,9 @@ pub fn serve_with<R: Read, W: Write + Send + 'static>(
     }
     if let Some(id) = s.subscription.take() {
         bridge.unsubscribe(id);
+    }
+    if let Some(id) = s.registered.take() {
+        bridge.session_closed(id);
     }
     for (serial, token) in s.cameras.drain(..) {
         bridge.camera_stop(&serial, token);
@@ -180,6 +184,8 @@ struct Session {
     auth: Auth,
     options: Options,
     authed: bool,
+    /// Its id among the connected ([`Bridge::session_opened`]).
+    registered: Option<u64>,
     subscription: Option<u64>,
     uploads: HashMap<u64, Upload>,
     /// Camera viewers: (printer serial, token).
@@ -263,6 +269,7 @@ impl Session {
             return false;
         }
         self.authed = true;
+        self.registered = Some(self.bridge.session_opened(&self.peer, &client));
         // Local clients come and go (the app asks every 15 s); remote ones
         // are worth a line.
         if let Peer::Remote { id } = &self.peer {
@@ -374,6 +381,16 @@ impl Session {
             Request::RemoteStatus => {
                 if self.local_only(id) {
                     self.respond(id, Ok(Answer::Remote(self.bridge.remote_status())));
+                }
+            }
+            Request::Sessions => {
+                if self.local_only(id) {
+                    self.respond(
+                        id,
+                        Ok(Answer::Sessions {
+                            sessions: self.bridge.sessions(),
+                        }),
+                    );
                 }
             }
         }
@@ -543,6 +560,7 @@ fn is_known(t: &str) -> bool {
             | "pairing"
             | "devices"
             | "remote_status"
+            | "sessions"
     )
 }
 

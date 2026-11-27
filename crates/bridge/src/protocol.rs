@@ -107,6 +107,9 @@ pub enum Request {
     /// The remote (iroh) transport: its id, relay and connections. Only
     /// from the local transport.
     RemoteStatus,
+    /// Who is connected right now: the programs on this PC and the paired
+    /// devices ([`Answer::Sessions`]). Only from the local transport.
+    Sessions,
 }
 
 /// How long a pairing ticket is good for.
@@ -321,6 +324,8 @@ pub enum Answer {
     Pairing { ticket: String, expires_in_s: u64 },
     Devices { devices: Vec<DeviceInfo> },
     Remote(RemoteStatus),
+    /// [`Request::Sessions`].
+    Sessions { sessions: Vec<SessionInfo> },
     #[serde(other)]
     Unknown,
 }
@@ -371,6 +376,43 @@ pub struct RemoteStatus {
     pub connected: Vec<String>,
     /// Why it is off.
     pub error: Option<String>,
+}
+
+/// A client connected right now ([`Request::Sessions`]): a program on
+/// this PC (one per connection that said `hello`), or a paired device (one
+/// per iroh connection, whatever streams it has open).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionInfo {
+    pub kind: SessionKind,
+    /// What it said in `hello` (`nudl-gui`, `nudl Android`); a device: its
+    /// latest session's.
+    pub client: String,
+    /// A device: its name in `bridge-peers.json` and its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// A device: through the relay right now (else direct).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relayed: Option<bool>,
+    /// A device: the round-trip time of the path in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u64>,
+    /// For how long, in seconds.
+    pub connected_s: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// The local transport: a program on this PC.
+    #[default]
+    Local,
+    /// A paired device over iroh.
+    Remote,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why a request failed.
@@ -703,6 +745,43 @@ mod tests {
             (p.bed_leveling, p.flow_calibration, p.vibration_calibration, p.timelapse),
             (d.bed_leveling, d.flow_calibration, d.vibration_calibration, d.timelapse)
         );
+    }
+
+    #[test]
+    fn sessions_have_a_stable_shape() {
+        let e = Envelope {
+            v: 1,
+            id: 3,
+            request: Request::Sessions,
+        };
+        assert_eq!(serde_json::to_value(&e).unwrap(), json!({"v": 1, "id": 3, "request": {"type": "sessions"}}));
+        let a = Answer::Sessions {
+            sessions: vec![
+                SessionInfo {
+                    client: "nudl-gui".into(),
+                    connected_s: 5,
+                    ..SessionInfo::default()
+                },
+                SessionInfo {
+                    kind: SessionKind::Remote,
+                    client: "nudl Android".into(),
+                    device: Some("nudl en SM-A546E".into()),
+                    key: Some("ab".into()),
+                    relayed: Some(false),
+                    rtt_ms: Some(12),
+                    connected_s: 60,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            json!({"type": "sessions", "sessions": [
+                {"kind": "local", "client": "nudl-gui", "connected_s": 5},
+                {"kind": "remote", "client": "nudl Android", "device": "nudl en SM-A546E", "key": "ab",
+                 "relayed": false, "rtt_ms": 12, "connected_s": 60}]})
+        );
+        let s: SessionInfo = serde_json::from_value(json!({"kind": "plugin", "client": "x"})).unwrap();
+        assert_eq!(s.kind, SessionKind::Unknown);
     }
 
     #[test]

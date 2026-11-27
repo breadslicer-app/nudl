@@ -14,11 +14,29 @@ fn main() {
     #[cfg(not(target_os = "android"))]
     {
         attach_console();
+        stay_known_to_the_bridge();
         if let Err(e) = nudl_gui::run_desktop(std::env::args().skip(1)) {
             eprintln!("nudl-gui: {e}");
             std::process::exit(1);
         }
     }
+}
+
+/// The bridge lists who is connected (its tray panel's "Conectados
+/// ahora"): while the app runs it keeps one idle connection to it, and
+/// comes back when the bridge restarts. Everything else the app asks opens
+/// its own.
+#[cfg(not(target_os = "android"))]
+fn stay_known_to_the_bridge() {
+    let _ = std::thread::Builder::new().name("bridge-presence".into()).spawn(|| {
+        loop {
+            if let Ok(mut c) = nudl_bridge::LocalClient::connect_local("nudl-gui") {
+                // Nothing subscribed: no events, only the end of the connection.
+                while c.next_event(std::time::Duration::from_secs(60)).is_ok() {}
+            }
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+    });
 }
 
 /// A `windows` subsystem app has no console; reuse the one it was started

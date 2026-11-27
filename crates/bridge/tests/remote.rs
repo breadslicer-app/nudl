@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use nudl_bridge::log::Log;
 use nudl_bridge::peers::Peers;
-use nudl_bridge::protocol::{ControlCommand, ErrorCode, Event, Link, PrinterInfo, Request};
+use nudl_bridge::protocol::{ControlCommand, ErrorCode, Event, Link, PrinterInfo, Request, SessionKind};
 use nudl_bridge::remote::{self, DeviceKey, PairedDaemon, RemoteClient, Ticket};
 use nudl_bridge::{Bridge, ClientError, Config, LinkTiming, LocalClient, LocalServer, RemoteOptions, RemoteServer};
 use nudl_send::{MonitorOptions, Printer, PrinterStore};
@@ -273,6 +273,56 @@ fn revoking_a_device_closes_it_out() {
     refused(remote::connect(&key, &daemon, "tablet"));
     // The other device is untouched.
     assert_eq!(keep.printers().unwrap().len(), 1);
+}
+
+#[test]
+fn revoking_closes_the_device_while_a_window_polls_the_devices() {
+    let t = setup("revoke-polled", Duration::from_secs(600));
+    let (key, daemon) = t.paired("Tablet");
+    let mut c = remote::connect(&key, &daemon, "tablet").unwrap();
+    online(&mut c);
+    // The tray's panel asks for the devices every second: its read of the
+    // changed file must not keep the revoked device in.
+    let mut local = t.local();
+    let path = t.dir.join("bridge-peers.json");
+    let mut peers = Peers::load(&path).unwrap();
+    peers.remove("tablet").unwrap();
+    peers.save(&path).unwrap();
+    assert!(local.devices().unwrap().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.printers().is_ok() {
+        assert!(Instant::now() < deadline, "the revoked device is still connected");
+        let _ = local.devices();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn sessions_list_who_is_connected() {
+    let t = setup("sessions", Duration::from_secs(600));
+    let (key, daemon) = t.paired("Phone");
+    let mut c = remote::connect(&key, &daemon, "nudl Android").unwrap();
+    online(&mut c);
+    let mut local = t.local();
+    let sessions = local.sessions().unwrap();
+    let mine = sessions.iter().find(|s| s.kind == SessionKind::Local).unwrap();
+    assert_eq!(mine.client, "test");
+    let phone = sessions.iter().find(|s| s.kind == SessionKind::Remote).unwrap();
+    assert_eq!(phone.device.as_deref(), Some("Phone"));
+    assert_eq!(phone.key.as_deref(), Some(key.id().as_str()));
+    assert_eq!(phone.client, "nudl Android");
+    // A direct path on 127.0.0.1.
+    assert_eq!(phone.relayed, Some(false));
+    // Only from this PC.
+    let e = c.sessions().unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::Forbidden));
+    // Gone once it leaves.
+    drop(c);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while local.sessions().unwrap().iter().any(|s| s.kind == SessionKind::Remote) {
+        assert!(Instant::now() < deadline, "the phone still counts as connected");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

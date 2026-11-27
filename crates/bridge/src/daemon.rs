@@ -17,10 +17,10 @@ use crate::link::{Command, LinkTiming, PrinterLink};
 use crate::log::Log;
 use crate::protocol::{
     Answer, Axis, Body, CheckIssue, CheckSummary, Confirmation, ControlCommand, ErrorCode, Event, Failure, Fan,
-    FileEntry, PrintOptions, PrintStage, Printed, PrinterInfo, RemoteStatus,
+    FileEntry, PrintOptions, PrintStage, Printed, PrinterInfo, RemoteStatus, SessionInfo, SessionKind,
 };
 use crate::remote::server::RemoteShared;
-use crate::session::{Out, Relayed};
+use crate::session::{Out, Peer, Relayed};
 
 /// Runs `nudl check` on a package (replaceable in tests).
 pub type Checker = fn(&[u8]) -> Result<CheckSummary, String>;
@@ -155,6 +155,8 @@ struct Inner {
     watcher: Mutex<Option<JoinHandle<()>>>,
     remote: Mutex<Option<Arc<RemoteShared>>>,
     remote_error: Mutex<Option<String>>,
+    /// The sessions past `hello`, by id: who, what it said, since when.
+    sessions: Mutex<HashMap<u64, (Peer, String, Instant)>>,
 }
 
 impl Bridge {
@@ -178,6 +180,7 @@ impl Bridge {
                 watcher: Mutex::default(),
                 remote: Mutex::default(),
                 remote_error: Mutex::default(),
+                sessions: Mutex::default(),
             }),
         };
         bridge.reload();
@@ -607,6 +610,63 @@ impl Bridge {
 
     pub(crate) fn remote(&self) -> Option<Arc<RemoteShared>> {
         lock(&self.inner.remote).clone()
+    }
+
+    /// A session said `hello`: it counts as connected until
+    /// [`Bridge::session_closed`] with the id this returns.
+    pub(crate) fn session_opened(&self, peer: &Peer, client: &str) -> u64 {
+        let id = self.next_id();
+        lock(&self.inner.sessions).insert(id, (peer.clone(), client.to_owned(), Instant::now()));
+        id
+    }
+
+    pub(crate) fn session_closed(&self, id: u64) {
+        lock(&self.inner.sessions).remove(&id);
+    }
+
+    /// Who is connected now: each local session, and each device's iroh
+    /// connection (with the client of its latest session), oldest first.
+    pub(crate) fn sessions(&self) -> Vec<SessionInfo> {
+        let open: Vec<(Peer, String, Instant)> = lock(&self.inner.sessions).values().cloned().collect();
+        let mut out: Vec<(Instant, SessionInfo)> = open
+            .iter()
+            .filter(|(peer, ..)| *peer == Peer::Local)
+            .map(|(_, client, since)| {
+                (
+                    *since,
+                    SessionInfo {
+                        kind: SessionKind::Local,
+                        client: client.clone(),
+                        connected_s: since.elapsed().as_secs(),
+                        ..SessionInfo::default()
+                    },
+                )
+            })
+            .collect();
+        if let Some(r) = self.remote() {
+            for c in r.connections() {
+                let client = open
+                    .iter()
+                    .filter(|(peer, ..)| matches!(peer, Peer::Remote { id } if *id == c.name))
+                    .max_by_key(|(.., since)| *since)
+                    .map(|(_, client, _)| client.clone())
+                    .unwrap_or_default();
+                out.push((
+                    c.since,
+                    SessionInfo {
+                        kind: SessionKind::Remote,
+                        client,
+                        device: Some(c.name),
+                        key: Some(c.key),
+                        relayed: Some(c.relayed),
+                        rtt_ms: c.rtt.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                        connected_s: c.since.elapsed().as_secs(),
+                    },
+                ));
+            }
+        }
+        out.sort_by_key(|(since, _)| *since);
+        out.into_iter().map(|(_, s)| s).collect()
     }
 
     pub(crate) fn remote_status(&self) -> RemoteStatus {
