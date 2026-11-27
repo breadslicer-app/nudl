@@ -19,7 +19,6 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
 - [#12](012-benchy-girado-en-y-puente-sobre-aire-en-la-proa-a.md) Benchy girado en Y: puente sobre aire en la proa a z 17.8
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
-- [#29](029-tiempo-estimado-total-nudl-4-min-vs-bambu-8-min-40.md) Tiempo estimado total: nudl 4 min vs Bambu 8 min 40 s en el cubo
 - [#38](038-app-aplicar-los-modificadores-de-bambu.md) App: aplicar los modificadores de Bambu y guardarlos
 - [#39](039-hybrid-solo-regiones-criticas-soporte-de-mas-en-benchy.md) Hybrid con solo regiones críticas: nudl pone soporte en Benchy, Bambu ninguno
 

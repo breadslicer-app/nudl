@@ -259,6 +259,8 @@ struct Ctx<'a> {
     /// `smooth_speed_discontinuity_area`'s coefficient (`smooth_coefficient`
     /// x `filament_velocity_adaptation_factor`), 0 when off.
     smooth_k: f64,
+    /// What the estimate adds for leveling and filament changes.
+    machine_times: MachineTimes,
 }
 
 /// Builds the ops of one layer, tracking the nozzle.
@@ -762,7 +764,7 @@ impl LayerBuilder<'_, '_, '_> {
         self.eager_lift(c.z_hop_type.layer_change_lift());
         let text = render(tl, vars, "time_lapse_gcode")?;
         let (hx, hy) = mm(self.pos);
-        let t = estimate_text(&text, limits, c.cfg.default_accel, [hx, hy, self.z]);
+        let t = estimate_text(&text, limits, c.cfg.default_accel, [hx, hy, self.z], &c.machine_times);
         // Where the timelapse leaves the head, so the way back is timed.
         let end = last_xy(&text, (hx, hy));
         self.ops.push(Op::Raw(text));
@@ -1016,30 +1018,90 @@ fn limits_from(raw: &RawConfig) -> Limits {
     }
 }
 
-/// Estimated time (s) of any G-code text with this machine's limits: moves
-/// (`G0`-`G3`, absolute or relative), accelerations (`M204 S`) and dwells
-/// (`G4`, `M400 S/P`). Heating waits are not counted. Used for the custom
-/// G-code blocks, and to check the estimator against other slicers' files.
+/// The fixed times Bambu's `GCodeProcessor` adds for machine commands, s.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MachineTimes {
+    /// `machine_prepare_compensation_time`: a `G29` inside an `M622 J1`
+    /// block (the A1's bed leveling).
+    pub(crate) prepare_compensation: f64,
+    /// `machine_load_filament_time` / `machine_unload_filament_time`: a
+    /// `T<n>` to another filament (unload only after a first load).
+    pub(crate) load: f64,
+    pub(crate) unload: f64,
+}
+
+impl MachineTimes {
+    pub(crate) fn from_raw(raw: &RawConfig) -> Self {
+        Self {
+            prepare_compensation: raw.f64_or("machine_prepare_compensation_time", 0.0),
+            load: raw.f64_or("machine_load_filament_time", 0.0),
+            unload: raw.f64_or("machine_unload_filament_time", 0.0),
+        }
+    }
+}
+
+/// Estimated time (s) of any G-code text with this machine's limits, as
+/// Bambu's `GCodeProcessor` times it: moves (`G0`-`G3`, absolute or
+/// relative; `G28` as a move to 0 on its axes), accelerations (`M204 S`),
+/// dwells (`G4`, `M400 S/P`), a `G29` inside `M622 J1` (the A1's bed
+/// leveling, `machine_prepare_compensation_time`) and filament changes
+/// (`T<n>`: load and unload times). Heating waits are not counted. Used for
+/// the custom G-code blocks, and to check the estimator against other
+/// slicers' files.
 #[must_use]
 pub fn estimate_gcode_time(text: &str, raw: &RawConfig) -> f64 {
-    estimate_text(text, &limits_from(raw), raw.f64_or("default_acceleration", 6_000.0), [0.0; 3])
+    estimate_text(text, &limits_from(raw), raw.f64_or("default_acceleration", 6_000.0), [0.0; 3], &MachineTimes::from_raw(raw))
 }
 
 /// `start` is where the head is when the text begins, mm.
-fn estimate_text(text: &str, limits: &Limits, accel: f64, start: [f64; 3]) -> f64 {
+fn estimate_text(text: &str, limits: &Limits, accel: f64, start: [f64; 3], machine: &MachineTimes) -> f64 {
+    estimate_text_marked(text, limits, accel, start, machine, None)
+}
+
+/// [`estimate_text`], also giving the time from the text's start after each
+/// move, dwell, leveling and filament change line (byte offset of the
+/// line's end, s) when `marks` is given: where Bambu writes its progress.
+fn estimate_text_marked(
+    text: &str,
+    limits: &Limits,
+    accel: f64,
+    start: [f64; 3],
+    machine: &MachineTimes,
+    mut marks: Option<&mut Vec<(usize, f64)>>,
+) -> f64 {
     let mut relative = false;
+    // `m_measure_g29_time`: inside `M622 J1` .. `M623`.
+    let mut measure_g29 = false;
+    // The filament in the nozzle (`T<n>`); none loaded at the start.
+    let mut tool: Option<u32> = None;
     let mut pos = start;
     let mut feed = 50.0;
     let mut accel = accel;
     let mut t = 0.0;
     let mut blocks: Vec<Block> = Vec::new();
     let (mut times, mut scratch) = (Vec::new(), Vec::new());
-    let mut flush = |blocks: &mut Vec<Block>, t: &mut f64| {
+    // Move lines waiting for their planned times: (line end, last block).
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    let mut flush = |blocks: &mut Vec<Block>, t: &mut f64, pending: &mut Vec<(usize, usize)>, marks: &mut Option<&mut Vec<(usize, f64)>>| {
         plan(blocks, limits.jerk_xy, &mut times, &mut scratch);
+        if let Some(m) = marks.as_deref_mut() {
+            let (mut acc, mut next) = (*t, 0);
+            for &(off, last) in pending.iter() {
+                while next <= last && next < times.len() {
+                    acc += times[next];
+                    next += 1;
+                }
+                m.push((off, acc));
+            }
+        }
+        pending.clear();
         *t += times.iter().sum::<f64>();
         blocks.clear();
     };
-    for line in text.lines() {
+    let mut line_end = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        line_end += raw_line.len();
+        let line = raw_line.trim_end_matches(['\n', '\r']);
         let code = line.split(';').next().unwrap_or("").trim();
         let mut words = code.split_ascii_whitespace();
         let Some(cmd) = words.next() else { continue };
@@ -1102,9 +1164,62 @@ fn estimate_text(text: &str, limits: &Limits, accel: f64, start: [f64; 3]) -> f6
                     }
                 }
                 blocks.push(b);
+                pending.push((line_end, blocks.len() - 1));
+            }
+            "G28" => {
+                // `process_G28`: `G1` to 0 on the named axes (all when none),
+                // at the current feed, in the current positioning mode.
+                let axes: Vec<usize> = words
+                    .filter_map(|w| match w.as_bytes().first() {
+                        Some(b'X') => Some(0),
+                        Some(b'Y') => Some(1),
+                        Some(b'Z') => Some(2),
+                        _ => None,
+                    })
+                    .collect();
+                let axes = if axes.is_empty() { vec![0, 1, 2] } else { axes };
+                if !relative {
+                    let mut d = [0.0; 3];
+                    for &k in &axes {
+                        d[k] = -pos[k];
+                        pos[k] = 0.0;
+                    }
+                    blocks.push(limits.block(d[0], d[1], d[2], 0.0, feed.max(1.0), accel));
+                    pending.push((line_end, blocks.len() - 1));
+                }
+            }
+            "M622" => {
+                if words.any(|w| w.strip_prefix('J').and_then(|v| v.parse::<f64>().ok()).is_some_and(|j| j.round() == 1.0)) {
+                    measure_g29 = true;
+                }
+            }
+            "M623" => measure_g29 = false,
+            "G29" if measure_g29 => {
+                flush(&mut blocks, &mut t, &mut pending, &mut marks);
+                t += machine.prepare_compensation;
+                if let Some(m) = marks.as_deref_mut() {
+                    m.push((line_end, t));
+                }
+            }
+            _ if cmd.len() > 1 && cmd.starts_with('T') => {
+                // `process_T`: T255, T1000 and T1100 cost nothing.
+                if let Ok(id) = cmd[1..].parse::<u32>()
+                    && id < 255
+                    && tool != Some(id)
+                {
+                    flush(&mut blocks, &mut t, &mut pending, &mut marks);
+                    if tool.is_some() {
+                        t += machine.unload;
+                    }
+                    t += machine.load;
+                    tool = Some(id);
+                    if let Some(m) = marks.as_deref_mut() {
+                        m.push((line_end, t));
+                    }
+                }
             }
             "G4" | "M400" => {
-                flush(&mut blocks, &mut t);
+                flush(&mut blocks, &mut t, &mut pending, &mut marks);
                 for w in words {
                     if w.len() < 2 {
                         continue;
@@ -1117,11 +1232,14 @@ fn estimate_text(text: &str, limits: &Limits, accel: f64, start: [f64; 3]) -> f6
                         _ => {}
                     }
                 }
+                if let Some(m) = marks.as_deref_mut() {
+                    m.push((line_end, t));
+                }
             }
             _ => {}
         }
     }
-    flush(&mut blocks, &mut t);
+    flush(&mut blocks, &mut t, &mut pending, &mut marks);
     t
 }
 
@@ -1248,7 +1366,9 @@ fn write_gcode_inner(
         return Err(GcodeError::Empty);
     }
     let limits = limits_from(raw);
+    let machine_times = MachineTimes::from_raw(raw);
     let ctx = Ctx {
+        machine_times,
         cfg,
         e_per_mm3: cfg.filament_flow_ratio / cfg.filament_area(),
         travel_speed: cfg.travel.speed,
@@ -1391,7 +1511,12 @@ fn write_gcode_inner(
         custom_text.push_str(&render(&t, &vars, "filament_start_gcode")?);
     }
     custom_text.push_str(";VT0 H-1\nG90\nG21\nM83 ; use relative distances for extrusion\nM981 S1 P20000 ;open spaghetti detector\n");
-    let t_start = estimate_text(&custom_text, &limits, cfg.default_accel, [0.0; 3]);
+    // Progress through the start G-code too: Bambu's preparation takes
+    // minutes on the A1 (heating, leveling, calibrations).
+    let mut marks = Vec::new();
+    let t_start = estimate_text_marked(&custom_text, &limits, cfg.default_accel, [0.0; 3], &machine_times, Some(&mut marks));
+    let base = body.len();
+    timeline.extend(marks.iter().map(|&(off, t)| (base + off, (now + t) as f32)));
     body.extend_from_slice(custom_text.as_bytes());
     now += t_start;
     stats.custom_time_s += t_start;
@@ -1804,7 +1929,10 @@ fn write_gcode_inner(
         end.push_str(&render(&t, &vars, "machine_end_gcode")?);
     }
     let (ex, ey) = mm(pos);
-    let t_end = estimate_text(&end, &limits, cfg.default_accel, [ex, ey, z]);
+    let mut marks = Vec::new();
+    let t_end = estimate_text_marked(&end, &limits, cfg.default_accel, [ex, ey, z], &machine_times, Some(&mut marks));
+    let base = body.len();
+    timeline.extend(marks.iter().map(|&(off, t)| (base + off, (now + t) as f32)));
     body.extend_from_slice(end.as_bytes());
     now += t_end;
     stats.custom_time_s += t_end;
@@ -1873,7 +2001,8 @@ fn write_gcode_inner(
     // Progress: percent done and minutes left, written whenever either changes.
     let progress = |t: f64| -> (u32, u32) {
         let p = if total > 0.0 { (100.0 * t / total).floor().clamp(0.0, 99.0) } else { 0.0 };
-        (p as u32, ((total - t).max(0.0) / 60.0).round() as u32)
+        // Bambu's `time_in_minutes`: int((t + 0.5) / 60), in floats.
+        (p as u32, (((total - t).max(0.0) as f32 + 0.5) / 60.0) as u32)
     };
     let mut buf = itoa::Buffer::new();
     let mut put_m73 = |out: &mut Vec<u8>, (p, r): (u32, u32)| {
@@ -1970,5 +2099,24 @@ mod end_lift_tests {
         );
         assert_eq!(with_end_lift("G1 Z{max_layer_z + 0.4}\n", 15.0), None);
         assert_eq!(with_end_lift("M104 S0\n", 15.0), None);
+    }
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+
+    /// Bambu's `GCodeProcessor`: a `G29` counts only inside `M622 J1`, the
+    /// first `T` loads (no unload), `T1000`/`T255` cost nothing, `G28` homes.
+    #[test]
+    fn times_leveling_filament_changes_and_homing() {
+        let raw = nudl_profile::bundled::a1_standard_pla().expect("profile").merged();
+        let level = estimate_gcode_time("M622 J1\nG29 A1 X1 Y1 I1 J1\nM623\nG29 A1\n", &raw);
+        assert!((level - 260.0).abs() < 1e-6, "{level}");
+        let tools = estimate_gcode_time("T1000\nT0\nT0\nT255\nT1\n", &raw);
+        assert!((tools - (25.0 + 29.0 + 25.0)).abs() < 1e-6, "{tools}");
+        let home = estimate_gcode_time("G1 X100 F6000\nG28 X\n", &raw);
+        let there = estimate_gcode_time("G1 X100 F6000\nG1 X0\n", &raw);
+        assert!((home - there).abs() < 1e-6 && home > 1.0, "{home} {there}");
     }
 }

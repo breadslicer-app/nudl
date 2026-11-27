@@ -190,6 +190,10 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   extrusion counts (its first `nozzle_volume` to the old filament), heating waits are not timed, load+unload time is.
   The flush matrix is Bambu's (`crates/profile/src/flush.rs` + `profiles/flush/flush_data_standard.txt`). The tower is
   a plain square (no rib walls), sized like `plan_tower_new`; the A1 purges the colour into the chute.
+- Custom G-code is timed as Bambu's `GCodeProcessor` (`estimate_text` in `writer.rs`): moves and dwells, `G28` as a
+  move to 0, `G29` inside `M622 J1` = `machine_prepare_compensation_time` (A1: 260 s of leveling), a `T<n>` = load
+  (+ unload after the first) time, never heating waits. `M73 R` is Bambu's `int((t + 0.5) / 60)`, and progress lines run
+  through the start and end G-code. Cube oracle: 8m 43s vs Bambu 8m 40s (the A1 took ~6 min to prepare).
 - Retraction follows Bambu's `GCode::needs_retraction` (`crates/gcode/src/travel.rs`); remaining extra retractions
   come from path structure (sparse lines not linked along walls), not from the rule.
 - The binaries use mimalloc (`#[global_allocator]` in apps/*/src/main.rs, `apps/gui/src/android.rs` for the APK):

@@ -11,7 +11,7 @@ use nudl_engine::{LayerToolpaths, Role, SlicedPrint};
 use nudl_geom::Point;
 use nudl_profile::RawConfig;
 
-use super::{GcodeError, LayerBuilder, MultiFilament, Op, PrintStats, estimate_text};
+use super::{GcodeError, LayerBuilder, MachineTimes, MultiFilament, Op, PrintStats, estimate_text};
 use crate::multi::ToolPlan;
 use crate::planner::Limits;
 use crate::toolchange::Changer;
@@ -223,7 +223,8 @@ impl<'a> MultiState<'a> {
         }
         text.push_str("; WIPE_TOWER_END\nM220 R\nG1 F42000\nG4 S0\nG92 E0\n; CP TOOLCHANGE END\n;------------------\n\n");
         let (hx, hy) = super::mm(b.pos);
-        let move_time = estimate_text(&change.text, limits, 9000.0, [hx, hy, lifted]);
+        // Its load and unload are `change_time_s`, below (no fixed times).
+        let move_time = estimate_text(&change.text, limits, 9000.0, [hx, hy, lifted], &MachineTimes::default());
         let purge_time = purge_block.as_ref().map_or(0.0, |p| p.time_s);
         // Bambu's estimate: the moves and the load/unload time, not the
         // heating waits. Its filament count: the flush (the first nozzle
