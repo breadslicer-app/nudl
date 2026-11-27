@@ -123,6 +123,39 @@ fn ftps_session(config: &Arc<ServerConfig>, mut s: Tls, password: &str, state: &
                 reply(&mut s, &format!("227 Entering Passive Mode (10,9,8,7,{},{})", p / 256, p % 256));
                 data = Some(l);
             }
+            "LIST" | "RETR" => {
+                let Some(l) = data.take() else {
+                    reply(&mut s, "425 use PASV first");
+                    continue;
+                };
+                let body = if cmd == "LIST" {
+                    Some(listing(&state.files.lock().unwrap(), arg.trim_matches('/')))
+                } else {
+                    state.files.lock().unwrap().get(arg.trim_matches('/')).cloned()
+                };
+                let Some(body) = body else {
+                    reply(&mut s, "550 No such file");
+                    continue;
+                };
+                reply(&mut s, "150 Opening BINARY mode data connection");
+                let (tcp, _) = l.accept().unwrap();
+                let Some(mut d) = accept_tls(config, tcp) else {
+                    reply(&mut s, "425 TLS failed");
+                    continue;
+                };
+                let _ = d.write_all(&body);
+                let _ = d.flush();
+                // Like the A1: no close_notify, just the TCP close.
+                let _ = d.sock.shutdown(std::net::Shutdown::Both);
+                reply(&mut s, "226 Transfer complete");
+            }
+            "DELE" => {
+                if state.files.lock().unwrap().remove(arg.trim_matches('/')).is_some() {
+                    reply(&mut s, "250 DELE command successful");
+                } else {
+                    reply(&mut s, "550 No such file");
+                }
+            }
             "STOR" => {
                 let Some(l) = data.take() else {
                     reply(&mut s, "425 use PASV first");
@@ -147,6 +180,98 @@ fn ftps_session(config: &Arc<ServerConfig>, mut s: Tls, password: &str, state: &
             _ => reply(&mut s, "502 not implemented"),
         }
     }
+}
+
+/// A Unix-style `LIST` of `dir`: its files, and its subfolders (from the
+/// paths of deeper files).
+fn listing(files: &HashMap<String, Vec<u8>>, dir: &str) -> Vec<u8> {
+    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let mut lines = std::collections::BTreeSet::new();
+    for (path, body) in files {
+        let Some(rest) = path.strip_prefix(&prefix) else { continue };
+        match rest.split_once('/') {
+            Some((sub, _)) => lines.insert(format!("drwxrwxrwx 1 root root 0 Jan  1  2025 {sub}\r\n")),
+            None => lines.insert(format!("-rw-rw-rw- 1 root root {} Nov 26 14:03 {rest}\r\n", body.len())),
+        };
+    }
+    lines.into_iter().collect::<String>().into_bytes()
+}
+
+// ---------------------------------------------------------------- camera
+
+/// The camera: what the test serves and sees.
+#[derive(Clone)]
+pub struct CameraState {
+    pub password: &'static str,
+    /// Frames sent in turn, one every `interval`.
+    pub frames: Arc<Vec<Vec<u8>>>,
+    pub interval: Duration,
+    /// Logins accepted so far.
+    pub connects: Arc<AtomicUsize>,
+    /// Sessions open now.
+    pub open: Arc<AtomicUsize>,
+}
+
+impl CameraState {
+    pub fn new(fps: u32) -> Self {
+        let frames = (0..3_u8)
+            .map(|i| {
+                let mut f = vec![0xFF, 0xD8, 0xFF, 0xE0, i];
+                f.extend(std::iter::repeat_n(i, 5000));
+                f.extend_from_slice(&[0xFF, 0xD9]);
+                f
+            })
+            .collect();
+        Self {
+            password: CODE,
+            frames: Arc::new(frames),
+            interval: Duration::from_millis(1000 / u64::from(fps.max(1))),
+            connects: Arc::default(),
+            open: Arc::default(),
+        }
+    }
+}
+
+/// The A1's LAN camera: TLS, the 80-byte login, then a 16-byte header and
+/// a JPEG per frame. A wrong code closes the connection.
+pub fn camera_server(state: CameraState) -> u16 {
+    let config = server_config();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            let (config, state) = (Arc::clone(&config), state.clone());
+            std::thread::spawn(move || {
+                let Some(mut s) = accept_tls(&config, tcp) else { return };
+                let mut login = [0_u8; 80];
+                if s.read_exact(&mut login).is_err() {
+                    return;
+                }
+                let field = |at: usize| {
+                    let f = &login[at..at + 32];
+                    String::from_utf8_lossy(&f[..f.iter().position(|&b| b == 0).unwrap_or(32)]).into_owned()
+                };
+                if login[..8] != [0x40, 0, 0, 0, 0, 0x30, 0, 0] || field(16) != "bblp" || field(48) != state.password {
+                    let _ = s.sock.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                state.connects.fetch_add(1, Ordering::SeqCst);
+                state.open.fetch_add(1, Ordering::SeqCst);
+                for n in 0.. {
+                    let f = &state.frames[n % state.frames.len()];
+                    let mut out = (f.len() as u32).to_le_bytes().to_vec();
+                    out.extend_from_slice(&[0; 12]);
+                    out.extend_from_slice(f);
+                    if s.write_all(&out).and_then(|()| s.flush()).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(state.interval);
+                }
+                state.open.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    port
 }
 
 // ---------------------------------------------------------------- MQTT
@@ -395,6 +520,15 @@ fn mqtt_packet(s: &mut Tls, state: &MqttState, header: u8, body: &[u8]) -> bool 
         14 => false,
         _ => true,
     }
+}
+
+/// The `gcode_line` texts the printer got, in order.
+pub fn gcode_lines(requests: &[Value]) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|r| r["print"]["command"] == "gcode_line")
+        .filter_map(|r| r["print"]["param"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn answer(s: &mut Tls, v: &Value, how: Answer) {

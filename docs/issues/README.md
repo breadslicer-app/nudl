@@ -28,12 +28,9 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M3 · Puente remoto y nudl en Android
 
-- [#18](018-control-completo-por-mqtt.md) Control completo por MQTT
-- [#19](019-archivos-de-la-sd-por-ftps.md) Archivos de la SD por FTPS
-- [#20](020-camara-del-a1-por-lan.md) Cámara del A1 por LAN
-- [#21](021-tunel-remoto-cifrado-iroh-y-emparejamiento-por-qr.md) Túnel remoto cifrado (iroh) y emparejamiento por QR
-- [#22](022-relevo-propio-iroh-relay-en-un-vps.md) Relevo propio (iroh-relay en un VPS) (depende de #21)
-- [#24](024-android-pestana-impresoras-a-traves-del-puente.md) Android: pestaña Impresoras a través del puente (depende de #21)
+- [#18](018-control-completo-por-mqtt.md) Control completo por MQTT: probarlo en el A1 real
+- [#22](022-relevo-propio-iroh-relay-en-un-vps.md) Relevo propio (iroh-relay en un VPS)
+- [#24](024-android-pestana-impresoras-a-traves-del-puente.md) Android: pestaña Impresoras a través del puente
 - [#25](025-android-abrir-modelos-desde-compartir-archivos-y-m.md) Android: abrir modelos desde "Compartir", archivos y MakerWorld
 - [#26](026-notificaciones-en-el-celular.md) Notificaciones en el celular (depende de #24)
 
@@ -44,7 +41,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M5 · nudl Remoto (servicio) y lanzamiento
 
-- [#30](030-control-de-acceso-del-relevo-solo-usuarios-de-nudl.md) Control de acceso del relevo: solo usuarios de nudl Remoto (depende de #21, #22)
+- [#30](030-control-de-acceso-del-relevo-solo-usuarios-de-nudl.md) Control de acceso del relevo: solo usuarios de nudl Remoto (depende de #22)
 - [#31](031-cuentas-y-cobro-de-nudl-remoto.md) Cuentas y cobro de nudl Remoto (depende de #30)
 - [#32](032-cumplir-la-agpl-codigo-publico-y-avisos.md) Cumplir la AGPL: código público y avisos
 - [#33](033-terminos-privacidad-y-descargo-de-responsabilidad.md) Términos, privacidad y descargo de responsabilidad
@@ -133,6 +130,28 @@ nudl bridge stop
 ```
 `nudl remote send` toma las mismas opciones que `nudl send` (`--timelapse`, `--flow-cali`, `--no-leveling`,
 `--no-vibration-cali`, `--force`); el daemon corre `nudl check` y no envía un archivo que falla salvo `--force`.
-Con el daemon andando, la app consulta y envía a través de él. El registro queda en `%APPDATA%
-udlridge.log`
+Con el daemon andando, la app consulta y envía a través de él. El registro queda en `%APPDATA%\nudl\bridge.log`
 (nunca tiene el código de acceso).
+
+**Control, archivos y cámara** (por la conexión del daemon):
+```
+nudl remote control light on|off | speed 1-4 | fan part 0-100 | nozzle 220 | bed 60 | home | move z 1 | load | unload
+nudl remote files [timelapse]      nudl remote download timelapse/<archivo>.mp4      nudl remote delete <ruta>
+nudl remote reprint <archivo>.gcode.3mf      nudl remote camera --seconds 10 [--save carpeta]
+```
+La cámara del A1 da ~0,4 cuadros por segundo de 1536×1080 (~100 KB cada uno) con la impresora quieta.
+
+## Probar el acceso remoto (iroh)
+
+Fuera de casa el celular llega al daemon por iroh: QUIC cifrado de punta a punta, directo cuando los routers lo
+permiten y si no a través de un relevo (hoy el público de n0) que no puede leer nada. Solo entran los dispositivos
+emparejados.
+```
+nudl bridge pair                  (muestra un QR: el celular lo escanea; vale una vez y 10 minutos)
+nudl bridge devices               (los emparejados, y cuáles están conectados)
+nudl bridge revoke <nombre>       (lo saca: se corta al instante y ya no entra)
+nudl bridge status                (id, relevo conectado, dispositivos conectados)
+```
+Sin celular, la PC puede hacer de celular: `nudl remote pair --local` y después `nudl remote --via iroh status`
+(o `camera`, `files`...); `nudl remote unpair` y `nudl bridge revoke` lo deshacen. El QR también queda como imagen
+en `%APPDATA%\nudl\bridge-pair.png` mientras vale (se borra solo); no compartirlo.

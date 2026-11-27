@@ -102,7 +102,10 @@ pub struct Sent {
 }
 
 /// Uploads `package` (a sliced `.gcode.3mf`) as `file_name` and starts it.
-/// `progress(sent, total)` follows the upload, in bytes.
+/// `progress(sent, total)` follows the upload, in bytes. The start goes on
+/// a short MQTT session of its own ([`upload`], then [`start`]); a caller
+/// that keeps a [`Monitor`] open starts on it instead
+/// ([`Monitor::start_print`]).
 ///
 /// # Errors
 ///
@@ -112,28 +115,49 @@ pub fn send(
     package: &[u8],
     file_name: &str,
     opts: &JobOptions,
-    mut progress: impl FnMut(u64, u64),
+    progress: impl FnMut(u64, u64),
 ) -> Result<Sent, Error> {
+    let up = upload(printer, package, file_name, opts, progress)?;
+    std::thread::sleep(up.opts.after_upload);
+    start(printer, &up)
+}
+
+/// A package on the SD card, ready to start.
+#[derive(Clone, Debug)]
+pub struct Uploaded {
+    /// The path on the SD card.
+    pub file: String,
+    pub plate: u32,
+    pub bed_type: String,
+    /// The package's MD5 (upper-case hex) when `send_md5`, else empty.
+    pub md5: String,
+    /// The options to start it with (AMS feeding turned on for a plate of
+    /// several filaments).
+    pub opts: JobOptions,
+    /// The FTPS fingerprint seen (none when nothing was uploaded).
+    pub pins: Pins,
+    pub upload_time: Duration,
+}
+
+/// Uploads `package` to the SD card (the first half of [`send`]).
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn upload(
+    printer: &Printer,
+    package: &[u8],
+    file_name: &str,
+    opts: &JobOptions,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Uploaded, Error> {
     let info = package::plate_info(package)?;
-    // A plate of several filaments can only print from the AMS: feed it,
-    // slot `i` for filament `i`, unless the caller mapped it.
-    let auto;
-    let opts = if info.filament_ids.len() > 1 && !opts.use_ams {
-        auto = JobOptions {
-            use_ams: true,
-            ams_mapping: info.ams_mapping(),
-            ..opts.clone()
-        };
-        &auto
-    } else {
-        opts
-    };
+    let opts = with_ams(&info, opts);
     let file = clean_file_name(file_name);
     let remote = match opts.remote_dir.trim_matches('/') {
         "" => file,
         dir => format!("{dir}/{file}"),
     };
-
     let started = Instant::now();
     let mut ftp = Ftps::login(
         TlsClient::new("ftps", printer.pins.ftps.as_deref()),
@@ -143,31 +167,203 @@ pub fn send(
         &printer.access_code,
         opts.step_timeout,
     )?;
-    let mut pins = Pins {
+    let pins = Pins {
         ftps: ftp.fingerprint(),
-        mqtt: None,
+        ..Pins::default()
     };
     ftp.store(&remote, package, &mut progress)?;
     ftp.quit();
-    let upload_time = started.elapsed();
-    std::thread::sleep(opts.after_upload);
-
-    let mut session = Session::open(printer, opts.step_timeout)?;
-    pins.mqtt = session.fingerprint.clone();
-    let seq = session.next_seq();
-    let md5 = if opts.send_md5 { md5_upper(package) } else { String::new() };
-    session.request(&commands::project_file(seq, &remote, info.plate, &info.bed_type, &md5, opts), true)?;
-    let task = opts.task_name.clone().unwrap_or_else(|| commands::task_name(&remote));
-    let confirmation = session.wait_confirmation(seq, &task, &remote, opts.confirm_timeout)?;
-    session.close();
-    Ok(Sent {
+    Ok(Uploaded {
         file: remote,
         plate: info.plate,
         bed_type: info.bed_type,
-        confirmation,
+        md5: if opts.send_md5 { md5_upper(package) } else { String::new() },
+        opts,
         pins,
-        upload_time,
+        upload_time: started.elapsed(),
     })
+}
+
+/// A plate of several filaments can only print from the AMS: feed it, slot
+/// `i` for filament `i`, unless the caller mapped it.
+fn with_ams(info: &package::PlateInfo, opts: &JobOptions) -> JobOptions {
+    if info.filament_ids.len() > 1 && !opts.use_ams {
+        JobOptions {
+            use_ams: true,
+            ams_mapping: info.ams_mapping(),
+            ..opts.clone()
+        }
+    } else {
+        opts.clone()
+    }
+}
+
+/// A package already on the card (`path` relative to its root), read back
+/// for its plate and bed type, ready to start again (#19's reprint).
+///
+/// # Errors
+///
+/// See [`Error`]; [`Error::Package`] when it is not a sliced package.
+pub fn prepare_sd_print(printer: &Printer, path: &str, opts: &JobOptions) -> Result<Uploaded, Error> {
+    let mut sd = crate::sd::Sd::open(printer)?;
+    let fingerprint = sd.fingerprint();
+    let mut bytes = Vec::new();
+    sd.retrieve(path, &mut |chunk| {
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    sd.close();
+    let info = package::plate_info(&bytes)?;
+    let opts = with_ams(&info, opts);
+    Ok(Uploaded {
+        file: path.trim_matches('/').to_owned(),
+        plate: info.plate,
+        bed_type: info.bed_type,
+        md5: if opts.send_md5 { md5_upper(&bytes) } else { String::new() },
+        opts,
+        pins: Pins {
+            ftps: fingerprint,
+            ..Pins::default()
+        },
+        upload_time: Duration::ZERO,
+    })
+}
+
+/// Starts an uploaded package on a short MQTT session of its own (the
+/// second half of [`send`]).
+///
+/// # Errors
+///
+/// See [`Error`]. [`Error::Rejected`] when the printer refuses the job.
+pub fn start(printer: &Printer, up: &Uploaded) -> Result<Sent, Error> {
+    let mut session = Session::open(printer, up.opts.step_timeout)?;
+    let seq = session.next_seq();
+    session.request(&project_file(seq, up), true)?;
+    let mut watch = StartWatch::new(seq, up);
+    let confirmation = loop {
+        let Some(left) = remaining(watch.deadline) else {
+            break watch.timed_out();
+        };
+        let Some(report) = session.next_report(left)? else {
+            break watch.timed_out();
+        };
+        if let Some(done) = watch.feed(&report) {
+            break done?;
+        }
+    };
+    let mqtt = session.fingerprint.clone();
+    session.close();
+    Ok(Sent {
+        file: up.file.clone(),
+        plate: up.plate,
+        bed_type: up.bed_type.clone(),
+        confirmation,
+        pins: Pins { mqtt, ..up.pins.clone() },
+        upload_time: up.upload_time,
+    })
+}
+
+fn project_file(seq: u64, up: &Uploaded) -> Value {
+    commands::project_file(seq, &up.file, up.plate, &up.bed_type, &up.md5, &up.opts)
+}
+
+/// Follows the printer's reports after a `project_file` until it says the
+/// job started or was refused: feed it every report.
+#[derive(Debug)]
+pub struct StartWatch {
+    seq: u64,
+    task: String,
+    file: String,
+    /// Moved closer once the printer accepts the job.
+    pub deadline: Instant,
+    accepted: bool,
+    status: Status,
+}
+
+impl StartWatch {
+    /// For the `project_file` of sequence `seq` starting `up`.
+    #[must_use]
+    pub fn new(seq: u64, up: &Uploaded) -> Self {
+        Self {
+            seq,
+            task: up.opts.task_name.clone().unwrap_or_else(|| commands::task_name(&up.file)),
+            file: up.file.clone(),
+            deadline: Instant::now() + up.opts.confirm_timeout,
+            accepted: false,
+            status: Status::default(),
+        }
+    }
+
+    /// One report (the whole MQTT payload); `Some` once it is settled.
+    pub fn feed(&mut self, report: &Value) -> Option<Result<Confirmation, Error>> {
+        let print = report.get("print")?;
+        if print.get("command").and_then(Value::as_str) == Some("project_file")
+            && same_seq(print.get("sequence_id"), self.seq)
+        {
+            match print.get("result").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                Some("fail" | "failed" | "error") => {
+                    return Some(Err(Error::Rejected {
+                        reason: print
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("no reason given")
+                            .to_owned(),
+                        code: print.get("err_code").and_then(Value::as_i64),
+                    }));
+                }
+                Some(_) if !self.accepted => {
+                    self.accepted = true;
+                    // Accepted: give it a moment to report the job
+                    // starting, which says more.
+                    self.deadline = self.deadline.min(Instant::now() + ACCEPTED_GRACE);
+                }
+                _ => {}
+            }
+        }
+        self.status.apply(report);
+        let ours = self.status.task_name.as_deref() == Some(self.task.as_str())
+            || self.status.gcode_file.as_deref().is_some_and(|g| g.ends_with(&self.file));
+        (ours && self.status.state.is_active()).then(|| Ok(Confirmation::Started(self.status.state.clone())))
+    }
+
+    /// What it got when the time is up.
+    #[must_use]
+    pub fn timed_out(&self) -> Confirmation {
+        if self.accepted { Confirmation::Accepted } else { Confirmation::Unconfirmed }
+    }
+
+    /// The deadline passed.
+    #[must_use]
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+}
+
+/// One of #18's commands (Bambu Studio's device panel), for
+/// [`Monitor::control`]. Each picks the payload Bambu Studio picks for the
+/// printer: MQTT commands where the printer's `fun` bits offer them, else
+/// G-code lines (`gcode_line`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// 1 silent, 2 standard, 3 sport, 4 ludicrous.
+    Speed(u8),
+    /// The work light (`chamber_light`).
+    Light(bool),
+    /// `fan`: 1 part cooling, 2 auxiliary, 3 chamber; 0–100 %.
+    Fan { fan: u8, percent: u8 },
+    NozzleTemp(u16),
+    BedTemp(u16),
+    /// Home (only X while printing, as Bambu Studio).
+    Home,
+    /// Jog `axis` (`X`, `Y`, `Z`, `E`) by `mm` at `speed` mm/min (default
+    /// Bambu Studio's: 3000 for X/Y, 900 for Z/E).
+    Jog { axis: char, mm: f64, speed: Option<u32> },
+    /// From the external spool (`ams: None`) or AMS `ams` slot `slot`;
+    /// `temp`: the nozzle temperature to load at.
+    LoadFilament { ams: Option<u8>, slot: u8, temp: Option<u16> },
+    UnloadFilament { ams: Option<u8> },
+    /// Raw G-code (Developer Mode).
+    Gcode(String),
 }
 
 /// Reads the printer's whole status once.
@@ -262,50 +458,6 @@ impl Session {
         Ok(None)
     }
 
-    fn wait_confirmation(&mut self, seq: u64, task: &str, file: &str, timeout: Duration) -> Result<Confirmation, Error> {
-        let mut deadline = Instant::now() + timeout;
-        let mut accepted = false;
-        let mut status = Status::default();
-        while let Some(left) = remaining(deadline) {
-            let Some(report) = self.next_report(left)? else {
-                break;
-            };
-            let Some(print) = report.get("print") else {
-                continue;
-            };
-            if print.get("command").and_then(Value::as_str) == Some("project_file")
-                && same_seq(print.get("sequence_id"), seq)
-            {
-                match print.get("result").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
-                    Some("fail" | "failed" | "error") => {
-                        return Err(Error::Rejected {
-                            reason: print
-                                .get("reason")
-                                .and_then(Value::as_str)
-                                .unwrap_or("no reason given")
-                                .to_owned(),
-                            code: print.get("err_code").and_then(Value::as_i64),
-                        });
-                    }
-                    Some(_) if !accepted => {
-                        accepted = true;
-                        // Accepted: give it a moment to report the job
-                        // starting, which says more.
-                        deadline = deadline.min(Instant::now() + ACCEPTED_GRACE);
-                    }
-                    _ => {}
-                }
-            }
-            status.apply(&report);
-            let ours = status.task_name.as_deref() == Some(task)
-                || status.gcode_file.as_deref().is_some_and(|g| g.ends_with(file));
-            if ours && status.state.is_active() {
-                return Ok(Confirmation::Started(status.state));
-            }
-        }
-        Ok(if accepted { Confirmation::Accepted } else { Confirmation::Unconfirmed })
-    }
-
     fn close(self) {
         close(self.client.disconnect());
     }
@@ -340,11 +492,19 @@ impl Default for MonitorOptions {
 pub struct Monitor {
     commands: Sender<Value>,
     updates: Receiver<Result<Status, Error>>,
+    /// Every report as it came (command answers among them).
+    raw: Receiver<Value>,
     latest: Status,
     pins: Pins,
     seq: u64,
+    /// Y and Z jog the other way (Bambu's `printer_arch: i3`).
+    bed_slinger: bool,
     thread: Option<JoinHandle<()>>,
 }
+
+/// Raw reports kept for [`Monitor::take_reports`] (an idle A1 sends one
+/// every ~2 s; older ones go).
+const RAW_KEPT: usize = 256;
 
 impl Monitor {
     /// Connects and asks for the whole status.
@@ -370,25 +530,157 @@ impl Monitor {
     pub fn connect_with(printer: &Printer, opts: &MonitorOptions) -> Result<Self, Error> {
         let mut session = Session::open(printer, opts.timeout)?;
         let pins = Pins {
-            ftps: None,
             mqtt: session.fingerprint.clone(),
+            ..Pins::default()
         };
         let seq = session.next_seq();
         session.request(&commands::pushall(seq), false)?;
         let (cmd_tx, cmd_rx) = mpsc::channel::<Value>();
         let (up_tx, up_rx) = mpsc::channel();
+        let (raw_tx, raw_rx) = mpsc::sync_channel(RAW_KEPT);
         let (ping_every, silence_limit) = (opts.ping_every, opts.silence_limit);
         let thread = std::thread::Builder::new()
             .name("nudl-printer-monitor".into())
-            .spawn(move || watch(session, &cmd_rx, &up_tx, ping_every, silence_limit))?;
+            .spawn(move || watch(session, &cmd_rx, &up_tx, &raw_tx, ping_every, silence_limit))?;
         Ok(Self {
             commands: cmd_tx,
             updates: up_rx,
+            raw: raw_rx,
             latest: Status::default(),
             pins,
             seq: seq + 1000,
+            bed_slinger: printer.is_bed_slinger(),
             thread: Some(thread),
         })
+    }
+
+    /// The reports received since the last call (whole MQTT payloads, the
+    /// answers to commands among them), oldest first. Only the newest
+    /// [`RAW_KEPT`] are kept between calls.
+    pub fn take_reports(&mut self) -> Vec<Value> {
+        self.raw.try_iter().collect()
+    }
+
+    /// Starts an uploaded package on this connection (no second MQTT
+    /// client): feed the [`StartWatch`] the reports of
+    /// [`Monitor::take_reports`].
+    ///
+    /// # Errors
+    ///
+    /// When the connection is closed.
+    pub fn start_print(&mut self, up: &Uploaded) -> Result<StartWatch, Error> {
+        drop(self.take_reports());
+        self.seq += 1;
+        let seq = self.seq;
+        self.send(project_file(seq, up))?;
+        Ok(StartWatch::new(seq, up))
+    }
+
+    /// Sends one of #18's commands, the way Bambu Studio sends it to this
+    /// printer.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is closed, or the command makes no sense
+    /// ([`Error::Mqtt`] says why).
+    pub fn control(&mut self, c: &Control) -> Result<(), Error> {
+        let bad = |what: &str| Err(Error::Mqtt(what.to_owned()));
+        let fun = |bit: u32| fun_bit(&self.latest, bit);
+        let printing = self.latest.state.is_active();
+        let mut msgs = Vec::new();
+        match c {
+            Control::Speed(level) => {
+                if !(1..=4).contains(level) {
+                    return bad("the speed level goes from 1 (silent) to 4 (ludicrous)");
+                }
+                msgs.push(Msg::Json(Box::new(|seq| commands::print_speed(seq, *level))));
+            }
+            Control::Light(on) => {
+                // Bambu Studio switches both nodes.
+                for node in ["chamber_light", "chamber_light2"] {
+                    msgs.push(Msg::Json(Box::new(move |seq| commands::ledctrl(seq, node, *on))));
+                }
+            }
+            Control::Fan { fan, percent } => {
+                if !(1..=3).contains(fan) || *percent > 100 {
+                    return bad("fan 1–3, 0–100 %");
+                }
+                msgs.push(Msg::Gcode(commands::fan_gcode(*fan, *percent)));
+            }
+            Control::NozzleTemp(t) => {
+                if *t > 300 {
+                    return bad("the nozzle goes up to 300 °C");
+                }
+                msgs.push(Msg::Gcode(format!("M104 S{t}\n")));
+            }
+            Control::BedTemp(t) => {
+                if *t > 110 {
+                    return bad("the bed goes up to 110 °C");
+                }
+                if fun(39) {
+                    let t = *t;
+                    msgs.push(Msg::Json(Box::new(move |seq| commands::set_bed_temp(seq, t))));
+                } else {
+                    msgs.push(Msg::Gcode(format!("M140 S{t}\n")));
+                }
+            }
+            Control::Home => {
+                if fun(32) {
+                    msgs.push(Msg::Json(Box::new(commands::back_to_center)));
+                } else {
+                    msgs.push(Msg::Gcode(if printing { "G28 X\n" } else { "G28 \n" }.to_owned()));
+                }
+            }
+            Control::Jog { axis, mm, speed } => {
+                let axis = axis.to_ascii_uppercase();
+                if !matches!(axis, 'X' | 'Y' | 'Z' | 'E') || !mm.is_finite() || mm.abs() > 300.0 || *mm == 0.0 {
+                    return bad("jog X, Y, Z or E by up to 300 mm");
+                }
+                let flip = self.bed_slinger && matches!(axis, 'Y' | 'Z');
+                if fun(38) {
+                    let dir = if (*mm > 0.0) != flip { 1 } else { -1 };
+                    let ten = mm.abs() >= 10.0;
+                    msgs.push(Msg::Json(Box::new(move |seq| commands::xyz_ctrl(seq, axis, dir, ten))));
+                } else {
+                    let value = if flip { -mm } else { *mm };
+                    let speed = speed.unwrap_or(if matches!(axis, 'X' | 'Y') { 3000 } else { 900 });
+                    msgs.push(Msg::Gcode(commands::jog_gcode(axis, value, speed)));
+                }
+            }
+            Control::LoadFilament { ams, slot, temp } => {
+                let (ams_id, slot_id) = match ams {
+                    Some(a) if *a < 4 && *slot < 4 => (u32::from(*a), u32::from(*slot)),
+                    Some(_) => return bad("AMS 0–3, slot 0–3"),
+                    None => (254, 0),
+                };
+                let tray = tray_temp(&self.latest, *ams, *slot);
+                let new = temp.map_or(tray, i32::from);
+                msgs.push(Msg::Json(Box::new(move |seq| {
+                    commands::ams_change_filament(seq, true, ams_id, slot_id, tray, new)
+                })));
+            }
+            Control::UnloadFilament { ams } => {
+                let ams_id = ams.map_or(255, u32::from);
+                msgs.push(Msg::Json(Box::new(move |seq| {
+                    commands::ams_change_filament(seq, false, ams_id, 255, -1, -1)
+                })));
+            }
+            Control::Gcode(text) => {
+                if text.trim().is_empty() {
+                    return bad("no G-code given");
+                }
+                msgs.push(Msg::Gcode(text.clone()));
+            }
+        }
+        for m in msgs {
+            self.seq += 1;
+            let v = match m {
+                Msg::Json(f) => f(self.seq),
+                Msg::Gcode(g) => commands::gcode_line(self.seq, &g),
+            };
+            self.send(v)?;
+        }
+        Ok(())
     }
 
     /// The newest status received so far.
@@ -489,12 +781,54 @@ impl Drop for Monitor {
     }
 }
 
+/// A payload of [`Monitor::control`], built once its sequence id is known.
+enum Msg<'a> {
+    Json(Box<dyn FnOnce(u64) -> Value + 'a>),
+    Gcode(String),
+}
+
+/// Bit `bit` of the printer's `fun` (hex) field, as Bambu Studio's
+/// `get_flag_bits`.
+fn fun_bit(status: &Status, bit: u32) -> bool {
+    status
+        .raw
+        .get("fun")
+        .and_then(Value::as_str)
+        .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+        .is_some_and(|v| bit < 64 && (v >> bit) & 1 == 1)
+}
+
+/// The middle of a tray's nozzle range (Bambu Studio's load temperature),
+/// or -1: the external spool (`vt_tray`) or AMS `ams` slot `slot`.
+fn tray_temp(status: &Status, ams: Option<u8>, slot: u8) -> i32 {
+    let tray = match ams {
+        None => status.raw.get("vt_tray"),
+        Some(a) => status
+            .raw
+            .pointer("/ams/ams")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|u| u.get("id").and_then(Value::as_str) == Some(&a.to_string())))
+            .and_then(|u| u.get("tray"))
+            .and_then(Value::as_array)
+            .and_then(|t| t.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(&slot.to_string()))),
+    };
+    let num = |k: &str| -> Option<i32> {
+        let v = tray?.get(k)?;
+        v.as_str().and_then(|s| s.trim().parse().ok()).or_else(|| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+    };
+    match (num("nozzle_temp_min"), num("nozzle_temp_max")) {
+        (Some(lo), Some(hi)) => (lo + hi) / 2,
+        _ => -1,
+    }
+}
+
 /// The monitor's thread: forwards commands, merges reports, keeps the
 /// connection alive and gives up on it after `silence_limit` without a word.
 fn watch(
     mut session: Session,
     commands: &Receiver<Value>,
     updates: &Sender<Result<Status, Error>>,
+    raw: &mpsc::SyncSender<Value>,
     ping_every: Duration,
     silence_limit: Duration,
 ) {
@@ -530,6 +864,9 @@ fn watch(
         }
         match session.next_report(Duration::from_millis(100)) {
             Ok(Some(report)) => {
+                // When nobody takes them the queue fills and later ones
+                // are lost; `start_print` empties it first.
+                let _ = raw.try_send(report.clone());
                 let before = status.raw.clone();
                 if status.apply(&report) && status.raw != before && updates.send(Ok(status.clone())).is_err() {
                     session.close();

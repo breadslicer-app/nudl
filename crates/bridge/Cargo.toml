@@ -9,13 +9,28 @@ description = "The nudl bridge daemon: keeps the LAN printers connected and serv
 [lints]
 workspace = true
 
+# Without features: the protocol, the frames and the blocking `Client` (any
+# stream). `remote`: the iroh side a phone needs (pairing, the iroh client),
+# which builds for Android. `daemon` (default): the daemon itself, its local
+# and iroh transports, the printers (nudl-send) and the check.
+[features]
+default = ["daemon"]
+remote = ["dep:iroh", "dep:tokio"]
+daemon = ["remote", "dep:nudl-check", "dep:nudl-send", "dep:ring", "dep:qrcodegen", "dep:png"]
+
 [dependencies]
-nudl-check.workspace = true
-nudl-send.workspace = true
+nudl-check = { workspace = true, optional = true }
+nudl-send = { workspace = true, optional = true }
 # Already in the tree through rustls: the local transport's random token.
-ring = "0.17"
+ring = { version = "0.17", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+# The remote transport (#21): QUIC with NAT traversal and relays, keys as identities.
+iroh = { version = "1.5", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
+tokio = { version = "1.54", features = ["rt-multi-thread", "time", "sync"], optional = true }
+# The pairing QR: in the terminal and as a PNG.
+qrcodegen = { version = "1.8", optional = true }
+png = { version = "0.18", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }

@@ -131,7 +131,7 @@ fn rotate(path: &Path) {
 }
 
 /// UTC, `2026-11-26 14:03:12Z`.
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (days, rem) = (secs / 86_400, secs % 86_400);
     // Howard Hinnant's civil_from_days.

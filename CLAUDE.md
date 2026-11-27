@@ -79,11 +79,18 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   real printer is needed, but nothing there proves what the A1 accepts.
 - Re-flatten bundled profiles: `nudl profiles import "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`, or `python -I scripts/flatten_bbl_profiles.py "%APPDATA%/BambuStudio/system/BBL" profiles/bbl-a1-0.4`.
 - Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
-  [--port N]` (console), `nudl bridge install|uninstall|stop|status`, `nudl remote status|watch|send|pause|resume|stop`.
-  `cargo build -p nudl-cli` also builds `nudl-bridge.exe` (same daemon, no console window: what login starts).
-  Protocol: `crates/bridge/src/protocol.rs` (versioned JSON; additive changes only within a version) in
-  `frame.rs` frames; a new transport (iroh, #21) is a listener calling `session::serve`. Local transport: `127.0.0.1:47118`
-  only, port and token in `%APPDATA%\nudl\bridge.json`; log `%APPDATA%\nudl\bridge.log` (rotated, codes redacted).
+  [--port N] [--relay URL|none] [--no-remote]` (console), `nudl bridge install|uninstall|stop|status|pair|devices|
+  revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|
+  delete|reprint|camera` (`nudl bridge help`). `cargo build -p nudl-cli` also builds `nudl-bridge.exe` (same daemon,
+  no console window: what login starts). Protocol: `crates/bridge/src/protocol.rs` (versioned JSON; additive changes
+  only within a version) in `frame.rs` frames; a transport is a listener calling `session::serve`. Local transport:
+  `127.0.0.1:47118` only, port and token in `%APPDATA%\nudl\bridge.json`; log `%APPDATA%\nudl\bridge.log` (rotated,
+  codes redacted). Remote transport: iroh (`crates/bridge/src/remote/`), see the rules below.
+- The phone's side of the bridge must keep building for Android: `cargo check -p nudl-bridge --no-default-features
+  --features remote --target aarch64-linux-android` (NDK env as `scripts/build_android.sh`). Features: none =
+  protocol + `Client`, `remote` = iroh client + pairing, `daemon` (default) = everything; gate daemon-only code.
+- Try the remote path from this PC as a phone would: `nudl remote pair --local` (pairs a key kept in
+  `%APPDATA%\nudl\remote-device.json`), then `nudl remote --via iroh status|camera --seconds 10|files`.
 - How many MQTT clients a printer takes: `cargo run -p nudl-send --example mqtt_clients -- [N] [seconds]` (read-only).
 - Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by
   deleting its file in the fixing commit. To GitHub: `python -I scripts/issues_to_github.py --repo OWNER/REPO [--yes]`.
@@ -234,11 +241,24 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `scripts/make_project_defaults.py` from a fresh single-filament oracle when the Bambu version changes).
 - The A1 takes 4 LAN MQTT clients at once (measured, firmware 01.07.02.00); a fifth gets TCP but never a TLS
   handshake answer (a timeout, not a refusal), and connections already open stay. Bambu Studio and Handy count. The
-  bridge holds 1 per printer (a send through it opens a 2nd for seconds: it reuses `nudl_send::send`); the app goes
-  through the bridge when `bridge.json` answers, else directly. An idle A1 sends a delta every ~2 s; the monitor
-  pings every 20 s and drops a connection silent for 60 s (a Wi-Fi drop leaves it open), then reconnects 1 s → 60 s.
-- The bridge never gives clients an access code or a printer's IP, binds only `127.0.0.1` (the outside comes only
-  through iroh, #21), and needs `bridge.json`'s token in `hello`. It is blocking threads like `nudl-send` (no Tokio).
+  bridge holds 1 per printer and sends every command and print start over it (`Monitor::control`/`start_print`;
+  `--start-separately` brings back a short 2nd session per print); the app goes through the bridge when
+  `bridge.json` answers, else directly. An idle A1 sends a delta every ~2 s; the monitor pings every 20 s and drops a
+  connection silent for 60 s (a Wi-Fi drop leaves it open), then reconnects 1 s → 60 s.
+- The A1's LAN camera (TLS on 6000, `nudl_send::camera`) works with no setting changed (fw 01.07.02.00): ~0.4 fps
+  of 1536×1080 JPEG, ~100 KB each, while idle (`cargo run -p nudl-send --example camera_rate`, read-only). The bridge
+  opens one per printer for all viewers and caps relayed viewers at `RELAY_MAX_FPS`.
+- Printer commands (#18) are Bambu Studio's payloads (`DeviceManager.cpp`, `DeviceCore/`): MQTT commands only where
+  the printer's `fun` bits offer them (32 homing, 38 axes, 39 bed temp), else `gcode_line`; the A1 is `printer_arch:
+  i3`, so Y/Z jog inverted. The daemon refuses moves and filament changes while printing.
+- The bridge never gives clients an access code or a printer's IP, its TCP port binds only `127.0.0.1` and needs
+  `bridge.json`'s token in `hello`. The outside comes only through iroh (1.5, ring): paired keys only
+  (`bridge-peers.json`, refused in an `after_handshake` hook; the file is watched, revoking closes the device),
+  pairing on its own ALPN with a single-use 10-min secret from `nudl bridge pair` (QR, never printed as text). No
+  discovery: one pinned relay (`remote::DEFAULT_RELAY`, n0's us-east; `bridge-settings.json`) travels in the ticket.
+  The daemon's iroh key is `bridge-key`, user-only (`secret_file`: icacls). The core is blocking threads (no Tokio);
+  iroh runs on its own runtime and each QUIC stream is a blocking session (`StreamReader/Writer`: build
+  `tokio::time::timeout` inside `block_on(async {..})`, it panics outside a runtime).
   Login start is the `HKCU\...\Run` value `nudl-bridge` (`reg.exe`, no admin) running `nudl-bridge.exe`, not a Task
   Scheduler task (by default it is killed after 72 h and does not start on battery).
 - Bambu's CLI arrange turns long parts so they run along Y on the A1 (`align_to_y_axis` for bed slingers): test models

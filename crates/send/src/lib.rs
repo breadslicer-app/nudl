@@ -62,7 +62,15 @@
 //!   [`Monitor::pause`], [`Monitor::resume`], [`Monitor::stop`] control the
 //!   print. It pings the printer and gives the connection up after
 //!   [`MonitorOptions::silence_limit`] without a word ([`Monitor::connect_with`]).
+//!   [`Monitor::control`] sends the device panel's commands ([`Control`]:
+//!   speed, light, fans, temperatures, homing, jogging, filament, G-code) as
+//!   Bambu Studio does for that printer; [`Monitor::start_print`] starts an
+//!   [`upload`]ed package on the same connection ([`StartWatch`] follows it).
+//! - [`sd::Sd`]: the SD card over FTPS (list, download, delete);
+//!   [`prepare_sd_print`] readies a package already there for a start.
+//! - [`camera::Camera`]: the LAN camera (TLS on 6000, JPEG frames).
 
+pub mod camera;
 mod commands;
 pub mod connect;
 mod discover;
@@ -70,6 +78,7 @@ mod ftps;
 mod job;
 mod mqtt;
 mod package;
+pub mod sd;
 mod status;
 pub mod store;
 mod tls;
@@ -80,7 +89,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use discover::{Found, discover, model_name};
-pub use job::{Confirmation, JobOptions, Monitor, MonitorOptions, Sent, send, status};
+pub use job::{
+    Confirmation, Control, JobOptions, Monitor, MonitorOptions, Sent, StartWatch, Uploaded, prepare_sd_print, send,
+    start, status, upload,
+};
 pub use package::{PlateInfo, plate_info};
 pub use status::{GcodeState, Hms, Status, stage_name};
 pub use store::PrinterStore;
@@ -115,6 +127,9 @@ pub struct Printer {
     /// Other ports, for tests or port forwarding (default 8883).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt_port: Option<u16>,
+    /// Other ports, for tests or port forwarding (default 6000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_port: Option<u16>,
 }
 
 impl Printer {
@@ -130,6 +145,7 @@ impl Printer {
             pins: Pins::default(),
             ftps_port: None,
             mqtt_port: None,
+            camera_port: None,
         }
     }
 
@@ -139,6 +155,22 @@ impl Printer {
 
     pub(crate) fn mqtt_port(&self) -> u16 {
         self.mqtt_port.unwrap_or(MQTT_PORT)
+    }
+
+    pub(crate) fn camera_port(&self) -> u16 {
+        self.camera_port.unwrap_or(camera::CAMERA_PORT)
+    }
+
+    /// A bed slinger (A1, A1 mini: Bambu's `printer_arch: i3`), whose Y and
+    /// Z jog the other way round from the CoreXY printers. Known from the
+    /// model code or, without one, the serial (A1 `039`, A1 mini `030`).
+    #[must_use]
+    pub fn is_bed_slinger(&self) -> bool {
+        match self.model.as_str() {
+            "N2S" | "N1" => true,
+            "" => self.serial.starts_with("039") || self.serial.starts_with("030"),
+            _ => false,
+        }
     }
 
     pub(crate) fn request_topic(&self) -> String {
@@ -162,6 +194,7 @@ impl fmt::Debug for Printer {
             .field("pins", &self.pins)
             .field("ftps_port", &self.ftps_port)
             .field("mqtt_port", &self.mqtt_port)
+            .field("camera_port", &self.camera_port)
             .finish()
     }
 }
@@ -174,6 +207,8 @@ pub struct Pins {
     pub ftps: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
 }
 
 /// Why talking to the printer failed.

@@ -1,5 +1,6 @@
 //! One printer: a thread that keeps its MQTT connection ([`Monitor`]),
-//! merges its reports into the live state and reconnects with backoff.
+//! merges its reports into the live state, sends every command over it and
+//! reconnects with backoff.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use nudl_send::{Monitor, MonitorOptions, Printer, Status};
+use nudl_send::{Confirmation, Control, Monitor, MonitorOptions, Printer, StartWatch, Status, Uploaded};
 
 use crate::daemon::Shared;
 use crate::protocol::{Link, PrinterInfo, PrinterState};
@@ -32,15 +33,21 @@ impl Default for LinkTiming {
     }
 }
 
-/// A command for the printer, answered on `reply`.
+/// A command for the printer, answered on its reply channel.
 #[derive(Debug)]
 pub(crate) enum Command {
     Pause,
     Resume,
     Stop,
+    /// One of #18's commands.
+    Control(Control),
+    /// Start an uploaded package on this connection; the reply comes once
+    /// the printer confirms it (or the time is up).
+    Start(Box<Uploaded>),
 }
 
-type Reply = Sender<Result<(), String>>;
+/// `Some` for a start: how far the printer confirmed it.
+type Reply = Sender<Result<Option<Confirmation>, String>>;
 
 /// A printer and what the daemon knows about it.
 #[derive(Debug)]
@@ -100,11 +107,15 @@ impl PrinterLink {
 
     pub(crate) fn set_pins(&self, pins: &nudl_send::Pins) {
         let mut p = lock(&self.printer);
-        if pins.ftps.is_some() {
-            p.pins.ftps.clone_from(&pins.ftps);
-        }
-        if pins.mqtt.is_some() {
-            p.pins.mqtt.clone_from(&pins.mqtt);
+        let held = &mut p.pins;
+        for (slot, new) in [
+            (&mut held.ftps, &pins.ftps),
+            (&mut held.mqtt, &pins.mqtt),
+            (&mut held.camera, &pins.camera),
+        ] {
+            if new.is_some() {
+                slot.clone_from(new);
+            }
         }
     }
 
@@ -131,8 +142,9 @@ impl PrinterLink {
         lock(&self.snapshot).link == Link::Online
     }
 
-    /// Sends `cmd` through the open connection and waits for it to go out.
-    pub(crate) fn command(&self, cmd: Command, timeout: Duration) -> Result<(), String> {
+    /// Sends `cmd` through the open connection and waits for it to go out
+    /// (for a start: for the printer to confirm it).
+    pub(crate) fn command(&self, cmd: Command, timeout: Duration) -> Result<Option<Confirmation>, String> {
         let (tx, rx) = mpsc::channel();
         if lock(&self.commands).send((cmd, tx)).is_err() {
             return Err("the printer's connection is closed".into());
@@ -215,6 +227,10 @@ fn run(link: &PrinterLink, shared: &Shared, commands: &Receiver<(Command, Reply)
 
 /// Follows the printer until the connection breaks; returns why.
 fn watch(link: &PrinterLink, shared: &Shared, m: &mut Monitor, commands: &Receiver<(Command, Reply)>) -> String {
+    let mut starting: Option<(StartWatch, Reply)> = None;
+    let fail = |reply: &Reply, e: &nudl_send::Error| {
+        let _ = reply.send(Err(shared.log.redact(&e.to_string())));
+    };
     loop {
         if link.stopped() {
             return String::new();
@@ -224,8 +240,44 @@ fn watch(link: &PrinterLink, shared: &Shared, m: &mut Monitor, commands: &Receiv
                 Command::Pause => m.pause(),
                 Command::Resume => m.resume(),
                 Command::Stop => m.stop(),
+                Command::Control(c) => m.control(&c),
+                Command::Start(up) => {
+                    if starting.is_some() {
+                        let _ = reply.send(Err("another print is starting".into()));
+                        continue;
+                    }
+                    match m.start_print(&up) {
+                        Ok(w) => {
+                            starting = Some((w, reply));
+                            continue;
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             };
-            let _ = reply.send(res.map_err(|e| shared.log.redact(&e.to_string())));
+            match res {
+                Ok(()) => {
+                    let _ = reply.send(Ok(None));
+                }
+                Err(e) => fail(&reply, &e),
+            }
+        }
+        let reports = m.take_reports();
+        if let Some((w, _)) = &mut starting {
+            let mut settled = reports.iter().find_map(|r| w.feed(r));
+            if settled.is_none() && w.expired() {
+                settled = Some(Ok(w.timed_out()));
+            }
+            if let Some(res) = settled
+                && let Some((_, reply)) = starting.take()
+            {
+                match res {
+                    Ok(c) => {
+                        let _ = reply.send(Ok(Some(c)));
+                    }
+                    Err(e) => fail(&reply, &e),
+                }
+            }
         }
         match m.wait(Duration::from_millis(50)) {
             Ok(Some(s)) => {
@@ -233,7 +285,12 @@ fn watch(link: &PrinterLink, shared: &Shared, m: &mut Monitor, commands: &Receiv
                 link.set(shared, Link::Online, Some(Some(s)));
             }
             Ok(None) => {}
-            Err(e) => return e.to_string(),
+            Err(e) => {
+                if let Some((_, reply)) = starting.take() {
+                    fail(&reply, &e);
+                }
+                return e.to_string();
+            }
         }
     }
 }

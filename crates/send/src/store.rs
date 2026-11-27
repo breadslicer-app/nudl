@@ -89,7 +89,11 @@ impl PrinterStore {
             return false;
         };
         let mut changed = false;
-        for (slot, new) in [(&mut p.pins.ftps, &seen.ftps), (&mut p.pins.mqtt, &seen.mqtt)] {
+        for (slot, new) in [
+            (&mut p.pins.ftps, &seen.ftps),
+            (&mut p.pins.mqtt, &seen.mqtt),
+            (&mut p.pins.camera, &seen.camera),
+        ] {
             if new.is_some() && slot != new {
                 slot.clone_from(new);
                 changed = true;
@@ -121,7 +125,7 @@ mod tests {
         assert_eq!(s.find(None).unwrap().serial, "SN1");
         let seen = Pins {
             ftps: Some("aa".into()),
-            mqtt: None,
+            ..Pins::default()
         };
         assert!(s.update_pins("SN1", &seen));
         assert!(!s.update_pins("SN1", &seen));

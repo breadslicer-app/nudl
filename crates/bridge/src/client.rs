@@ -1,19 +1,17 @@
 //! A blocking client of the daemon: `nudl remote` and the desktop app use it
-//! over the local transport; the Android app will use it over iroh (#21),
-//! which is why it takes any reader and writer.
+//! over the local transport; the Android app over iroh
+//! ([`crate::remote::connect`]), which is why it takes any reader and writer.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
+use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::frame::{self, DATA_CHUNK, Frame, FrameReader, Next};
-use crate::local::{Endpoint, default_endpoint_path};
 use crate::protocol::{
-    Answer, Body, Envelope, ErrorCode, Event, Failure, Message, Outcome, PrintOptions, PrintStage, Printed,
-    PrinterInfo, Request, VERSION,
+    Answer, Body, CameraOp, ControlCommand, DeviceInfo, Envelope, ErrorCode, Event, Failure, FileEntry, FilesOp,
+    MAX_DOWNLOAD, Message, Outcome, PrintOptions, PrintStage, Printed, PrinterInfo, RemoteStatus, Request, VERSION,
 };
 
 /// Why a request failed.
@@ -75,6 +73,12 @@ impl ReadTimeout for TcpStream {
     }
 }
 
+/// What came from the daemon.
+enum Incoming {
+    Body(Body),
+    Data(u64, Vec<u8>),
+}
+
 /// A connected client.
 #[derive(Debug)]
 pub struct Client<R, W> {
@@ -82,13 +86,20 @@ pub struct Client<R, W> {
     writer: W,
     next_id: u64,
     events: VecDeque<Event>,
+    /// Data frames nobody asked for yet (camera frames).
+    data: VecDeque<(u64, Vec<u8>)>,
     /// How long a request may go without hearing from the daemon.
     pub timeout: Duration,
 }
 
+/// Camera frames kept at most while the caller reads something else (the
+/// oldest go first).
+const MAX_QUEUED_FRAMES: usize = 8;
+
 /// Over the local transport.
 pub type LocalClient = Client<TcpStream, TcpStream>;
 
+#[cfg(feature = "daemon")]
 impl LocalClient {
     /// Connects to the daemon running on this PC (from `bridge.json`).
     ///
@@ -96,7 +107,7 @@ impl LocalClient {
     ///
     /// [`ClientError::NotRunning`] when there is none.
     pub fn connect_local(client: &str) -> Result<Self, ClientError> {
-        Self::connect_endpoint(&default_endpoint_path(), client)
+        Self::connect_endpoint(&crate::local::default_endpoint_path(), client)
     }
 
     /// Connects with the endpoint file at `path`.
@@ -104,13 +115,15 @@ impl LocalClient {
     /// # Errors
     ///
     /// [`ClientError::NotRunning`] when there is no daemon.
-    pub fn connect_endpoint(path: &Path, client: &str) -> Result<Self, ClientError> {
-        let Some(e) = Endpoint::load(path)? else {
+    pub fn connect_endpoint(path: &std::path::Path, client: &str) -> Result<Self, ClientError> {
+        let Some(e) = crate::local::Endpoint::load(path)? else {
             return Err(ClientError::NotRunning);
         };
-        Self::connect_tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, e.port)), &e.token, client)
+        Self::connect_tcp(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, e.port)), &e.token, client)
     }
+}
 
+impl LocalClient {
     /// Connects to `addr` with `token`.
     ///
     /// # Errors
@@ -140,8 +153,15 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
             writer,
             next_id: 1,
             events: VecDeque::new(),
+            data: VecDeque::new(),
             timeout: Duration::from_secs(30),
         }
+    }
+
+    /// The transport's reading half (an iroh stream says whether it goes
+    /// through the relay).
+    pub fn transport(&self) -> &R {
+        self.reader.get_ref()
     }
 
     /// Introduces the client.
@@ -211,6 +231,174 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
             printer: printer.to_owned(),
         })
         .map(drop)
+    }
+
+    /// One of #18's commands, over the daemon's connection to the printer.
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn control(&mut self, printer: &str, command: ControlCommand) -> Result<(), ClientError> {
+        self.request(Request::Control {
+            printer: printer.to_owned(),
+            command,
+        })
+        .map(drop)
+    }
+
+    /// The files in `dir` of the printer's SD card (`""`: the root).
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn list_files(&mut self, printer: &str, dir: &str) -> Result<Vec<FileEntry>, ClientError> {
+        match self.files(printer, FilesOp::List { dir: dir.to_owned() })? {
+            Answer::Files { entries, .. } => Ok(entries),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
+    }
+
+    /// Any [`FilesOp`] but `Download` (that is [`Client::download`]).
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn files(&mut self, printer: &str, op: FilesOp) -> Result<Answer, ClientError> {
+        self.request(Request::Files {
+            printer: printer.to_owned(),
+            op,
+        })
+    }
+
+    /// A file of the SD card. `progress(bytes so far)`.
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn download(&mut self, printer: &str, path: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, ClientError> {
+        let id = self.send(Request::Files {
+            printer: printer.to_owned(),
+            op: FilesOp::Download { path: path.to_owned() },
+        })?;
+        let mut bytes = Vec::new();
+        let timeout = self.timeout;
+        loop {
+            match self.read_any(timeout)? {
+                Some(Incoming::Data(of, chunk)) if of == id => {
+                    if (bytes.len() + chunk.len()) as u64 > MAX_DOWNLOAD {
+                        return Err(ClientError::Protocol("the file is too large".into()));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                    progress(bytes.len() as u64);
+                }
+                Some(Incoming::Data(of, chunk)) => self.queue_data(of, chunk),
+                Some(Incoming::Body(Body::Response(r))) if r.id == id => {
+                    return match r.result {
+                        Outcome::Ok(Answer::Downloaded { size, .. }) if size == bytes.len() as u64 => Ok(bytes),
+                        Outcome::Ok(other) => Err(ClientError::Protocol(format!("{other:?}"))),
+                        Outcome::Error(f) => Err(ClientError::Refused(Box::new(f))),
+                    };
+                }
+                Some(Incoming::Body(Body::Event(e))) => self.events.push_back(e),
+                Some(Incoming::Body(Body::Response(_))) => {}
+                None => return Err(ClientError::Timeout),
+            }
+        }
+    }
+
+    /// Starts the camera of `printer`: frames come with
+    /// [`Client::next_frame`], tagged with the returned id. The daemon may
+    /// lower `max_fps` (it caps connections through a relay): the second
+    /// value is the cap it applies.
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn camera_start(&mut self, printer: &str, max_fps: Option<f32>) -> Result<(u64, f32), ClientError> {
+        let id = self.send(Request::Camera {
+            printer: printer.to_owned(),
+            op: CameraOp::Start { max_fps },
+        })?;
+        match self.wait(id, &mut |_| false)? {
+            Answer::CameraStarted { max_fps } => Ok((id, max_fps)),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
+    }
+
+    /// Stops this client's camera stream of `printer`.
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn camera_stop(&mut self, printer: &str) -> Result<(), ClientError> {
+        self.request(Request::Camera {
+            printer: printer.to_owned(),
+            op: CameraOp::Stop,
+        })?;
+        self.data.clear();
+        Ok(())
+    }
+
+    /// The next camera frame (request id, JPEG), waiting up to `timeout`.
+    /// Events that come meanwhile are kept for [`Client::next_event`].
+    ///
+    /// # Errors
+    ///
+    /// When the connection breaks.
+    pub fn next_frame(&mut self, timeout: Duration) -> Result<Option<(u64, Vec<u8>)>, ClientError> {
+        if let Some(d) = self.data.pop_front() {
+            return Ok(Some(d));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            match self.read_any(left)? {
+                Some(Incoming::Data(id, bytes)) => return Ok(Some((id, bytes))),
+                Some(Incoming::Body(Body::Event(e))) => self.events.push_back(e),
+                Some(Incoming::Body(Body::Response(_))) | None => {}
+            }
+        }
+    }
+
+    /// A pairing ticket for a phone (local transport only): put
+    /// [`Answer::Pairing`]'s `ticket` in a QR code; [`Event::Paired`] comes
+    /// when a device uses it.
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn pairing(&mut self) -> Result<(String, u64), ClientError> {
+        match self.request(Request::Pairing)? {
+            Answer::Pairing { ticket, expires_in_s } => Ok((ticket, expires_in_s)),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
+    }
+
+    /// The paired devices (local transport only).
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn devices(&mut self) -> Result<Vec<DeviceInfo>, ClientError> {
+        match self.request(Request::Devices)? {
+            Answer::Devices { devices } => Ok(devices),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
+    }
+
+    /// The remote transport (local transport only).
+    ///
+    /// # Errors
+    ///
+    /// See [`ClientError`].
+    pub fn remote_status(&mut self) -> Result<RemoteStatus, ClientError> {
+        match self.request(Request::RemoteStatus)? {
+            Answer::Remote(r) => Ok(r),
+            other => Err(ClientError::Protocol(format!("{other:?}"))),
+        }
     }
 
     /// Stops the daemon (local transport only).
@@ -345,8 +533,33 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
         }
     }
 
-    /// One message, or `None` after `timeout`.
+    /// One message, or `None` after `timeout`; data frames are queued.
     fn read(&mut self, timeout: Duration) -> Result<Option<Body>, ClientError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            match self.read_any(left)? {
+                Some(Incoming::Body(b)) => return Ok(Some(b)),
+                Some(Incoming::Data(id, bytes)) => self.queue_data(id, bytes),
+                None => {}
+            }
+        }
+    }
+
+    /// Keeps a data frame for [`Client::next_frame`], dropping the oldest
+    /// past [`MAX_QUEUED_FRAMES`].
+    fn queue_data(&mut self, id: u64, bytes: Vec<u8>) {
+        if self.data.len() >= MAX_QUEUED_FRAMES {
+            self.data.pop_front();
+        }
+        self.data.push_back((id, bytes));
+    }
+
+    /// One message or data frame, or `None` after `timeout`.
+    fn read_any(&mut self, timeout: Duration) -> Result<Option<Incoming>, ClientError> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -358,9 +571,10 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
                 Next::Frame(Frame::Json(json)) => {
                     let m: Message =
                         serde_json::from_slice(&json).map_err(|e| ClientError::Protocol(e.to_string()))?;
-                    return Ok(Some(m.body));
+                    return Ok(Some(Incoming::Body(m.body)));
                 }
-                Next::Frame(Frame::Data { .. }) | Next::Timeout => {}
+                Next::Frame(Frame::Data { id, bytes }) => return Ok(Some(Incoming::Data(id, bytes))),
+                Next::Timeout => {}
                 Next::Closed => {
                     return Err(ClientError::Io(io::Error::new(
                         io::ErrorKind::ConnectionAborted,

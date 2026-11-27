@@ -22,6 +22,14 @@
 //! [`Request::Print`] says how many bytes the package has; the client sends
 //! them right after the request as data frames tagged with the request's id
 //! (no base64, no round trip). The daemon answers once it has them all.
+//!
+//! # Downloads and the camera
+//!
+//! The other way round: a file from the SD card ([`FilesOp::Download`]) comes
+//! as data frames tagged with the request's id, then the response; camera
+//! frames ([`CameraOp::Start`]) are data frames tagged with the `Start`
+//! request's id, one JPEG each, until [`CameraOp::Stop`] or
+//! [`Event::CameraStopped`].
 
 use serde::{Deserialize, Serialize};
 
@@ -80,17 +88,29 @@ pub enum Request {
         force: bool,
     },
     /// Full MQTT control: speed, light, fans, temperatures, axes, filament,
-    /// G-code lines (#18). Not implemented yet.
+    /// G-code lines (#18), sent over the daemon's own connection.
     Control { printer: String, command: ControlCommand },
-    /// The SD card's files (#19). Not implemented yet.
+    /// The SD card's files (#19).
     Files { printer: String, op: FilesOp },
-    /// The camera stream (#20). Not implemented yet.
+    /// The camera stream (#20).
     Camera { printer: String, op: CameraOp },
     /// The bed-clearing routine (#27). Not implemented yet.
     ClearBed { printer: String },
     /// Stops the daemon. Only from the local transport.
     Shutdown,
+    /// A pairing ticket for a phone (#21): what the QR code holds, good
+    /// once for [`PAIRING_TTL_SECS`]. Only from the local transport; the
+    /// session gets [`Event::Paired`] when a device uses it.
+    Pairing,
+    /// The paired devices. Only from the local transport.
+    Devices,
+    /// The remote (iroh) transport: its id, relay and connections. Only
+    /// from the local transport.
+    RemoteStatus,
 }
+
+/// How long a pairing ticket is good for.
+pub const PAIRING_TTL_SECS: u64 = 600;
 
 /// The switches of the send dialog. Missing fields take nudl's defaults
 /// (leveling and vibration calibration on, flow calibration and timelapse
@@ -108,18 +128,20 @@ pub struct PrintOptions {
 }
 
 impl Default for PrintOptions {
+    /// `nudl_send::JobOptions::default()`'s switches (a test keeps them
+    /// equal; the client side has no `nudl-send`).
     fn default() -> Self {
-        let d = nudl_send::JobOptions::default();
         Self {
-            bed_leveling: d.bed_leveling,
-            flow_calibration: d.flow_calibration,
-            vibration_calibration: d.vibration_calibration,
-            timelapse: d.timelapse,
+            bed_leveling: true,
+            flow_calibration: false,
+            vibration_calibration: true,
+            timelapse: false,
             task_name: None,
         }
     }
 }
 
+#[cfg(feature = "daemon")]
 impl PrintOptions {
     /// `nudl-send`'s options: these switches, everything else as `nudl send`.
     #[must_use]
@@ -135,39 +157,109 @@ impl PrintOptions {
     }
 }
 
-/// #18's commands (placeholders: the daemon answers `not_implemented`).
+/// #18's commands: what Bambu Studio's device panel sends
+/// (`DeviceManager.cpp`, `DeviceCore/`), over the daemon's own MQTT
+/// connection. The daemon answers `done` once the command is out; the
+/// printer's state events show the effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlCommand {
     /// 1 silent, 2 standard, 3 sport, 4 ludicrous.
     Speed { level: u8 },
+    /// The work light (`chamber_light`).
     Light { on: bool },
-    /// One G-code line (`gcode_line`, Developer Mode).
+    /// A fan, 0–100 %.
+    Fan { fan: Fan, percent: u8 },
+    /// Nozzle target, °C (0 turns it off).
+    NozzleTemp { celsius: u16 },
+    /// Bed target, °C (0 turns it off).
+    BedTemp { celsius: u16 },
+    /// Home the axes (only X while printing, as Bambu Studio).
+    Home,
+    /// Jog one axis by `mm` (relative), at `speed` mm/min (default: Bambu
+    /// Studio's 3000 for X/Y, 900 for Z and E).
+    Move {
+        axis: Axis,
+        mm: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<u32>,
+    },
+    /// Load filament: from the external spool unless `ams` says which AMS
+    /// (0–3) and `slot` (0–3). `temp`: the nozzle temperature to load at.
+    LoadFilament {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ams: Option<u8>,
+        #[serde(default)]
+        slot: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temp: Option<u16>,
+    },
+    /// Unload the filament in the hotend (`ams`: the AMS it came from; none
+    /// for the external spool).
+    UnloadFilament {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ams: Option<u8>,
+    },
+    /// One or more G-code lines (`gcode_line`, Developer Mode).
     GcodeLine { line: String },
 }
 
-/// #19's operations (placeholders).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fan {
+    /// The part cooling fan (`M106 P1`), the A1's only controllable one.
+    Part,
+    /// Auxiliary (`P2`), chamber (`P3`): not on the A1.
+    Aux,
+    Chamber,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+    /// The extruder (positive extrudes).
+    E,
+}
+
+/// #19's operations: the SD card over FTPS. Paths are relative to the
+/// card's root.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FilesOp {
+    /// What is in `dir` (default: the root) → [`Answer::Files`].
     List {
         #[serde(default)]
         dir: String,
     },
     Delete { path: String },
+    /// Print a `.gcode.3mf` already on the card (no upload).
     Print {
         path: String,
         #[serde(default)]
         options: PrintOptions,
     },
+    /// The file's bytes as data frames, then [`Answer::Downloaded`] (a
+    /// timelapse, a package). Up to [`MAX_DOWNLOAD`] bytes.
+    Download { path: String },
 }
 
-/// #20's operations (placeholders): frames will come as data frames tagged
-/// with the request's id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The largest file [`FilesOp::Download`] sends.
+pub const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
+
+/// #20's operations: the camera. After `Start`, frames come as data frames
+/// tagged with its id (one JPEG each).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CameraOp {
-    Start,
+    /// `max_fps`: at most this many frames a second (the daemon also caps
+    /// connections through a relay).
+    Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_fps: Option<f32>,
+    },
     Stop,
 }
 
@@ -209,13 +301,76 @@ pub enum Answer {
         daemon: String,
         protocol: u32,
         supported: Vec<u32>,
+        /// To a remote peer: the relay the daemon is reachable through now
+        /// (keep it with the pairing: `nudl bridge relay` can change it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<String>,
     },
     Printers { printers: Vec<PrinterInfo> },
     /// Subscribed, unsubscribed, a command sent to the printer.
     Done,
     Printed(Printed),
+    /// [`FilesOp::List`].
+    Files { dir: String, entries: Vec<FileEntry> },
+    /// [`FilesOp::Download`]: all `size` bytes came as data frames.
+    Downloaded { path: String, size: u64 },
+    /// [`CameraOp::Start`]: frames follow, at most `max_fps` a second.
+    CameraStarted { max_fps: f32 },
+    /// [`Request::Pairing`]: the ticket the QR code shows (it holds a
+    /// secret: never log it).
+    Pairing { ticket: String, expires_in_s: u64 },
+    Devices { devices: Vec<DeviceInfo> },
+    Remote(RemoteStatus),
     #[serde(other)]
     Unknown,
+}
+
+/// A file or folder on the SD card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    /// The path to give back in [`FilesOp`] requests.
+    pub path: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size: u64,
+    /// As the printer's FTP server writes it (`Nov 26 14:03`).
+    #[serde(default)]
+    pub modified: String,
+}
+
+/// A paired device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub name: String,
+    /// Its iroh key (endpoint id).
+    pub key: String,
+    /// `2026-11-26 14:03:12Z`.
+    #[serde(default)]
+    pub paired_at: String,
+    /// Connected right now.
+    #[serde(default)]
+    pub connected: bool,
+}
+
+/// The remote transport.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteStatus {
+    /// False when it is off (`--no-remote`) or could not start.
+    pub enabled: bool,
+    /// The daemon's iroh endpoint id.
+    pub endpoint_id: String,
+    pub relay: Option<String>,
+    /// The relay has the daemon registered (reachable from outside).
+    pub relay_connected: bool,
+    /// Its direct addresses (`ip:port`).
+    pub addrs: Vec<String>,
+    /// Devices connected right now (their names).
+    pub connected: Vec<String>,
+    /// Why it is off.
+    pub error: Option<String>,
 }
 
 /// Why a request failed.
@@ -263,6 +418,9 @@ pub enum ErrorCode {
     Busy,
     /// The package fails `nudl check` (and `force` was off).
     CheckFailed,
+    /// Not available now (the remote transport is off, a fan this printer
+    /// lacks, a camera that does not answer).
+    Unavailable,
     /// The printer refused or the transfer failed.
     PrinterError,
     /// Planned (the message says which issue).
@@ -326,6 +484,7 @@ pub struct PrinterState {
     pub wifi_signal: Option<String>,
 }
 
+#[cfg(feature = "daemon")]
 impl PrinterState {
     #[must_use]
     pub fn from_status(s: &nudl_send::Status) -> Self {
@@ -356,7 +515,9 @@ impl PrinterState {
             wifi_signal: s.wifi_signal.clone(),
         }
     }
+}
 
+impl PrinterState {
     /// Preparing, printing or paused.
     #[must_use]
     pub fn is_active(&self) -> bool {
@@ -427,6 +588,15 @@ pub enum Event {
         #[serde(default)]
         total: u64,
     },
+    /// The pairing ticket this session asked for was used.
+    Paired { device: DeviceInfo },
+    /// The camera stream of request `id` ended (the printer closed it, the
+    /// connection broke); `error` says why.
+    CameraStopped {
+        id: u64,
+        #[serde(default)]
+        error: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -490,6 +660,49 @@ mod tests {
         );
         let back: Message = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn control_commands_have_a_stable_shape() {
+        let c: ControlCommand = serde_json::from_value(json!({"type": "move", "axis": "z", "mm": -1.0})).unwrap();
+        assert_eq!(
+            c,
+            ControlCommand::Move {
+                axis: Axis::Z,
+                mm: -1.0,
+                speed: None
+            }
+        );
+        let c: ControlCommand = serde_json::from_value(json!({"type": "load_filament"})).unwrap();
+        assert_eq!(
+            c,
+            ControlCommand::LoadFilament {
+                ams: None,
+                slot: 0,
+                temp: None
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(ControlCommand::Fan {
+                fan: Fan::Part,
+                percent: 50
+            })
+            .unwrap(),
+            json!({"type": "fan", "fan": "part", "percent": 50})
+        );
+        let op: CameraOp = serde_json::from_value(json!({"type": "start"})).unwrap();
+        assert_eq!(op, CameraOp::Start { max_fps: None });
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn print_options_default_to_nudl_sends() {
+        let d = nudl_send::JobOptions::default();
+        let p = PrintOptions::default();
+        assert_eq!(
+            (p.bed_leveling, p.flow_calibration, p.vibration_calibration, p.timelapse),
+            (d.bed_leveling, d.flow_calibration, d.vibration_calibration, d.timelapse)
+        );
     }
 
     #[test]

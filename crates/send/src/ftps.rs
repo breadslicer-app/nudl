@@ -106,6 +106,80 @@ impl Ftps {
         Ok(())
     }
 
+    /// `LIST dir` (the root when empty): the raw listing lines.
+    pub(crate) fn list(&mut self, dir: &str) -> Result<Vec<String>, Error> {
+        let line = if dir.is_empty() { "LIST".to_owned() } else { format!("LIST {dir}") };
+        let mut raw = Vec::new();
+        self.download(&line, &mut |chunk| {
+            raw.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(String::from_utf8_lossy(&raw)
+            .lines()
+            .map(|l| l.trim_end().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect())
+    }
+
+    /// `RETR path`, handing each piece to `sink`; returns the size.
+    pub(crate) fn retrieve(
+        &mut self,
+        path: &str,
+        sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> Result<u64, Error> {
+        self.download(&format!("RETR {path}"), sink)
+    }
+
+    /// `DELE path`.
+    pub(crate) fn delete(&mut self, path: &str) -> Result<(), Error> {
+        self.command_ok(&format!("DELE {path}"), &[250, 200])
+    }
+
+    /// A command whose answer comes on a data connection (`LIST`, `RETR`):
+    /// passive TCP first, the command, its `150`, then TLS on the data
+    /// connection, as for `STOR`. The server may end the data connection
+    /// without a close_notify (the A1 never sends one): an EOF ends it.
+    fn download(&mut self, line: &str, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<u64, Error> {
+        use std::io::Read as _;
+        let (code, msg) = self.command("PASV")?;
+        if code != 227 {
+            return Err(Error::Ftp { code, message: msg });
+        }
+        let port = passive_port(&msg).ok_or_else(|| Error::Ftp {
+            code,
+            message: format!("cannot read the passive address in {msg:?}"),
+        })?;
+        let tcp = TlsClient::tcp(&self.host, port, self.timeout)?;
+        let (code, msg) = self.command(line)?;
+        if !matches!(code, 125 | 150) {
+            return Err(Error::Ftp { code, message: msg });
+        }
+        let mut data_conn = self.tls.wrap(&self.host, tcp)?;
+        let mut buf = vec![0_u8; CHUNK];
+        let mut total = 0_u64;
+        loop {
+            match data_conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    sink(&buf[..n])?;
+                    total += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    return Err(Error::Timeout("the FTP data connection"));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let (code, msg) = self.read_reply()?;
+        drop(data_conn);
+        if !matches!(code, 226 | 250) {
+            return Err(Error::Ftp { code, message: msg });
+        }
+        Ok(total)
+    }
+
     /// Says goodbye; errors do not matter any more.
     pub(crate) fn quit(mut self) {
         let _ = self.command("QUIT");

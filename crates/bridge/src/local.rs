@@ -60,7 +60,9 @@ pub fn default_log_path() -> PathBuf {
     nudl_dir().join("bridge.log")
 }
 
-fn nudl_dir() -> PathBuf {
+/// `%APPDATA%\nudl`: where the daemon keeps its files.
+#[must_use]
+pub fn nudl_dir() -> PathBuf {
     let store = nudl_send::store::default_path();
     store.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
