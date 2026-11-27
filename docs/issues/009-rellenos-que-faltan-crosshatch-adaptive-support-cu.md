@@ -2,7 +2,7 @@
 title: Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales
 milestone: M1 · Paridad con Bambu Studio
 labels: [relleno, paridad]
-depends: [#8]
+depends: []
 ---
 ## Contexto
 Hoy se sustituyen por grid con aviso. Faltan: `crosshatch`, `adaptivecubic`, `supportcubic`, `3dhoneycomb`,

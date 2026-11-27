@@ -27,8 +27,8 @@
 //! the port reads the state the pass started with.
 //!
 //! Not ported, or different:
-//! - the lightning support base (`FillLightning::Generator`) prints as hollow
-//!   walls and honeycomb as the support base; `fill::substitutions` tells;
+//! - honeycomb prints as the support base; `fill::substitutions` tells (the
+//!   lightning base is Bambu's lightning generator, `fill::lightning`);
 //! - `FillSupportBase`'s `connect_base_support` (which arches link the base
 //!   lines) is FillRectilinear's zig-zag here;
 //! - support ironing, rafts, and `remove_bridges_from_contacts` (only with
@@ -485,7 +485,9 @@ pub(crate) fn generate(
     drop::smooth_nodes(&p, &mut nodes);
     let mut ts_layers = draw::draw_circles(&obj, &p, &ts, &heights, &nodes, avg);
     let t_draw = t0.elapsed();
-    let mut out = paths::generate_toolpaths(&obj, &p, &mut ts_layers);
+    let lightning = (p.base_fill == BaseFill::Lightning)
+        .then(|| paths::lightning_base(&p, &ts_layers, nodes.layers.len(), |l| !nodes.layers[l].is_empty()));
+    let mut out = paths::generate_toolpaths(&obj, &p, &mut ts_layers, lightning.as_ref());
     out.par_iter_mut().for_each(|l| {
         for g in &mut l.groups {
             for path in &mut g.paths {

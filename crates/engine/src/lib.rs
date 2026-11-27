@@ -340,7 +340,7 @@ pub fn slice_plate_volumes(
         Some(r) => r.configs.iter().map(|c| (0..specs.len()).map(|i| LayerWidths::for_layer(c, i == 0)).collect()).collect(),
         None => Vec::new(),
     };
-    let surfaces: Vec<Vec<surfaces::LayerSurfaces>> = match (&regions, &region_walls) {
+    let (surfaces, lightning): (Vec<Vec<surfaces::LayerSurfaces>>, Vec<Option<fill::lightning::Lightning>>) = match (&regions, &region_walls) {
         (Some(r), Some(rw)) => {
             let own: Vec<Vec<Paths>> =
                 (0..r.configs.len()).map(|k| split.par_iter().map(|l| nudl_geom::to_paths(&l[k])).collect()).collect();
@@ -362,9 +362,12 @@ pub fn slice_plate_volumes(
                     .collect();
                 if reached.is_empty() { reached } else { nudl_geom::offset(&reached, nudl_geom::scaled(1.0) as f64, nudl_geom::Join::Miter) }
             });
-            surfaces::classify_regions(&outlines, &inputs, &info, multi.as_ref())
+            surfaces::classify_regions(&outlines, &inputs, &info, multi.as_ref(), &fill_objects).into_iter().unzip()
         }
-        _ => vec![surfaces::classify(&outlines, &fills, &info, &widths, cfg)],
+        _ => {
+            let (s, l) = surfaces::classify(&outlines, &fills, &info, &widths, cfg, &fill_objects);
+            (vec![s], vec![l])
+        }
     };
     lap("surfaces", &mut timings);
 
@@ -419,11 +422,12 @@ pub fn slice_plate_volumes(
                             surfaces: &surfaces[k][i],
                             widths: &region_widths[k][i],
                             cfg: &r.configs[k],
+                            lightning: lightning[k].as_ref(),
                         })
                         .collect();
                     infill::make_region_fills(i, specs[i].height(), &walls[i], &inputs, specs[i].top, &fill_objects)
                 }
-                None => infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[0][i], &widths[i], cfg, specs[i].top, &fill_objects),
+                None => infill::make_fills(i, specs[i].height(), &walls[i], &surfaces[0][i], &widths[i], cfg, specs[i].top, &fill_objects, lightning[0].as_ref()),
             };
             // Ironing goes with the island it lies on, after its infill
             // (`order_layer` keeps it last).

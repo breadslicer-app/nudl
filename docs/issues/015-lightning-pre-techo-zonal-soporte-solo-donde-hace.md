@@ -2,7 +2,7 @@
 title: Lightning + pre-techo zonal ("soporte solo donde hace falta")
 milestone: M2 · Rellenos propios de nudl
 labels: [relleno, nudl]
-depends: [#8]
+depends: []
 ---
 ## Idea
 Ramas de lightning que suben solo hacia los techos y, en las 2 capas bajo el techo, las líneas del

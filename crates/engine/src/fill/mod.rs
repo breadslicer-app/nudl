@@ -11,6 +11,7 @@
 //! concentric).
 
 pub(crate) mod gyroid;
+pub(crate) mod lightning;
 pub(crate) mod rectilinear;
 pub(crate) mod zonal;
 
@@ -30,7 +31,7 @@ pub(crate) struct FillGroup {
 
 /// What the patterns need about the object and the layer.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FillCtx {
+pub(crate) struct FillCtx<'a> {
     /// The object's bounding box centre, units: the pattern's origin.
     pub(crate) refpt: Point,
     /// Half the side of a square that covers the object turned any way
@@ -40,6 +41,8 @@ pub(crate) struct FillCtx {
     pub(crate) z: f64,
     /// Layer index.
     pub(crate) layer: usize,
+    /// The lightning trees of this layer and object (lightning only).
+    pub(crate) lightning: Option<lightning::LightningRef<'a>>,
 }
 
 /// The sparse patterns nudl fills as Bambu does.
@@ -57,6 +60,7 @@ pub const SPARSE_PATTERNS: &[&str] = &[
     "honeycomb",
     "concentric",
     "monotonic",
+    lightning::PATTERN,
     // nudl's own (no Bambu oracle): kagome core + pre-roof, `zonal.rs`.
     zonal::PATTERN,
 ];
@@ -118,14 +122,13 @@ pub fn substitutions(cfg: &nudl_profile::PrintConfig) -> Vec<Substitution> {
     ] {
         check(key, v, crate::infill::static_pattern(effective_solid_pattern(v)));
     }
-    // Bambu's own trees (slim, strong, hybrid): the lightning and honeycomb
-    // support bases are not ported.
-    if cfg.support.enable && matches!(crate::support::generator(cfg), crate::support::Generator::Tree(_)) {
-        match cfg.support.base_pattern.as_str() {
-            "lightning" => check("support_base_pattern", "lightning", "hollow"),
-            "honeycomb" => check("support_base_pattern", "honeycomb", "rectilinear"),
-            _ => {}
-        }
+    // Bambu's own trees (slim, strong, hybrid): the honeycomb support base
+    // is not ported.
+    if cfg.support.enable
+        && matches!(crate::support::generator(cfg), crate::support::Generator::Tree(_))
+        && cfg.support.base_pattern == "honeycomb"
+    {
+        check("support_base_pattern", "honeycomb", "rectilinear");
     }
     out
 }
@@ -184,7 +187,7 @@ fn path(role: Role, points: Path, width: f64, height: f64) -> ExtrusionPath {
 /// is the same area without the wall overlap (Bambu's
 /// `no_overlap_expolygons`, used by monotonic line). Returns one group per
 /// region and the patterns the regions were filled with.
-pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ctx: &FillCtx, gap: &crate::gap_fill::GapParams) -> Vec<FillGroup> {
+pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ctx: &FillCtx<'_>, gap: &crate::gap_fill::GapParams) -> Vec<FillGroup> {
     let layer_turn = if spec.alternate && ctx.layer % 2 == 1 { 90.0 } else { 0.0 };
     let mut out = Vec::new();
     match spec.pattern {
@@ -282,6 +285,16 @@ pub(crate) fn fill(regions: &ExPolygons, plain: &ExPolygons, spec: &Spec<'_>, ct
                 // Several pieces keep the order `zonal` chose for them.
                 let keep_order = paths.len() > 1;
                 out.push(FillGroup { paths, keep_order });
+            }
+        }
+        lightning::PATTERN => {
+            // Bambu lets the G-code export order the lightning lines.
+            for ex in regions {
+                let lines = lightning::fill_region(ex, spec, ctx);
+                out.push(FillGroup {
+                    paths: lines.into_iter().map(|l| path(spec.role, l, spec.width, spec.height)).collect(),
+                    keep_order: false,
+                });
             }
         }
         "gyroid" => {
@@ -563,7 +576,7 @@ fn fill_line(region: &ExPolygon, angle: f64, refpt: Point, spec: &Spec<'_>) -> V
 /// `FillHoneycomb::_fill_surface_single`: zig-zag columns that pair into
 /// hexagons, on a grid anchored at the object's centre, turned around the
 /// first hexagon's centre.
-fn fill_honeycomb(region: &ExPolygon, angle: f64, spec: &Spec<'_>, ctx: &FillCtx) -> Vec<Path> {
+fn fill_honeycomb(region: &ExPolygon, angle: f64, spec: &Spec<'_>, ctx: &FillCtx<'_>) -> Vec<Path> {
     let shrunk = nudl_geom::offset_ex(std::slice::from_ref(region), -(scaled(0.5 * spec.spacing) as f64), Join::Miter);
     let min_spacing = scaled(spec.spacing) * spec.multiline.max(1) as i64;
     let distance = (min_spacing as f64 / spec.density.max(1e-3)) as i64;
@@ -630,7 +643,7 @@ fn fill_honeycomb(region: &ExPolygon, angle: f64, spec: &Spec<'_>, ctx: &FillCtx
 }
 
 /// `FillGyroid::_fill_surface_single`.
-fn fill_gyroid(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx) -> Vec<Path> {
+fn fill_gyroid(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx<'_>) -> Vec<Path> {
     let angle = (spec.angle_deg + gyroid::CORRECTION_ANGLE_DEG).to_radians();
     let shrunk = nudl_geom::offset_ex(std::slice::from_ref(region), -(scaled(0.5 * spec.spacing) as f64), Join::Miter);
     let mut out = Vec::new();
@@ -700,11 +713,12 @@ mod tests {
 
     #[test]
     fn missing_patterns_are_reported_and_recorded() {
-        let c = cfg(&[("sparse_infill_pattern", "lightning")]);
+        let c = cfg(&[("sparse_infill_pattern", "crosshatch")]);
         let subs = substitutions(&c);
         assert_eq!(subs.len(), 1);
         assert_eq!((subs[0].key, subs[0].used), ("sparse_infill_pattern", "grid"));
         assert!(substitutions(&cfg(&[("sparse_infill_pattern", "gyroid")])).is_empty());
+        assert!(substitutions(&cfg(&[("sparse_infill_pattern", "lightning")])).is_empty());
         assert!(substitutions(&cfg(&[])).is_empty());
     }
 
@@ -722,6 +736,7 @@ mod tests {
             half_extent: scaled(15.0),
             z: 3.0,
             layer: 15,
+            lightning: None,
         };
         let gap = crate::gap_fill::GapParams {
             perimeter_width: 0.45,
@@ -731,6 +746,10 @@ mod tests {
             filter_length: 0.0,
         };
         for &pattern in SPARSE_PATTERNS {
+            // Lightning needs its trees (`lightning`'s own tests).
+            if pattern == lightning::PATTERN {
+                continue;
+            }
             let spec = Spec {
                 pattern,
                 role: Role::SparseInfill,

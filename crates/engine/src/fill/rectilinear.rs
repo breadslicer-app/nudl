@@ -2021,6 +2021,32 @@ fn align_to_grid(p: Point, spacing: i64, base: Point) -> Point {
     Point::new(align_coord(p.x, spacing, base.x), align_coord(p.y, spacing, base.y))
 }
 
+/// `sample_grid_pattern(const ExPolygon&, ...)`: the points of a grid of
+/// `spacing` inside `expolygon`, on vertical lines from `x_min` (the
+/// lightning infill's overhang box) and rows on multiples of `spacing`.
+pub(crate) fn sample_grid_pattern(expolygon: &ExPolygon, spacing: i64, x_min: i64, x_max: i64) -> Vec<Point> {
+    let pwo = WithOffset::new(expolygon, 0.0, 0.0, 0.0);
+    let n = ((x_max - x_min + spacing - 1) / spacing).max(0) as usize;
+    // Bambu throws when the intersections do not pair up.
+    let Some(segs) = slice_region(&pwo, n, x_min, spacing) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for sil in &segs {
+        for [lo, hi] in sil.its.as_chunks::<2>().0 {
+            let (a, b) = (lo.pos(), hi.pos());
+            let mut y = a - (a % spacing) - spacing;
+            while y < b {
+                if y > a {
+                    out.push(Point::new(sil.pos, y));
+                }
+                y += spacing;
+            }
+        }
+    }
+    out
+}
+
 /// One line set of `fill_surface_by_multilines`: an angle (radians, added
 /// to the infill direction) and a shift across the lines, mm.
 #[derive(Clone, Copy, Debug)]

@@ -409,8 +409,92 @@ fn make_perimeter_and_infill(area: &ExPolygon, wall_count: usize, flow: Flow, ro
     FillGroup { paths, keep_order: !infill_first }
 }
 
+/// The lightning support base (`with_lightning_infill` at the end of
+/// `draw_circles`): Bambu's lightning generator over the base areas, the
+/// trees of each layer kept by its lower layer's `print_z`.
+#[derive(Debug)]
+pub(super) struct LightningBase {
+    generator: crate::fill::lightning::Generator,
+    by_z: HashMap<u64, usize>,
+}
+
+/// `MultiPoint::remove_colinear_points` (not around the start).
+fn remove_colinear_points(ring: &mut Path) {
+    if ring.len() < 3 {
+        return;
+    }
+    let mut i = 1;
+    while i + 1 < ring.len() {
+        let (a, p, b) = (ring[i - 1], ring[i], ring[i + 1]);
+        let (vx, vy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (wx, wy) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+        let l2 = vx * vx + vy * vy;
+        let d2 = if l2 == 0.0 {
+            wx * wx + wy * wy
+        } else {
+            let t = (wx * vx + wy * vy) / l2;
+            (t * vx - wx).powi(2) + (t * vy - wy).powi(2)
+        };
+        if d2 < SCALED_EPSILON {
+            ring.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if ring.len() < 3 {
+        ring.clear();
+    }
+}
+
+/// Builds the lightning support base: per support layer with nodes, its
+/// lower base area as the outline and what of the lower area (shrunk by
+/// 2.5 lines) this layer's base does not cover as the overhang.
+pub(super) fn lightning_base(p: &Params<'_>, layers: &[TsLayer], node_layers: usize, has_nodes: impl Fn(usize) -> bool) -> LightningBase {
+    let cfg = p.cfg;
+    let lw = scale(p.support_width);
+    let mut contours: Vec<Paths> = Vec::new();
+    let mut overhangs: Vec<Paths> = Vec::new();
+    let mut by_z = HashMap::new();
+    for layer_nr in 1..node_layers.min(layers.len()) {
+        let ts = &layers[layer_nr];
+        if !has_nodes(layer_nr) || ts.height < EPSILON || ts.area_groups.is_empty() {
+            continue;
+        }
+        let Some(lower) = (0..layer_nr).rev().find(|&l| !layers[l].area_groups.is_empty()) else { continue };
+        if lower == 0 {
+            continue;
+        }
+        let base_lower = &layers[lower].base_areas;
+        // `offset_ex_2`: Clipper2, round joins.
+        let shrunk = nudl_geom::union_ex(&nudl_geom::offset_round(&nudl_geom::to_paths(base_lower), -2.5 * lw, 0.0));
+        let mut overhang = geo::diff_ex(&shrunk, &ts.base_areas);
+        for e in &mut overhang {
+            remove_colinear_points(&mut e.contour);
+            if e.contour.len() < 3 {
+                e.contour.clear();
+                e.holes.clear();
+            }
+            for h in &mut e.holes {
+                remove_colinear_points(h);
+            }
+        }
+        overhang.retain(|e| !e.contour.is_empty());
+        overhangs.push(nudl_geom::to_paths(&overhang));
+        contours.push(nudl_geom::to_paths(base_lower));
+        by_z.insert(layers[lower].print_z.to_bits(), overhangs.len() - 1);
+    }
+    let flow = Flow { width: p.support_width, height: cfg.layer_height };
+    let spacing = cfg.support.base_pattern_spacing + flow.spacing();
+    // Lightning's density is defined differently: Bambu doubles it.
+    let density = (flow.spacing() / spacing * 2.0).min(1.0) as f32;
+    LightningBase {
+        generator: crate::fill::lightning::Generator::for_support(&contours, &overhangs, cfg.sparse_infill_line_width, density, cfg.layer_height),
+        by_z,
+    }
+}
+
 /// Bambu's support layers with their extrusions.
-pub(super) fn generate_toolpaths(obj: &Obj<'_>, p: &Params<'_>, layers: &mut [TsLayer]) -> Vec<PrintLayer> {
+pub(super) fn generate_toolpaths(obj: &Obj<'_>, p: &Params<'_>, layers: &mut [TsLayer], lightning: Option<&LightningBase>) -> Vec<PrintLayer> {
     let cfg = p.cfg;
     let s = &cfg.support;
     let wall_count = s.tree_wall_count;
@@ -554,6 +638,17 @@ pub(super) fn generate_toolpaths(obj: &Obj<'_>, p: &Params<'_>, layers: &mut [Ts
                         if g.need_cooling {
                             cooled_upto = groups.len();
                         }
+                    }
+                }
+            }
+            // The lightning base inside the walls, lines under 1 mm left out.
+            if let Some(lb) = lightning
+                && let Some(&k) = lb.by_z.get(&ts.print_z.to_bits())
+            {
+                let flow = if layer_id == 0 { Flow { width: first_flow_width, height: ts.height } } else { support_flow };
+                for area in offset_ex(&ts.base_areas, -flow.scaled_spacing()) {
+                    for l in crate::fill::lightning::support_lines(&lb.generator, k, &area) {
+                        groups.push(FillGroup { paths: vec![open(Role::Support, l, flow)], keep_order: false });
                     }
                 }
             }

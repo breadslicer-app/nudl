@@ -210,7 +210,7 @@ pub(crate) fn connect_clipped(lines: &[Path], boundary: &Paths, spacing: f64, an
 /// and the kinds still partition the area (the ring along the walls goes to
 /// the kind next to it). `ring` is the island's band between its fill base
 /// and the base grown by `overlap`.
-fn with_overlap(plain: &ExPolygons, ring: &Paths, overlap: f64) -> ExPolygons {
+pub(crate) fn with_overlap(plain: &ExPolygons, ring: &Paths, overlap: f64) -> ExPolygons {
     if overlap <= 0.0 || ring.is_empty() {
         return plain.clone();
     }
@@ -236,8 +236,9 @@ pub(crate) fn make_fills(
     cfg: &PrintConfig,
     print_z: f64,
     origins: &[(Point, i64)],
+    lightning: Option<&crate::fill::lightning::Lightning>,
 ) -> Vec<Vec<FillGroup>> {
-    let region = RegionFill { surfaces, widths, cfg };
+    let region = RegionFill { surfaces, widths, cfg, lightning };
     make_region_fills(layer_index, height, islands, &[region], print_z, origins)
 }
 
@@ -247,6 +248,8 @@ pub(crate) struct RegionFill<'a> {
     pub(crate) surfaces: &'a LayerSurfaces,
     pub(crate) widths: &'a LayerWidths,
     pub(crate) cfg: &'a PrintConfig,
+    /// The region's lightning trees (lightning infill only).
+    pub(crate) lightning: Option<&'a crate::fill::lightning::Lightning>,
 }
 
 /// One kind of surface of one region and how it is filled.
@@ -437,6 +440,7 @@ pub(crate) fn make_region_fills(
                 half_extent,
                 z: print_z,
                 layer: layer_index,
+                lightning: None,
             };
             let mut rings: Vec<(f64, Paths)> = Vec::new();
             for Kind { region, area, overlap, spec } in &kinds {
@@ -461,6 +465,14 @@ pub(crate) fn make_region_fills(
                         }
                     };
                     with_overlap(&plain, &ring, *overlap)
+                };
+                let ctx = if spec.pattern == crate::fill::lightning::PATTERN {
+                    FillCtx {
+                        lightning: regions[*region].lightning.and_then(|l| l.trees(refpt, layer_index)),
+                        ..ctx
+                    }
+                } else {
+                    ctx
                 };
                 let mut groups = crate::fill::fill(&s, &plain, spec, &ctx, &gaps[*region]);
                 // `top_solid_infill_flow_ratio` / `bottom_solid_infill_flow_ratio`

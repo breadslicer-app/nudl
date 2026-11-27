@@ -24,6 +24,7 @@ use nudl_geom::{Join, Path, Paths, Point, scaled};
 use nudl_profile::PrintConfig;
 use rayon::prelude::*;
 
+use crate::fill::lightning::Lightning;
 use crate::perimeters::{LayerWidths, spacing};
 use crate::surfaces::{BridgeSurface, LayerInfo, LayerSurfaces, SCALED_EPSILON, closing, opening};
 
@@ -149,7 +150,17 @@ fn candidates(
 /// clipped to `clip`: what a bridge above can anchor on.
 /// With the zonal pattern, `zones` are the layer's pre-roof zones: the lines
 /// are the real ones, T-1's included, so the bridge runs across them.
-fn sparse_lines(region: &Paths, zones: Option<&(Paths, Paths)>, clip: &Paths, w: &LayerWidths, layer_index: usize, info: &LayerInfo, cfg: &PrintConfig) -> Vec<Line> {
+#[allow(clippy::too_many_arguments)]
+fn sparse_lines(
+    region: &Paths,
+    zones: Option<&(Paths, Paths)>,
+    clip: &Paths,
+    w: &LayerWidths,
+    layer_index: usize,
+    info: &LayerInfo,
+    cfg: &PrintConfig,
+    lightning: Option<&Lightning>,
+) -> Vec<Line> {
     if region.is_empty() || clip.is_empty() || cfg.sparse_infill_density <= 0.0 {
         return Vec::new();
     }
@@ -159,6 +170,7 @@ fn sparse_lines(region: &Paths, zones: Option<&(Paths, Paths)>, clip: &Paths, w:
         half_extent: info.fill_origin.1,
         z: info.print_z,
         layer: layer_index,
+        lightning: None,
     };
     let gap = crate::gap_fill::GapParams {
         perimeter_width: w.sparse,
@@ -182,6 +194,22 @@ fn sparse_lines(region: &Paths, zones: Option<&(Paths, Paths)>, clip: &Paths, w:
             }
             continue;
         }
+        if let Some(l) = lightning {
+            // Every object's trees, each clipped to the area.
+            for trees in l.all(layer_index) {
+                let ctx = crate::fill::FillCtx {
+                    refpt: trees.centre,
+                    lightning: Some(trees),
+                    ..ctx
+                };
+                lines.extend(
+                    crate::fill::fill(&area, &area, spec, &ctx, &gap)
+                        .into_iter()
+                        .flat_map(|g| g.paths.into_iter().map(|p| p.points)),
+                );
+            }
+            continue;
+        }
         lines.extend(
             crate::fill::fill(&area, &area, spec, &ctx, &gap)
                 .into_iter()
@@ -191,6 +219,18 @@ fn sparse_lines(region: &Paths, zones: Option<&(Paths, Paths)>, clip: &Paths, w:
     let clipped = nudl_geom::clip_polylines(&lines, clip);
     let mut out = Vec::new();
     for pl in clipped {
+        for w in pl.windows(2) {
+            out.push((w[0], w[1]));
+        }
+    }
+    out
+}
+
+/// The parts of `lines` inside `clip`.
+fn clip_lines(lines: &[Line], clip: &Paths) -> Vec<Line> {
+    let paths: Paths = lines.iter().map(|&(a, b)| vec![a, b]).collect();
+    let mut out = Vec::new();
+    for pl in nudl_geom::clip_polylines(&paths, clip) {
         for w in pl.windows(2) {
             out.push((w[0], w[1]));
         }
@@ -409,24 +449,74 @@ struct Found {
     angle: f64,
 }
 
+/// The lightning trees of a region (Bambu builds them inside
+/// `bridge_over_infill`): from its sparse infill as it is before the
+/// bridges, less the sparse infill within 3 mm of every bridge candidate
+/// over lightning infill (taken as solid there, so the trees reach under the
+/// bridge's anchors), with the walls' overlap as Bambu's fill surfaces.
+fn lightning_trees(
+    layers: &[LayerSurfaces],
+    cands: &[Vec<Candidate>],
+    fills: &[Paths],
+    widths: &[LayerWidths],
+    objects: &[(Point, i64)],
+    cfg: &PrintConfig,
+) -> Lightning {
+    let three = scaled(3.0) as f64;
+    let areas: Vec<Paths> = (0..layers.len())
+        .into_par_iter()
+        .map(|i| {
+            let l = &layers[i];
+            let mut sparse = l.sparse.clone();
+            if i > 0 && cands.get(i).is_some_and(|c| !c.is_empty()) && !layers[i - 1].sparse.is_empty() && !sparse.is_empty() {
+                let mut grown = Paths::new();
+                for c in &cands[i] {
+                    grown.extend(grow(&c.worth, three));
+                }
+                let mut solid = l.solid.clone();
+                solid.extend(nudl_geom::intersection(&sparse, &grown));
+                // `union_safety_offset_ex`.
+                let solid = nudl_geom::union(&nudl_geom::offset(&solid, 10.0, Join::Miter));
+                sparse = nudl_geom::difference(&sparse, &solid);
+            }
+            let base = &fills[i];
+            if sparse.is_empty() || base.is_empty() {
+                return Paths::new();
+            }
+            let overlap = cfg.infill_wall_overlap * widths[i].inner;
+            let plain = nudl_geom::intersection_ex(&sparse, base);
+            let ring = nudl_geom::difference(&nudl_geom::offset(base, scaled(overlap) as f64, Join::Miter), base);
+            nudl_geom::to_paths(&crate::infill::with_overlap(&plain, &ring, overlap))
+        })
+        .collect();
+    Lightning::build(&areas, objects, cfg)
+}
+
 /// Turns internal solid over sparse infill into anchored internal bridges.
+/// With lightning infill it also grows the region's lightning trees
+/// (`objects`: the fill origins), which the bridges anchor on.
 pub(crate) fn bridge_over_infill(
     mut layers: Vec<LayerSurfaces>,
     fills: &[Paths],
     info: &[LayerInfo],
     widths: &[LayerWidths],
     cfg: &PrintConfig,
-) -> Vec<LayerSurfaces> {
+    objects: &[(Point, i64)],
+) -> (Vec<LayerSurfaces>, Option<Lightning>) {
     let n = layers.len();
+    let lightning_on = cfg.sparse_infill_density > 0.0
+        && crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern) == crate::fill::lightning::PATTERN;
     if n < 2 || cfg.sparse_infill_density <= 0.0 {
-        return layers;
+        let light = lightning_on.then(|| lightning_trees(&layers, &[], fills, widths, objects, cfg));
+        return (layers, light);
     }
     let cands: Vec<Vec<Candidate>> = (0..n)
         .into_par_iter()
         .map(|i| candidates(i, &layers, fills, info, widths, cfg))
         .collect();
+    let light = lightning_on.then(|| lightning_trees(&layers, &cands, fills, widths, objects, cfg));
     if cands.iter().all(Vec::is_empty) {
-        return layers;
+        return (layers, light);
     }
 
     let zonal = crate::fill::effective_sparse_pattern(&cfg.sparse_infill_pattern) == crate::fill::zonal::PATTERN;
@@ -480,7 +570,7 @@ pub(crate) fn bridge_over_infill(
         let top_area = layer.top.clone();
         let anchor_clip = nudl_geom::offset(&expansion_area, -bspacing, Join::Miter);
         let zones = zonal.then(|| crate::surfaces::preroof_zones(&layers, i - 1));
-        let anchors = sparse_lines(&layers[i - 1].sparse, zones.as_ref(), &anchor_clip, &widths[i - 1], i - 1, &info[i - 1], cfg);
+        let anchors = sparse_lines(&layers[i - 1].sparse, zones.as_ref(), &anchor_clip, &widths[i - 1], i - 1, &info[i - 1], cfg, light.as_ref());
         let internal_unsupported = nudl_geom::offset(&deep, -4.5 * bspacing, Join::Miter);
         let boundary = ring_edges(&grow(&total_fill, 1.3 * bspacing));
 
@@ -510,6 +600,10 @@ pub(crate) fn bridge_over_infill(
             let mut all_anchors = boundary.clone();
             all_anchors.extend(ring_edges(&limiting));
             all_anchors.extend(anchors.iter().copied());
+            // Over lightning infill only what is within 10 mm anchors.
+            if light.is_some() && !nudl_geom::intersection(&to_bridge, &layer.sparse).is_empty() {
+                all_anchors = clip_lines(&all_anchors, &grow(&to_bridge, scaled(10.0) as f64));
+            }
             // A neighbour already bridged next to this one: same direction.
             let near = grow(&to_bridge, 3.0 * bspacing);
             if let Some(other) = out
@@ -632,7 +726,7 @@ pub(crate) fn bridge_over_infill(
                 }
             }
         });
-    layers
+    (layers, light)
 }
 
 #[cfg(test)]

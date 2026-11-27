@@ -14,19 +14,19 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#4](004-arbol-organico-cuerpo-20-30-vs-bambu.md) Árbol orgánico: cuerpo +20–30% vs Bambu
 - [#5](005-interfaz-de-soporte-corta-sobre-voladizos-pintados.md) Interfaz de soporte corta sobre voladizos pintados largos y finos
 - [#6](006-hybrid-portar-connect-base-support.md) Hybrid: portar `connect_base_support`
-- [#8](008-portar-el-relleno-lightning.md) Portar el relleno lightning
-- [#9](009-rellenos-que-faltan-crosshatch-adaptive-support-cu.md) Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales (depende de #8)
-- [#10](010-soportes-balsa-planchado-del-soporte-y-bases-light.md) Soportes: balsa, planchado del soporte y bases lightning/honeycomb
+- [#9](009-rellenos-que-faltan-crosshatch-adaptive-support-cu.md) Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales
+- [#10](010-soportes-balsa-planchado-del-soporte-y-bases-light.md) Soportes: balsa, planchado del soporte y base honeycomb
 - [#11](011-pintado-de-color-ams-y-de-costura.md) Pintado de color (AMS) y de costura
 - [#12](012-benchy-girado-en-y-puente-sobre-aire-en-la-proa-a.md) Benchy girado en Y: puente sobre aire en la proa a z 17.8
 - [#13](013-pincel-plano-de-corte-pincel-por-altura-y-herramie.md) Pincel: plano de corte, pincel por altura y herramienta de huecos
 - [#29](029-tiempo-estimado-total-nudl-4-min-vs-bambu-8-min-40.md) Tiempo estimado total: nudl 4 min vs Bambu 8 min 40 s en el cubo
 - [#38](038-app-aplicar-los-modificadores-de-bambu.md) App: aplicar los modificadores de Bambu y guardarlos
+- [#39](039-hybrid-solo-regiones-criticas-soporte-de-mas-en-benchy.md) Hybrid con solo regiones críticas: nudl pone soporte en Benchy, Bambu ninguno
 
 ## M2 · Rellenos propios de nudl
 
 - [#14](014-relleno-zonal-rampa-de-densidad-modo-liviano.md) Relleno zonal: rampa de densidad (modo "liviano")
-- [#15](015-lightning-pre-techo-zonal-soporte-solo-donde-hace.md) Lightning + pre-techo zonal ("soporte solo donde hace falta") (depende de #8)
+- [#15](015-lightning-pre-techo-zonal-soporte-solo-donde-hace.md) Lightning + pre-techo zonal ("soporte solo donde hace falta")
 - [#16](016-zonal-tiras-t-1-angostas-con-vanos-de-3-4-mm.md) Zonal: tiras T-1 angostas con vanos de 3–4 mm
 
 ## M3 · Puente remoto y nudl en Android

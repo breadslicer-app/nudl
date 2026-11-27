@@ -33,6 +33,7 @@ use nudl_geom::{ExPolygon, ExPolygons, Join, Paths, Point, SCALE, scaled};
 use nudl_profile::PrintConfig;
 use rayon::prelude::*;
 
+use crate::fill::lightning::Lightning;
 use crate::perimeters::{LayerWidths, spacing};
 
 /// libslic3r's `SCALED_EPSILON` (1e-4 mm).
@@ -878,20 +879,22 @@ fn split_narrow(layer: &mut LayerSurfaces, lower_sparse: &Paths, cfg: &PrintConf
 }
 
 /// Classifies every layer. `outlines[i]` is layer i's outline and `fills[i]`
-/// its infill region (inside the walls), both as non-zero paths.
+/// its infill region (inside the walls), both as non-zero paths. With
+/// lightning infill the trees come too (`objects`: the fill origins).
 pub(crate) fn classify(
     outlines: &[Paths],
     fills: &[Paths],
     info: &[LayerInfo],
     widths: &[LayerWidths],
     cfg: &PrintConfig,
-) -> Vec<LayerSurfaces> {
+    objects: &[(Point, i64)],
+) -> (Vec<LayerSurfaces>, Option<Lightning>) {
     let n = outlines.len();
     let det: Vec<Detected> = (0..n)
         .into_par_iter()
         .map(|i| detect(outlines, &outlines[i], fills, i, widths[i].outer))
         .collect();
-    finish(outlines, fills, info, widths, cfg, det, None)
+    finish(outlines, fills, info, widths, cfg, det, None, objects)
 }
 
 /// One print region for [`classify_regions`]: its part of each layer
@@ -926,7 +929,8 @@ pub(crate) fn classify_regions(
     regions: &[RegionLayers<'_>],
     info: &[LayerInfo],
     multi: Option<&Paths>,
-) -> Vec<Vec<LayerSurfaces>> {
+    objects: &[(Point, i64)],
+) -> Vec<(Vec<LayerSurfaces>, Option<Lightning>)> {
     let n = outlines.len();
     let dets: Vec<Vec<Detected>> = regions
         .iter()
@@ -1018,12 +1022,13 @@ pub(crate) fn classify_regions(
                 holes: &holes,
                 ranges: ranges.as_ref(),
             };
-            finish(outlines, r.fills, info, r.widths, r.cfg, det, Some(&shared))
+            finish(outlines, r.fills, info, r.widths, r.cfg, det, Some(&shared), objects)
         })
         .collect()
 }
 
 /// Steps 2 to 5 of [`classify`] for one region, from its detected surfaces.
+#[allow(clippy::too_many_arguments)]
 fn finish(
     outlines: &[Paths],
     fills: &[Paths],
@@ -1032,7 +1037,8 @@ fn finish(
     cfg: &PrintConfig,
     det: Vec<Detected>,
     shared: Option<&Shared<'_>>,
-) -> Vec<LayerSurfaces> {
+    objects: &[(Point, i64)],
+) -> (Vec<LayerSurfaces>, Option<Lightning>) {
     let n = outlines.len();
     let shells: Vec<(Paths, Paths)> = if let Some(sh) = shared {
         if cfg.top_shell_layers == 0 && cfg.bottom_shell_layers == 0 {
@@ -1098,7 +1104,7 @@ fn finish(
         })
         .collect();
 
-    let mut layers = crate::internal_bridges::bridge_over_infill(layers, fills, info, widths, cfg);
+    let (mut layers, lightning) = crate::internal_bridges::bridge_over_infill(layers, fills, info, widths, cfg, objects);
 
     let lower_sparse: Vec<Paths> = (0..n)
         .map(|i| {
@@ -1125,7 +1131,7 @@ fn finish(
             layer.preroof_t2 = t2;
         }
     }
-    layers
+    (layers, lightning)
 }
 
 /// The zonal pre-roof zones of layer `i` (see [`crate::fill::zonal::zones`]).

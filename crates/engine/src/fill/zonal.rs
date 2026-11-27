@@ -105,7 +105,7 @@ const LINE_END_CLIP: f64 = 3.0;
 
 /// The straight lines of one zone of `region` (not chained) and the
 /// boundary they end on.
-pub(crate) fn lines(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx) -> (Vec<Path>, Paths) {
+pub(crate) fn lines(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx<'_>) -> (Vec<Path>, Paths) {
     let base = (spec.angle_deg + 90.0).to_radians();
     match spec.pattern {
         T1_PATTERN | T2_PATTERN => {
@@ -116,7 +116,7 @@ pub(crate) fn lines(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx) -> (Vec<
 }
 
 /// The lines of one zone of `region`, chained along its boundary.
-pub(crate) fn fill_region(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx) -> Vec<Path> {
+pub(crate) fn fill_region(region: &ExPolygon, spec: &Spec<'_>, ctx: &FillCtx<'_>) -> Vec<Path> {
     let (lines, boundary) = lines(region, spec, ctx);
     if lines.is_empty() {
         return Vec::new();
@@ -607,12 +607,13 @@ mod tests {
         }
     }
 
-    fn ctx() -> FillCtx {
+    fn ctx() -> FillCtx<'static> {
         FillCtx {
             refpt: point_mm(15.0, 15.0),
             half_extent: scaled(25.0),
             z: 2.0,
             layer: 10,
+            lightning: None,
         }
     }
 

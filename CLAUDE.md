@@ -117,6 +117,12 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   the infill (Bambu's `thin_fills`). A pattern nudl lacks is never silent: `nudl_engine::substitutions` warns (CLI,
   app note) and `record_substitutions` writes the pattern used into the package. Check patterns against the oracles
   in `.local/research/infill/oracle/box80-<pattern>-15` with `nudl slice ... --set sparse_infill_pattern=<p>`.
+- Lightning (`fill/lightning/`) is Bambu's generator, one per object in object-centred coordinates, built inside
+  `bridge_over_infill` (it needs the bridge candidates; the bridges anchor on its lines). Keep its quirks: the
+  argument-swapped `lineSegmentPolygonsIntersection`, MSVC's `stable_sort` of the samples (non-strict comparator; Rust's
+  sort may panic on it), `rand()` as MSVC's LCG from seed 1 per filled region. The hybrid tree's lightning base is the
+  same generator (`Generator::for_support`). Oracles: `box80/cyl/lid/tee-lightning-*`, `.local/oracle/benchy-lightning`,
+  `benchy-lightning-user` (the user's 5% preset), `{mushroom,shelf}-hybrid-lightning`; sparse within about ±12%.
 - `sparse_infill_pattern=zonal` is nudl's own pattern (no Bambu oracle; design in
   `.local/research/infill-perfecto/REPORT.md` §4): `crates/engine/src/fill/zonal.rs`. Kagome core (tri-hexagon's lines,
   same trace every layer) + pre-roof: T-1 (solid 1 layer up) only lines every 2 mm at 150 mm/s, T-2 core + lines every
