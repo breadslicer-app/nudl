@@ -2523,6 +2523,7 @@ export component MainWindow inherits Window {
                     // The grip and the tabs: they don't scroll, so a swipe
                     // there always folds or unfolds the panel.
                     SwipeGestureHandler {
+                        y: 0;
                         width: parent.width;
                         height: root.phone-panel-open ? 70px : root.phone-folded;
                         handle-swipe-down: root.phone-panel-open;
