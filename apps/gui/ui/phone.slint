@@ -256,7 +256,10 @@ export component PhoneTabs inherits Rectangle {
 export component SheetRow inherits Rectangle {
     in property <string> text;
     in property <bool> current;
+    // A delete at the right (an imported preset), when not empty.
+    in property <string> delete-label;
     callback clicked();
+    callback delete();
 
     height: 52px;
     background: touch.pressed ? Theme.hover : transparent;
@@ -267,7 +270,7 @@ export component SheetRow inherits Rectangle {
     }
     Text {
         x: 16px;
-        width: parent.width - 32px;
+        width: parent.width - 32px - (root.delete-label != "" ? 80px : 0px);
         text: root.text;
         font-size: Theme.font-lg;
         font-weight: root.current ? 600 : 400;
@@ -284,6 +287,20 @@ export component SheetRow inherits Rectangle {
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+    if root.delete-label != "": TouchArea {
+        x: parent.width - 88px;
+        width: 88px;
+        clicked => { root.delete(); }
+        Text {
+            x: 0;
+            width: parent.width - 16px;
+            text: root.delete-label;
+            font-size: Theme.font;
+            color: Theme.danger;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
     }
 }
 

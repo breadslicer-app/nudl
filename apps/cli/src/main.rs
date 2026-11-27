@@ -42,6 +42,8 @@ USAGE:
   nudl bench <model> [--runs N] [options]
   nudl profiles import <Bambu vendor dir|bundled> <out dir> [machine] [process] [filament]
   nudl profiles list [machine|process|filament] [--for <machine>]
+  nudl profiles import-file <preset.json|.bbscfg|.bbsflmt|.zip>...   (into %APPDATA%/nudl/presets)
+  nudl profiles delete-imported <machine|process|filament> <name>
   nudl check <file.gcode.3mf|.gcode>...
   nudl compare <reference> <candidate> [--strict]
   nudl printers | send | status    Print over the LAN (`nudl printers` for help)
@@ -98,6 +100,10 @@ fn run() -> Result<()> {
             profiles_import(&args[2..])
         }
         Some("profiles") if args.get(1).map(String::as_str) == Some("list") => profiles_list(&args[2..]),
+        Some("profiles") if args.get(1).map(String::as_str) == Some("import-file") => profiles_import_file(&args[2..]),
+        Some("profiles") if args.get(1).map(String::as_str) == Some("delete-imported") => {
+            profiles_delete_imported(&args[2..])
+        }
         Some("check") => check_cmd(&args[1..]),
         Some("compare") => compare_cmd(&args[1..]),
         Some("printers") => printers::printers_cmd(&args[1..]),
@@ -684,6 +690,60 @@ fn profiles_list(args: &[String]) -> Result<()> {
     for name in vendor.user_presets(kind) {
         outln!("{name} (your preset)");
     }
+    Ok(())
+}
+
+/// `nudl profiles import-file <file>...`: the user's own presets (a Bambu
+/// Studio preset `.json`, a `.bbscfg`/`.bbsflmt` bundle or a `.zip`) into
+/// nudl's preset folder, where the app and `--machine/--process/--filament`
+/// find them.
+fn profiles_import_file(args: &[String]) -> Result<()> {
+    use nudl_profile::import::Skip;
+    if args.is_empty() {
+        bail!("usage: nudl profiles import-file <preset.json|.bbscfg|.bbsflmt|.zip>...");
+    }
+    let vendor = VendorDir::standard();
+    let dir = vendor.imported_dir().context("APPDATA is not set: no folder for imported presets")?.to_path_buf();
+    for file in args {
+        let report = nudl_profile::import::import_file(Path::new(file), &dir, &vendor)
+            .with_context(|| format!("cannot read {file}"))?;
+        outln!("{file}:");
+        for (kind, name) in &report.imported {
+            outln!("  imported {} {name:?}", kind.folder());
+        }
+        for (name, printer) in &report.not_offered {
+            outln!("  note: {name:?} is for the {printer}, which nudl does not offer yet");
+        }
+        for (name, why) in &report.skipped {
+            let why = match why {
+                Skip::NotAPreset => "not a preset".to_owned(),
+                Skip::SystemName => "a Bambu system profile has that name".to_owned(),
+                Skip::BadName => "its name cannot be a file name".to_owned(),
+                Skip::UnknownParent(p) => format!("it inherits {p:?}, which is not a Bambu system profile"),
+                Skip::Io(e) => e.clone(),
+            };
+            outln!("  skipped {name:?}: {why}");
+        }
+    }
+    outln!("presets in {}", dir.display());
+    Ok(())
+}
+
+/// `nudl profiles delete-imported <kind> <name>`.
+fn profiles_delete_imported(args: &[String]) -> Result<()> {
+    let [kind, name] = args else {
+        bail!("usage: nudl profiles delete-imported <machine|process|filament> <name>");
+    };
+    let kind = match kind.as_str() {
+        "machine" => Kind::Machine,
+        "process" => Kind::Process,
+        "filament" => Kind::Filament,
+        other => bail!("unknown kind {other:?} (machine, process or filament)"),
+    };
+    let vendor = VendorDir::standard();
+    let dir = vendor.imported_dir().context("APPDATA is not set: no folder for imported presets")?;
+    nudl_profile::import::delete(dir, kind, name).with_context(|| format!("no imported {} {name:?}", kind.folder()))?;
+    outln!("deleted {} {name:?}", kind.folder());
     Ok(())
 }
 

@@ -18,6 +18,36 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     crate::android::files_dir().map(|d| d.join("nudl"))
 }
 
+/// nudl's own folder of imported presets (`%APPDATA%\nudl\presets`; the
+/// app's files on Android).
+pub(crate) fn presets_dir() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("presets"))
+}
+
+/// Whether `path` is a file of presets to import (a preset `.json`, Bambu's
+/// `.bbscfg`/`.bbsflmt` bundles, a `.zip`), not a model.
+pub(crate) fn is_profile_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["json", "bbscfg", "bbsflmt", "zip"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Asks for preset files to import. On Android the system picker opens and
+/// its files arrive later through the inbox (`App::open` imports them).
+#[cfg(not(target_os = "android"))]
+pub(crate) fn pick_profiles() -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Perfiles de Bambu Studio", &["json", "bbscfg", "bbsflmt", "zip"])
+        .pick_files()
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn pick_profiles() -> Vec<PathBuf> {
+    crate::android::pick_models();
+    Vec::new()
+}
+
 /// Asks for models to open. On Android the system picker opens and its
 /// files arrive later through the inbox: this returns none.
 #[cfg(not(target_os = "android"))]

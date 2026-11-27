@@ -290,6 +290,8 @@ export component MainWindow inherits Window {
     // The plates the machine takes (a subset of Strings.plates), set by Rust.
     in property <[string]> plate-names: Strings.plates;
     in property <[string]> browse-names;
+    // Parallel to browse-names: an imported preset (it can be deleted).
+    in property <[bool]> browse-mine;
     in property <string> browse-title;
 
     // Settings.
@@ -371,6 +373,8 @@ export component MainWindow inherits Window {
     callback browse(int);
     callback browse-filter(string);
     callback browse-pick(string);
+    callback browse-delete(string);
+    callback import-profiles();
     callback plate-picked(int);
     callback lite-edited(string, int);
     callback supports-toggled(bool);
@@ -536,7 +540,7 @@ export component MainWindow inherits Window {
                     edited(t) => { root.browse-filter(t); }
                 }
                 ListView {
-                    for name in root.browse-names: TouchArea {
+                    for name[i] in root.browse-names: TouchArea {
                         height: 28px;
                         mouse-cursor: MouseCursor.pointer;
                         clicked => {
@@ -548,11 +552,25 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-sm;
                             Text {
                                 x: 8px;
-                                width: parent.width - 16px;
+                                width: parent.width - 16px - (root.browse-mine[i] ? 64px : 0px);
                                 text: name;
                                 color: Theme.text;
                                 vertical-alignment: center;
                                 overflow: elide;
+                            }
+                        }
+                        if root.browse-mine[i]: TouchArea {
+                            x: parent.width - 64px;
+                            width: 60px;
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.browse-delete(name); }
+                            Text {
+                                text: Strings.import-delete;
+                                font-size: Theme.font-sm;
+                                color: parent.has-hover ? Theme.danger : Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                width: parent.width - 8px;
                             }
                         }
                     }
@@ -1700,6 +1718,18 @@ export component MainWindow inherits Window {
                                     selected => { root.plate-picked(self.current-index); }
                                 }
                             }
+                            import-touch := TouchArea {
+                                height: 24px;
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { root.import-profiles(); }
+                                Text {
+                                    x: 0;
+                                    text: Strings.import-profiles;
+                                    font-size: Theme.font-sm;
+                                    color: import-touch.has-hover ? Theme.text : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
 
                         if !root.sliced-file: Card {
@@ -2565,6 +2595,11 @@ export component MainWindow inherits Window {
                                 value: root.plate-names[root.plate-index];
                                 clicked => { phone-ui.open-sheet(3, Strings.plate, root.plate-names, root.plate-index); }
                             }
+                            if root.phone-tab == 1: PickRow {
+                                label: Strings.import-profiles-row;
+                                value: Strings.import-profiles;
+                                clicked => { root.import-profiles(); }
+                            }
                             if root.phone-tab == 1: UpdateRows {}
 
                             // Issue #24: the printers of the PC's bridge (`ui/remote.slint`).
@@ -2984,8 +3019,10 @@ export component MainWindow inherits Window {
                         edited(t) => { root.browse-filter(t); }
                     }
                     ListView {
-                        for name in root.browse-names: SheetRow {
+                        for name[i] in root.browse-names: SheetRow {
                             text: name;
+                            delete-label: root.browse-mine[i] ? Strings.import-delete : "";
+                            delete => { root.browse-delete(name); }
                             clicked => {
                                 root.browse-pick(name);
                                 browse-sheet.close();

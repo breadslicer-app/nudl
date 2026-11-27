@@ -337,6 +337,8 @@ impl App {
         cb!(on_browse, |app, kind: i32| app.browse(kind));
         cb!(on_browse_filter, |app, q: SharedString| app.browse_filter(&q));
         cb!(on_browse_pick, |app, name: SharedString| app.choose_profile(None, &name));
+        cb!(on_browse_delete, |app, name: SharedString| app.delete_imported(&name));
+        cb!(on_import_profiles, |app| app.pick_profiles());
         cb!(on_plate_picked, |app, index: i32| {
             {
                 let mut st = app.st.borrow_mut();
@@ -536,6 +538,11 @@ impl App {
     /// `replace` clears the plate first, otherwise it is added where there
     /// is room.
     pub(crate) fn open(self: &Rc<Self>, path: PathBuf, replace: bool) {
+        // Presets, from the picker, a drop, "Abrir con" or "Compartir".
+        if crate::platform::is_profile_file(&path) {
+            self.import_profiles(&path);
+            return;
+        }
         let center = self.bed_center();
         let t = Instant::now();
         self.st.borrow_mut().opened_at.get_or_insert(t);
@@ -1324,14 +1331,94 @@ impl App {
     fn browse_filter(&self, query: &str) {
         let k = self.st.borrow().browse_kind;
         let machine = self.st.borrow().names[0].clone();
-        let names: Vec<SharedString> = self
-            .catalog
-            .borrow()
-            .browse(KINDS[k], &machine, query)
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
+        let cat = self.catalog.borrow();
+        let found = cat.browse(KINDS[k], &machine, query);
+        let mine: Vec<bool> = found.iter().map(|n| cat.is_imported(KINDS[k], n)).collect();
+        let names: Vec<SharedString> = found.into_iter().map(SharedString::from).collect();
         self.ui.set_browse_names(ModelRc::new(VecModel::from(names)));
+        self.ui.set_browse_mine(ModelRc::new(VecModel::from(mine)));
+    }
+
+    // ---------- Imported presets ----------
+
+    fn pick_profiles(self: &Rc<Self>) {
+        for path in crate::platform::pick_profiles() {
+            self.import_profiles(&path);
+        }
+    }
+
+    /// Imports the presets in `path` ("Importar perfiles") and says what
+    /// came in, what did not and why.
+    fn import_profiles(self: &Rc<Self>, path: &Path) {
+        let result = self.catalog.borrow_mut().import(path);
+        let note = match result {
+            Ok(report) => self.import_note(&report),
+            Err(e) => format!("No se pudo importar {}: {e}", path.display()),
+        };
+        eprintln!("[nudl-gui] import {}: {note}", path.display());
+        self.refresh_profiles();
+        self.set_note(note);
+    }
+
+    fn import_note(&self, report: &nudl_profile::import::ImportReport) -> String {
+        use nudl_profile::import::Skip;
+        let t = self.ui.global::<crate::Strings>();
+        let nouns: Vec<String> = t.get_import_kinds().iter().map(|s| s.to_string()).collect();
+        let noun = |i: usize, n: usize| nouns.get(i * 2 + usize::from(n != 1)).cloned().unwrap_or_default();
+        let counts: Vec<String> = KINDS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| {
+                let n = report.count(*k);
+                (n > 0).then(|| format!("{n} {}", noun(i, n)))
+            })
+            .collect();
+        let mut parts = vec![if counts.is_empty() {
+            t.get_import_none().to_string()
+        } else {
+            t.get_import_done().to_string().replace("{}", &counts.join(", "))
+        }];
+        if !report.not_offered.is_empty() {
+            let list: Vec<String> = report.not_offered.iter().map(|(n, p)| format!("{n} ({p})")).collect();
+            parts.push(t.get_import_not_offered().to_string().replace("{}", &list.join(", ")));
+        }
+        if !report.skipped.is_empty() {
+            let list: Vec<String> = report
+                .skipped
+                .iter()
+                .map(|(n, why)| {
+                    let why = match why {
+                        Skip::NotAPreset => t.get_import_why_not_preset().to_string(),
+                        Skip::SystemName => t.get_import_why_system().to_string(),
+                        Skip::BadName => t.get_import_why_name().to_string(),
+                        Skip::UnknownParent(p) => t.get_import_why_parent().to_string().replace("{}", p),
+                        Skip::Io(e) => e.clone(),
+                    };
+                    format!("{n} ({why})")
+                })
+                .collect();
+            parts.push(t.get_import_skipped().to_string().replace("{}", &list.join("; ")));
+        }
+        parts.join(" ")
+    }
+
+    /// Deletes an imported preset from the "Ver todos…" list; if it was in
+    /// use, the first other one of its kind takes its place.
+    fn delete_imported(self: &Rc<Self>, name: &str) {
+        let k = self.st.borrow().browse_kind;
+        if let Err(e) = self.catalog.borrow_mut().delete_imported(KINDS[k], name) {
+            self.set_note(format!("No se pudo borrar {name}: {e}"));
+            return;
+        }
+        if self.st.borrow().names[k] == name {
+            let next = self.catalog.borrow().used[k].first().cloned();
+            if let Some(next) = next {
+                self.choose_profile(Some(k), &next);
+            }
+        }
+        self.set_note(self.ui.global::<crate::Strings>().get_import_deleted().to_string().replace("{}", name));
+        self.refresh_profiles();
+        self.browse_filter("");
     }
 
     /// Loads profile `name` of kind `k` into the state. The overrides follow

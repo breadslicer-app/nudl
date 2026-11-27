@@ -206,7 +206,7 @@ public class NudlActivity extends NativeActivity {
         }
     }
 
-    /** Called from Rust: the system picker, for STL, OBJ and 3MF files. */
+    /** Called from Rust: the system picker, for models (STL, OBJ, 3MF) and presets to import (.json, .bbscfg, .bbsflmt, .zip). */
     public void pickModels() {
         runOnUiThread(() -> {
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -257,9 +257,15 @@ public class NudlActivity extends NativeActivity {
         }
         name = name.replaceAll("[/\\\\:*?\"<>|]", "_");
         String lower = name.toLowerCase(java.util.Locale.ROOT);
-        if (!lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
+        boolean preset = lower.endsWith(".json") || lower.endsWith(".bbscfg") || lower.endsWith(".bbsflmt")
+            || lower.endsWith(".zip");
+        if (!preset && !lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
             String type = getContentResolver().getType(uri);
-            if (type != null && type.contains("3mf") || type != null && type.contains("3dmanufacturing")) {
+            if (type != null && type.contains("json")) {
+                name += ".json";
+            } else if (type != null && type.contains("zip")) {
+                name += ".zip";
+            } else if (type != null && type.contains("3mf") || type != null && type.contains("3dmanufacturing")) {
                 name += ".3mf";
             } else if (type != null && type.contains("obj")) {
                 name += ".obj";

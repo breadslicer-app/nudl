@@ -42,7 +42,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nudl" android:host="pair" />
             </intent-filter>
-            <!-- "Abrir con" and "Compartir" for STL, OBJ and 3MF (file managers often say octet-stream). -->
+            <!-- "Abrir con" and "Compartir" for STL, OBJ and 3MF, and Bambu Studio presets to import (.json; .bbscfg,
+                 .bbsflmt and .zip are zips; file managers often say octet-stream). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
@@ -59,6 +60,9 @@
                 <data android:mimeType="model/3mf" />
                 <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
                 <data android:mimeType="model/obj" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>

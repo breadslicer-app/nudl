@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub mod flush;
+pub mod import;
 mod regions;
 pub mod system;
 mod slots;
@@ -260,6 +261,8 @@ enum System {
 #[derive(Clone, Debug)]
 pub struct VendorDir {
     system: System,
+    /// nudl's own folder of imported presets ([`import`]), looked at first.
+    imported: Option<PathBuf>,
     /// User preset folders (`%APPDATA%\BambuStudio\user\<id>`), looked at
     /// before the system profiles.
     user: Vec<PathBuf>,
@@ -271,6 +274,7 @@ impl VendorDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             system: System::Dir(root.into()),
+            imported: None,
             user: Vec::new(),
         }
     }
@@ -280,15 +284,17 @@ impl VendorDir {
     pub fn bundled() -> Self {
         Self {
             system: System::Bundled { fallback: None },
+            imported: None,
             user: Vec::new(),
         }
     }
 
     /// What nudl slices with: the bundled BBL system profiles (the same on
     /// every PC and the phone, whatever Bambu Studio is installed), plus the
-    /// user's own Bambu Studio presets when Bambu Studio is installed. A
-    /// system profile the bundle lacks is read from the installed Bambu
-    /// Studio.
+    /// presets imported into nudl (`%APPDATA%\nudl\presets`, [`import`])
+    /// and the user's own Bambu Studio presets when Bambu Studio is
+    /// installed, in that order. A system profile the bundle lacks is read
+    /// from the installed Bambu Studio.
     #[must_use]
     pub fn standard() -> Self {
         let base = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("BambuStudio"));
@@ -299,6 +305,7 @@ impl VendorDir {
         let user = base.map(|b| bambu_user_dirs(&b.join("user"))).unwrap_or_default();
         Self {
             system: System::Bundled { fallback },
+            imported: import::default_dir(),
             user,
         }
     }
@@ -310,6 +317,20 @@ impl VendorDir {
     pub fn with_user(mut self, dirs: Vec<PathBuf>) -> Self {
         self.user = dirs;
         self
+    }
+
+    /// Also finds the presets imported into `dir` ([`import`]), before the
+    /// other user presets.
+    #[must_use]
+    pub fn with_imported(mut self, dir: PathBuf) -> Self {
+        self.imported = Some(dir);
+        self
+    }
+
+    /// nudl's folder of imported presets, when there is one.
+    #[must_use]
+    pub fn imported_dir(&self) -> Option<&Path> {
+        self.imported.as_deref()
     }
 
     /// The installed Bambu Studio's system profiles
@@ -371,8 +392,9 @@ impl VendorDir {
     }
 
     fn user_file(&self, kind: Kind, name: &str) -> Option<PathBuf> {
-        self.user
+        self.imported
             .iter()
+            .chain(&self.user)
             .map(|d| d.join(kind.folder()).join(format!("{name}.json")))
             .find(|p| p.is_file())
     }
@@ -380,7 +402,8 @@ impl VendorDir {
     /// The user presets of `kind`, by name, sorted.
     #[must_use]
     pub fn user_presets(&self, kind: Kind) -> Vec<String> {
-        let mut out: Vec<String> = self.user.iter().flat_map(|d| json_stems(&d.join(kind.folder()))).collect();
+        let mut out: Vec<String> =
+            self.imported.iter().chain(&self.user).flat_map(|d| json_stems(&d.join(kind.folder()))).collect();
         out.sort();
         out.dedup();
         out

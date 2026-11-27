@@ -80,5 +80,8 @@ slint = { version = "1.18.1", default-features = false, features = [
 ] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan"] }
 
+[dev-dependencies]
+zip.workspace = true
+
 [build-dependencies]
 slint-build = "1.18.1"

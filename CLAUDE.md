@@ -118,6 +118,10 @@ Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-
   `python -I scripts/bundle_bbl_profiles.py` (default `%APPDATA%/BambuStudio/system/BBL`), then re-flatten the A1 set
   the oracle scripts use: `nudl profiles import bundled profiles/bbl-a1-0.4` (a test keeps the two equal; update
   NOTICE's version). `nudl profiles list [process|filament] [--for <machine>]` lists them.
+- The user's own presets: `nudl profiles import-file <.json|.bbscfg|.bbsflmt|.zip>...` (`nudl_profile::import`, Bambu's
+  import rules) into `%APPDATA%/nudl/presets` (phone: the app's files), read before Bambu Studio's user presets;
+  `nudl profiles delete-imported <kind> <name>`. The app imports through "Importar perfiles…", a drop, the phone's
+  picker or "Abrir con"/"Compartir" (`App::open` routes those extensions); "Ver todos…" deletes them.
 - Printers offered: `nudl_profile::PRINTERS` (A1, A1 mini: model, `@BBL` tag, LAN code, serial prefix) is the one
   list the pickers, `compat_suffix` and the printer-to-profile match follow; extend it there. Plates follow the model's
   `not_support_bed_type` (`BedType::supported_by`). `nudl_send` refuses a package whose `printer_model` is not the

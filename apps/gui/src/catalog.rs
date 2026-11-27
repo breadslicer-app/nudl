@@ -7,12 +7,16 @@
 //! printers in `nudl_profile::PRINTERS`. Choosing one adds it to the used
 //! list, saved in `used_profiles.json` of the app's folder (`%APPDATA%\nudl`
 //! on the desktop). The user's own Bambu Studio presets
-//! (`%APPDATA%\BambuStudio\user\<id>`) are offered too, from the start.
+//! (`%APPDATA%\BambuStudio\user\<id>`) and the presets imported into nudl
+//! ("Importar perfiles": a preset `.json`, Bambu's `.bbscfg`/`.bbsflmt`
+//! bundles or a `.zip`, kept in `crate::platform::presets_dir`) are offered
+//! too, from the start.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use nudl_profile::import::ImportReport;
 use nudl_profile::{Kind, ProfileError, RawConfig, VendorDir};
 
 /// `compatible_printers` by profile kind and name.
@@ -53,6 +57,19 @@ fn state_file() -> Option<PathBuf> {
     crate::platform::data_dir().map(|d| d.join("used_profiles.json"))
 }
 
+/// The user's presets and every profile, by kind (names, sorted).
+fn lists(vendor: &VendorDir) -> ([Vec<String>; 3], [Vec<String>; 3]) {
+    let mine: [Vec<String>; 3] = KINDS.map(|kind| vendor.user_presets(kind));
+    let all: [Vec<String>; 3] = KINDS.map(|kind| {
+        let mut names = vendor.system_names(kind);
+        names.extend(mine[kind_index(kind)].iter().cloned());
+        names.sort();
+        names.dedup();
+        names
+    });
+    (mine, all)
+}
+
 /// Whether the system process or filament `name` is made for one of
 /// `nudl_profile::PRINTERS` (its `@BBL <tag>` suffix: `@BBL A1` is not
 /// `@BBL A1M`).
@@ -65,15 +82,10 @@ fn for_supported_printer(name: &str) -> bool {
 
 impl Catalog {
     pub(crate) fn load() -> Result<Self, ProfileError> {
-        let vendor = VendorDir::standard();
-        let mine: [Vec<String>; 3] = KINDS.map(|kind| vendor.user_presets(kind));
-        let all: [Vec<String>; 3] = KINDS.map(|kind| {
-            let mut names = vendor.system_names(kind);
-            names.extend(mine[kind_index(kind)].iter().cloned());
-            names.sort();
-            names.dedup();
-            names
-        });
+        let mut vendor = VendorDir::standard();
+        if let Some(dir) = crate::platform::presets_dir() {
+            vendor = vendor.with_imported(dir);
+        }
         let mut used = DEFAULTS.map(|n| vec![n.to_owned()]);
         if let Some(text) = state_file().and_then(|p| std::fs::read_to_string(p).ok())
             && let Ok(serde_json::Value::Array(kinds)) = serde_json::from_str(&text)
@@ -88,6 +100,12 @@ impl Catalog {
                 }
             }
         }
+        Ok(Self::with(vendor, used))
+    }
+
+    /// The catalog of `vendor`, `used` first.
+    fn with(vendor: VendorDir, used: [Vec<String>; 3]) -> Self {
+        let (mine, all) = lists(&vendor);
         let mut cat = Self {
             vendor,
             compat: RefCell::new(HashMap::new()),
@@ -103,7 +121,41 @@ impl Catalog {
             cat.used[0].push(DEFAULTS[0].to_owned());
         }
         cat.offer_user_presets();
-        Ok(cat)
+        cat
+    }
+
+    /// Imports the presets in `file` into nudl's preset folder; those that
+    /// fit the current machine join the pickers.
+    pub(crate) fn import(&mut self, file: &std::path::Path) -> Result<ImportReport, String> {
+        let dir = self.vendor.imported_dir().ok_or("no hay carpeta para los perfiles")?.to_path_buf();
+        let report = nudl_profile::import::import_file(file, &dir, &self.vendor).map_err(|e| e.to_string())?;
+        self.reload();
+        Ok(report)
+    }
+
+    /// Whether `name` of `kind` was imported into nudl (it can be deleted).
+    pub(crate) fn is_imported(&self, kind: Kind, name: &str) -> bool {
+        self.vendor.imported_dir().is_some_and(|d| nudl_profile::import::is_imported(d, kind, name))
+    }
+
+    /// Deletes the imported preset `name` of `kind`; it leaves the pickers.
+    pub(crate) fn delete_imported(&mut self, kind: Kind, name: &str) -> Result<(), String> {
+        let dir = self.vendor.imported_dir().ok_or("no hay carpeta para los perfiles")?.to_path_buf();
+        nudl_profile::import::delete(&dir, kind, name).map_err(|e| e.to_string())?;
+        let i = kind_index(kind);
+        self.used[i].retain(|n| n != name);
+        if self.used[i].is_empty() {
+            self.used[i].push(DEFAULTS[i].to_owned());
+        }
+        self.reload();
+        Ok(())
+    }
+
+    /// Reads the preset folders again (after an import or a delete).
+    fn reload(&mut self) {
+        (self.mine, self.all) = lists(&self.vendor);
+        self.compat.borrow_mut().clear();
+        self.offer_user_presets();
     }
 
     /// Whether `name` is one of the user's own presets.
@@ -114,8 +166,38 @@ impl Catalog {
     /// Whether the machine `name` (a system profile or a user preset) is one
     /// the pickers offer: a nozzle of a printer in `nudl_profile::PRINTERS`.
     fn offered_machine(&self, name: &str) -> bool {
-        self.base_name(Kind::Machine, name)
-            .is_some_and(|base| base.ends_with(" nozzle") && nudl_profile::printer_of(&base).is_some())
+        if self.is_mine(Kind::Machine, name) {
+            // Its printer model (own or inherited), so a full preset with no
+            // parent counts too.
+            return self
+                .vendor
+                .inherited_value(Kind::Machine, name, "printer_model")
+                .and_then(|m| m.as_str().map(str::to_owned))
+                .is_some_and(|m| nudl_profile::PRINTERS.iter().any(|p| p.model == m));
+        }
+        name.ends_with(" nozzle") && nudl_profile::printer_of(name).is_some()
+    }
+
+    /// The system machine a machine stands for: itself, the system profile a
+    /// user preset inherits, or for a full preset with no parent its
+    /// printer model's nozzle (`Bambu Lab A1 mini 0.4 nozzle`).
+    fn system_machine(&self, machine: &str) -> String {
+        if !self.is_mine(Kind::Machine, machine) {
+            return machine.to_owned();
+        }
+        if let Some(base) = self.base_name(Kind::Machine, machine).filter(|b| b != machine) {
+            return base;
+        }
+        let value = |key: &str| {
+            self.vendor.inherited_value(Kind::Machine, machine, key).and_then(|v| match v {
+                serde_json::Value::Array(a) => a.first().and_then(|x| x.as_str().map(str::to_owned)),
+                v => v.as_str().map(str::to_owned),
+            })
+        };
+        match (value("printer_model"), value("nozzle_diameter")) {
+            (Some(model), Some(d)) => format!("{model} {d} nozzle"),
+            _ => machine.to_owned(),
+        }
     }
 
     /// Adds the user's own Bambu Studio presets that fit the current machine
@@ -141,13 +223,15 @@ impl Catalog {
     }
 
     /// The system profile a profile stands for: itself, or for a user preset
-    /// the system profile it inherits. `None` when it inherits nothing.
+    /// the system profile it inherits (itself when it inherits nothing: a
+    /// full preset). `None` when its file cannot be read.
     fn base_name(&self, kind: Kind, name: &str) -> Option<String> {
         if self.is_mine(kind, name) {
-            self.vendor
-                .inherited_value(kind, name, "inherits")
-                .and_then(|p| p.as_str().map(str::to_owned))
-                .filter(|p| !p.is_empty())
+            let parent = self.vendor.inherited_value(kind, name, "inherits");
+            match parent.as_ref().and_then(|p| p.as_str()) {
+                Some(p) if !p.is_empty() => Some(p.to_owned()),
+                _ => self.vendor.flatten(kind, name).is_ok().then(|| name.to_owned()),
+            }
         } else {
             Some(name.to_owned())
         }
@@ -204,10 +288,13 @@ impl Catalog {
             return true;
         }
         // A user printer preset is compatible with what its system printer is.
-        let machine = self.base_name(Kind::Machine, machine).unwrap_or_else(|| machine.to_owned());
+        let machine = self.system_machine(machine);
         let Some(base) = self.base_name(kind, name) else { return false };
         match self.compatible_printers(kind, name) {
             Some(list) => list.contains(&machine),
+            // A user's full preset that lists no printer fits any (Bambu's
+            // rule for an empty `compatible_printers`).
+            None if self.is_mine(kind, name) && base == name => true,
             None => nudl_profile::compat_suffix(&machine).is_some_and(|s| base.ends_with(&s)),
         }
     }
@@ -311,5 +398,75 @@ mod tests {
             Some("Bambu PLA Basic @BBL A1M")
         );
         assert!(!cat.compatible(Kind::Process, "0.20mm Standard @BBL A1", mini));
+    }
+
+    /// A preset `.json` and a Bambu `.bbscfg` bundle import into the presets
+    /// folder, resolve and show in the pickers of their machine only; a
+    /// full preset with no parent fits; delete takes one out.
+    #[test]
+    fn imported_presets_join_the_pickers() {
+        let dir = std::env::temp_dir().join(format!("nudl-catalog-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mini = "Bambu Lab A1 mini 0.4 nozzle";
+        let used = DEFAULTS.map(|n| vec![n.to_owned()]);
+        let mut cat = Catalog::with(VendorDir::bundled().with_imported(dir.join("presets")), used);
+
+        let json = dir.join("Fino A1M.json");
+        std::fs::write(
+            &json,
+            r#"{"name": "Fino A1M", "from": "User", "inherits": "0.12mm Fine @BBL A1M",
+                "print_settings_id": "Fino A1M", "wall_loops": "3", "version": "2.7.1.62"}"#,
+        )
+        .unwrap();
+        let r = cat.import(&json).unwrap();
+        assert_eq!(r.count(Kind::Process), 1, "{r:?}");
+        assert!(cat.browse(Kind::Process, mini, "Fino").contains(&"Fino A1M".to_owned()));
+        assert!(!cat.browse(Kind::Process, DEFAULTS[0], "Fino").contains(&"Fino A1M".to_owned()));
+        assert_eq!(cat.profile(Kind::Process, "Fino A1M").unwrap().str("wall_loops"), Some("3"));
+
+        let bundle = dir.join("Mi A1.bbscfg");
+        {
+            use std::io::Write as _;
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&bundle).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            for (path, body) in [
+                ("bundle_structure.json", r#"{"bundle_type": "printer config bundle", "printer_preset_name": "Mi A1"}"#),
+                (
+                    "printer/Mi A1.json",
+                    r#"{"name": "Mi A1", "from": "User", "inherits": "Bambu Lab A1 0.4 nozzle",
+                        "printer_settings_id": "Mi A1", "version": "2.7.1.62"}"#,
+                ),
+                (
+                    "filament/Mi PLA.json",
+                    r#"{"name": "Mi PLA", "from": "User", "inherits": "Bambu PLA Basic @BBL A1",
+                        "filament_settings_id": ["Mi PLA"], "version": "2.7.1.62"}"#,
+                ),
+                (
+                    "process/Todo.json",
+                    r#"{"name": "Todo", "from": "User", "print_settings_id": "Todo", "layer_height": "0.2"}"#,
+                ),
+            ] {
+                z.start_file(path, opts).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let r = cat.import(&bundle).unwrap();
+        assert_eq!((r.count(Kind::Machine), r.count(Kind::Process), r.count(Kind::Filament)), (1, 1, 1), "{r:?}");
+        assert!(cat.browse(Kind::Machine, "", "").contains(&"Mi A1".to_owned()));
+        assert!(cat.browse(Kind::Filament, "Mi A1", "Mi PLA").contains(&"Mi PLA".to_owned()));
+        assert!(!cat.browse(Kind::Filament, mini, "Mi PLA").contains(&"Mi PLA".to_owned()));
+        // A full process lists no printer: it fits both.
+        assert!(cat.browse(Kind::Process, mini, "Todo").contains(&"Todo".to_owned()));
+        assert!(cat.browse(Kind::Process, "Mi A1", "Todo").contains(&"Todo".to_owned()));
+        // Imported presets that fit the machine in use join its picker.
+        assert!(cat.used[2].contains(&"Mi PLA".to_owned()));
+
+        assert!(cat.is_imported(Kind::Filament, "Mi PLA"));
+        cat.delete_imported(Kind::Filament, "Mi PLA").unwrap();
+        assert!(!cat.browse(Kind::Filament, "Mi A1", "Mi PLA").contains(&"Mi PLA".to_owned()));
+        assert!(!cat.used[2].contains(&"Mi PLA".to_owned()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

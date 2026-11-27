@@ -55,6 +55,22 @@ export global Strings {
     out property <string> see-all: "Ver todos…";
     out property <string> see-all-title: "Todos los perfiles compatibles";
     out property <string> see-all-search: "Buscar…";
+    out property <string> import-profiles: "Importar perfiles…";
+    out property <string> import-profiles-row: "Perfiles propios";
+    out property <string> import-profiles-hint: ".json, .bbscfg, .bbsflmt o .zip de Bambu Studio";
+    out property <string> import-delete: "Borrar";
+    // {} = "2 procesos, 1 filamento".
+    out property <string> import-done: "Importados: {}.";
+    out property <string> import-none: "No se importó ningún perfil.";
+    // Singular and plural of each kind, in the pickers' order.
+    out property <[string]> import-kinds: ["impresora", "impresoras", "proceso", "procesos", "filamento", "filamentos"];
+    out property <string> import-not-offered: "Son para impresoras que nudl todavía no ofrece, no aparecen: {}.";
+    out property <string> import-skipped: "No se importaron: {}.";
+    out property <string> import-why-not-preset: "no es un perfil";
+    out property <string> import-why-system: "ya es un perfil de Bambu";
+    out property <string> import-why-name: "su nombre no sirve como nombre de archivo";
+    out property <string> import-why-parent: "hereda «{}», que no está entre los perfiles de Bambu";
+    out property <string> import-deleted: "Se borró {}.";
     // Inspector sections, in small caps as Breadslicer's.
     out property <string> print-section: "IMPRESIÓN";
     out property <string> settings-section: "AJUSTES";
