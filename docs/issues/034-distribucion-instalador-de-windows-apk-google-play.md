@@ -1,14 +1,14 @@
 ---
-title: Distribución: instalador de Windows, APK/Google Play y actualizaciones
+title: Distribución: instalador firmado y Google Play
 milestone: M5 · nudl Remoto (servicio) y lanzamiento
 labels: [lanzamiento, distribución]
 depends: []
 ---
+Hecho: el instalador de Windows (`packaging/windows/nudl.iss`, con el puente al iniciar sesión), el APK firmado con
+la clave de release (`scripts/build_android.sh --release`), `scripts/release.sh` y el actualizador en las dos
+plataformas (`apps/gui/src/update.rs`). La primera versión publicada es #40.
+
 ## Qué hacer
-- Instalador de Windows de la app y el daemon, idealmente firmado. El daemon ya es `nudl-bridge.exe` (sin
-  consola) y `nudl bridge install` lo registra al iniciar sesión (clave `HKCU\...\Run`, `crates/bridge/src/autostart.rs`):
-  el instalador puede hacer lo mismo.
-- Android: APK firmado para la beta; después Google Play (cuenta de desarrollador). Hoy
-  `scripts/build_android.sh` firma con una clave de depuración: falta una clave de release (guardada fuera del repo)
-  y, para Play, un App Bundle (`.aab`) y `targetSdkVersion` al día.
-- Actualizaciones automáticas, con aviso, en las dos plataformas.
+- Firmar el instalador y los .exe (Authenticode): sin firma, SmartScreen avisa al abrirlo.
+- Google Play (cuenta de desarrollador): un App Bundle (`.aab`) y `targetSdkVersion` al día. Play firma con su
+  propia clave: subir la de release como clave de carga, o quien venga del APK tendrá que reinstalar.

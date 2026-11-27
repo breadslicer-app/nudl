@@ -23,6 +23,7 @@ mod render;
 mod settings;
 mod slicer;
 mod state;
+mod update;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -145,6 +146,8 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     let catalog = catalog::Catalog::load()?;
     let ui = MainWindow::new()?;
     ui.set_phone(launch.phone);
+    // Screenshot runs never ask GitHub.
+    update::install(&ui, launch.screenshot.is_none());
     let bed = nudl_profile::bundled::a1_standard_pla()?.machine.points("printable_area");
     let renderer = render::Renderer::new(gpu.device.clone(), gpu.queue.clone(), &bed);
     Ok(app::App::install(ui, renderer, catalog, launch.started, launch.screenshot, &launch.sets))

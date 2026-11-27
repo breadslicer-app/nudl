@@ -173,7 +173,7 @@ fn stage(bytes: &[u8], name: &str) -> Result<PathBuf, String> {
 }
 
 /// Runs `f` with the JNI environment of this thread and the activity.
-fn with_activity<R>(
+pub(crate) fn with_activity<R>(
     f: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<R>,
 ) -> Result<R, String> {
     let app = APP.get().ok_or("the app is not running")?;

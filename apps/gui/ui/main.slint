@@ -11,9 +11,10 @@ import {
 } from "kit/controls.slint";
 import { Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton } from "phone.slint";
+import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Strings }
+export { Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -905,12 +906,19 @@ export component MainWindow inherits Window {
                         min-width: 280px;
                         max-width: 280px;
                         alignment: end;
+                        spacing: 8px;
+                        if Updater.label != "": UpdateButton {
+                            y: (parent.height - self.height) / 2;
+                        }
                         Text {
                             text: root.machine-names.length > 0 ? root.machine-names[root.machine-index] : "";
                             font-size: Theme.font-sm;
                             color: Theme.text-muted;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+                        UpdateMenu {
+                            y: (parent.height - self.height) / 2;
                         }
                     }
                 }
@@ -2431,6 +2439,7 @@ export component MainWindow inherits Window {
                                 value: Strings.plates[root.plate-index];
                                 clicked => { phone-ui.open-sheet(3, Strings.plate, Strings.plates, root.plate-index); }
                             }
+                            if root.phone-tab == 1: UpdateRows {}
 
                             // Issue #24: the printers of the PC's bridge.
                             if root.phone-tab == 2: Rectangle {
@@ -2847,6 +2856,13 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+
+        // A newer version (`ui/update.slint`): over the top of the 3D view.
+        if Updater.label != "": UpdateBanner {
+            x: 8px;
+            y: root.safe-area-insets.top + root.phone-bar + 8px;
+            width: parent.width - 16px;
         }
     }
 

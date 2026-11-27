@@ -7,6 +7,9 @@
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <!-- Skia draws through wgpu on Vulkan (no GLES path): every 64-bit Android 10+ device has it. -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
+    <!-- Updates come from nudl's GitHub releases (apps/gui/src/update.rs): the download, then the system installer. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:label="@string/app_name"
@@ -52,6 +55,13 @@
         <provider
             android:name=".SharedFiles"
             android:authorities="com.synrgstudio.nudl.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- A downloaded update, for the system package installer. -->
+        <provider
+            android:name=".UpdateFiles"
+            android:authorities="com.synrgstudio.nudl.updates"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

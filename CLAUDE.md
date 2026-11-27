@@ -33,14 +33,32 @@ Fast FDM slicer for Bambu Lab printers (A1 first). Rust 2024, AGPL-3.0-or-later.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
   object selected, its sheet, 4 copies, the bed filled, the panel folded; the `touch:` log line drives tap, drag, the
   turning handle and a two-finger twist as fingers would). adb can't multi-touch: test twists on the phone by hand.
-- Android APK (signed with a debug key only): `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
-  [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk`. Toolchain in `D:\android` (SDK with NDK 29, build-tools
+- Android APK: `scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
+  [--install]` → `D:/nudl-build/android/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
+  profile, not debuggable, signed with the release key below). Toolchain in `D:\android` (SDK with NDK 29, build-tools
   35.0.1, platform 35, emulator; `debug.keystore`); JDK 17 from `~/.jdks`. Emulator: set `ANDROID_AVD_HOME=D:\android\avd
   ANDROID_USER_HOME=D:\android\user`, `emulator -avd nudl -no-window -gpu host` (x86_64 Android 15, WHPX). App log:
   `adb logcat -s nudl`; a model into a debug build: `adb push m.stl /data/local/tmp/` then `adb shell run-as
   com.synrgstudio.nudl cp /data/local/tmp/m.stl files/inbox/` (`apps/gui/src/android.rs` doc). In Git Bash set
   `MSYS_NO_PATHCONV=1` for `adb shell am start -n com.synrgstudio.nudl/.NudlActivity`; `sdkmanager`/`avdmanager` are
   .bat files that split `;` package names: use `build-tools/35.0.1` or call them from `cmd /c` with quotes.
+- Release: the version is `[workspace.package] version` in `Cargo.toml` (`X.Y.Z`; `X.Y.Z-dev.N` is the dev channel);
+  `scripts/release.sh [--publish]` builds `nudl-<v>-windows-x64-setup.exe` (Inno Setup 6, per-user;
+  `packaging/windows/nudl.iss`) and `nudl-<v>-android-arm64.apk` and prints their SHA-256; `--publish` is `gh
+  release create v<v> ... --repo breadslicer-app/nudl` (push `main` first). The installer stops the bridge run from its
+  folder (by path, PowerShell) before copying, then `nudl bridge install` (task "puente", Run key) or restarts it.
+  Try an installer without touching yours: `setup.exe /VERYSILENT /DIR=<tmp> /MERGETASKS="!openwith"` with `APPDATA`
+  set to a temp dir (the bridge it starts reads no printers), then `<tmp>\unins000.exe /VERYSILENT`.
+- Updater (`apps/gui/src/update.rs`, Breadslicer's; UI `ui/update.slint`): asks `breadslicer-app/nudl`'s releases 4 s
+  after start (switch in `%APPDATA%\nudl\update.json`), downloads the asset ending `-windows-x64-setup.exe` /
+  `-android-arm64.apk`, checks its size and GitHub's `digest` SHA-256. `NUDL_RELEASES_REPO=owner/repo` at build time
+  points elsewhere (empty: never asks). Debug builds take `NUDL_UPDATE_TEST_ENDPOINT=http://127.0.0.1:<port>`; any
+  build `NUDL_UPDATE_DEMO=<version>` shows the button (screenshots). Android installs with `ACTION_VIEW` on
+  `UpdateFiles`' `content://` URI (needs "install unknown apps", `REQUEST_INSTALL_PACKAGES`).
+- The Android release key: `%APPDATA%\nudl\release\nudl-release.jks` (alias `nudl`, password in
+  `nudl-release.pass` beside it; user-only ACL), never in the repo. Back it up: an APK signed with another key does
+  not install over the app, so losing it means every user must uninstall nudl to update. A phone with a debug build
+  needs one uninstall before the first release APK.
 - The app is the `nudl_gui` library (`apps/gui/src/lib.rs`): the desktop binary calls `run_desktop`, Android loads it
   as `libnudl_gui.so` (`android.rs`, Java side in `apps/gui/android/`). What differs lives in `platform.rs` (files,
   dialogs) and `printer.rs`/`printer_off.rs` (no `nudl-send`/`nudl-bridge` on Android). The phone layout is the `if root.phone`

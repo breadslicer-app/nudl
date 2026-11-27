@@ -1,0 +1,192 @@
+// The updater's face (`apps/gui/src/update.rs` drives it): a small button in
+// the desktop's top bar and a banner on the phone while a newer version is
+// out, "Buscar actualizaciones" and the switch that turns the check off.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { Icon, ScButton, ScCheckBox } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+import { SwitchRow } from "phone.slint";
+
+export global Updater {
+    // The button's (and the banner's) text; empty hides them.
+    in property <string> label;
+    // The version running.
+    in property <string> version;
+    // Check by itself a few seconds after the window opens.
+    in-out property <bool> auto: true;
+    callback clicked();
+    callback check();
+    callback auto-toggled(bool);
+}
+
+// The top bar's button: download, cancel, install.
+export component UpdateButton inherits Rectangle {
+    height: 26px;
+    min-width: row.preferred-width;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.raised : transparent;
+    border-width: 1px;
+    border-color: Theme.brand;
+    accessible-role: button;
+    accessible-label: Updater.label;
+    accessible-action-default => { Updater.clicked(); }
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: Updater.label;
+            color: Theme.text;
+            font-size: Theme.font-sm;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { Updater.clicked(); }
+    }
+}
+
+// The top bar's entry to check by hand and to turn the check off.
+export component UpdateMenu inherits Rectangle {
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: Strings.update-title;
+    accessible-action-default => { menu.show(); }
+    Icon {
+        commands: Icons.rotate;
+        size: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: Theme.text-muted;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { menu.show(); }
+    }
+    menu := PopupWindow {
+        x: parent.width - self.width;
+        y: parent.height + 6px;
+        width: 260px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-color: Theme.border-strong;
+            border-width: 1px;
+            border-radius: Theme.radius-lg;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                Text {
+                    text: Strings.update-title;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Text {
+                    text: Strings.update-version + " " + Updater.version;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                }
+                ScButton {
+                    text: Strings.update-check;
+                    icon: Icons.rotate;
+                    clicked => {
+                        Updater.check();
+                        menu.close();
+                    }
+                }
+                ScCheckBox {
+                    text: Strings.update-auto;
+                    checked <=> Updater.auto;
+                    toggled => { Updater.auto-toggled(self.checked); }
+                }
+            }
+        }
+    }
+}
+
+// The phone's banner, over the top of the 3D view.
+export component UpdateBanner inherits Rectangle {
+    height: 44px;
+    border-radius: Theme.radius-lg;
+    background: touch.pressed ? Theme.hover : Theme.raised;
+    border-width: 1px;
+    border-color: Theme.brand;
+    accessible-role: button;
+    accessible-label: Updater.label;
+    accessible-action-default => { Updater.clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Icon {
+            commands: Icons.import;
+            size: 18px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.brand;
+        }
+        Text {
+            text: Updater.label;
+            font-size: Theme.font;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+    }
+    touch := TouchArea {
+        clicked => { Updater.clicked(); }
+    }
+}
+
+// The phone's rows: check now (with the version running), and the switch.
+export component UpdateRows inherits VerticalLayout {
+    spacing: 8px;
+    Rectangle {
+        height: 56px;
+        border-radius: Theme.radius-lg;
+        background: check-touch.pressed ? Theme.hover : Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: button;
+        accessible-label: Strings.update-check;
+        accessible-action-default => { Updater.check(); }
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: Strings.update-check;
+                    font-size: Theme.font-lg;
+                    color: Theme.text-soft;
+                }
+                Text {
+                    text: Strings.update-version + " " + Updater.version;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                }
+            }
+            Icon {
+                commands: Icons.rotate;
+                size: 20px;
+                y: (parent.height - self.height) / 2;
+                color: Theme.text-muted;
+            }
+        }
+        check-touch := TouchArea {
+            clicked => { Updater.check(); }
+        }
+    }
+    SwitchRow {
+        label: Strings.update-auto;
+        checked <=> Updater.auto;
+        toggled(on) => { Updater.auto-toggled(on); }
+    }
+}

@@ -1,7 +1,7 @@
 // nudl's Android activity: a NativeActivity running libnudl_gui.so (the Rust
 // app, `apps/gui/src/android.rs`), plus what needs Java: the system file
 // picker, models opened or shared from other apps, saving to Downloads and
-// the share sheet. Models are copied into files/inbox (written as ".name",
+// the share sheet, and installing an update (`apps/gui/src/update/phone.rs`). Models are copied into files/inbox (written as ".name",
 // renamed when complete); the Rust side polls that folder.
 
 package com.synrgstudio.nudl;
@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.provider.OpenableColumns;
 import android.util.Log;
 import java.io.File;
@@ -215,5 +216,47 @@ public class NudlActivity extends NativeActivity {
                 Log.e(TAG, "cannot share", e);
             }
         });
+    }
+
+    /** Called from Rust: whether nudl may install apps ("install unknown apps"). */
+    public boolean canInstallPackages() {
+        return getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** Called from Rust: Android's "install unknown apps" setting, for nudl. */
+    public void openInstallSettings() {
+        runOnUiThread(() -> {
+            Intent open = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+            try {
+                startActivity(open);
+            } catch (Exception e) {
+                Log.e(TAG, "no install setting", e);
+            }
+        });
+    }
+
+    /**
+     * Called from Rust: the system installer for a downloaded update in
+     * files/updates (already checked against its SHA-256). Returns "" or
+     * "!" and why it failed.
+     */
+    public String installApk(String path) {
+        final Uri uri;
+        try {
+            uri = UpdateFiles.uriFor(this, new File(path));
+        } catch (Exception e) {
+            return "!" + e.getMessage();
+        }
+        runOnUiThread(() -> {
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(uri, UpdateFiles.APK);
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(install);
+            } catch (Exception e) {
+                Log.e(TAG, "no package installer", e);
+            }
+        });
+        return "";
     }
 }

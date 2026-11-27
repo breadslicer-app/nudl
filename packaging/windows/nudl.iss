@@ -1,0 +1,193 @@
+; SPDX-License-Identifier: AGPL-3.0-or-later
+;
+; nudl's Windows installer (Inno Setup 6), after Breadslicer's: `scripts/release.sh` compiles it from a folder
+; with nudl-gui.exe, nudl.exe, nudl-bridge.exe, the Visual C++ runtime beside them, LICENSE.md and NOTICE.
+;
+;   ISCC.exe /DAppVersion=0.1.0 /DVersionNumbers=0.1.0.0 /DSourceDir=<folder> /DOutputDir=<dir> nudl.iss
+;
+; It installs for the person running it, with no administrator rights (%LOCALAPPDATA%\Programs\nudl), with a
+; Start-menu entry; STL and 3MF get nudl in "Abrir con" (optional, without taking them from the program that opens
+; them now). The printer bridge (`nudl bridge`, issue #17) starts at login like `nudl bridge install` does: the
+; HKCU Run value `nudl-bridge` (crates/bridge/src/autostart.rs). Before replacing the files the installer stops
+; the bridge running from this folder (by path, so another copy is left alone) and starts it again after; the
+; uninstaller stops it and takes the Run value off while it still points here.
+;
+; The app's updater (apps/gui/src/update.rs) downloads nudl-<version>-windows-x64-setup.exe and runs it; it tells
+; an installed copy from a portable one by unins000.exe beside nudl-gui.exe.
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#ifndef VersionNumbers
+  #define VersionNumbers "0.0.0.0"
+#endif
+#ifndef SourceDir
+  #error Pass /DSourceDir=<the folder with the executables>
+#endif
+#ifndef OutputDir
+  #define OutputDir "."
+#endif
+
+#define AppName "nudl"
+#define GuiExe "nudl-gui.exe"
+#define CliExe "nudl.exe"
+#define BridgeExe "nudl-bridge.exe"
+#define ProgIdStl "nudl.stl"
+#define ProgId3mf "nudl.3mf"
+
+[Setup]
+; `{{` is a literal `{`.
+AppId={{8DB4F70B-279E-40DE-B5A0-DF9AA9B9E9DF}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+VersionInfoVersion={#VersionNumbers}
+AppPublisher=SynrgStudio
+AppPublisherURL=https://github.com/breadslicer-app/nudl
+AppSupportURL=https://github.com/breadslicer-app/nudl/issues
+AppUpdatesURL=https://github.com/breadslicer-app/nudl/releases
+DefaultDirName={autopf}\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+OutputDir={#OutputDir}
+OutputBaseFilename=nudl-{#AppVersion}-windows-x64-setup
+LicenseFile={#SourceDir}\LICENSE.md
+UninstallDisplayIcon={app}\{#GuiExe}
+UninstallDisplayName={#AppName}
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+UsedUserAreasWarning=no
+ChangesAssociations=yes
+CloseApplications=force
+RestartApplications=no
+
+[Languages]
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[CustomMessages]
+es.AssocGroup=Archivos:
+es.OpenWith=Agregar nudl a "Abrir con" en los modelos STL y 3MF
+es.BridgeGroup=Impresoras:
+es.Bridge=Iniciar el puente de impresoras (nudl bridge) al iniciar sesión
+es.TypeStl=Modelo 3D STL
+es.Type3mf=Modelo 3D 3MF
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "openwith"; Description: "{cm:OpenWith}"; GroupDescription: "{cm:AssocGroup}"
+Name: "bridge"; Description: "{cm:Bridge}"; GroupDescription: "{cm:BridgeGroup}"
+
+[Files]
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "SHA256SUMS.txt"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#GuiExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#GuiExe}"; Tasks: desktopicon
+
+[Registry]
+; STL and 3MF: in "Abrir con", the program that opens them now kept.
+Root: HKA; Subkey: "Software\Classes\{#ProgIdStl}"; ValueType: string; ValueName: ""; \
+    ValueData: "{cm:TypeStl}"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#ProgIdStl}\DefaultIcon"; ValueType: string; ValueName: ""; \
+    ValueData: "{app}\{#GuiExe},0"; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#ProgIdStl}\shell\open\command"; ValueType: string; ValueName: ""; \
+    ValueData: """{app}\{#GuiExe}"" ""%1"""; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\.stl\OpenWithProgids"; ValueType: string; \
+    ValueName: "{#ProgIdStl}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#ProgId3mf}"; ValueType: string; ValueName: ""; \
+    ValueData: "{cm:Type3mf}"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#ProgId3mf}\DefaultIcon"; ValueType: string; ValueName: ""; \
+    ValueData: "{app}\{#GuiExe},0"; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#ProgId3mf}\shell\open\command"; ValueType: string; ValueName: ""; \
+    ValueData: """{app}\{#GuiExe}"" ""%1"""; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\.3mf\OpenWithProgids"; ValueType: string; \
+    ValueName: "{#ProgId3mf}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+
+[UninstallDelete]
+; Installers the updater downloaded.
+Type: filesandordirs; Name: "{localappdata}\nudl\updates"
+
+[Run]
+Filename: "{app}\{#GuiExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  RunValue = 'nudl-bridge';
+
+var
+  BridgeWasRunning: Boolean;
+
+// Stops nudl's own background processes started from {app} (the bridge, a console `nudl bridge`), chosen by
+// path so a copy run from elsewhere keeps running. Not `nudl bridge stop`: that stops whichever bridge answers
+// on its port. True when the bridge was running from here.
+function StopBridge(): Boolean;
+var
+  Dir, Script: string;
+  Code: Integer;
+begin
+  Dir := AddBackslash(ExpandConstant('{app}'));
+  StringChangeEx(Dir, '''', '''''', True);
+  Script :=
+    '$d=''' + Dir + '''; ' +
+    '$p=@(Get-Process -Name nudl-bridge,nudl -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); ' +
+    '$b=@($p | Where-Object { $_.ProcessName -eq ''nudl-bridge'' }).Count; ' +
+    '$p | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    '$p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue; ' +
+    'if ($b -gt 0) { exit 10 } else { exit 0 }';
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 10);
+  Log(Format('nudl: bridge running from %s before: %d', [Dir, Ord(Result)]));
+end;
+
+// Whether the login entry starts the bridge of this folder.
+function RunPointsHere(): Boolean;
+var
+  Value: string;
+begin
+  Result := RegQueryStringValue(HKEY_CURRENT_USER, RunKey, RunValue, Value) and
+    (Pos(Uppercase(AddBackslash(ExpandConstant('{app}'))), Uppercase(Value)) > 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  BridgeWasRunning := StopBridge();
+  Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    exit;
+  if WizardIsTaskSelected('bridge') then
+  begin
+    // As `nudl bridge install`: the Run value, and the bridge started now.
+    if not Exec(ExpandConstant('{app}\{#CliExe}'), 'bridge install', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      Log(Format('nudl: "nudl bridge install" failed (%d)', [Code]));
+  end
+  else
+  begin
+    if RunPointsHere() then
+      RegDeleteValue(HKEY_CURRENT_USER, RunKey, RunValue);
+    if BridgeWasRunning then
+      Exec(ExpandConstant('{app}\{#BridgeExe}'), '', '', SW_HIDE, ewNoWait, Code);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopBridge();
+    if RunPointsHere() then
+      RegDeleteValue(HKEY_CURRENT_USER, RunKey, RunValue);
+  end;
+end;

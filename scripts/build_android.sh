@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds nudl's Android APK, signed with a debug key (never a release key).
+# Builds nudl's Android APK: signed with the debug key, or with --release with nudl's release key.
 #
 #   scripts/build_android.sh [--abi arm64|x86_64|all] [--release] [--install] [--out <file.apk>]
 #
@@ -7,7 +7,12 @@
 # built as `libnudl_gui.so` (`cargo rustc --lib --crate-type cdylib`), packed with no Gradle: javac + d8 for
 # `apps/gui/android/java`, aapt2 for the manifest and resources, zipalign, apksigner. Assets: a sample model
 # (`scripts/make_test_models.py`'s arch) and, when this PC has Bambu Studio, its BBL system profiles (the phone's
-# "Ver todos…" catalog). Default profile quick-release (`--release`: the release profile, slower to build).
+# "Ver todos…" catalog). Default profile quick-release, debuggable (`run-as` works), debug key.
+#
+# --release: the release profile, not debuggable, versionName = the workspace version, signed with the release key
+# (an update installs over the app only when signed with the same key). The key: NUDL_RELEASE_KEYSTORE (default
+# %APPDATA%/nudl/release/nudl-release.jks, outside the repo; never commit it), its password in
+# NUDL_RELEASE_KEYSTORE_PASS or in the .pass file beside it, alias NUDL_RELEASE_KEY_ALIAS (default nudl).
 #
 # Needs the Android SDK (ANDROID_HOME, default D:/android/sdk) with an NDK, build-tools and a platform, a JDK 17+
 # (JAVA_HOME, else D:/android/jdk*, else ~/.jdks/jdk-17*) and the Rust targets aarch64-linux-android and
@@ -18,12 +23,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 abis=all
 profile=quick-release
+release=0
 install=0
 out=
 while [ $# -gt 0 ]; do
     case "$1" in
         --abi) abis=$2; shift 2 ;;
-        --release) profile=release; shift ;;
+        --release) profile=release; release=1; shift ;;
         --install) install=1; shift ;;
         --out) out=$2; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
@@ -129,12 +135,20 @@ mapfile -t classes < <(find "$stage/classes" -name '*.class')
 
 aapt2=$bt/aapt2$exe
 "$aapt2" compile --dir "$root/apps/gui/android/res" -o "$stage/res.zip"
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/apps/gui/Cargo.toml" | head -1)
+# The workspace's version ([workspace.package] in Cargo.toml); versionCode counts main's commits, so it grows.
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 code=$(git -C "$root" rev-list --count HEAD 2>/dev/null || echo 1)
 commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev)
+if [ "$release" = 1 ]; then
+    name=$version
+    debuggable=
+else
+    name=$version-$commit
+    debuggable=--debug-mode
+fi
 "$aapt2" link -o "$stage/base.apk" -I "$android_jar" --manifest "$root/apps/gui/android/AndroidManifest.xml" \
-    --min-sdk-version $api --target-sdk-version 35 --version-code "$code" --version-name "$version-$commit" \
-    --debug-mode -A "$stage/assets" "$stage/res.zip"
+    --min-sdk-version $api --target-sdk-version 35 --version-code "$code" --version-name "$name" \
+    $debuggable -A "$stage/assets" "$stage/res.zip"
 
 echo "== package"
 python -I - "$stage" <<'EOF'
@@ -151,14 +165,33 @@ suffix=$(echo "$abis" | tr ' ' '-')
 [ -n "$out" ] || out=$target_dir/apk/nudl-$suffix.apk
 "$bt/zipalign$exe" -f -p 4 "$stage/base.apk" "$stage/aligned.apk"
 
-# The debug key, as Android Studio's (never a release key).
-ks=${NUDL_DEBUG_KEYSTORE:-$(dirname "$sdk")/debug.keystore}
-if [ ! -f "$ks" ]; then
-    "$JAVA_HOME/bin/keytool" -genkeypair -v -keystore "$ks" -storepass android -alias androiddebugkey -keypass android \
-        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" > /dev/null 2>&1
+apksigner=$bt/apksigner$( [ "$host" = windows-x86_64 ] && echo .bat )
+if [ "$release" = 1 ]; then
+    # nudl's release key: never the debug one, and no fallback to it.
+    ks=${NUDL_RELEASE_KEYSTORE:-${APPDATA:-$HOME/.config}/nudl/release/nudl-release.jks}
+    key=${NUDL_RELEASE_KEY_ALIAS:-nudl}
+    [ -f "$ks" ] || { echo "no release keystore at $ks (set NUDL_RELEASE_KEYSTORE; see CLAUDE.md)" >&2; exit 1; }
+    # A PKCS12 key's password is the store's: apksigner tries it for the key when --key-pass is not given (one
+    # file named twice would be read one line per use).
+    if [ -n "${NUDL_RELEASE_KEYSTORE_PASS:-}" ]; then
+        pass=env:NUDL_RELEASE_KEYSTORE_PASS
+    elif [ -f "${ks%.*}.pass" ]; then
+        pass=file:${ks%.*}.pass
+    else
+        echo "no password for $ks: set NUDL_RELEASE_KEYSTORE_PASS or write ${ks%.*}.pass" >&2
+        exit 1
+    fi
+    "$apksigner" sign --ks "$ks" --ks-pass "$pass" --ks-key-alias "$key" --out "$out" "$stage/aligned.apk"
+else
+    # The debug key, as Android Studio's.
+    ks=${NUDL_DEBUG_KEYSTORE:-$(dirname "$sdk")/debug.keystore}
+    if [ ! -f "$ks" ]; then
+        "$JAVA_HOME/bin/keytool" -genkeypair -v -keystore "$ks" -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" > /dev/null 2>&1
+    fi
+    "$apksigner" sign --ks "$ks" --ks-pass pass:android \
+        --key-pass pass:android --ks-key-alias androiddebugkey --out "$out" "$stage/aligned.apk"
 fi
-"$bt/apksigner$( [ "$host" = windows-x86_64 ] && echo .bat )" sign --ks "$ks" --ks-pass pass:android \
-    --key-pass pass:android --ks-key-alias androiddebugkey --out "$out" "$stage/aligned.apk"
 rm -f "$out.idsig"
 echo "== $out ($(( $(wc -c < "$out") / 1024 / 1024 )) MB)"
 
