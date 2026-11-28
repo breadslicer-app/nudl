@@ -1,9 +1,51 @@
 # Machine presets the app offers: those that pass scripts/parity_all_machines.py (it rewrites this file).
-Bambu Lab A1 0.2 nozzle
 Bambu Lab A1 0.4 nozzle
 Bambu Lab A1 0.6 nozzle
-Bambu Lab A1 0.8 nozzle
-Bambu Lab A1 mini 0.2 nozzle
 Bambu Lab A1 mini 0.4 nozzle
 Bambu Lab A1 mini 0.6 nozzle
-Bambu Lab A1 mini 0.8 nozzle
+Bambu Lab P1P 0.2 nozzle
+Bambu Lab P1P 0.4 nozzle
+Bambu Lab P1P 0.6 nozzle
+Bambu Lab P1S 0.2 nozzle
+Bambu Lab P1S 0.4 nozzle
+Bambu Lab P1S 0.6 nozzle
+Bambu Lab X1 0.2 nozzle
+Bambu Lab X1 0.4 nozzle
+Bambu Lab X1 0.6 nozzle
+Bambu Lab X1 Carbon 0.2 nozzle
+Bambu Lab X1 Carbon 0.4 nozzle
+Bambu Lab X1 Carbon 0.6 nozzle
+Bambu Lab X1E 0.2 nozzle
+Bambu Lab X1E 0.4 nozzle
+Bambu Lab X1E 0.6 nozzle
+Anycubic 4Max Pro 2 0.4 nozzle
+Anycubic Kobra Max 0.4 nozzle
+Anycubic Vyper 0.4 nozzle
+Creality CR-10 Max 0.4 nozzle
+Creality CR-6 Max 0.2 nozzle
+Creality CR-6 Max 0.4 nozzle
+Creality CR-6 SE 0.2 nozzle
+Creality CR-6 SE 0.4 nozzle
+Creality Ender-3 V2 0.4 nozzle
+Creality Ender-3 V3 0.4 nozzle
+Creality Ender-3 V3 Plus 0.4 nozzle
+Creality K1 0.4 nozzle
+Creality K1 0.6 nozzle
+Creality K1 Max 0.4 nozzle
+Creality K1C 0.4 nozzle
+Elegoo Neptune 0.4 nozzle
+Elegoo Neptune 2 0.4 nozzle
+Elegoo Neptune 2S 0.4 nozzle
+Elegoo Neptune X 0.4 nozzle
+Geeetech A10 Pro 0.2 nozzle
+Geeetech A30 Pro 0.2 nozzle
+Geeetech M1 0.2 nozzle
+Geeetech M1 0.4 nozzle
+Geeetech M1 0.6 nozzle
+Geeetech Mizar 0.2 nozzle
+Geeetech Mizar Max 0.2 nozzle
+Geeetech Mizar Pro 0.2 nozzle
+Geeetech Thunder 0.6 nozzle
+Qidi Q1 Pro 0.6 nozzle
+Qidi X-Plus 4 0.4 nozzle
+Qidi X-Plus 4 0.6 nozzle

@@ -1,6 +1,7 @@
 # nudl
 
-Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-later.
+Fast FDM slicer for Bambu Lab printers, and for the other vendors' printers Bambu Studio has profiles for (only those
+whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
 
 ## Commands
 
@@ -99,8 +100,15 @@ Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-
   pointer` then fails): write `MouseCursor.pointer` in `main.slint`.
 - Printer-safety check (exit 1 = do not print): `nudl check <file.gcode.3mf|.gcode>...`; `nudl slice` runs it on its
   own output (skip with `--no-check`).
-- Compare with Bambu Studio: `nudl compare <bambu.gcode.3mf> <nudl.gcode.3mf> [--strict]` (must-match items, metrics,
-  per-layer material). Slice nudl with the same plate (`--bed cool` for the CLI oracle) to compare like with like.
+- Compare with Bambu Studio: `nudl compare <bambu.gcode.3mf> <nudl.gcode.3mf> [--strict] [--rounding MM]` (must-match
+  items, metrics, per-layer material; `--rounding` lets start/end lines differ in their numbers by MM, and Klipper's
+  `EXCLUDE_OBJECT_DEFINE` by its centre only). Slice nudl with the same plate (`--bed cool` for the CLI oracle).
+- Parity gate, every machine preset of every vendor vs Bambu's CLI (Benchy + tree-supported shelf, each with the
+  machine's default process and filament): `python -I scripts/parity_all_machines.py [--workers N] [--only RE]` →
+  `.local/parity/{table,summary}.md`; a full run rewrites `profiles/offered.txt`, the machines the app offers (only
+  those that pass). Bambu Studio 02.07 slices only `marlin` and `klipper` flavors (its own RepRapFirmware profile is
+  refused). Debug the estimate with `NUDL_PLANNER=nudl|bambu`, `NUDL_TIMES=1 nudl slice` (per feature) and
+  `ESTIMATE_PROGRESS=1` on `crates/gcode/examples/estimate.rs` (our time at the file's own `M73` marks).
 - Benchmark (slice + export, best/median of N): `nudl bench <model> --runs 7`. Benchy reference: ~240 ms vs Bambu Studio ~3.8 s.
 - Seams vs Bambu: `python -I scripts/seam_points.py <bambu.gcode> <nudl.gcode> [--png out.png] [--rot DEG]` (share of
   seams within 1 mm of Bambu's); where each file retracts: `python -I scripts/retraction_contexts.py <a.gcode> <b.gcode>`.
@@ -112,21 +120,39 @@ Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-
   [--watch]`; saved printers in `%APPDATA%\nudl\printers.json` (set `APPDATA` to a temp dir to try the CLI without
   touching yours). Its tests run the whole path against stand-in FTPS/MQTT servers (`crates/send/tests/support`); no
   real printer is needed, but nothing there proves what the A1 accepts.
-- Profiles: Bambu's whole BBL system set is built in (`profiles/bbl-system.gz`, `nudl_profile::system`, resolved by
-  `VendorDir::standard()`: the bundle always, the user's Bambu Studio presets on top, the installed folder only for a
-  name the bundle lacks), so every PC and the phone slice alike. Refresh it from a newer Bambu Studio with
-  `python -I scripts/bundle_bbl_profiles.py` (default `%APPDATA%/BambuStudio/system/BBL`), then re-flatten the A1 set
-  the oracle scripts use: `nudl profiles import bundled profiles/bbl-a1-0.4` (a test keeps the two equal; update
-  NOTICE's version). `nudl profiles list [process|filament] [--for <machine>]` lists them.
+- Profiles: every vendor of Bambu Studio's `resources/profiles` is built in (`profiles/system.gz`,
+  `nudl_profile::system`; each name's `inherits`/`include` resolve within its vendor, BBL first for a bare name;
+  resolved by `VendorDir::standard()`: the bundle always, the user's Bambu Studio presets on top, the installed BBL
+  folder only for a name the bundle lacks), so every PC and the phone slice alike. Refresh it from a newer Bambu Studio
+  with `python -I scripts/bundle_profiles.py` (a vendor updated in `%APPDATA%/BambuStudio/system` wins), then re-flatten
+  the A1 set the oracle scripts use: `nudl profiles import bundled profiles/bbl-a1-0.4` (a test keeps the two equal;
+  another checks the bundle against the installed folders; update NOTICE's versions). `nudl profiles list|defaults|
+  vendor` list them, give a machine's default process and filament (Bambu's rule) and its vendor.
+- Missing options take Bambu's built-in defaults (`profiles/bambu-defaults.json`, `nudl_profile::bambu_defaults`, under
+  `ProfileSet::merged`): only options the A1 set defines, so A1 output cannot change. Regenerate with
+  `python -I scripts/make_bambu_defaults.py` when Bambu Studio changes. A role's line width 0 is `line_width`, 0 there
+  is 1.125 x nozzle (Bambu's `auto_extrusion_width`).
 - The user's own presets: `nudl profiles import-file <.json|.bbscfg|.bbsflmt|.zip>...` (`nudl_profile::import`, Bambu's
   import rules) into `%APPDATA%/nudl/presets` (phone: the app's files), read before Bambu Studio's user presets;
   `nudl profiles delete-imported <kind> <name>`. The app imports through "Importar perfiles…", a drop, the phone's
   picker or "Abrir con"/"Compartir" (`App::open` routes those extensions); "Ver todos…" deletes them.
-- Printers offered: `nudl_profile::PRINTERS` (A1, A1 mini: model, `@BBL` tag, LAN code, serial prefix) is the one
-  list the pickers, `compat_suffix` and the printer-to-profile match follow; extend it there. Plates follow the model's
-  `not_support_bed_type` (`BedType::supported_by`). `nudl_send` refuses a package whose `printer_model` is not the
-  printer's (`Printer::check_package`). A1 mini oracle: `PROFILES=<flattened A1 mini set> scripts/bambu_oracle.sh`;
-  slice nudl with `--machine "Bambu Lab A1 mini 0.4 nozzle"` (brings the `@BBL A1M` process and filament).
+- Printers offered: `profiles/offered.txt` (`nudl_profile::offered_machines`, written by the parity gate) is what the
+  pickers list, by vendor → model → nozzle (`Catalog::machines`). `nudl_profile::PRINTERS` is the one table of Bambu
+  Lab's printers (model, `@BBL` tag, LAN code, serial prefix, `jpeg_camera`: X1's RTSP camera is "sin cámara"); every
+  offered Bambu preset must be in it. Two-extruder printers are left out. Plates follow the model's
+  `not_support_bed_type` (`BedType::supported_by`); other vendors have one bed (Bambu's Cool Plate temperatures).
+  `nudl_send` refuses a package whose `printer_model` is not the printer's (`Printer::check_package`). A1 mini oracle:
+  `PROFILES=<flattened A1 mini set> scripts/bambu_oracle.sh`; slice nudl with `--machine "Bambu Lab A1 mini 0.4 nozzle"`.
+- Other vendors' printers (`!is_bambu_machine`: `printer_model` not "Bambu Lab…", Bambu's `is_BBL_Printer`) get a
+  plain `.gcode` (thumbnail as `; THUMBNAIL_BLOCK`, Bambu's non-BBL header), never the `.gcode.3mf`, and no sending:
+  the app saves/shares it and greys out "Enviar". What differs per printer is `crates/gcode/src/flavor.rs` (Bambu's
+  `GCodeWriter` per flavor: no M981/M1003, `M201`-`M205` only on Marlin, accelerations clamped to the machine's,
+  per-feature jerk, lift window `retract_lift_above/below`, `retract_before_wipe`, first-layer temperatures when the
+  start G-code lacks them, Klipper's `EXCLUDE_OBJECT_*` for a one-object plate, the timelapse at the layer change on a
+  non-i3 printer). Every printer is timed as Bambu's `GCodeProcessor` (`planner::plan_bambu`, its
+  `process_G1`/`process_G2_G3`: exact on a printer without z-hops) and counts layers with Bambu's running sum, except
+  the A1 and A1 mini (`nudl_profile::pinned_output`): their output must not change, so they keep nudl's own planner
+  and layer count: `scripts/pinned_md5.sh > before`, change, `scripts/pinned_md5.sh | diff before -`.
 - Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
   [--port N] [--relay URL|none] [--no-remote] [--no-tray]` (console), `nudl bridge install|uninstall|stop|status|pair|
   devices|revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|
@@ -218,7 +244,8 @@ Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-
   patterns must stay byte-identical (`--gcode` cmp on Benchy + suite). Measure with
   `.local/research/infill-perfecto/scripts/gcode_metrics.py` (`roof_span_max_mm`, last sparse layer only).
 - Ironing (`ironing.rs`) is appended to its island's fill and `order_layer` prints it last; `adaptive_layer_height=1`
-  uses `layers::plan_adaptive` (Bambu's variable layer height tool; Bambu's own CLI ignores the option).
+  uses `layers::plan_adaptive` (Bambu's variable layer height tool) on Bambu printers only (`adaptive_layers`): Bambu
+  Studio never adapts from the flag, and other vendors' stock processes set it.
 - The engine works per object where Bambu does: callers that merge a plate pass its objects to
   `nudl_engine::slice_plate(mesh, &[PlateObject], cfg)` (`slice()` is the one-object case). The auto brim is sized per
   object, and `SlicedPrint::leveling_bounds` (Bambu's `first_layer_projection`) is the A1's G29 area.
