@@ -1,0 +1,556 @@
+# nudl's corpus: what is true about it and can be published. Format: synrgs-web's CORPUS.md.
+# Numbers come from the v0.2.1 release (its files and its source), or from runs on the PC and phone below; each
+# says which. How the speed numbers were taken: notes/performance.md. What is never published: rules.md.
+
+[project]
+name = "nudl"
+version = "0.2.1"
+released = 2026-11-27
+license = "AGPL-3.0-or-later"
+platforms = ["Windows 10", "Windows 11", "Android 10 or later (arm64)"]
+printers = ["Bambu Lab A1", "Bambu Lab A1 mini"]
+language = "Rust (edition 2024); interface in Slint, drawn with Skia on wgpu"
+ui_language = "Spanish"
+repo = "https://github.com/breadslicer-app/nudl"
+download = "https://github.com/breadslicer-app/nudl/releases/latest"
+releases = "https://github.com/breadslicer-app/nudl/releases"
+site = "https://nudl.synrgs.tech"
+port_of = "Bambu Studio 02.07.01.62 (https://github.com/bambulab/BambuStudio, AGPL-3.0)"
+status = "in active development; installer and APK on GitHub Releases, not on any store"
+
+# The phone the phone numbers come from. Say "a mid-range Android phone"; name the model only if needed.
+[phone]
+model = "Samsung Galaxy A54 (SM-A546E)"
+os = "Android 16"
+gpu = "Mali-G68, Vulkan"
+
+# The PC the benchmark ran on.
+[pc]
+cpu = "AMD Ryzen 7 5800X, 8 cores / 16 threads"
+memory_gb = 32
+os = "Windows 11 Pro 25H2 (build 26200)"
+disk = "NVMe SSD"
+
+# nudl's own look, for a page that matches it. Breadslicer's palette (apps/gui/ui/kit/theme.slint, dark theme) and
+# the noodles mark (scripts/make_icon.py, ui/main.slint `Mark.noodles`).
+[brand]
+accent = "#E2A750"          # Breadslicer amber: the mark, indicators, the selection
+accent_light_theme = "#B97A1C"
+background = "#111315"      # ground
+chrome = "#171A1D"          # graphite: the icon's tile, the window chrome
+panel = "#15181A"
+card = "#1A1E21"
+border = "#272D32"
+text = "#EEF1F3"
+text_soft = "#C2C9CF"
+text_muted = "#8B959D"
+success = "#5FC08F"         # "OK para imprimir"
+danger = "#F06A6A"
+font = "Noto Sans"
+font_mono = "Consolas"
+icon = "icon.svg"           # three amber waves on a graphite rounded tile
+mark = "mark.svg"           # the waves alone (24 x 24 grid), as in the app's title bar
+mark_path = "M3 7.5 C6 4.5 9 10.5 12 7.5 C15 4.5 18 10.5 21 7.5 M3 12.5 C6 9.5 9 15.5 12 12.5 C15 9.5 18 15.5 21 12.5 M3 17.5 C6 14.5 9 20.5 12 17.5 C15 14.5 18 20.5 21 17.5"
+
+# ---------------------------------------------------------------- the release
+
+[facts.installer_mb]
+value = 37.8
+unit = "MB"
+what = "size of the Windows installer of 0.2.1 as published (37,832,622 bytes), in decimal MB"
+source = "GitHub release v0.2.1, asset nudl-0.2.1-windows-x64-setup.exe (SHA-256 3b45abbe7df43af894ce9481cc15eb30d545b93f011f6095927b416d153431ec)"
+date = 2026-11-27
+
+[facts.apk_mb]
+value = 21.4
+unit = "MB"
+what = "size of the Android APK of 0.2.1 as published (21,402,218 bytes), in decimal MB; the whole slicer and every Bambu system profile are inside"
+source = "GitHub release v0.2.1, asset nudl-0.2.1-android-arm64.apk (SHA-256 11f884a3a35b3ea84ea2f98cecf4024299848970b3f97ddea3417a87da3e3715)"
+date = 2026-11-27
+
+[facts.install_mb]
+value = 121
+unit = "MB"
+what = "disk space of nudl 0.2.1 once installed on Windows: the app, the command line, the daemon, the Visual C++ runtime and the uninstaller"
+source = "du -sm of the install folder after running the 0.2.1 installer"
+date = 2026-11-27
+
+[facts.bambu_studio_install_mb]
+value = 775
+unit = "MB"
+what = "disk space of Bambu Studio 02.07.01.62's install folder on the same PC, for scale; Bambu Studio also does things nudl does not (STEP import, every Bambu printer, Bambu's cloud), and downloads its network plug-in elsewhere"
+source = "du -sm of C:/Program Files/Bambu Studio"
+date = 2026-11-27
+
+[facts.min_android]
+value = 10
+unit = "Android version"
+what = "oldest Android the app installs on (minSdk 29); it also needs a GPU with Vulkan"
+source = "apps/gui/android/AndroidManifest.xml at v0.2.1"
+date = 2026-11-27
+
+[facts.releases]
+value = 3
+unit = "releases"
+what = "published releases: 0.1.0, 0.2.0 and 0.2.1, all on 2026-11-27"
+source = "gh release list --repo breadslicer-app/nudl"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- the code
+
+[facts.rust_lines]
+value = 65704
+unit = "lines"
+what = "lines of Rust in nudl's own crates and apps (crates/, apps/), without blank lines or // comments, tests included; the vendored Breadslicer crates are not counted"
+source = "git ls-files '*.rs' outside libs/ at v0.2.1, counted"
+date = 2026-11-27
+
+[facts.rust_files]
+value = 185
+unit = "files"
+what = "Rust source files in nudl's own crates and apps"
+source = "git ls-files '*.rs' outside libs/ at v0.2.1"
+date = 2026-11-27
+
+[facts.engine_lines]
+value = 25415
+unit = "lines"
+what = "lines of Rust in the slicing engine crate (crates/engine), without blank lines or // comments"
+source = "git ls-files 'crates/engine/**/*.rs' at v0.2.1, counted"
+date = 2026-11-27
+
+[facts.vendored_rust_lines]
+value = 61867
+unit = "lines"
+what = "lines of Rust in the crates vendored from Breadslicer and SoulCrafted Slicer (libs/: mesh formats, 3MF, mesh repair, the base slicer), without blank lines or // comments"
+source = "libs/ at v0.2.1, counted"
+date = 2026-11-27
+
+[facts.slint_lines]
+value = 5134
+unit = "lines"
+what = "lines of Slint interface code written for nudl (app and tray), without blank lines or comments; Breadslicer's interface kit adds 1,187"
+source = "git ls-files '*.slint' at v0.2.1, counted"
+date = 2026-11-27
+
+[facts.java_lines]
+value = 792
+unit = "lines"
+what = "lines of Java in the Android app (file picker and share, the QR scanner's camera, the updater's installer), without blank lines or comments"
+source = "apps/gui/android/**/*.java at v0.2.1, counted"
+date = 2026-11-27
+
+[facts.project_crates]
+value = 21
+unit = "crates"
+what = "crates in the Cargo workspace: 11 of nudl's own, 2 apps (gui, cli) and 8 vendored from Breadslicer"
+source = "Cargo.toml [workspace] members at v0.2.1"
+date = 2026-11-27
+
+[facts.unit_tests]
+value = 2705
+unit = "tests"
+what = "#[test] functions in the workspace, vendored crates included"
+source = "git grep -c '#[test]' over *.rs at v0.2.1"
+date = 2026-11-27
+
+[facts.oracle_cases]
+value = 37
+unit = "cases"
+what = "model and setting combinations compared against Bambu Studio's own output by scripts/oracle_suite.sh (Benchy, brims, every support style, Arachne, painted supports, modifiers and negative volumes)"
+source = "scripts/oracle_suite.sh at v0.2.1"
+date = 2026-11-27
+
+[facts.voronoi_gap_fill_ms]
+value = 435
+unit = "ms"
+what = "CPU time per Benchy that a Voronoi-based gap fill (as Bambu's) cost, which is why nudl's gap fill uses a constrained Delaunay triangulation instead"
+source = "measured when gap fill was ported; recorded in the repository's developer notes"
+date = 2026-11-27
+
+[facts.mimalloc_speedup_pct]
+value = 15
+unit = "%"
+what = "faster slicing with the mimalloc allocator than with the system's, measured when it was adopted"
+source = "the repository's developer notes; apps/*/src/main.rs"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- profiles
+
+[facts.profiles_total]
+value = 2311
+unit = "profiles"
+what = "Bambu's BBL system profiles built into every nudl binary (printer models, machines, processes, filaments), BBL.json 02.07.00.08 as Bambu Studio 02.07.01.62 installs them"
+source = "profiles/bbl-system.gz at v0.2.1, entries counted"
+date = 2026-11-27
+
+[facts.profiles_machine_models]
+value = 14
+unit = "printer models"
+what = "printer models in the bundle"
+source = "profiles/bbl-system.gz at v0.2.1"
+date = 2026-11-27
+
+[facts.profiles_machines]
+value = 148
+unit = "machines"
+what = "machine profiles (printer + nozzle) in the bundle"
+source = "profiles/bbl-system.gz at v0.2.1"
+date = 2026-11-27
+
+[facts.profiles_processes]
+value = 276
+unit = "processes"
+what = "process profiles in the bundle"
+source = "profiles/bbl-system.gz at v0.2.1"
+date = 2026-11-27
+
+[facts.profiles_filaments]
+value = 1873
+unit = "filaments"
+what = "filament profiles in the bundle"
+source = "profiles/bbl-system.gz at v0.2.1"
+date = 2026-11-27
+
+[facts.profile_bundle_kb]
+value = 149
+unit = "KB"
+what = "size of the bundle of all 2,311 profiles, minified and gzipped (152,885 bytes, in KiB)"
+source = "profiles/bbl-system.gz at v0.2.1"
+date = 2026-11-27
+
+[facts.profile_bundle_raw_mb]
+value = 2.9
+unit = "MB"
+what = "the same profiles as minified JSON before gzip (2,884,272 bytes)"
+source = "profiles/bbl-system.gz at v0.2.1, decompressed"
+date = 2026-11-27
+
+[facts.printer_nozzles]
+value = 4
+unit = "nozzles"
+what = "nozzle sizes offered for each printer (0.2, 0.4, 0.6, 0.8 mm)"
+source = "nudl profiles list machine, v0.2.1"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- the daemon (from the source of v0.2.1)
+
+[facts.pairing_secret_bits]
+value = 128
+unit = "bits"
+what = "random secret in a pairing ticket (16 bytes from the system's secure random source)"
+source = "crates/bridge/src/remote/server.rs (random_secret) at v0.2.1"
+date = 2026-11-27
+
+[facts.pairing_ttl_min]
+value = 10
+unit = "minutes"
+what = "how long a pairing ticket is good for; it is good for one phone only"
+source = "crates/bridge/src/protocol.rs (PAIRING_TTL_SECS = 600) at v0.2.1"
+date = 2026-11-27
+
+[facts.pairing_max_failures]
+value = 5
+unit = "tries"
+what = "wrong secrets that cancel an open pairing ticket"
+source = "crates/bridge/src/remote/server.rs (MAX_FAILURES) at v0.2.1"
+date = 2026-11-27
+
+[facts.relay_host]
+value = "use1-1.relay.n0.iroh.link"
+what = "the one iroh relay the daemon uses by default: a public relay run by n0, the makers of iroh, in North America east; it can be changed with `nudl bridge relay URL`"
+source = "crates/bridge/src/remote/mod.rs (DEFAULT_RELAY) at v0.2.1"
+date = 2026-11-27
+
+[facts.iroh_version]
+value = "1.5"
+what = "the iroh version (QUIC with TLS 1.3 through rustls on ring)"
+source = "crates/bridge/Cargo.toml at v0.2.1"
+date = 2026-11-27
+
+[facts.local_port]
+value = 47118
+unit = "TCP port"
+what = "the daemon's port for programs on the same PC, bound to 127.0.0.1 only"
+source = "crates/bridge/src/local.rs (DEFAULT_PORT) at v0.2.1"
+date = 2026-11-27
+
+[facts.mqtt_port]
+value = 8883
+unit = "TCP port"
+what = "the printer's MQTT over TLS (state, commands, print start)"
+source = "crates/send/src/lib.rs (MQTT_PORT) at v0.2.1"
+date = 2026-11-27
+
+[facts.ftps_port]
+value = 990
+unit = "TCP port"
+what = "the printer's FTPS with implicit TLS (upload to the SD card, its file list)"
+source = "crates/send/src/lib.rs (FTPS_PORT) at v0.2.1"
+date = 2026-11-27
+
+[facts.camera_port]
+value = 6000
+unit = "TCP port"
+what = "the A1's camera stream over TLS"
+source = "crates/send/src/camera.rs (CAMERA_PORT) at v0.2.1"
+date = 2026-11-27
+
+[facts.a1_mqtt_clients]
+value = 4
+unit = "clients"
+what = "LAN MQTT clients an A1 takes at once (Bambu Studio and Bambu Handy count); a fifth gets no TLS answer. The daemon uses one per printer for every client"
+source = "measured on an A1 with firmware 01.07.02.00 (crates/send/examples/mqtt_clients.rs, read-only)"
+date = 2026-11-26
+
+[facts.camera_lan_fps]
+value = 0.4
+unit = "frames/s"
+what = "frames per second the A1's LAN camera sends while idle: 1536 x 1080 JPEG, about 100 KB each"
+source = "measured on an A1 with firmware 01.07.02.00 (crates/send/examples/camera_rate.rs, read-only)"
+date = 2026-11-26
+
+[facts.camera_relay_max_fps]
+value = 2
+unit = "frames/s"
+what = "cap on camera frames the daemon sends to a phone through the relay"
+source = "crates/bridge/src/camera.rs (RELAY_MAX_FPS) at v0.2.1"
+date = 2026-11-27
+
+[facts.max_job_mb]
+value = 256
+unit = "MiB"
+what = "largest sliced job the daemon accepts from a client"
+source = "crates/bridge/src/protocol.rs (MAX_PACKAGE) at v0.2.1"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- the phone (one run each, from the app's log)
+
+[facts.phone_first_frame_ms]
+value = 381
+unit = "ms"
+what = "cold start of the 0.2.1 app to its first frame on a mid-range Android phone (one run)"
+source = "adb logcat -s nudl, 'first frame 381 ms after start', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_slice_arch_ms]
+value = 36
+unit = "ms"
+what = "slicing the app's built-in example (an arch, 4,741 toolpath segments) with the default A1 profiles on a mid-range Android phone (one run)"
+source = "adb logcat -s nudl, 'slice 36 ms', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_open_preview_ms]
+value = 206
+unit = "ms"
+what = "opening that example to its first toolpath preview on the phone, including the app's 150 ms wait after a change (one run)"
+source = "adb logcat -s nudl, 'open → first preview 206 ms', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_pair_ms]
+value = 2647
+unit = "ms"
+what = "pairing the phone with the PC's daemon by QR code, from the scan to paired (one run)"
+source = "adb logcat -s nudl, 'remote: paired ... in 2647 ms', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_connect_direct_ms]
+value = 1369
+unit = "ms"
+what = "the phone's first connection to the daemon right after pairing, which iroh made direct (no relay) (one run)"
+source = "adb logcat -s nudl, 'remote: connected ... in 1369 ms (direct)', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_send_s]
+value = 47.8
+unit = "s"
+what = "sending a job sliced on the phone until the A1 accepted it: phone to PC over iroh, PC to the printer's SD card over FTPS, the start command and the printer's answer (one run)"
+source = "adb logcat -s nudl, 'remote: sent ... (413 KB) in 47802 ms: Accepted', v0.2.1 release build"
+date = 2026-11-27
+
+[facts.phone_send_kb]
+value = 413
+unit = "KB"
+what = "size of that job (.gcode.3mf of the built-in example)"
+source = "the same log line"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- parity with Bambu Studio (Benchy)
+# nudl compare of Bambu Studio 02.07.01.62's command line against nudl 0.2.1: data/compare-benchy.json.
+
+[facts.parity_benchy_layers]
+value = 240
+unit = "layers"
+what = "layers of the Benchy in both Bambu Studio's and nudl's output (identical count)"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_start_gcode_lines]
+value = 442
+unit = "lines"
+what = "lines of start G-code, identical in Bambu Studio's and nudl's Benchy"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_time_bambu_s]
+value = 2968
+unit = "s"
+what = "Bambu Studio's estimated print time for the Benchy (49 min 28 s), its command line with its x/y acceleration clamp of 6000 mm/s²"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_time_nudl_s]
+value = 3103
+unit = "s"
+what = "nudl's estimated print time for the same Benchy and settings (51 min 43 s)"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_time_pct]
+value = 4.6
+unit = "%"
+what = "how much longer nudl's time estimate is than Bambu Studio's for the Benchy"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_filament_bambu_g]
+value = 11.68
+unit = "g"
+what = "filament of Bambu Studio's Benchy, read from its G-code by nudl compare"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_filament_nudl_g]
+value = 11.66
+unit = "g"
+what = "filament of nudl's Benchy, read the same way"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_filament_pct]
+value = -0.1
+unit = "%"
+what = "nudl's filament use relative to Bambu Studio's for the Benchy"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_retractions_bambu]
+value = 1961
+unit = "retractions"
+what = "retractions in Bambu Studio's Benchy"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_retractions_nudl]
+value = 2119
+unit = "retractions"
+what = "retractions in nudl's Benchy"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+[facts.parity_benchy_retractions_pct]
+value = 8.1
+unit = "%"
+what = "how many more retractions nudl makes than Bambu Studio on the Benchy (where Bambu Studio does better)"
+source = "data/compare-benchy.json"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- the recorded slice
+
+[facts.toolpaths_paths]
+value = 5818
+unit = "paths"
+what = "extrusion paths in the recorded Benchy slice, data/benchy-toolpaths.json"
+source = "data/benchy-toolpaths.json (scripts/web_toolpaths.py)"
+date = 2026-11-27
+
+[facts.toolpaths_points]
+value = 73326
+unit = "points"
+what = "points in those paths, arcs sampled within 0.02 mm, quantised to 0.05 mm"
+source = "data/benchy-toolpaths.json"
+date = 2026-11-27
+
+[facts.toolpaths_json_kb]
+value = 463
+unit = "KB"
+what = "size of data/benchy-toolpaths.json (474,210 bytes, in KiB)"
+source = "data/benchy-toolpaths.json"
+date = 2026-11-27
+
+[facts.toolpaths_gzip_kb]
+value = 119
+unit = "KB"
+what = "the same file gzipped (122,116 bytes, in KiB), about what a server sends compressed"
+source = "gzip -9 of data/benchy-toolpaths.json"
+date = 2026-11-27
+
+# ---------------------------------------------------------------- media
+
+[media.icon]
+file = "icon.svg"
+what = "nudl's icon: three amber noodles (waves) on a graphite rounded tile, from scripts/make_icon.py's geometry"
+
+[media.icon_png]
+file = "icon-256.png"
+what = "the same icon as the app ships it, 256 x 256 PNG (apps/gui/ui/images/nudl.png)"
+
+[media.mark]
+file = "mark.svg"
+what = "the noodles mark alone, amber, as in the app's title bar"
+
+[media.desktop_model]
+file = "desktop-model.png"
+what = "the desktop app with a 3DBenchy on the A1's plate, Lite settings and the result card (time, grams, layers, OK to print); 1600 x 960"
+
+[media.desktop_toolpaths]
+file = "desktop-toolpaths.png"
+what = "the toolpath view of that Benchy cut at layer 120 of 240, coloured by feature; 1600 x 960"
+
+[media.desktop_plate_paths]
+file = "desktop-plate-paths.png"
+what = "three Benchys on one plate, sliced, toolpaths of every layer; 1600 x 960"
+
+[media.desktop_two_filaments]
+file = "desktop-two-filaments.png"
+what = "the same plate with two AMS filaments (one Benchy red), coloured by filament, 240 filament changes in the result; 1600 x 960"
+
+[media.desktop_paint_supports]
+file = "desktop-paint-supports.png"
+what = "the support brush on a Benchy: force (red) and block (blue) strokes painted on the model, the painter's panel open; 1600 x 960"
+
+[media.phone_model]
+file = "phone-lite.png"
+what = "the phone layout with a Benchy and the settings panel; drawn by the desktop build in its 412 x 892 phone window, the same interface code the APK runs"
+
+[media.phone_toolpaths]
+file = "phone-paths.png"
+what = "the phone layout's toolpath view of the Benchy at layer 120; 412 x 892, phone window of the desktop build"
+
+[media.phone_fill_bed]
+file = "phone-filled.png"
+what = "the phone layout after 'fill the bed': 20 Benchys arranged, with the move and turn handles; 412 x 892"
+
+[media.phone_pair]
+file = "phone-printers.png"
+what = "the phone's Impresoras tab before pairing: 'Leer QR' to scan the PC's code; 412 x 892"
+
+[media.phone_printer_idle]
+file = "phone-remote-idle.png"
+what = "the phone's Impresoras tab paired to a PC, a printer idle, the SD card's files; made-up states from the app's screenshot mode (no real printer); 412 x 892"
+
+[media.phone_printer_printing]
+file = "phone-remote-printing.png"
+what = "a printer printing as the phone shows it: progress, layer, time left, temperatures, an HMS warning, pause and stop, speed, light; made-up states (no real printer), reached through the relay; 412 x 892"
+
+[media.phone_camera]
+file = "phone-remote-camera.png"
+what = "the camera panel on the phone; the frame is a stand-in image from the screenshot mode, not a real camera picture; 412 x 892"
+
+[media.phone_send]
+file = "phone-remote-send.png"
+what = "sending the sliced job from the phone: the printer's switches (levelling, vibration and flow calibration, timelapse) and the upload's progress; made-up printer; 412 x 892"
+
+[media.tray_panel]
+file = "tray-panel.png"
+what = "the daemon's tray panel on Windows: a pairing QR code (blurred here: a live ticket holds the PC's name and LAN addresses), no printers saved, reachable through the relay, nobody connected; taken from a throwaway daemon with an empty settings folder. The header's 'nudl 0.1.0' is the tray's own crate version, shown by mistake in 0.2.1; 720 x 1338 (2x)"

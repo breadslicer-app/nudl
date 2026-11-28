@@ -1,0 +1,14 @@
+# nudl 0.2.1 (release build) on a mid-range Android phone (facts.toml [phone]), lines from `adb logcat -s nudl`
+# during normal use on 2026-11-27, one run each. The PC's name is replaced by <PC>; the model is the app's built-in
+# example (an arch, scripts/make_test_models.py). Not a benchmark: no repeated runs.
+event,value_ms,detail,log_line
+first_frame,381,cold start to the first frame,"[nudl-gui] first frame 381 ms after start"
+gpu_ready,47,Mali-G68 on Vulkan,"[nudl-gui] gpu Mali-G68 (Vulkan) ready 47 ms after start"
+paired,2647,QR scan to paired,"[nudl-gui] remote: paired with <PC> in 2647 ms"
+connected,1369,first connection after pairing (direct),"[nudl-gui] remote: connected to <PC> in 1369 ms (direct)"
+load_model,8,built-in example (arch),"[nudl-gui] loaded nudl-sample.stl (1 object(s)) in 8 ms"
+slice,36,arch with the default A1 profiles; 4741 segments,"[nudl-gui] change → preview 197 ms (debounce 150 ms, merge 0 ms, slice 36 ms, preview mesh 2 ms, upload 3 ms; 4741 segments)"
+open_to_first_preview,206,includes the 150 ms debounce,"[nudl-gui] open → first preview 206 ms"
+export,34,.gcode.3mf written in memory,"[nudl-gui] export 34 ms, check 9 ms: OK to print"
+check,9,nudl check of that package,"[nudl-gui] export 34 ms, check 9 ms: OK to print"
+send_until_accepted,47802,"413 KB job: phone to PC over iroh, PC to the A1 over FTPS, start, the printer's answer","[nudl-gui] remote: sent Arco (ejemplo).gcode.3mf (413 KB) in 47802 ms: Accepted"

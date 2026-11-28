@@ -1,0 +1,186 @@
+{
+ "about": "nudl compare of 3DBenchy: Bambu Studio 02.07.01.62's command line (the reference) against nudl 0.2.1 (the candidate), same profiles (Bambu Lab A1 0.4 nozzle, 0.20mm Standard @BBL A1, Bambu PLA Basic @BBL A1), Cool Plate, and nudl sliced with x/y acceleration 6000 as Bambu's command line clamps it. 'change' is nudl relative to Bambu; 'worse'/'better' are the compare tool's own words.",
+ "date": "2026-11-27",
+ "model": "3DBenchy (CC0 1.0)",
+ "must_match": {
+  "printer model": "same: Bambu Lab A1",
+  "nozzle diameter": "same: 0.4",
+  "filament type": "same: PLA",
+  "bed type": "same: Cool Plate",
+  "layer count": "same: 240",
+  "first layer height": "same: 0.2",
+  "start G-code": "same: 442 lines, identical",
+  "end G-code": "DIFFERENT [warning]: reference 119 lines / candidate 119 lines, 1 differ; first at line 6: \"G1 X0 Y128 F18000\" vs \"G1 X0 Y127.999 F18000\""
+ },
+ "package_entries_only_bambu_has": [
+  "Metadata/top_1.png",
+  "Metadata/pick_1.png",
+  "3D/_rels/3dmodel.model.rels",
+  "3D/Objects/object_1.model",
+  "Metadata/cut_information.xml",
+  "Metadata/filament_sequence.json"
+ ],
+ "metrics": [
+  {
+   "metric": "estimated time s",
+   "bambu": 2967.0,
+   "nudl": 3103.0,
+   "change": "+4.6% worse",
+   "per_feature": false
+  },
+  {
+   "metric": "model time s",
+   "bambu": 2592.0,
+   "nudl": 2709.0,
+   "change": "+4.5% worse",
+   "per_feature": false
+  },
+  {
+   "metric": "filament g",
+   "bambu": 11.68,
+   "nudl": 11.66,
+   "change": "-0.1%",
+   "per_feature": false
+  },
+  {
+   "metric": "filament m",
+   "bambu": 3.85,
+   "nudl": 3.85,
+   "change": "-0.1%",
+   "per_feature": false
+  },
+  {
+   "metric": "extrusion path m",
+   "bambu": 118.38,
+   "nudl": 117.83,
+   "change": "-0.5%",
+   "per_feature": false
+  },
+  {
+   "metric": "travel m",
+   "bambu": 116.93,
+   "nudl": 115.09,
+   "change": "-1.6% better",
+   "per_feature": false
+  },
+  {
+   "metric": "retractions",
+   "bambu": 1961.0,
+   "nudl": 2119.0,
+   "change": "+8.1% worse",
+   "per_feature": false
+  },
+  {
+   "metric": "z-hops",
+   "bambu": 1961.0,
+   "nudl": 2119.0,
+   "change": "+8.1% worse",
+   "per_feature": false
+  },
+  {
+   "metric": "arcs (G2/G3)",
+   "bambu": 11157.0,
+   "nudl": 9214.0,
+   "change": "-17.4%",
+   "per_feature": false
+  },
+  {
+   "metric": "max flow mm³/s",
+   "bambu": 20.63,
+   "nudl": 20.62,
+   "change": "=",
+   "per_feature": false
+  },
+  {
+   "metric": "G-code lines",
+   "bambu": 127738.0,
+   "nudl": 125826.0,
+   "change": "-1.5% better",
+   "per_feature": false
+  },
+  {
+   "metric": "G-code size KB",
+   "bambu": 2915.0,
+   "nudl": 2909.0,
+   "change": "-0.2% better",
+   "per_feature": false
+  },
+  {
+   "metric": "package size KB",
+   "bambu": 3224.0,
+   "nudl": 1316.0,
+   "change": "-59.2% better",
+   "per_feature": false
+  },
+  {
+   "metric": "Bottom surface mm³",
+   "bambu": 41.11,
+   "nudl": 40.78,
+   "change": "-0.8%",
+   "per_feature": true
+  },
+  {
+   "metric": "Bridge mm³",
+   "bambu": 574.72,
+   "nudl": 596.52,
+   "change": "+3.8%",
+   "per_feature": true
+  },
+  {
+   "metric": "Floating vertical shell mm³",
+   "bambu": 454.95,
+   "nudl": 393.58,
+   "change": "-13.5%",
+   "per_feature": true
+  },
+  {
+   "metric": "Gap infill mm³",
+   "bambu": 555.88,
+   "nudl": 539.51,
+   "change": "-2.9%",
+   "per_feature": true
+  },
+  {
+   "metric": "Inner wall mm³",
+   "bambu": 2396.0,
+   "nudl": 2395.0,
+   "change": "=",
+   "per_feature": true
+  },
+  {
+   "metric": "Internal solid infill mm³",
+   "bambu": 1144.0,
+   "nudl": 1204.0,
+   "change": "+5.2%",
+   "per_feature": true
+  },
+  {
+   "metric": "Outer wall mm³",
+   "bambu": 2413.0,
+   "nudl": 2413.0,
+   "change": "=",
+   "per_feature": true
+  },
+  {
+   "metric": "Overhang wall mm³",
+   "bambu": 15.12,
+   "nudl": 14.4,
+   "change": "-4.7%",
+   "per_feature": true
+  },
+  {
+   "metric": "Sparse infill mm³",
+   "bambu": 1278.0,
+   "nudl": 1273.0,
+   "change": "-0.4%",
+   "per_feature": true
+  },
+  {
+   "metric": "Top surface mm³",
+   "bambu": 393.6,
+   "nudl": 383.89,
+   "change": "-2.5%",
+   "per_feature": true
+  }
+ ]
+}

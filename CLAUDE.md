@@ -160,6 +160,10 @@ Fast FDM slicer for Bambu Lab printers (A1 and A1 mini). Rust 2024, AGPL-3.0-or-
   (rqrr misses blurred frames); the desktop's `--phone` decodes a picked PNG/JPG; shots `phone-scan-*.png`. With the screen
   off Android cuts the app's network (Doze): test pairing and the live tab with the phone awake and nudl in front.
 - How many MQTT clients a printer takes: `cargo run -p nudl-send --example mqtt_clients -- [N] [seconds]` (read-only).
+- Web corpus for nudl.synrgs.tech: `web/` (format: synrgs-web's CORPUS.md; `web/rules.md` rules over everything,
+  everything there is public). Speed vs Bambu: `python -I scripts/web_bench.py <repo> <nudl.exe> <out> 7 [models dir]`
+  on an idle PC (→ `web/data/bench.json`); replay data: `scripts/web_toolpaths.py <benchy.gcode> <out.json>`.
+  Screenshots for it: run the app with `APPDATA` set to an empty temp dir (no saved printers or presets show).
 - Roadmap: one Markdown issue per file in `docs/issues/` (index and the LAN send test guide in its README); close one by
   deleting its file in the fixing commit. To GitHub: `python -I scripts/issues_to_github.py --repo OWNER/REPO [--yes]`.
 
