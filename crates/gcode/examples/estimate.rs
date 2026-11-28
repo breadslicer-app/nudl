@@ -30,8 +30,22 @@ fn main() {
     let end = text
         .find("; MACHINE_END_GCODE_START")
         .map_or(0.0, |a| nudl_gcode::estimate_gcode_time(&text[a..], &raw));
+    if std::env::var_os("ESTIMATE_PROGRESS").is_some() {
+        // Debug: our time at each of the file's own `M73 P` progress marks.
+        let mut last = -1i64;
+        let mut at = 0usize;
+        for line in text.split_inclusive('\n') {
+            if let Some(p) = line.strip_prefix("M73 P").and_then(|r| r.split_whitespace().next()?.parse::<i64>().ok())
+                && p != last
+            {
+                last = p;
+                println!("{p} {:.0}", nudl_gcode::estimate_gcode_time(&text[..at], &raw));
+            }
+            at += line.len();
+        }
+    }
     println!(
-        "{path}: {total:.0} s total ({:.1} min), start block {start:.0} s, end block {end:.0} s  [{:.1?}]",
+        "{path}: {total:.4} s total ({:.1} min), start block {start:.0} s, end block {end:.0} s  [{:.1?}]",
         total / 60.0,
         t0.elapsed()
     );

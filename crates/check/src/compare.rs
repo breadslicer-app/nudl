@@ -94,10 +94,18 @@ impl Comparison {
 /// Compares `candidate` against `reference`.
 #[must_use]
 pub fn compare(reference: Report, candidate: Report) -> Comparison {
+    compare_within(reference, candidate, 0.0)
+}
+
+/// [`compare`], with start and end G-code lines that differ only in their
+/// numbers, each by at most `rounding`, counted as the same (a leveling
+/// area or a park move a fraction of a millimetre off).
+#[must_use]
+pub fn compare_within(reference: Report, candidate: Report, rounding: f64) -> Comparison {
     let (r, c) = (&reference.gcode, &candidate.gcode);
     let mut must = Vec::new();
-    let (start_same, start_desc) = block_diff(&r.start_block, &c.start_block);
-    let (end_same, end_desc) = block_diff(&r.end_block, &c.end_block);
+    let (start_same, start_desc) = block_diff(&r.start_block, &c.start_block, rounding);
+    let (end_same, end_desc) = block_diff(&r.end_block, &c.end_block, rounding);
     let mut item = |name, a: String, b: String, severity| {
         let same = match name {
             "start G-code" => start_same,
@@ -333,15 +341,22 @@ pub fn compare(reference: Report, candidate: Report) -> Comparison {
 
 /// Whether 2 blocks are identical, and a short description of the
 /// candidate's block.
-fn block_diff(a: &[String], b: &[String]) -> (bool, String) {
+fn block_diff(a: &[String], b: &[String], rounding: f64) -> (bool, String) {
     if a == b {
         return (true, format!("{} lines, identical", b.len()));
     }
-    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count() + a.len().abs_diff(b.len());
+    let close = |x: &String, y: &String| {
+        x == y || (rounding > 0.0 && (same_but_numbers(x, y, rounding) || same_object_define(x, y, rounding)))
+    };
+    if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| close(x, y)) {
+        let n = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        return (true, format!("{} lines, identical but {n} within {rounding} in their numbers", b.len()));
+    }
+    let differing = a.iter().zip(b).filter(|(x, y)| !close(x, y)).count() + a.len().abs_diff(b.len());
     let first = a
         .iter()
         .zip(b)
-        .position(|(x, y)| x != y)
+        .position(|(x, y)| !close(x, y))
         .unwrap_or(a.len().min(b.len()));
     let show = |v: &[String]| v.get(first).map_or("(end)".to_owned(), Clone::clone);
     (
@@ -354,6 +369,33 @@ fn block_diff(a: &[String], b: &[String]) -> (bool, String) {
             show(b)
         ),
     )
+}
+
+/// Whether 2 Klipper `EXCLUDE_OBJECT_DEFINE` lines define the object at the
+/// same centre (within `tol`): the name is the model file's and the polygon
+/// the hull's own sampling, neither is motion.
+fn same_object_define(x: &str, y: &str, tol: f64) -> bool {
+    let centre = |l: &str| -> Option<(f64, f64)> {
+        let rest = l.strip_prefix("EXCLUDE_OBJECT_DEFINE ")?;
+        let c = rest.split_ascii_whitespace().find_map(|w| w.strip_prefix("CENTER="))?;
+        let (a, b) = c.split_once(',')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    };
+    matches!((centre(x), centre(y)), (Some(a), Some(b)) if (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol)
+}
+
+/// Whether 2 G-code lines have the same words, numbers within `tol`.
+fn same_but_numbers(x: &str, y: &str, tol: f64) -> bool {
+    let (wx, wy): (Vec<&str>, Vec<&str>) = (x.split_ascii_whitespace().collect(), y.split_ascii_whitespace().collect());
+    wx.len() == wy.len()
+        && wx.iter().zip(&wy).all(|(p, q)| {
+            p == q || {
+                let (kp, vp) = p.split_at(p.find(|c: char| c == '-' || c == '.' || c.is_ascii_digit()).unwrap_or(p.len()));
+                let (kq, vq) = q.split_at(q.find(|c: char| c == '-' || c == '.' || c.is_ascii_digit()).unwrap_or(q.len()));
+                kp == kq
+                    && matches!((vp.parse::<f64>(), vq.parse::<f64>()), (Ok(a), Ok(b)) if (a - b).abs() <= tol + 1e-9)
+            }
+        })
 }
 
 /// The check of one file, as terminal text.

@@ -17,6 +17,7 @@ use nudl_gcode::WriterOptions;
 const WRITER_OPTIONS: WriterOptions = WriterOptions {
     timelapse: true,
     end_lift: Some(15.0),
+    objects: Vec::new(),
 };
 use rayon::prelude::*;
 use nudl_model::WorldMesh;
@@ -269,7 +270,20 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                     flush: &m.flush,
                 },
             ),
-            _ => nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &WRITER_OPTIONS, &job.name),
+            _ => {
+                // Klipper's object label for a plate of one object.
+                let options = WriterOptions {
+                    objects: match (job.objects.as_slice(), job.meshes.as_slice()) {
+                        ([o], [w]) => vec![nudl_gcode::ObjectLabel {
+                            name: o.name.clone(),
+                            hull: nudl_model::footprint_of(&w.mesh).hull,
+                        }],
+                        _ => Vec::new(),
+                    },
+                    ..WRITER_OPTIONS
+                };
+                nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &options, &job.name)
+            }
         };
         let exported = match exported {
             Ok(e) => e,
@@ -280,7 +294,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
         };
         let export_ms = ms(t);
         let t = Instant::now();
-        let (ok, finding) = match nudl_check::check_bytes(&exported.package) {
+        // Bambu Lab's printers take the .gcode.3mf; others a plain .gcode,
+        // as Bambu Studio exports for them.
+        let bytes = if nudl_profile::is_bambu_machine(&job.raw) { exported.package } else { exported.gcode.gcode.clone() };
+        let (ok, finding) = match nudl_check::check_bytes(&bytes) {
             Ok(report) => {
                 let mut issues = report.issues.clone();
                 issues.sort_by_key(|i| std::cmp::Reverse(i.severity));
@@ -305,7 +322,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             }),
             changes: s.tool_changes,
             layers: s.layer_count,
-            package: Arc::new(exported.package),
+            package: Arc::new(bytes),
             ok,
             finding,
             export_ms,

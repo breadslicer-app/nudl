@@ -26,6 +26,9 @@ pub struct Limits {
     pub first_layer_height: f64,
     pub printer_model: String,
     pub bed_type: String,
+    /// `gcode_flavor`: Klipper also takes its extended commands
+    /// (`PRINT_START`, `SET_VELOCITY_LIMIT`, `EXCLUDE_OBJECT_START`...).
+    pub gcode_flavor: String,
 }
 
 /// Below this nozzle target (°C) firmware refuses to extrude, or the
@@ -48,6 +51,7 @@ impl Default for Limits {
             first_layer_height: 0.2,
             printer_model: String::new(),
             bed_type: String::new(),
+            gcode_flavor: "marlin".into(),
         }
     }
 }
@@ -126,6 +130,7 @@ impl Limits {
             first_layer_height: first_num("initial_layer_print_height", d.first_layer_height),
             printer_model: first_str("printer_model", ""),
             bed_type: first_str("curr_bed_type", ""),
+            gcode_flavor: first_str("gcode_flavor", "marlin"),
         }
     }
 
@@ -257,6 +262,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
         .unwrap_or_else(|| Limits::from_config_block(&a.config));
     let lim = a.limits.clone();
     let area = lim.filament_area();
+    let klipper = lim.gcode_flavor == "klipper";
 
     let mut f = Findings::default();
     let mut part = Part::Before;
@@ -336,7 +342,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
         }
         let mut words = code_part.split_ascii_whitespace();
         let cmd = words.next().unwrap_or("");
-        if !valid_command(cmd) {
+        if !valid_command(cmd) && !(klipper && klipper_command(cmd)) {
             f.add(Severity::Error, "bad-command", || {
                 format!("line {lineno}: {code_part:?} is not a G-code command")
             });
@@ -560,6 +566,32 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                     bed_target = s;
                 }
             }
+            // A Klipper macro or extended command: the temperatures it passes
+            // (`PRINT_START EXTRUDER=220 BED=60`, `SET_HEATER_TEMPERATURE
+            // HEATER=extruder TARGET=220`). A start macro that passes none
+            // heats from its own config: taken as hot.
+            _ if klipper && !valid_command(cmd) => {
+                let mut heater = "";
+                for w in words {
+                    let Some((k, v)) = w.split_once('=') else { continue };
+                    let k = k.to_ascii_uppercase();
+                    if k == "HEATER" {
+                        heater = if v.eq_ignore_ascii_case("extruder") { "nozzle" } else if v.to_ascii_lowercase().contains("bed") { "bed" } else { "" };
+                        continue;
+                    }
+                    let Ok(t) = v.parse::<f64>() else { continue };
+                    match k.as_str() {
+                        "EXTRUDER" | "EXTRUDER_TEMP" | "EXTRUDER_TEMPERATURE" | "HOTEND" | "HOTEND_TEMP" | "NOZZLE" | "NOZZLE_TEMP" | "TOOL_TEMP" => nozzle_target = t,
+                        "BED" | "BED_TEMP" | "BED_TEMPERATURE" => bed_target = t,
+                        "TARGET" if heater == "nozzle" => nozzle_target = t,
+                        "TARGET" if heater == "bed" => bed_target = t,
+                        _ => {}
+                    }
+                }
+                if part == Part::Start && nozzle_target < MIN_EXTRUDE_TEMP && cmd.contains("START") {
+                    nozzle_target = MIN_EXTRUDE_TEMP;
+                }
+            }
             "M201" | "M203" | "M204" | "M205" => check_machine_limit(cmd, words, lineno, &mut f),
             "M1004" if part == Part::Body && param(words.clone(), 'S') == Some(5.0) => a.timelapse_frames += 1,
             "M106" => {
@@ -731,6 +763,13 @@ fn param<'a>(words: impl Iterator<Item = &'a str>, key: char) -> Option<f64> {
 
 /// `G1`, `M1002`, `M620.1`, `T1000`: a letter and a number, optionally with
 /// a sub-code.
+/// A Klipper extended command or macro name (`SET_VELOCITY_LIMIT`,
+/// `PRINT_START`): letters, digits and `_`, starting with a letter.
+fn klipper_command(cmd: &str) -> bool {
+    cmd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && cmd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn valid_command(cmd: &str) -> bool {
     let mut chars = cmd.chars();
     let Some(first) = chars.next() else {
@@ -992,6 +1031,9 @@ fn read_header_line(c: &str, h: &mut Header) {
             .split_once("; total estimated time:")
             .unwrap_or((rest, ""));
         h.model_time_s = parse_duration(model);
+        h.total_time_s = parse_duration(total);
+    } else if let Some(total) = c.strip_prefix("estimated printing time (normal mode) =") {
+        // Bambu Studio's header for printers other than its own.
         h.total_time_s = parse_duration(total);
     } else if let Some(v) = c.strip_prefix("total layer number:") {
         h.total_layers = v.trim().parse().ok();

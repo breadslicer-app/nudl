@@ -23,11 +23,12 @@ use nudl_geom::{Paths, Point};
 use nudl_profile::{PrintConfig, RawConfig};
 
 use crate::arc;
+use crate::flavor::{Flavor, Machine, sets_temperature};
 
 mod multi_state;
 use multi_state::{MultiState, add_e};
 use crate::num::{push_comment_num, push_fixed, push_nm};
-use crate::planner::{Block, Limits, plan};
+use crate::planner::{AxisLimits, Block, Limits, plan_blocks};
 use crate::travel::{
     LayerIndex, Lift, Rules, SLOPE_DEG, ZHopType, is_wall, over_overhang, spiral_offset,
 };
@@ -41,6 +42,57 @@ pub struct WriterOptions {
     /// the machine end G-code's own lift (the A1's: 100 mm, at 10 mm/s,
     /// before parking). `None` keeps the profile's G-code as it is.
     pub end_lift: Option<f64>,
+    /// The plate's objects, named, for Klipper's object labels
+    /// (`EXCLUDE_OBJECT_*`, with the profile's `exclude_object`). Only a
+    /// plate of one object is labelled: the toolpaths do not say which
+    /// object each path is of.
+    pub objects: Vec<ObjectLabel>,
+}
+
+/// An object of the plate as Klipper's `EXCLUDE_OBJECT_DEFINE` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectLabel {
+    /// Its name (the model file's, or the 3MF object's).
+    pub name: String,
+    /// Its footprint (the XY convex hull of its mesh), bed coordinates, mm.
+    pub hull: Vec<[f64; 2]>,
+}
+
+impl ObjectLabel {
+    /// Bambu's `get_instance_name`: spaces become `_`, then its object and
+    /// copy ids.
+    fn klipper_name(&self) -> String {
+        format!("{}_id_0_copy_0", self.name.replace(' ', "_"))
+    }
+
+    /// `EXCLUDE_OBJECT_DEFINE NAME=.. CENTER=x,y POLYGON=[[x,y],...]` (Bambu's
+    /// `set_object_info`: the hull's bounding box centre, the hull closed).
+    fn define(&self) -> String {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &self.hull {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let g = |v: f64| {
+            let mut s = String::new();
+            format_g(v, &mut s);
+            s
+        };
+        let mut out = format!(
+            "EXCLUDE_OBJECT_DEFINE NAME={} CENTER={},{} POLYGON=[",
+            self.klipper_name(),
+            g((lo[0] + hi[0]) / 2.0),
+            g((lo[1] + hi[1]) / 2.0)
+        );
+        for p in self.hull.iter().chain(self.hull.first()) {
+            out.push_str(&format!("[{},{}],", g(p[0]), g(p[1])));
+        }
+        out.pop();
+        out.push_str("]\n");
+        out
+    }
 }
 
 impl Default for WriterOptions {
@@ -48,6 +100,7 @@ impl Default for WriterOptions {
         Self {
             timelapse: true,
             end_lift: None,
+            objects: Vec::new(),
         }
     }
 }
@@ -197,10 +250,14 @@ enum Op {
     Width(f64),
     /// Extrusion speed for the next moves, mm/s (`G1 F...`).
     Speed(f64),
-    /// `M204 S...`.
+    /// `M204 S...` (as the flavor writes it).
     Accel(f64),
+    /// Classic jerk (`M205 X.. Y..`, Klipper's square corner velocity).
+    Jerk(f64),
     /// Part fan, 0..=255; set after the layer is timed.
     Fan(f64),
+    /// The auxiliary fan (`M106 P2`), percent.
+    AuxFan(i64),
     Move(Move),
     /// Time of the custom G-code just written, s.
     CustomTime(f64),
@@ -261,6 +318,11 @@ struct Ctx<'a> {
     smooth_k: f64,
     /// What the estimate adds for leveling and filament changes.
     machine_times: MachineTimes,
+    /// The printer: Bambu's or not, its firmware flavor.
+    machine: Machine,
+    /// The acceleration in force before any is written: `default_acceleration`,
+    /// else (none set: the firmware's) the machine's limit, as Bambu times it.
+    accel0: f64,
 }
 
 /// Builds the ops of one layer, tracking the nozzle.
@@ -287,6 +349,8 @@ struct LayerBuilder<'c, 'a, 'p> {
     feature: Option<Role>,
     width: f64,
     accel: f64,
+    /// Jerk last written, 0 = none yet.
+    jerk: f64,
     fan_idx: usize,
     /// The overhang fan is on for a bridge.
     bridge_fan: bool,
@@ -429,7 +493,7 @@ impl LayerBuilder<'_, '_, '_> {
     /// bed, else straight up.
     fn eager_lift(&mut self, lift: Lift) {
         let c = self.ctx;
-        if c.z_hop <= 0.0 || c.retract_len <= 0.0 {
+        if c.z_hop <= 0.0 || c.retract_len <= 0.0 || !c.machine.lift_at(self.z) {
             return;
         }
         let target = self.z + c.z_hop;
@@ -445,9 +509,26 @@ impl LayerBuilder<'_, '_, '_> {
     }
 
     fn set_accel(&mut self, a: f64) {
+        // No `default_acceleration`: Bambu leaves the firmware's.
+        if self.ctx.cfg.default_accel <= 0.0 {
+            return;
+        }
+        // As Bambu writes it: rounded, clamped to the machine's limit.
+        let a = self.ctx.machine.accel(a);
         if (a - self.accel).abs() > 1e-6 {
             self.accel = a;
             self.ops.push(Op::Accel(a));
+        }
+    }
+
+    /// Bambu's `set_jerk_xy`: only a change is written.
+    fn set_jerk(&mut self, j: Option<f64>) {
+        if let Some(j) = j
+            && j >= 0.01
+            && (j - self.jerk).abs() > 1e-9
+        {
+            self.jerk = j;
+            self.ops.push(Op::Jerk(j));
         }
     }
 
@@ -464,8 +545,14 @@ impl LayerBuilder<'_, '_, '_> {
         }
         let mut left = len;
         if c.cfg.wipe && c.cfg.wipe_distance > 0.0 && self.wipe_path.len() > 1 {
-            // Bambu retracts 95% while wiping and the rest after.
-            let wipe_e = 0.95 * len;
+            // Bambu retracts `retract_before_wipe` first, 95% of the rest
+            // while wiping and what is left after.
+            let before = c.machine.before_wipe * len;
+            if before > 0.0 {
+                self.push_move(None, None, Some(-before), Some(c.retract_speed), None);
+                left -= before;
+            }
+            let wipe_e = 0.95 * (len - before);
             let path = std::mem::take(&mut self.wipe_path);
             let mut budget = c.cfg.wipe_distance;
             let mut moves = Vec::new();
@@ -496,10 +583,12 @@ impl LayerBuilder<'_, '_, '_> {
                     self.push_move(Some(p), None, Some(e), Some(self.wipe_speed), None);
                 }
                 self.ops.push(Op::Static("; WIPE_END\n"));
-                left = len - wipe_e;
+                left -= wipe_e;
             }
         }
-        self.push_move(None, None, Some(-left), Some(c.retract_speed), None);
+        if left > 1e-9 {
+            self.push_move(None, None, Some(-left), Some(c.retract_speed), None);
+        }
         self.retracted = true;
         self.wipe_path.clear();
     }
@@ -544,6 +633,7 @@ impl LayerBuilder<'_, '_, '_> {
                 self.retract();
             }
             self.set_accel(travel_accel);
+            self.set_jerk(c.machine.travel_jerk(first_layer));
             if dist >= 1e-4 {
                 self.push_move(Some(to), None, None, Some(c.travel_speed), None);
             }
@@ -560,13 +650,15 @@ impl LayerBuilder<'_, '_, '_> {
             || (!in_support && c.rules.needs_retraction(&self.index, mm(self.pos), mm(to), self.feature, next));
         if !retract {
             self.set_accel(travel_accel);
+            self.set_jerk(c.machine.travel_jerk(first_layer));
             self.push_move(Some(to), None, None, Some(c.travel_speed), None);
             self.pos_known = true;
             return;
         }
         self.retract();
         self.set_accel(travel_accel);
-        if c.z_hop > 0.0 && c.retract_len > 0.0 {
+        self.set_jerk(c.machine.travel_jerk(first_layer));
+        if c.z_hop > 0.0 && c.retract_len > 0.0 && c.machine.lift_at(self.z) {
             let lifted = z + c.z_hop;
             let reach = c.z_hop / SLOPE_DEG.to_radians().tan();
             let lift = c
@@ -655,6 +747,7 @@ impl LayerBuilder<'_, '_, '_> {
         let v = c.path_speed(path, self.speed_cap, first_layer);
         self.ops.push(Op::Speed(v));
         self.set_accel(c.accel(path.role, first_layer));
+        self.set_jerk(c.machine.extrusion_jerk(path.role, first_layer));
         let e_per_mm = flow * c.e_per_mm3;
         if let Some(fitted) = fitted {
             self.extrude_fitted(fitted, path.role, e_per_mm);
@@ -762,9 +855,19 @@ impl LayerBuilder<'_, '_, '_> {
         let c = self.ctx;
         self.retract();
         self.eager_lift(c.z_hop_type.layer_change_lift());
+        self.insert_timelapse_text(tl, vars, limits, print_z)
+    }
+
+    /// Writes the timelapse G-code where the head is (nothing for an empty
+    /// template); the head comes back down on the next travel.
+    fn insert_timelapse_text(&mut self, tl: &Template, vars: &Vars, limits: &Limits, print_z: f64) -> Result<(), GcodeError> {
+        let c = self.ctx;
         let text = render(tl, vars, "time_lapse_gcode")?;
+        if text.trim().is_empty() {
+            return Ok(());
+        }
         let (hx, hy) = mm(self.pos);
-        let t = estimate_text(&text, limits, c.cfg.default_accel, [hx, hy, self.z], &c.machine_times);
+        let t = estimate_text(&text, limits, c.accel0, [hx, hy, self.z], &c.machine_times);
         // Where the timelapse leaves the head, so the way back is timed.
         let end = last_xy(&text, (hx, hy));
         self.ops.push(Op::Raw(text));
@@ -863,6 +966,8 @@ struct Timer {
     limits: Limits,
     feed: f64,
     accel: f64,
+    /// Jerk in force (`M205 X`), mm/s: the machine's until one is written.
+    jerk: f64,
     blocks: Vec<Block>,
     times: Vec<f64>,
     scratch: Vec<f64>,
@@ -879,17 +984,21 @@ impl Timer {
             match op {
                 Op::Speed(v) => self.feed = scaled_speed(*v, cap, min_speed),
                 Op::Accel(a) => self.accel = *a,
+                Op::Jerk(j) => self.jerk = *j,
                 Op::Move(m) => {
                     if let Some(f) = m.f {
                         self.feed = f;
                     }
                     let de = m.e.unwrap_or(0.0);
-                    self.blocks.push(self.limits.block(m.d[0], m.d[1], m.d[2], de, self.feed, self.accel));
+                    let mut b = self.limits.block(m.d[0], m.d[1], m.d[2], de, self.feed, self.accel);
+                    b.jerk = self.jerk;
+                    b.arc = m.arc;
+                    self.blocks.push(b);
                 }
                 _ => {}
             }
         }
-        plan(&self.blocks, self.limits.jerk_xy, &mut self.times, &mut self.scratch);
+        plan_blocks(&self.blocks, &self.limits, &mut self.times, &mut self.scratch);
     }
 }
 
@@ -1000,9 +1109,39 @@ fn plain_text_time(text: &str, from: [f64; 3], feed: f64) -> (f64, [f64; 3], f64
     (t, [pos[0], pos[1], pos[2]], feed)
 }
 
-/// Machine limits of the time estimate, from the machine options.
+/// Machine limits of the time estimate, from the machine options. Bambu's
+/// estimator reads the profile's limits on Marlin and Klipper only; other
+/// firmwares are timed with Bambu's default limits.
 fn limits_from(raw: &RawConfig) -> Limits {
+    let flavor = Flavor::parse(raw.str("gcode_flavor"));
+    let model = raw.str("printer_model").map(str::to_owned);
+    let raw = if flavor.uses_machine_limits() { raw } else { nudl_profile::bambu_defaults() };
+    let extruding = raw.f64_or("machine_max_acceleration_extruding", 12_000.0);
+    let travel = if flavor == Flavor::MarlinLegacy || flavor == Flavor::Other {
+        extruding
+    } else {
+        raw.f64_or("machine_max_acceleration_travel", extruding)
+    };
+    let xy = raw.f64_or("machine_max_acceleration_x", 12_000.0).min(raw.f64_or("machine_max_acceleration_y", 12_000.0));
+    // The A1 and A1 mini keep nudl's own planner (their estimate is pinned);
+    // every other printer is timed as Bambu's estimator times it.
+    let pinned = match std::env::var("NUDL_PLANNER").as_deref() {
+        // Debug: time any printer with either planner.
+        Ok("nudl") => true,
+        Ok("bambu") => false,
+        _ => nudl_profile::pinned_output(model.as_deref()),
+    };
+    let bambu = (!pinned).then(|| AxisLimits {
+        max_feed: ["x", "y", "z", "e"].map(|a| raw.f64_or(&format!("machine_max_speed_{a}"), 0.0)),
+        max_accel: ["x", "y", "z", "e"].map(|a| raw.f64_or(&format!("machine_max_acceleration_{a}"), 0.0)),
+        jerk_ze: [raw.f64_or("machine_max_jerk_z", 0.4), raw.f64_or("machine_max_jerk_e", 2.5)],
+        max_extruding: extruding,
+        max_travel: travel,
+        retract: raw.f64_or("machine_max_acceleration_retracting", 1_500.0),
+    });
     Limits {
+        bambu,
+        max_accel_travel: xy.min(travel),
         max_speed_xy: raw
             .f64_or("machine_max_speed_x", 500.0)
             .min(raw.f64_or("machine_max_speed_y", 500.0)),
@@ -1083,7 +1222,7 @@ fn estimate_text_marked(
     // Move lines waiting for their planned times: (line end, last block).
     let mut pending: Vec<(usize, usize)> = Vec::new();
     let mut flush = |blocks: &mut Vec<Block>, t: &mut f64, pending: &mut Vec<(usize, usize)>, marks: &mut Option<&mut Vec<(usize, f64)>>| {
-        plan(blocks, limits.jerk_xy, &mut times, &mut scratch);
+        plan_blocks(blocks, limits, &mut times, &mut scratch);
         if let Some(m) = marks.as_deref_mut() {
             let (mut acc, mut next) = (*t, 0);
             for &(off, last) in pending.iter() {
@@ -1162,6 +1301,7 @@ fn estimate_text_marked(
                     if arc > b.len {
                         b.len = arc;
                     }
+                    b.arc = Some((i, j, cmd == "G3"));
                 }
                 blocks.push(b);
                 pending.push((line_end, blocks.len() - 1));
@@ -1247,7 +1387,7 @@ fn render(t: &Template, vars: &Vars, which: &'static str) -> Result<String, Gcod
     let mut s = t
         .render(vars)
         .map_err(|error| GcodeError::Template { which, error })?;
-    if !s.ends_with('\n') {
+    if !s.is_empty() && !s.ends_with('\n') {
         s.push('\n');
     }
     Ok(s)
@@ -1367,7 +1507,21 @@ fn write_gcode_inner(
     }
     let limits = limits_from(raw);
     let machine_times = MachineTimes::from_raw(raw);
+    let machine = Machine::from_raw(raw);
+    // Bambu's printers take the timelapse as the app sets it; on others it
+    // is the profile's template (usually none).
+    let timelapse = if opts.timelapse || !machine.bbl { parse(raw, "time_lapse_gcode")? } else { None };
+    let accel0 = if cfg.default_accel > 0.0 {
+        cfg.default_accel
+    } else {
+        match raw.f64_or("machine_max_acceleration_extruding", 0.0) {
+            a if a > 0.0 => a,
+            _ => 1_500.0,
+        }
+    };
     let ctx = Ctx {
+        accel0,
+        machine: machine.clone(),
         machine_times,
         cfg,
         e_per_mm3: cfg.filament_flow_ratio / cfg.filament_area(),
@@ -1405,7 +1559,9 @@ fn write_gcode_inner(
         },
         slow_down: raw.bool_or("slow_down_for_layer_cooling", true),
         layer_change: parse(raw, "layer_change_gcode")?.unwrap_or_default(),
-        timelapse: if opts.timelapse { parse(raw, "time_lapse_gcode")? } else { None },
+        // Bambu's traditional timelapse (a bed slinger) retracts between
+        // the walls and the infill even with no template.
+        timelapse: timelapse.or_else(|| (!machine.bbl && machine.i3).then(Template::default)),
         arc_fitting: raw.bool_or("enable_arc_fitting", false) && !raw.bool_or("spiral_mode", false),
         resolution: nudl_geom::scaled(cfg.resolution) as f64,
         smooth_k: if cfg.detect_overhang_wall && raw.bool_or("smooth_speed_discontinuity_area", true) {
@@ -1456,9 +1612,10 @@ fn write_gcode_inner(
     }
 
     let mut timer = Timer {
+        jerk: limits.jerk_xy,
         limits,
         feed: 50.0,
-        accel: cfg.default_accel,
+        accel: accel0,
         blocks: Vec::new(),
         times: Vec::new(),
         scratch: Vec::new(),
@@ -1478,9 +1635,10 @@ fn write_gcode_inner(
 
     // Machine limits and the start G-code.
     let lim_line = |key: &str| raw.f64_or(key, 0.0).round() as i64;
+    if ctx.machine.flavor.is_marlin() {
     let _ = write!(
         body_str(&mut body),
-        "M201 X{} Y{} Z{} E{}\nM203 X{} Y{} Z{} E{}\nM204 P{} R{} T{}\nM205 X{:.2} Y{:.2} Z{:.2} E{:.2}\nM106 S0\n; FEATURE: Custom\n",
+        "M201 X{} Y{} Z{} E{}\nM203 X{} Y{} Z{} E{}\nM204 P{} R{} T{}\nM205 X{:.2} Y{:.2} Z{:.2} E{:.2}\n",
         lim_line("machine_max_acceleration_x"),
         lim_line("machine_max_acceleration_y"),
         lim_line("machine_max_acceleration_z"),
@@ -1502,19 +1660,51 @@ fn write_gcode_inner(
         raw.f64_or("machine_max_jerk_z", 3.0),
         raw.f64_or("machine_max_jerk_e", 3.0),
     );
-    let mut custom_text = String::new();
-    if let Some(t) = parse(raw, "machine_start_gcode")? {
-        custom_text.push_str(&render(&t, &vars, "machine_start_gcode")?);
     }
+    // Bambu: the first layers' part fan, and the auxiliary fan off.
+    let fans = FanRules::from_raw(raw, cfg);
+    let mut fan_line = String::new();
+    push_fan(&mut fan_line, fans.first_part * 2.55);
+    body.extend_from_slice(fan_line.as_bytes());
+    if ctx.machine.auxiliary_fan && cfg.close_fan_first_layers > 0 {
+        body.extend_from_slice(b"M106 P2 S0\n");
+    }
+    let mut custom_text = String::new();
+    let start = match parse(raw, "machine_start_gcode")? {
+        Some(t) => render(&t, &vars, "machine_start_gcode")?,
+        None => String::new(),
+    };
+    // Bambu (`_print_first_layer_bed/extruder_temperatures`): what the start
+    // G-code does not heat is heated before it (not on Klipper, whose start
+    // macro does) and the nozzle waited for after it.
+    let rrf = ctx.machine.flavor == Flavor::RepRapFirmware;
+    let sets_nozzle = sets_temperature(&start, 104, 109, rrf).is_some();
+    if ctx.machine.flavor != Flavor::Klipper {
+        if sets_temperature(&start, 140, 190, false).is_none() {
+            custom_text.push_str(&Machine::bed_temp(cfg.bed_temperature_first_layer, true));
+        }
+        if !sets_nozzle {
+            custom_text.push_str(&ctx.machine.nozzle_temp(cfg.nozzle_temperature_first_layer, false));
+        }
+    }
+    custom_text.push_str("; FEATURE: Custom\n");
+    custom_text.push_str(&start);
     custom_text.push_str("; MACHINE_START_GCODE_END\n");
     if let Some(t) = parse(raw, "filament_start_gcode")? {
         custom_text.push_str(&render(&t, &vars, "filament_start_gcode")?);
     }
-    custom_text.push_str(";VT0 H-1\nG90\nG21\nM83 ; use relative distances for extrusion\nM981 S1 P20000 ;open spaghetti detector\n");
+    custom_text.push_str(";VT0 H-1\n");
+    if !sets_nozzle {
+        custom_text.push_str(&ctx.machine.nozzle_temp(cfg.nozzle_temperature_first_layer, true));
+    }
+    custom_text.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n");
+    if ctx.machine.bbl {
+        custom_text.push_str("M981 S1 P20000 ;open spaghetti detector\n");
+    }
     // Progress through the start G-code too: Bambu's preparation takes
     // minutes on the A1 (heating, leveling, calibrations).
     let mut marks = Vec::new();
-    let t_start = estimate_text_marked(&custom_text, &limits, cfg.default_accel, [0.0; 3], &machine_times, Some(&mut marks));
+    let t_start = estimate_text_marked(&custom_text, &limits, accel0, [0.0; 3], &machine_times, Some(&mut marks));
     let base = body.len();
     timeline.extend(marks.iter().map(|&(off, t)| (base + off, (now + t) as f32)));
     body.extend_from_slice(custom_text.as_bytes());
@@ -1526,12 +1716,20 @@ fn write_gcode_inner(
     let mut pos = Point::new(0, 0);
     // The start G-code leaves the head somewhere we don't track.
     let mut pos_known = false;
-    let mut z = cfg.first_layer_height;
+    // Bambu's writer starts at Z 0, so the first layer lifts and comes down
+    // to its height; nudl's output for Bambu's printers starts at it.
+    let mut z = if ctx.machine.bbl { cfg.first_layer_height } else { 0.0 };
     let mut retracted = false;
     let mut feature: Option<Role> = None;
     let mut width = f64::NAN;
-    let mut accel = cfg.default_accel;
+    let mut accel = accel0;
+    let mut jerk = 0.0f64;
+    // Klipper's object labels (`exclude_object`), for a plate of one object.
+    let object = (ctx.machine.flavor == Flavor::Klipper && raw.bool_or("exclude_object", true) && opts.objects.len() == 1)
+        .then(|| &opts.objects[0]);
+    let label = object.map(ObjectLabel::klipper_name);
     let mut fan = -1.0f64;
+    let mut aux_fan = -1i64;
     let mut cur_f = f64::NAN;
     let mut wipe_path: Vec<Point> = Vec::new();
     let mut wipe_speed = cfg.wipe_speed;
@@ -1616,6 +1814,7 @@ fn write_gcode_inner(
             feature,
             width,
             accel,
+            jerk,
             fan_idx: 0,
             bridge_fan: false,
             speed_cap: 0.0,
@@ -1639,15 +1838,31 @@ fn write_gcode_inner(
         if !first && cfg.retract_when_changing_layer && b.z <= layer.print_z + 1e-6 {
             b.eager_lift(ctx.z_hop_type.layer_change_lift());
         }
+        // Not a bed slinger: Bambu's timelapse goes here, at the layer change.
+        if !ctx.machine.i3
+            && mf.is_none()
+            && let Some(tl) = &ctx.timelapse
+        {
+            b.insert_timelapse_text(tl, &vars, &limits, layer.print_z)?;
+        }
         b.fan_idx = b.ops.len();
         b.ops.push(Op::Fan(0.0));
+        if ctx.machine.auxiliary_fan {
+            let a = fans.auxiliary(li);
+            if a != aux_fan {
+                aux_fan = a;
+                b.ops.push(Op::AuxFan(a));
+            }
+        }
         if li == 1 {
-            b.ops.push(Op::Static("; open powerlost recovery\nM1003 S1\n"));
-            if (cfg.nozzle_temperature - cfg.nozzle_temperature_first_layer).abs() > 0.5 {
-                b.ops.push(Op::Raw(format!("M104 S{}\n", cfg.nozzle_temperature.round())));
+            if ctx.machine.bbl {
+                b.ops.push(Op::Static("; open powerlost recovery\nM1003 S1\n"));
+            }
+            if (cfg.nozzle_temperature - cfg.nozzle_temperature_first_layer).abs() > 0.5 && cfg.nozzle_temperature > 0.0 {
+                b.ops.push(Op::Raw(ctx.machine.nozzle_temp(cfg.nozzle_temperature, false)));
             }
             if (cfg.bed_temperature - cfg.bed_temperature_first_layer).abs() > 0.5 {
-                b.ops.push(Op::Raw(format!("M140 S{}\n", cfg.bed_temperature.round())));
+                b.ops.push(Op::Raw(Machine::bed_temp(cfg.bed_temperature, false)));
             }
         }
         // The layer's fan is decided after timing; bridges compare against
@@ -1662,8 +1877,18 @@ fn write_gcode_inner(
         // (`GCode::process_layer`), else at the end of the layer. Every
         // layer, the last one too: the A1's end G-code waits for its frame
         // (a print missing it stalled at the last layer, heaters on).
-        let mut timelapse_done = ctx.timelapse.is_none() || mf.is_some();
+        let mut timelapse_done = ctx.timelapse.is_none() || mf.is_some() || !ctx.machine.i3;
+        // Klipper's object label: around the object's paths (after a skirt,
+        // which is the plate's).
+        let mut label_open = false;
         for (pi, path) in layer.paths.iter().enumerate() {
+            if let Some(name) = &label
+                && !label_open
+                && path.role != Role::Skirt
+            {
+                b.ops.push(Op::Raw(format!("EXCLUDE_OBJECT_START NAME={name}\n")));
+                label_open = true;
+            }
             if let Some(m) = &mut mf {
                 m.before_path(&mut b, &mut vars, li, pi, layer, top, &limits, &mut tower_done)?;
             }
@@ -1700,10 +1925,19 @@ fn write_gcode_inner(
         if !timelapse_done && let Some(tl) = &ctx.timelapse {
             b.insert_timelapse(tl, &vars, &limits, layer.print_z)?;
         }
+        if let Some(name) = label.as_ref().filter(|_| label_open) {
+            b.ops.push(Op::Raw(format!("EXCLUDE_OBJECT_END NAME={name}\n")));
+        }
         if li == last {
-            b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
-            b.retract();
-            b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
+            if ctx.machine.bbl {
+                b.ops.push(Op::Static("; close powerlost recovery\nM1003 S0\n"));
+                b.retract();
+                b.push_move(None, Some(b.z + ctx.z_hop.max(0.4)), None, Some(ctx.travel_speed), None);
+            } else {
+                // Bambu's last retraction: a spiral lift where the window allows.
+                b.retract();
+                b.eager_lift(Lift::Spiral);
+            }
         }
 
         // Slow the layer down if too short and pick the fan, as Bambu's
@@ -1734,15 +1968,21 @@ fn write_gcode_inner(
         }
         let layer_t = cooling_time(&b.ops, layer_start, timer.feed, cap, min_v);
         timer.time_ops(&b.ops, cap, min_v);
-        let fan_pct = if li < cfg.close_fan_first_layers as usize {
-            0.0
-        } else if layer_t < cfg.slow_down_layer_time {
-            cfg.fan_max_speed
-        } else if layer_t < cfg.fan_cooling_layer_time && cfg.fan_cooling_layer_time > cfg.slow_down_layer_time {
-            let t = (layer_t - cfg.slow_down_layer_time) / (cfg.fan_cooling_layer_time - cfg.slow_down_layer_time);
-            cfg.fan_max_speed - (cfg.fan_max_speed - cfg.fan_min_speed) * t
+        let fan_pct = if li < fans.close_first {
+            fans.first_part
         } else {
-            cfg.fan_min_speed
+            let f = if layer_t < cfg.slow_down_layer_time {
+                cfg.fan_max_speed
+            } else if layer_t < cfg.fan_cooling_layer_time && cfg.fan_cooling_layer_time > cfg.slow_down_layer_time {
+                let t = (layer_t - cfg.slow_down_layer_time) / (cfg.fan_cooling_layer_time - cfg.slow_down_layer_time);
+                cfg.fan_max_speed - (cfg.fan_max_speed - cfg.fan_min_speed) * t
+            } else if fans.keep_min {
+                cfg.fan_min_speed
+            } else {
+                // `reduce_fan_stop_start_freq` off: long layers get no fan.
+                0.0
+            };
+            fans.ramp(li, f)
         };
         let layer_fan = (fan_pct * 2.55).clamp(0.0, 255.0);
         b.ops[b.fan_idx] = Op::Fan(layer_fan);
@@ -1781,10 +2021,10 @@ fn write_gcode_inner(
                         body.push(b'\n');
                     }
                 }
-                Op::Accel(a) => {
-                    body.extend_from_slice(b"M204 S");
-                    push_fixed(&mut body, *a, 0);
-                    body.push(b'\n');
+                Op::Accel(a) => ctx.machine.push_accel(&mut body, *a),
+                Op::Jerk(j) => ctx.machine.push_jerk(&mut body, *j),
+                Op::AuxFan(a) => {
+                    let _ = writeln!(body_str(&mut body), "M106 P2 S{}", (255.0 * *a as f64 / 100.0) as i64);
                 }
                 Op::Fan(f) => {
                     if (f - fan).abs() > 1e-6 || li == 0 {
@@ -1908,16 +2148,27 @@ fn write_gcode_inner(
         feature = b.feature;
         width = b.width;
         accel = b.accel;
+        jerk = b.jerk;
     }
 
     // End G-code.
     set_layer(&mut vars, last, print.layers[last].print_z, top);
-    let mut end = String::from("M106 S0\nM981 S0 P20000 ; close spaghetti detector\n; FEATURE: Custom\n; MACHINE_END_GCODE_START\n");
+    let mut end = String::from("M106 S0\n");
+    if ctx.machine.auxiliary_fan {
+        end.push_str("M106 P2 S0\n");
+    }
+    if ctx.machine.bbl {
+        end.push_str("M981 S0 P20000 ; close spaghetti detector\n");
+    }
+    end.push_str("; FEATURE: Custom\n; MACHINE_END_GCODE_START\n");
     if let Some(t) = parse(raw, "filament_end_gcode")? {
         end.push_str(&render(&t, &vars, "filament_end_gcode")?);
     }
+    // The app's lower end lift is for Bambu's end G-code; another vendor's
+    // stays as it is.
     let lifted = opts
         .end_lift
+        .filter(|_| ctx.machine.bbl)
         .and_then(|lift| raw.str("machine_end_gcode").and_then(|src| with_end_lift(src, lift)));
     let machine_end = match &lifted {
         Some(src) => Some(
@@ -1930,7 +2181,7 @@ fn write_gcode_inner(
     }
     let (ex, ey) = mm(pos);
     let mut marks = Vec::new();
-    let t_end = estimate_text_marked(&end, &limits, cfg.default_accel, [ex, ey, z], &machine_times, Some(&mut marks));
+    let t_end = estimate_text_marked(&end, &limits, accel0, [ex, ey, z], &machine_times, Some(&mut marks));
     let base = body.len();
     timeline.extend(marks.iter().map(|&(off, t)| (base + off, (now + t) as f32)));
     body.extend_from_slice(end.as_bytes());
@@ -1967,15 +2218,25 @@ fn write_gcode_inner(
     let mut out: Vec<u8> = Vec::with_capacity(body.len() + body.len() / 40 + 64 * 1024);
     {
         let mut h = String::with_capacity(1024);
+        // Bambu's printers read the model and total time; others (Klipper's
+        // and OctoPrint's estimators) Bambu's "estimated printing time".
+        let times = if ctx.machine.bbl {
+            format!(
+                "; model printing time: {}; total estimated time: {}",
+                time_dhms(total - t_start - t_end),
+                time_dhms(total)
+            )
+        } else {
+            format!("; estimated printing time (normal mode) = {}", time_dhms(total))
+        };
         let _ = write!(
             h,
-            "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n; model printing time: {}; total estimated time: {}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n; CONFIG_BLOCK_START\n",
+            "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n{}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n; CONFIG_BLOCK_START\n",
             env!("CARGO_PKG_VERSION"),
             nudl_bambu::package::BAMBU_COMPAT_VERSION,
             // Bambu's model time leaves out only the start and end G-code:
             // the timelapse is part of printing the layers.
-            time_dhms(total - t_start - t_end),
-            time_dhms(total),
+            times,
             print.layers.len(),
             stats.filament_length_mm,
             // Bambu labels mm³ as cm³ here; the printer reads it as written.
@@ -1995,7 +2256,25 @@ fn write_gcode_inner(
             config_value(v, &mut h);
             h.push('\n');
         }
-        h.push_str("; CONFIG_BLOCK_END\n\n; EXECUTABLE_BLOCK_START\n");
+        h.push_str("; CONFIG_BLOCK_END\n\n");
+        // Other printers read the plate's picture from the G-code (Bambu's
+        // from the package).
+        if !ctx.machine.bbl {
+            let mut sizes = raw.points("thumbnail_size");
+            if sizes.is_empty() {
+                sizes.push((50.0, 50.0));
+            }
+            let colour = match raw.get("filament_colour") {
+                Some(serde_json::Value::Array(a)) => a.first().and_then(|v| v.as_str()).unwrap_or("#FFFFFF"),
+                Some(serde_json::Value::String(s)) => s.as_str(),
+                _ => "#FFFFFF",
+            };
+            h.push_str(&crate::thumbnail::gcode_block(print, &sizes, crate::thumbnail::parse_color(colour)));
+        }
+        h.push_str("; EXECUTABLE_BLOCK_START\n");
+        if let Some(o) = object {
+            h.push_str(&o.define());
+        }
         out.extend_from_slice(h.as_bytes());
     }
     // Progress: percent done and minutes left, written whenever either changes.
@@ -2028,6 +2307,78 @@ fn write_gcode_inner(
     out.extend_from_slice(b"M73 P100 R0\n; EXECUTABLE_BLOCK_END\n\n");
     stats.line_count = memchr_count(&out);
     Ok(GcodeOutput { gcode: out, stats })
+}
+
+/// Bambu's fan rules beyond the layer-time ones (`GCodeEditor`'s
+/// `change_extruder_set_fan`).
+struct FanRules {
+    /// Layers with the first layers' part fan (`close_fan_the_first_x_layers`,
+    /// at least 1 with a ramp).
+    close_first: usize,
+    /// `first_x_layer_part_fan_speed`, percent.
+    first_part: f64,
+    /// `full_fan_speed_layer`: the part fan ramps up to it (0: none).
+    full_layer: usize,
+    /// `reduce_fan_stop_start_freq`: long layers keep the minimum fan.
+    keep_min: bool,
+    /// Auxiliary fan: `additional_cooling_fan_speed`, its first layers'
+    /// speed (`first_x_layer_fan_speed`) up to
+    /// `close_additional_fan_first_x_layers`, a ramp to
+    /// `additional_fan_full_speed_layer`.
+    aux: f64,
+    aux_first: f64,
+    aux_close: usize,
+    aux_full: usize,
+}
+
+impl FanRules {
+    fn from_raw(raw: &RawConfig, cfg: &PrintConfig) -> Self {
+        let full_layer = raw.f64_or("full_fan_speed_layer", 0.0).max(0.0) as usize;
+        let mut close_first = cfg.close_fan_first_layers as usize;
+        if close_first == 0 && full_layer > 0 {
+            close_first = 1;
+        }
+        Self {
+            close_first,
+            first_part: raw.f64_or("first_x_layer_part_fan_speed", 0.0),
+            full_layer,
+            keep_min: raw.bool_or("reduce_fan_stop_start_freq", true),
+            aux: raw.f64_or("additional_cooling_fan_speed", 0.0),
+            aux_first: raw.f64_or("first_x_layer_fan_speed", 0.0),
+            aux_close: raw.f64_or("close_additional_fan_first_x_layers", 1.0).max(0.0) as usize,
+            aux_full: raw.f64_or("additional_fan_full_speed_layer", 0.0).max(0.0) as usize,
+        }
+    }
+
+    /// The part fan of layer `li` after the first ones, from the
+    /// layer-time speed `f` (percent): ramped up to `full_fan_speed_layer`.
+    fn ramp(&self, li: usize, f: f64) -> f64 {
+        if li >= self.close_first && li + 1 < self.full_layer {
+            let k = (li + 1 - self.close_first) as f64 / (self.full_layer - self.close_first) as f64;
+            (self.first_part * (1.0 - k) + f * k + 0.5).floor().clamp(0.0, 255.0)
+        } else {
+            f
+        }
+    }
+
+    /// The auxiliary fan of layer `li`, percent.
+    fn auxiliary(&self, li: usize) -> i64 {
+        if li < self.aux_close {
+            self.aux_first as i64
+        } else if li + 1 < self.aux_full && self.aux_full > self.aux_close {
+            let k = (li + 1 - self.aux_close) as f64 / (self.aux_full - self.aux_close) as f64;
+            ((self.aux_first * (1.0 - k) + self.aux * k + 0.5) as i64).clamp(0, 100)
+        } else {
+            self.aux as i64
+        }
+    }
+}
+
+/// `M106 S<0..255>` as Bambu's `set_fan` writes it.
+fn push_fan(out: &mut String, value: f64) {
+    out.push_str("M106 S");
+    format_g(value, out);
+    out.push('\n');
 }
 
 /// Bambu's `reduce_infill_retraction_mode`: Enabled always, Auto for a

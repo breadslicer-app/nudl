@@ -184,6 +184,18 @@ pub fn start_vars(raw: &RawConfig, plate: &PlateInfo) -> Vars {
     }
     v.set_bool("bbl_bed_temperature_gcode", false);
     v.set_str("bed_temperature_initial_layer_vector", "");
+    // The hottest chamber any filament asks for; the coolest vitrification.
+    let chamber = ints(raw, "chamber_temperatures").into_iter().max().unwrap_or(0);
+    v.set_ints("chamber_temperature", &[chamber]);
+    v.set_int("overall_chamber_temperature", chamber);
+    if let Some(t) = ints(raw, "temperature_vitrification").into_iter().min() {
+        v.set_int("min_vitrification_temperature", t);
+    }
+    // Bambu's "hold the chamber for a flat print": only a print no taller
+    // than its first layer (and wider than most of the bed) holds it; nudl
+    // does not size the first layer here, so it never does.
+    v.set_bool("hold_chamber_temp_for_flat_print", false);
+    v.set_float("first_layer_area_sum", 0.0);
 
     let nozzle_first = ints(raw, "nozzle_temperature_initial_layer");
     if !nozzle_first.is_empty() {

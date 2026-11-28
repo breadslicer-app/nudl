@@ -9,6 +9,7 @@
 //!   change G-code and the prime tower.
 
 mod arc;
+pub mod flavor;
 pub mod multi;
 mod num;
 mod planner;
@@ -21,7 +22,7 @@ mod writer;
 
 pub use export::export_gcode_3mf_multi;
 pub use writer::{
-    GcodeError, GcodeOutput, MultiFilament, PrintStats, WriterOptions, estimate_gcode_time, mm3_per_mm, write_gcode,
+    GcodeError, GcodeOutput, MultiFilament, ObjectLabel, PrintStats, WriterOptions, estimate_gcode_time, mm3_per_mm, write_gcode,
     write_gcode_multi,
 };
 

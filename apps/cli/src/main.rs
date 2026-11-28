@@ -42,10 +42,12 @@ USAGE:
   nudl bench <model> [--runs N] [options]
   nudl profiles import <Bambu vendor dir|bundled> <out dir> [machine] [process] [filament]
   nudl profiles list [machine|process|filament] [--for <machine>]
+  nudl profiles defaults <machine>   (the process and filament it starts with)
+  nudl profiles vendor <machine>     (BBL, Creality...)
   nudl profiles import-file <preset.json|.bbscfg|.bbsflmt|.zip>...   (into %APPDATA%/nudl/presets)
   nudl profiles delete-imported <machine|process|filament> <name>
   nudl check <file.gcode.3mf|.gcode>...
-  nudl compare <reference> <candidate> [--strict]
+  nudl compare <reference> <candidate> [--strict] [--rounding <mm>]
   nudl printers | send | status    Print over the LAN (`nudl printers` for help)
   nudl bridge | remote             The daemon that keeps the printers connected (`nudl bridge help`)
 
@@ -100,6 +102,13 @@ fn run() -> Result<()> {
             profiles_import(&args[2..])
         }
         Some("profiles") if args.get(1).map(String::as_str) == Some("list") => profiles_list(&args[2..]),
+        Some("profiles") if args.get(1).map(String::as_str) == Some("defaults") => profiles_defaults(&args[2..]),
+        Some("profiles") if args.get(1).map(String::as_str) == Some("vendor") => {
+            let machine = args.get(2).context("usage: nudl profiles vendor <machine>")?;
+            let vendor = VendorDir::standard().system_vendor(Kind::Machine, machine);
+            outln!("{}", vendor.with_context(|| format!("{machine:?} is not a system machine"))?);
+            Ok(())
+        }
         Some("profiles") if args.get(1).map(String::as_str) == Some("import-file") => profiles_import_file(&args[2..]),
         Some("profiles") if args.get(1).map(String::as_str) == Some("delete-imported") => {
             profiles_delete_imported(&args[2..])
@@ -128,6 +137,9 @@ struct SliceArgs {
     /// `--machine`, `--process`, `--filament`: profiles by name from the installed Bambu Studio.
     named: [Option<String>; 3],
     bed: BedType,
+    /// `--bed` was given (else the printer's first plate when it does not
+    /// take the Textured PEI).
+    bed_given: bool,
     sets: Vec<(String, String)>,
     timelapse: bool,
     end_lift: Option<f64>,
@@ -146,6 +158,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         profiles: None,
         named: [None, None, None],
         bed: BedType::TexturedPei,
+        bed_given: false,
         sets: Vec::new(),
         timelapse: true,
         end_lift: None,
@@ -171,6 +184,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
             "--process" => out.named[1] = Some(value(a)?),
             "--filament" => out.named[2] = Some(value(a)?),
             "--bed" => {
+                out.bed_given = true;
                 out.bed = match value(a)?.as_str() {
                     "textured" => BedType::TexturedPei,
                     "smooth" => BedType::SmoothPei,
@@ -272,7 +286,7 @@ fn support_paint_notes(cfg: &PrintConfig, paint: &nudl_engine::SupportFacets) {
 }
 
 fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
-    let a = parse_slice_args(args)?;
+    let mut a = parse_slice_args(args)?;
     let t_total = Instant::now();
 
     let t = Instant::now();
@@ -281,7 +295,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         None => nudl_profile::bundled::a1_standard_pla()?,
     };
     apply_named_profiles(&mut set, &a.named)?;
-    if !BedType::supported_by(&set.machine).contains(&a.bed) {
+    let plates = BedType::supported_by(&set.machine);
+    if !a.bed_given && !plates.contains(&a.bed) && !plates.is_empty() {
+        a.bed = plates[0];
+    }
+    if !plates.contains(&a.bed) {
         eprintln!(
             "warning: {} does not take the {} (Bambu's not_support_bed_type)",
             set.machine.str("printer_model").unwrap_or("this printer"),
@@ -317,6 +335,14 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let options = WriterOptions {
         timelapse: a.timelapse,
         end_lift: a.end_lift,
+        // Klipper's object labels (one object only).
+        objects: match parts.as_slice() {
+            [one] => vec![nudl_gcode::ObjectLabel {
+                name: name.clone(),
+                hull: one.hull.clone(),
+            }],
+            _ => Vec::new(),
+        },
     };
 
     if bench {
@@ -352,6 +378,17 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         hms(s.total_time_s),
         exported.package.len() / 1024
     );
+    if std::env::var_os("NUDL_TIMES").is_some() {
+        // Debug: the estimate by feature, s (Bambu's result.json has its own).
+        let parts: Vec<String> = s.feature_times_s.iter().map(|(r, t)| format!("{}={t:.0}", r.bambu_feature())).collect();
+        outln!(
+            "  times: travel={:.0} custom={:.0} model={:.0} {}",
+            s.travel_time_s,
+            s.custom_time_s,
+            s.model_time_s,
+            parts.join(" ")
+        );
+    }
     outln!(
         "  profiles {}  load {}  slice {}  export {}  total {}",
         ms(t_profile),
@@ -483,6 +520,7 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     let options = WriterOptions {
         timelapse: a.timelapse,
         end_lift: a.end_lift,
+        objects: Vec::new(),
     };
     let t = Instant::now();
     let multi = nudl_gcode::MultiFilament {
@@ -612,7 +650,7 @@ fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Re
     let vendor = VendorDir::standard();
     let mut named = named.clone();
     if let Some(machine) = &named[0] {
-        let raw = vendor
+        vendor
             .flatten(Kind::Machine, machine)
             .with_context(|| format!("profile {machine:?} not found in Bambu's machine profiles or your presets"))?;
         let system = vendor
@@ -620,10 +658,7 @@ fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Re
             .filter(|_| vendor.is_user_preset(Kind::Machine, machine))
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| machine.clone());
-        for (i, kind, current, default_key) in [
-            (1, Kind::Process, &set.process, "default_print_profile"),
-            (2, Kind::Filament, &set.filament, "default_filament_profile"),
-        ] {
+        for (i, kind, current) in [(1, Kind::Process, &set.process), (2, Kind::Filament, &set.filament)] {
             if named[i].is_some() {
                 continue;
             }
@@ -632,7 +667,11 @@ fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Re
             let same = nudl_profile::compat_suffix(&system)
                 .map(|suffix| format!("{base} {suffix}"))
                 .filter(|n| vendor.system_profile(kind, n).is_ok());
-            named[i] = same.or_else(|| raw.str(default_key).map(str::to_owned));
+            // Else what Bambu Studio starts the machine with (its defaults when
+            // they exist and fit, else the first that fits).
+            named[i] = same.or_else(|| {
+                nudl_profile::default_profiles(&vendor, &system).map(|(p, f)| if i == 1 { p } else { f })
+            });
         }
     }
     let slots = [(Kind::Machine, &mut set.machine), (Kind::Process, &mut set.process), (Kind::Filament, &mut set.filament)];
@@ -657,6 +696,18 @@ fn apply_named_profiles(set: &mut ProfileSet, named: &[Option<String>; 3]) -> Re
     Ok(())
 }
 
+/// `nudl profiles defaults <machine>`: the process and filament a system
+/// machine starts with (Bambu Studio's defaults), one per line.
+fn profiles_defaults(args: &[String]) -> Result<()> {
+    let machine = args.first().context("usage: nudl profiles defaults <machine>")?;
+    let vendor = VendorDir::standard();
+    let (process, filament) =
+        nudl_profile::default_profiles(&vendor, machine).with_context(|| format!("no process or filament fits {machine:?}"))?;
+    outln!("{process}");
+    outln!("{filament}");
+    Ok(())
+}
+
 /// `nudl profiles list [kind] [--for <machine>]`: the system profiles nudl
 /// carries that can be picked (no bases or templates), then the user's own
 /// Bambu Studio presets; with `--for`, the processes and filaments made for
@@ -672,7 +723,9 @@ fn profiles_list(args: &[String]) -> Result<()> {
         Some(other) => bail!("usage: nudl profiles list [machine|process|filament] [--for <machine>] (not {other:?})"),
     };
     let vendor = VendorDir::standard();
-    outln!("Bambu's BBL profiles {} (bundled)", nudl_profile::system::bundled().version());
+    for v in nudl_profile::system::bundled().vendors() {
+        outln!("{} profiles {} (bundled)", v.name, v.version);
+    }
     for name in vendor.system_names(kind) {
         let raw = vendor.system_profile(kind, &name)?;
         if raw.str("instantiation") != Some("true") {
@@ -797,16 +850,26 @@ fn check_cmd(args: &[String]) -> Result<()> {
 
 fn compare_cmd(args: &[String]) -> Result<()> {
     let strict = args.iter().any(|a| a == "--strict");
-    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let rounding_at = args.iter().position(|a| a == "--rounding");
+    let rounding: f64 = match rounding_at {
+        Some(i) => args.get(i + 1).and_then(|v| v.parse().ok()).context("--rounding takes a number (mm)")?,
+        None => 0.0,
+    };
+    let files: Vec<&String> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| !a.starts_with("--") && rounding_at.is_none_or(|r| *i != r + 1))
+        .map(|(_, a)| a)
+        .collect();
     let [reference, candidate] = files.as_slice() else {
-        bail!("usage: nudl compare <reference> <candidate> [--strict]");
+        bail!("usage: nudl compare <reference> <candidate> [--strict] [--rounding <mm>]");
     };
     let t = Instant::now();
     let r = nudl_check::check_file(Path::new(reference.as_str()))
         .with_context(|| format!("cannot check {reference}"))?;
     let c = nudl_check::check_file(Path::new(candidate.as_str()))
         .with_context(|| format!("cannot check {candidate}"))?;
-    let cmp = nudl_check::compare::compare(r, c);
+    let cmp = nudl_check::compare::compare_within(r, c, rounding);
     out!(
         "{}",
         nudl_check::compare::render_compare(reference, candidate, &cmp, strict)

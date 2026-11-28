@@ -144,3 +144,55 @@ mod tests {
         assert_eq!(parse_color("nope"), [255, 255, 255]);
     }
 }
+
+/// The thumbnails as G-code comments, as Bambu Studio writes them into a
+/// plain `.gcode` for printers other than its own
+/// (`export_thumbnails_to_file`): one `; THUMBNAIL_BLOCK_START` block per
+/// size of `thumbnail_size` (`"50x50"`, Bambu's default), the PNG in base64
+/// rows of 78 characters. Klipper's, OctoPrint's and many printers' screens
+/// read them.
+#[must_use]
+pub fn gcode_block(print: &SlicedPrint, sizes: &[(f64, f64)], color: [u8; 3]) -> String {
+    let mut out = String::new();
+    for &(w, h) in sizes {
+        let size = w.max(h).round().clamp(16.0, 1024.0) as u32;
+        let png = encode_png(&render(print, size, color));
+        let b64 = base64(&png);
+        out.push_str("; THUMBNAIL_BLOCK_START\n");
+        out.push_str(&format!("; thumbnail begin {size}x{size} {}\n", b64.len()));
+        for row in b64.as_bytes().chunks(78) {
+            out.push_str("; ");
+            out.push_str(std::str::from_utf8(row).unwrap_or_default());
+            out.push('\n');
+        }
+        out.push_str("; thumbnail end\n; THUMBNAIL_BLOCK_END\n\n");
+    }
+    out
+}
+
+/// Standard base64 with padding.
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod block_tests {
+    #[test]
+    fn base64_pads() {
+        assert_eq!(super::base64(b"Man"), "TWFu");
+        assert_eq!(super::base64(b"Ma"), "TWE=");
+        assert_eq!(super::base64(b"M"), "TQ==");
+    }
+}
