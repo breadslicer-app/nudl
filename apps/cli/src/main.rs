@@ -306,6 +306,9 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
             a.bed.bambu_name()
         );
     }
+    if a.filaments.len() > 1 && !nudl_profile::is_bambu_machine(&set.machine) {
+        bail!("several filaments (filament changes, the AMS) only on Bambu Lab printers; this one prints one");
+    }
     if a.filaments.len() > 1 && !bench {
         return slice_multi(&a, &set, t_total);
     }

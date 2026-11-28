@@ -1797,7 +1797,7 @@ export component MainWindow inherits Window {
                                     clicked => { root.slot-remove(k); }
                                 }
                             }
-                            if root.slots.length < 4: ScButton {
+                            if root.slots.length < 4 && root.bambu-printer: ScButton {
                                 text: Strings.add-filament;
                                 icon: Icons.plus;
                                 kind: ButtonKind.ghost;

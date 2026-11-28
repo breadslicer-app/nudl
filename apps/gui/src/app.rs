@@ -2959,7 +2959,9 @@ impl App {
 
     /// The worker's multi-filament part: `None` with one slot.
     fn multi_job(&self, st: &State) -> Option<slicer::MultiJob> {
-        if st.extra_slots.is_empty() {
+        // Filament changes (the AMS, colour by height) are Bambu's: another
+        // vendor's printer prints the first filament.
+        if st.extra_slots.is_empty() || !nudl_profile::is_bambu_machine(&st.profiles[0]) {
             return None;
         }
         let set = ProfileSet {

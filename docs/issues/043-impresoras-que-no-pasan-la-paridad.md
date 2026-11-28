@@ -46,3 +46,10 @@ por capa). Hoy pasan 50 (`profiles/offered.txt`): 19 de Bambu Lab (A1 y A1 mini 
   (`independent_support_layer_height`, `SupportMaterial.cpp`; el soporte normal de nudl no las tiene en ninguna
   impresora).
 - Volver a correr `python -I scripts/parity_all_machines.py` después de cada arreglo: reescribe `profiles/offered.txt`.
+
+## Notas
+- En las impresoras de otras marcas nudl imprime un solo filamento: el cambio de filamento (AMS, color por altura) es
+  la lógica del A1 y no se midió en otras (la app oculta "Agregar filamento"; la CLI lo rechaza).
+- "Llenar la cama" en una impresora con falda (`skirt_loops`, muchas de otras marcas) deja la falda fuera de la cama
+  junto al borde, como en Bambu, que deja ese margen solo para la falda por objeto (`get_real_skirt_dist`; nudl no lo
+  deja ni ahí). El chequeo de nudl lo frena ("NO imprimir").
