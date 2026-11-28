@@ -925,10 +925,6 @@ pub struct PrintConfig {
     /// variable layer height tool, so on other vendors' printers, whose stock
     /// processes often set the flag, the layers stay even, as there.
     pub adaptive_layers: bool,
-    /// The last layer as Bambu counts it (its running sum's drift adds one
-    /// when the object's height is a multiple of the layer height); off for
-    /// the printers whose output is pinned ([`pinned_output`]).
-    pub bambu_layer_count: bool,
     /// The machine's `min_layer_height` and `max_layer_height`, mm.
     pub min_layer_height: f64,
     pub max_layer_height: f64,
@@ -1324,7 +1320,6 @@ impl PrintConfig {
             adaptive_layer_height: raw.bool_or("adaptive_layer_height", false),
             adaptive_layers: raw.bool_or("adaptive_layer_height", false)
                 && raw.str("printer_model").is_none_or(|m| m.starts_with("Bambu Lab")),
-            bambu_layer_count: !pinned_output(raw.str("printer_model")),
             min_layer_height: raw.f64_or("min_layer_height", 0.07),
             max_layer_height: raw.f64_or("max_layer_height", nozzle * 0.75),
             ironing: IroningConfig {
@@ -1477,17 +1472,6 @@ pub fn offered_machines() -> &'static [&'static str] {
 #[must_use]
 pub fn is_offered(machine: &str) -> bool {
     offered_machines().contains(&machine)
-}
-
-/// Whether the machine of `raw` (`printer_model`) keeps nudl's output as it was
-/// validated before other printers came: the A1 and the A1 mini keep nudl's
-/// own time estimate and layer count. Every other printer follows Bambu
-/// Studio there (its `GCodeProcessor` planner; its running-sum layer count).
-/// Dropping the pin brings them closer to Bambu too (A1 Benchy estimate
-/// +0.8% instead of +4.2%), at the cost of changing their output.
-#[must_use]
-pub fn pinned_output(printer_model: Option<&str>) -> bool {
-    matches!(printer_model, Some("Bambu Lab A1" | "Bambu Lab A1 mini"))
 }
 
 /// Whether machine profile `raw` (flattened) is one of Bambu Lab's printers

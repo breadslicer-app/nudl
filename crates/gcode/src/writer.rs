@@ -1114,7 +1114,6 @@ fn plain_text_time(text: &str, from: [f64; 3], feed: f64) -> (f64, [f64; 3], f64
 /// firmwares are timed with Bambu's default limits.
 fn limits_from(raw: &RawConfig) -> Limits {
     let flavor = Flavor::parse(raw.str("gcode_flavor"));
-    let model = raw.str("printer_model").map(str::to_owned);
     let raw = if flavor.uses_machine_limits() { raw } else { nudl_profile::bambu_defaults() };
     let extruding = raw.f64_or("machine_max_acceleration_extruding", 12_000.0);
     let travel = if flavor == Flavor::MarlinLegacy || flavor == Flavor::Other {
@@ -1123,15 +1122,10 @@ fn limits_from(raw: &RawConfig) -> Limits {
         raw.f64_or("machine_max_acceleration_travel", extruding)
     };
     let xy = raw.f64_or("machine_max_acceleration_x", 12_000.0).min(raw.f64_or("machine_max_acceleration_y", 12_000.0));
-    // The A1 and A1 mini keep nudl's own planner (their estimate is pinned);
-    // every other printer is timed as Bambu's estimator times it.
-    let pinned = match std::env::var("NUDL_PLANNER").as_deref() {
-        // Debug: time any printer with either planner.
-        Ok("nudl") => true,
-        Ok("bambu") => false,
-        _ => nudl_profile::pinned_output(model.as_deref()),
-    };
-    let bambu = (!pinned).then(|| AxisLimits {
+    // Every printer is timed as Bambu's estimator times it; `NUDL_PLANNER=nudl`
+    // (debug) times it with nudl's own planner instead.
+    let own = std::env::var("NUDL_PLANNER").as_deref() == Ok("nudl");
+    let bambu = (!own).then(|| AxisLimits {
         max_feed: ["x", "y", "z", "e"].map(|a| raw.f64_or(&format!("machine_max_speed_{a}"), 0.0)),
         max_accel: ["x", "y", "z", "e"].map(|a| raw.f64_or(&format!("machine_max_acceleration_{a}"), 0.0)),
         jerk_ze: [raw.f64_or("machine_max_jerk_z", 0.4), raw.f64_or("machine_max_jerk_e", 2.5)],

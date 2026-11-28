@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # md5 of nudl's G-code (and package settings) for A1 / A1 mini cases: run before and after a change and diff;
-# the A1 and A1 mini output is pinned (nudl_profile::pinned_output). Usage: scripts/pinned_md5.sh [nudl.exe]
+# for a change that must not change the A1 / A1 mini output. Usage: scripts/pinned_md5.sh [nudl.exe]
 here="$(cd "$(dirname "$0")/.." && pwd)"
 N="${1:-${CARGO_TARGET_DIR:-$here/target}/quick-release/nudl.exe}"
 M="$here/.local/models"

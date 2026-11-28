@@ -107,7 +107,7 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   machine's default process and filament): `python -I scripts/parity_all_machines.py [--workers N] [--only RE]` →
   `.local/parity/{table,summary}.md`; a full run rewrites `profiles/offered.txt`, the machines the app offers (only
   those that pass). Bambu Studio 02.07 slices only `marlin` and `klipper` flavors (its own RepRapFirmware profile is
-  refused). Debug the estimate with `NUDL_PLANNER=nudl|bambu`, `NUDL_TIMES=1 nudl slice` (per feature) and
+  refused). Debug the estimate with `NUDL_PLANNER=nudl` (nudl's own planner), `NUDL_TIMES=1 nudl slice` (per feature) and
   `ESTIMATE_PROGRESS=1` on `crates/gcode/examples/estimate.rs` (our time at the file's own `M73` marks).
 - Benchmark (slice + export, best/median of N): `nudl bench <model> --runs 7`. Benchy reference: ~240 ms vs Bambu Studio ~3.8 s.
 - Seams vs Bambu: `python -I scripts/seam_points.py <bambu.gcode> <nudl.gcode> [--png out.png] [--rot DEG]` (share of
@@ -150,9 +150,8 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   per-feature jerk, lift window `retract_lift_above/below`, `retract_before_wipe`, first-layer temperatures when the
   start G-code lacks them, Klipper's `EXCLUDE_OBJECT_*` for a one-object plate, the timelapse at the layer change on a
   non-i3 printer). Every printer is timed as Bambu's `GCodeProcessor` (`planner::plan_bambu`, its
-  `process_G1`/`process_G2_G3`: exact on a printer without z-hops) and counts layers with Bambu's running sum, except
-  the A1 and A1 mini (`nudl_profile::pinned_output`): their output must not change, so they keep nudl's own planner
-  and layer count: `scripts/pinned_md5.sh > before`, change, `scripts/pinned_md5.sh | diff before -`.
+  `process_G1`/`process_G2_G3`: exact on a printer without z-hops) and counts layers with Bambu's running sum. A
+  change that must leave the A1 output alone: `scripts/pinned_md5.sh > before`, change, `scripts/pinned_md5.sh | diff before -`.
 - Bridge daemon (`crates/bridge`, one MQTT connection per saved printer, shared by every client): `nudl bridge
   [--port N] [--relay URL|none] [--no-remote] [--no-tray]` (console), `nudl bridge install|uninstall|stop|status|pair|
   devices|revoke|relay|remote on|off`, `nudl remote [--via iroh] status|watch|send|pause|resume|stop|control|files|download|

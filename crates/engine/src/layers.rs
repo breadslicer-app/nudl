@@ -40,7 +40,7 @@ pub(crate) fn plan(max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
     let mut bambu_z = 0.0f64;
     loop {
         let slice_z = bottom + h / 2.0;
-        let past = if k > 0 && cfg.bambu_layer_count { bambu_z + h / 2.0 } else { slice_z };
+        let past = if k > 0 { bambu_z + h / 2.0 } else { slice_z };
         if past >= max_z {
             break;
         }
