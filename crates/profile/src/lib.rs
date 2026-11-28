@@ -247,11 +247,13 @@ fn parse_number(s: &str) -> Option<f64> {
 /// Where the system profiles come from.
 #[derive(Clone, Debug)]
 enum System {
-    /// A vendor folder (`machine`, `process`, `filament` sub-folders).
-    Dir(PathBuf),
-    /// nudl's bundled BBL profiles ([`system::bundled`]); `fallback`, an
-    /// installed Bambu Studio's folder, is read for names the bundle lacks
-    /// (a user preset made with a newer Bambu Studio).
+    /// Vendor folders (`machine`, `process`, `filament` sub-folders each): a
+    /// name is looked up in the first that has it, and its `inherits` chain
+    /// stays in that folder, as Bambu Studio loads each vendor apart.
+    Dirs(Vec<PathBuf>),
+    /// nudl's bundled profiles of every vendor ([`system::bundled`]);
+    /// `fallback`, an installed Bambu Studio's BBL folder, is read for BBL
+    /// names the bundle lacks (a user preset made with a newer Bambu Studio).
     Bundled { fallback: Option<PathBuf> },
 }
 
@@ -272,14 +274,21 @@ impl VendorDir {
     /// The system profiles of the vendor folder `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::folders(vec![root.into()])
+    }
+
+    /// The system profiles of several vendor folders (Bambu Studio's
+    /// `resources/profiles/<vendor>`), each resolving within itself.
+    #[must_use]
+    pub fn folders(roots: Vec<PathBuf>) -> Self {
         Self {
-            system: System::Dir(root.into()),
+            system: System::Dirs(roots),
             imported: None,
             user: Vec::new(),
         }
     }
 
-    /// nudl's bundled BBL system profiles alone.
+    /// nudl's bundled system profiles (every vendor) alone.
     #[must_use]
     pub fn bundled() -> Self {
         Self {
@@ -289,7 +298,7 @@ impl VendorDir {
         }
     }
 
-    /// What nudl slices with: the bundled BBL system profiles (the same on
+    /// What nudl slices with: the bundled system profiles (the same on
     /// every PC and the phone, whatever Bambu Studio is installed), plus the
     /// presets imported into nudl (`%APPDATA%\nudl\presets`, [`import`])
     /// and the user's own Bambu Studio presets when Bambu Studio is
@@ -344,11 +353,12 @@ impl VendorDir {
             .then(|| Self::new(root).with_user(bambu_user_dirs(&base.join("user"))))
     }
 
-    /// The vendor folder, when the system profiles are one (not the bundle).
+    /// The (first) vendor folder, when the system profiles are folders (not
+    /// the bundle).
     #[must_use]
     pub fn root(&self) -> Option<&Path> {
         match &self.system {
-            System::Dir(root) => Some(root),
+            System::Dirs(roots) => roots.first().map(PathBuf::as_path),
             System::Bundled { .. } => None,
         }
     }
@@ -359,35 +369,94 @@ impl VendorDir {
     pub fn system_names(&self, kind: Kind) -> Vec<String> {
         let mut out: Vec<String> = match &self.system {
             System::Bundled { .. } => system::bundled().names(kind).to_vec(),
-            System::Dir(root) => json_stems(&root.join(kind.folder())),
+            System::Dirs(roots) => roots.iter().flat_map(|r| json_stems(&r.join(kind.folder()))).collect(),
         };
         out.sort();
         out.dedup();
         out
     }
 
-    /// System profile `name` of `kind`, unresolved (its own keys only).
+    /// System profile `name` of `kind`, unresolved (its own keys only), from
+    /// the first vendor that has it.
     pub fn system_profile(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
+        self.system_profile_in(None, kind, name).map(|(raw, _)| raw)
+    }
+
+    /// The vendor of system profile `name` of `kind`: the bundle's vendor
+    /// name (`BBL`, `Creality`), or the folder's name. `None` when no vendor
+    /// has it.
+    #[must_use]
+    pub fn system_vendor(&self, kind: Kind, name: &str) -> Option<String> {
         match &self.system {
-            System::Dir(root) => RawConfig::read(&root.join(kind.folder()).join(format!("{name}.json"))),
+            System::Dirs(roots) => {
+                let at = Self::locate_dir(roots, kind, name)?;
+                Some(roots[at].file_name()?.to_string_lossy().into_owned())
+            }
+            System::Bundled { fallback } => system::bundled().vendor_of(kind, name).map(str::to_owned).or_else(|| {
+                fallback
+                    .as_ref()
+                    .filter(|r| r.join(kind.folder()).join(format!("{name}.json")).is_file())
+                    .map(|_| system::BBL.to_owned())
+            }),
+        }
+    }
+
+    fn locate_dir(roots: &[PathBuf], kind: Kind, name: &str) -> Option<usize> {
+        roots.iter().position(|r| r.join(kind.folder()).join(format!("{name}.json")).is_file())
+    }
+
+    /// System profile `name` of `kind` from vendor `at` (an index into the
+    /// folders or the bundle's vendors; `None`: the first that has it), and
+    /// the vendor it came from, where its `inherits` chain goes on.
+    fn system_profile_in(
+        &self,
+        at: Option<usize>,
+        kind: Kind,
+        name: &str,
+    ) -> Result<(RawConfig, Option<usize>), ProfileError> {
+        let file = |root: &Path| root.join(kind.folder()).join(format!("{name}.json"));
+        match &self.system {
+            System::Dirs(roots) => {
+                let at = at.or_else(|| Self::locate_dir(roots, kind, name)).unwrap_or(0);
+                let root = roots.get(at).map_or_else(PathBuf::new, Clone::clone);
+                Ok((RawConfig::read(&file(&root))?, Some(at)))
+            }
             System::Bundled { fallback } => {
                 let bundle = system::bundled();
-                match fallback {
-                    Some(root) if !bundle.contains(kind, name) => {
-                        RawConfig::read(&root.join(kind.folder()).join(format!("{name}.json")))
+                let vendors = bundle.vendors();
+                let vendor = match at {
+                    Some(i) => vendors.get(i).map(|v| v.name.as_str()),
+                    None => bundle.vendor_of(kind, name),
+                };
+                let index_of = |name: &str| vendors.iter().position(|v| v.name == name);
+                match (vendor, fallback) {
+                    // A BBL name the bundle lacks: the installed folder.
+                    (None | Some(system::BBL), Some(root)) if !bundle.contains_in(system::BBL, kind, name) => {
+                        Ok((RawConfig::read(&file(root))?, index_of(system::BBL)))
                     }
-                    _ => bundle.read(kind, name),
+                    _ => {
+                        let vendor = vendor.unwrap_or(system::BBL);
+                        Ok((bundle.read_in(Some(vendor), kind, name)?, index_of(vendor)))
+                    }
                 }
             }
         }
     }
 
     /// Profile `name` of `kind` as written (a user preset when `user_ok` and
-    /// there is one, else the system profile).
-    fn own(&self, kind: Kind, name: &str, user_ok: bool) -> Result<RawConfig, ProfileError> {
+    /// there is one, else the system profile of vendor `at`), and the vendor
+    /// its parent is looked up in (`None` after a user preset: the first that
+    /// has it).
+    fn own(
+        &self,
+        kind: Kind,
+        name: &str,
+        user_ok: bool,
+        at: Option<usize>,
+    ) -> Result<(RawConfig, Option<usize>), ProfileError> {
         match self.user_file(kind, name).filter(|_| user_ok) {
-            Some(path) => RawConfig::read(&path),
-            None => self.system_profile(kind, name),
+            Some(path) => Ok((RawConfig::read(&path)?, None)),
+            None => self.system_profile_in(at, kind, name),
         }
     }
 
@@ -421,8 +490,10 @@ impl VendorDir {
     pub fn inherited_value(&self, kind: Kind, name: &str, key: &str) -> Option<Value> {
         let mut name = name.to_owned();
         let mut user_ok = true;
+        let mut at = None;
         for _ in 0..32 {
-            let raw = self.own(kind, &name, user_ok).ok()?;
+            let (raw, vendor) = self.own(kind, &name, user_ok, at).ok()?;
+            at = vendor;
             if let Some(v) = raw.get(key) {
                 return Some(v.clone());
             }
@@ -436,24 +507,32 @@ impl VendorDir {
     /// Loads profile `name` of `kind` with its `inherits` chain and `include`
     /// files resolved. The result keeps `name` and drops the file metadata.
     pub fn flatten(&self, kind: Kind, name: &str) -> Result<RawConfig, ProfileError> {
-        self.flatten_inner(kind, name, 0, true)
+        self.flatten_inner(kind, name, 0, true, None)
     }
 
     /// `user_ok`: whether `name` may be a user preset. Only the leaf can be:
     /// a user preset inherits a system profile, as in Bambu Studio, and the
     /// system profiles inherit system profiles.
-    fn flatten_inner(&self, kind: Kind, name: &str, depth: u32, user_ok: bool) -> Result<RawConfig, ProfileError> {
+    /// `at`: the vendor `name` is in (its child's), `None` for the leaf.
+    fn flatten_inner(
+        &self,
+        kind: Kind,
+        name: &str,
+        depth: u32,
+        user_ok: bool,
+        at: Option<usize>,
+    ) -> Result<RawConfig, ProfileError> {
         if depth > 32 {
             return Err(ProfileError::InheritanceCycle { name: name.to_owned() });
         }
-        let own = self.own(kind, name, user_ok)?;
+        let (own, at) = self.own(kind, name, user_ok, at)?;
         let mut out = match own.str("inherits") {
-            Some(parent) if !parent.is_empty() => self.flatten_inner(kind, parent, depth + 1, false)?,
+            Some(parent) if !parent.is_empty() => self.flatten_inner(kind, parent, depth + 1, false, at)?,
             _ => RawConfig::default(),
         };
         if let Some(Value::Array(includes)) = own.get("include") {
             for inc in includes.iter().filter_map(Value::as_str) {
-                let mut part = self.system_profile(kind, inc)?;
+                let (mut part, _) = self.system_profile_in(at, kind, inc)?;
                 part.map.remove("name");
                 out.merge(&part);
             }
@@ -551,7 +630,8 @@ impl ProfileSet {
     /// `print_settings_id` and `filament_settings_id`, as Bambu Studio does.
     #[must_use]
     pub fn merged(&self) -> RawConfig {
-        let mut out = self.machine.clone();
+        let mut out = bambu_defaults().clone();
+        out.merge(&self.machine);
         out.merge(&self.process);
         out.merge(&self.filament);
         for (key, src) in [
@@ -565,6 +645,20 @@ impl ProfileSet {
         }
         out
     }
+}
+
+/// Bambu Studio's built-in defaults of the options nudl's A1 set defines
+/// (`profiles/bambu-defaults.json`, `scripts/make_bambu_defaults.py`), under
+/// every merged set as Bambu fills what a profile leaves out (other vendors'
+/// profiles leave out hundreds). Options the A1 set lacks are not in it: they
+/// keep the readers' own fallbacks.
+#[must_use]
+pub fn bambu_defaults() -> &'static RawConfig {
+    static CELL: std::sync::OnceLock<RawConfig> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let text = include_str!("../../../profiles/bambu-defaults.json");
+        RawConfig::from_json_str(text, Path::new("bambu-defaults.json")).expect("nudl's own defaults are well formed")
+    })
 }
 
 /// Build plate types of the A1 family, with the option prefix of their bed
@@ -603,6 +697,11 @@ impl BedType {
     /// Engineering Plate). All when the model is not among the bundled ones.
     #[must_use]
     pub fn supported_by(machine: &RawConfig) -> Vec<BedType> {
+        // Other vendors' printers have one bed, which Bambu Studio slices as
+        // its default plate (the Cool Plate's temperatures).
+        if machine.str("printer_model").is_some_and(|m| !m.starts_with("Bambu Lab")) {
+            return vec![BedType::CoolPlate];
+        }
         let not = machine
             .str("printer_model")
             .and_then(|m| system::bundled().machine_model(m))
@@ -818,10 +917,18 @@ pub struct PrintConfig {
     pub wipe_speed: f64,
     pub fuzzy_skin: FuzzySkinConfig,
     pub ironing: IroningConfig,
-    /// Layer heights follow the slope of the surface (nudl reads Bambu's
-    /// `adaptive_layer_height`; Bambu itself only adapts from its variable
-    /// layer height tool).
+    /// Bambu's `adaptive_layer_height` (it picks the hybrid tree support).
     pub adaptive_layer_height: bool,
+    /// Layer heights follow the slope of the surface: nudl's reading of
+    /// `adaptive_layer_height` on Bambu Lab's printers, whose processes never
+    /// set it (only the user does). Bambu Studio itself only adapts from its
+    /// variable layer height tool, so on other vendors' printers, whose stock
+    /// processes often set the flag, the layers stay even, as there.
+    pub adaptive_layers: bool,
+    /// The last layer as Bambu counts it (its running sum's drift adds one
+    /// when the object's height is a multiple of the layer height); off for
+    /// the printers whose output is pinned ([`pinned_output`]).
+    pub bambu_layer_count: bool,
     /// The machine's `min_layer_height` and `max_layer_height`, mm.
     pub min_layer_height: f64,
     pub max_layer_height: f64,
@@ -1013,8 +1120,17 @@ impl PrintConfig {
     /// temperature applies.
     pub fn from_raw(raw: &RawConfig, bed_type: BedType) -> Result<Self, ProfileError> {
         let nozzle = raw.f64("nozzle_diameter")?;
-        let line_width = raw.f64_or("line_width", nozzle * 1.05);
-        let width = |key: &str| raw.f64_or_percent_of(key, nozzle, line_width);
+        // Bambu (`PrintRegion::flow`, `Flow::auto_extrusion_width`): a role's
+        // width of 0 is `line_width`; a `line_width` of 0 is automatic, 1.125 x
+        // the nozzle (the nozzle itself for top surfaces and supports).
+        let line_width = raw.f64_or_percent_of("line_width", nozzle, nozzle * 1.05);
+        let width_or = |key: &str, auto: f64| match raw.f64_or_percent_of(key, nozzle, line_width) {
+            w if w > 0.0 => w,
+            _ if line_width > 0.0 => line_width,
+            _ => auto,
+        };
+        let width = |key: &str| width_or(key, 1.125 * nozzle);
+        let line_width = if line_width > 0.0 { line_width } else { 1.125 * nozzle };
         let default_accel = raw.f64_or("default_acceleration", 0.0);
         let motion = |speed: &str, accel: &str| -> Result<Motion, ProfileError> {
             let a = raw.f64_or_percent_of(accel, default_accel, 0.0);
@@ -1073,7 +1189,7 @@ impl PrintConfig {
             inner_wall_line_width: width("inner_wall_line_width"),
             sparse_infill_line_width: width("sparse_infill_line_width"),
             solid_infill_line_width: width("internal_solid_infill_line_width"),
-            top_surface_line_width: width("top_surface_line_width"),
+            top_surface_line_width: width_or("top_surface_line_width", nozzle),
 
             outer_wall: motion("outer_wall_speed", "outer_wall_acceleration")?,
             inner_wall: motion("inner_wall_speed", "inner_wall_acceleration")?,
@@ -1206,6 +1322,9 @@ impl PrintConfig {
             role_based_wipe_speed: raw.bool_or("role_base_wipe_speed", true),
             wipe_speed: raw.f64_or("travel_speed", 500.0) * raw.f64_or("wipe_speed", 80.0) / 100.0,
             adaptive_layer_height: raw.bool_or("adaptive_layer_height", false),
+            adaptive_layers: raw.bool_or("adaptive_layer_height", false)
+                && raw.str("printer_model").is_none_or(|m| m.starts_with("Bambu Lab")),
+            bambu_layer_count: !pinned_output(raw.str("printer_model")),
             min_layer_height: raw.f64_or("min_layer_height", 0.07),
             max_layer_height: raw.f64_or("max_layer_height", nozzle * 0.75),
             ironing: IroningConfig {
@@ -1241,7 +1360,8 @@ impl PrintConfig {
     }
 }
 
-/// A printer nudl slices for.
+/// One of Bambu Lab's printers: what nudl knows of it on the LAN. Other
+/// vendors' printers are sliced for ([`offered_machines`]) but not sent to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Printer {
     /// Bambu's `printer_model` (machine profile names are it plus
@@ -1253,26 +1373,130 @@ pub struct Printer {
     /// The model code the printer announces on the LAN (SSDP `DevModel`,
     /// Bambu's `model_id`).
     pub code: &'static str,
-    /// How its serial numbers start.
+    /// How its serial numbers start (empty: not known, never matched).
     pub serial_prefix: &'static str,
+    /// Its LAN camera is the TLS JPEG stream on port 6000 that nudl reads
+    /// (A1, P1); the X1's is RTSP, which nudl does not read: "sin cámara".
+    pub jpeg_camera: bool,
 }
 
-/// The printers the app offers. Others (P1, X1, H2...) differ in motion,
-/// camera and AMS, which nudl does not handle yet: add them here when it does.
+/// Bambu Lab's single-nozzle printers. They all take the same LAN protocol
+/// (MQTT + FTPS). Which of their machine presets the app offers is
+/// [`offered_machines`]: those whose output matches Bambu Studio's.
+/// Two-nozzle printers (H2D, H2D Pro, H2C, X2D) are not here: nudl slices
+/// for one extruder.
 pub const PRINTERS: &[Printer] = &[
     Printer {
         model: "Bambu Lab A1",
         tag: "A1",
         code: "N2S",
         serial_prefix: "039",
+        jpeg_camera: true,
     },
     Printer {
         model: "Bambu Lab A1 mini",
         tag: "A1M",
         code: "N1",
         serial_prefix: "030",
+        jpeg_camera: true,
+    },
+    Printer {
+        model: "Bambu Lab P1S",
+        tag: "P1S",
+        code: "C12",
+        serial_prefix: "01P",
+        jpeg_camera: true,
+    },
+    Printer {
+        model: "Bambu Lab P1P",
+        tag: "P1P",
+        code: "C11",
+        serial_prefix: "01S",
+        jpeg_camera: true,
+    },
+    Printer {
+        model: "Bambu Lab X1 Carbon",
+        tag: "X1C",
+        code: "BL-P001",
+        serial_prefix: "00M",
+        jpeg_camera: false,
+    },
+    Printer {
+        model: "Bambu Lab X1",
+        tag: "X1",
+        code: "BL-P002",
+        serial_prefix: "",
+        jpeg_camera: false,
+    },
+    Printer {
+        model: "Bambu Lab X1E",
+        tag: "X1E",
+        code: "C13",
+        serial_prefix: "03W",
+        jpeg_camera: false,
+    },
+    Printer {
+        model: "Bambu Lab P2S",
+        tag: "P2S",
+        code: "N7",
+        serial_prefix: "",
+        jpeg_camera: false,
+    },
+    Printer {
+        model: "Bambu Lab H2S",
+        tag: "H2S",
+        code: "O1S",
+        serial_prefix: "",
+        jpeg_camera: false,
+    },
+    Printer {
+        model: "Bambu Lab A2L",
+        tag: "A2L",
+        code: "N9",
+        serial_prefix: "",
+        jpeg_camera: false,
     },
 ];
+
+/// The machine presets the app offers (every vendor's): exactly those whose
+/// output matched Bambu Studio's in the parity gate
+/// (`scripts/parity_all_machines.py` writes `profiles/offered.txt`).
+#[must_use]
+pub fn offered_machines() -> &'static [&'static str] {
+    static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        include_str!("../../../profiles/offered.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect()
+    })
+}
+
+/// Whether the system machine preset `machine` is one the app offers.
+#[must_use]
+pub fn is_offered(machine: &str) -> bool {
+    offered_machines().contains(&machine)
+}
+
+/// Whether the machine of `raw` (`printer_model`) keeps nudl's output as it was
+/// validated before other printers came: the A1 and the A1 mini keep nudl's
+/// own time estimate and layer count. Every other printer follows Bambu
+/// Studio there (its `GCodeProcessor` planner; its running-sum layer count).
+/// Dropping the pin brings them closer to Bambu too (A1 Benchy estimate
+/// +0.8% instead of +4.2%), at the cost of changing their output.
+#[must_use]
+pub fn pinned_output(printer_model: Option<&str>) -> bool {
+    matches!(printer_model, Some("Bambu Lab A1" | "Bambu Lab A1 mini"))
+}
+
+/// Whether machine profile `raw` (flattened) is one of Bambu Lab's printers
+/// (Bambu Studio's `is_BBL_Printer`: its `printer_model` starts with "Bambu
+/// Lab"): only those take nudl's `.gcode.3mf` and LAN sending.
+#[must_use]
+pub fn is_bambu_machine(raw: &RawConfig) -> bool {
+    raw.str("printer_model").is_some_and(|m| m.starts_with("Bambu Lab"))
+}
 
 /// The `printer_model` of machine profile `machine`, from its name
 /// ("Bambu Lab A1 mini 0.4 nozzle" -> "Bambu Lab A1 mini").
@@ -1290,7 +1514,7 @@ pub fn printer_model_of(machine: &str) -> &str {
 #[must_use]
 pub fn printer_for_device(model: &str, serial: &str) -> Option<&'static Printer> {
     if model.is_empty() {
-        PRINTERS.iter().find(|p| serial.starts_with(p.serial_prefix))
+        PRINTERS.iter().find(|p| !p.serial_prefix.is_empty() && serial.starts_with(p.serial_prefix))
     } else {
         PRINTERS.iter().find(|p| p.code == model || p.model == model)
     }
@@ -1320,6 +1544,51 @@ pub fn compat_suffix(machine: &str) -> Option<String> {
     } else {
         format!("@BBL {} {nozzle} nozzle", p.tag)
     })
+}
+
+/// Whether the system process or filament `name` is offered for the system
+/// machine `machine`: an instantiated profile whose `compatible_printers`
+/// (its own or inherited) lists it, as Bambu Studio's lists say.
+#[must_use]
+pub fn system_fits(vendor: &VendorDir, kind: Kind, name: &str, machine: &str) -> bool {
+    let Ok(own) = vendor.system_profile(kind, name) else { return false };
+    if own.str("instantiation") != Some("true") {
+        return false;
+    }
+    match vendor.inherited_value(kind, name, "compatible_printers") {
+        Some(Value::Array(list)) if !list.is_empty() => list.iter().any(|m| m.as_str() == Some(machine)),
+        _ => false,
+    }
+}
+
+/// The process and filament Bambu Studio starts the system machine
+/// `machine` with: its `default_print_profile`, its first
+/// `default_filament_profile` (else the first of its model's
+/// `default_materials`) when they exist and fit it, else the first that
+/// fits (by name). `None` when nothing fits.
+#[must_use]
+pub fn default_profiles(vendor: &VendorDir, machine: &str) -> Option<(String, String)> {
+    let raw = vendor.flatten(Kind::Machine, machine).ok()?;
+    let list = |v: Option<&Value>| -> Vec<String> {
+        match v {
+            Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect(),
+            Some(Value::String(s)) => s.split(';').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let model = raw.str("printer_model").and_then(|m| system::bundled().machine_model(m));
+    let mut fil_wanted = list(raw.get("default_filament_profile"));
+    fil_wanted.extend(list(model.as_ref().and_then(|m| m.get("default_materials"))));
+    let pick = |kind: Kind, wanted: &[String]| -> Option<String> {
+        wanted
+            .iter()
+            .find(|n| system_fits(vendor, kind, n, machine))
+            .cloned()
+            .or_else(|| vendor.system_names(kind).into_iter().find(|n| system_fits(vendor, kind, n, machine)))
+    };
+    let process = pick(Kind::Process, &list(raw.get("default_print_profile")))?;
+    let filament = pick(Kind::Filament, &fil_wanted)?;
+    Some((process, filament))
 }
 
 /// nudl's default profile set, flattened from the bundled BBL profiles
@@ -1387,32 +1656,51 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    /// With Bambu Studio installed at the bundle's version, every system
-    /// profile resolves the same from the bundle as from its folder.
+    /// With Bambu Studio installed at the bundle's versions, every system
+    /// profile of every vendor resolves the same from the bundle as from
+    /// Bambu Studio's folders (`resources/profiles/<vendor>`, BBL from
+    /// `%APPDATA%` when Bambu Studio updated it there), each vendor's
+    /// `inherits` within its own folder.
     #[test]
-    fn bundle_resolves_as_the_installed_folder() {
-        let Some(base) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("BambuStudio").join("system"))
-        else {
-            return;
+    fn bundle_resolves_as_the_installed_folders() {
+        let program = std::env::var_os("ProgramFiles").map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+        let resources = program.join("Bambu Studio").join("resources").join("profiles");
+        let updated = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("BambuStudio").join("system"));
+        let version_of = |index: &Path| {
+            let text = std::fs::read_to_string(index).ok()?;
+            serde_json::from_str::<Value>(&text).ok()?["version"].as_str().map(str::to_owned)
         };
-        let Ok(text) = std::fs::read_to_string(base.join("BBL.json")) else { return };
-        let version = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["version"].as_str().map(str::to_owned));
-        if version.as_deref() != Some(system::bundled().version()) {
-            return;
+        let mut roots = Vec::new();
+        for v in system::bundled().vendors() {
+            let base = updated
+                .as_ref()
+                .filter(|u| u.join(format!("{}.json", v.name)).is_file())
+                .unwrap_or(&resources);
+            if version_of(&base.join(format!("{}.json", v.name))).as_deref() != Some(v.version.as_str()) {
+                return; // Bambu Studio is missing or at another version.
+            }
+            roots.push(base.join(&v.name));
         }
-        let dir = VendorDir::new(base.join("BBL"));
+        let dirs = VendorDir::folders(roots.clone());
         let bundle = VendorDir::bundled();
         let mut compared = 0;
+        let mut vendors = std::collections::BTreeSet::new();
         for kind in [Kind::Machine, Kind::Process, Kind::Filament] {
             for name in bundle.system_names(kind) {
                 // Folder lookups go by file name, which a few names (with
                 // '/') are not.
-                let Ok(want) = dir.flatten(kind, &name) else { continue };
+                let Ok(want) = dirs.flatten(kind, &name) else { continue };
                 assert_eq!(bundle.flatten(kind, &name).unwrap(), want, "{name}");
+                assert_eq!(bundle.system_vendor(kind, &name), dirs.system_vendor(kind, &name), "{name}");
+                vendors.insert(dirs.system_vendor(kind, &name));
                 compared += 1;
             }
         }
-        assert!(compared > 2000, "{compared}");
+        assert!(compared > 2900, "{compared}");
+        assert_eq!(vendors.len(), roots.len());
+        // A base every vendor has resolves within the vendor of its child.
+        let ender = bundle.flatten(Kind::Machine, "Creality Ender-3 V2 0.4 nozzle").unwrap();
+        assert_eq!(ender, dirs.flatten(Kind::Machine, "Creality Ender-3 V2 0.4 nozzle").unwrap());
     }
 
     #[test]
@@ -1435,22 +1723,45 @@ mod tests {
         assert_eq!(printer_model_of("Bambu Lab A1 mini 0.4 nozzle"), "Bambu Lab A1 mini");
         assert_eq!(printer_model_of("Bambu Lab A1 0.2 nozzle"), "Bambu Lab A1");
         assert_eq!(printer_of("Bambu Lab A1 mini 0.6 nozzle").map(|p| p.code), Some("N1"));
-        assert_eq!(printer_of("Bambu Lab P1S 0.4 nozzle"), None);
+        assert_eq!(printer_of("Bambu Lab P1S 0.4 nozzle").map(|p| p.code), Some("C12"));
         assert_eq!(compat_suffix("Bambu Lab A1 0.4 nozzle").as_deref(), Some("@BBL A1"));
         assert_eq!(compat_suffix("Bambu Lab A1 0.6 nozzle").as_deref(), Some("@BBL A1 0.6 nozzle"));
         assert_eq!(compat_suffix("Bambu Lab A1 mini 0.4 nozzle").as_deref(), Some("@BBL A1M"));
         assert_eq!(compat_suffix("Bambu Lab A1 mini 0.2 nozzle").as_deref(), Some("@BBL A1M 0.2 nozzle"));
-        assert_eq!(compat_suffix("Bambu Lab X1 Carbon 0.4 nozzle"), None);
+        assert_eq!(compat_suffix("Creality Ender-3 V2 0.4 nozzle"), None);
         assert_eq!(printer_for_device("N1", "").map(|p| p.model), Some("Bambu Lab A1 mini"));
         assert_eq!(printer_for_device("Bambu Lab A1", "").map(|p| p.tag), Some("A1"));
         assert_eq!(printer_for_device("", "0300AA000000000").map(|p| p.tag), Some("A1M"));
-        assert_eq!(printer_for_device("C12", "01P00A000000000"), None);
-        // Every printer offered has its machine models and profiles bundled.
+        assert_eq!(printer_for_device("C12", "01P00A000000000").map(|p| p.model), Some("Bambu Lab P1S"));
+        assert_eq!(printer_for_device("", "0000000000"), None);
+        // Every printer in the table has its machine models and profiles bundled.
         for p in PRINTERS {
             assert!(system::bundled().machine_model(p.model).is_some(), "{}", p.model);
             assert!(system::bundled().contains(Kind::Machine, &format!("{} 0.4 nozzle", p.model)));
             assert_eq!(system::bundled().machine_model(p.model).unwrap().str("model_id"), Some(p.code));
         }
+    }
+
+    /// Every machine offered is an instantiated system preset of one
+    /// nozzle with a process and a filament that fit it; the A1 is offered.
+    #[test]
+    fn offered_machines_load() {
+        let v = VendorDir::bundled();
+        assert!(is_offered(bundled::A1_MACHINE));
+        for m in offered_machines() {
+            let raw = v.flatten(Kind::Machine, m).unwrap_or_else(|e| panic!("{m}: {e}"));
+            assert_eq!(v.system_profile(Kind::Machine, m).unwrap().str("instantiation"), Some("true"), "{m}");
+            let nozzles = raw.get("nozzle_diameter").and_then(Value::as_array).map_or(1, Vec::len);
+            assert_eq!(nozzles, 1, "{m}");
+            assert!(default_profiles(&v, m).is_some(), "{m}");
+            if is_bambu_machine(&raw) {
+                assert!(printer_of(m).is_some(), "{m} is not in PRINTERS");
+            }
+        }
+        assert_eq!(
+            default_profiles(&v, "Creality Ender-3 V2 0.4 nozzle"),
+            Some(("0.20mm Standard @Creality Ender3V2".to_owned(), "Generic PLA @Creality".to_owned()))
+        );
     }
 
     #[test]

@@ -175,9 +175,9 @@ fn preset_path(into: &Path, kind: Kind, name: &str) -> PathBuf {
     into.join(kind.folder()).join(format!("{name}.json"))
 }
 
-/// The printer a preset is for when nudl does not offer it (not in
-/// [`crate::PRINTERS`]): a machine's model, else the printers a process or
-/// filament lists (its own or its parent's `compatible_printers`).
+/// The printer a preset is for when nudl does not offer it (no machine of
+/// [`crate::offered_machines`]): a machine's model, else the printers a
+/// process or filament lists (its own or its parent's `compatible_printers`).
 fn not_offered_printer(
     kind: Kind,
     doc: &serde_json::Map<String, Value>,
@@ -191,7 +191,8 @@ fn not_offered_printer(
             let model = inherited("printer_model")
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .or_else(|| parent.map(|p| crate::printer_model_of(p).to_owned()))?;
-            (!crate::PRINTERS.iter().any(|p| p.model == model)).then_some(model)
+            let offered = crate::offered_machines().iter().any(|m| crate::printer_model_of(m) == model);
+            (!offered).then_some(model)
         }
         Kind::Process | Kind::Filament => {
             let list: Vec<String> = inherited("compatible_printers")?
@@ -199,7 +200,7 @@ fn not_offered_printer(
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
-            let offered = list.iter().any(|m| crate::printer_of(m).is_some());
+            let offered = list.iter().any(|m| crate::is_offered(m));
             (!list.is_empty() && !offered).then(|| crate::printer_model_of(&list[0]).to_owned())
         }
     }
@@ -298,12 +299,13 @@ mod tests {
             "printer_settings_id": "Mi A1 mini", "version": "2.7.1.62"}"#;
         let filament = r#"{"name": "Mi PLA @A1M", "from": "User", "inherits": "Bambu PLA Basic @BBL A1M",
             "filament_settings_id": ["Mi PLA @A1M"], "nozzle_temperature": ["215"], "version": "2.7.1.62"}"#;
-        let p1s = process("Mi P1S", "0.20mm Standard @BBL X1C");
+        // The H2D has two nozzles: never offered.
+        let p1s = process("Mi H2D", "0.20mm Standard @BBL H2D");
         let bundle = zip_of(&[
             ("bundle_structure.json", r#"{"bundle_type": "printer config bundle"}"#.to_owned()),
             ("printer/Mi A1 mini.json", machine.to_owned()),
             ("filament/Mi PLA @A1M.json", filament.to_owned()),
-            ("process/Mi P1S.json", p1s),
+            ("process/Mi H2D.json", p1s),
             ("process/Raro.json", process("Raro", "No existe @BBL A1")),
             ("process/Sistema.json", process("0.20mm Standard @BBL A1", "fdm_process_single_0.20")),
         ]);
@@ -311,7 +313,7 @@ mod tests {
         assert_eq!(r.count(Kind::Machine), 1);
         assert_eq!(r.count(Kind::Filament), 1);
         assert_eq!(r.count(Kind::Process), 1, "{r:?}");
-        assert_eq!(r.not_offered, [("Mi P1S".to_owned(), "Bambu Lab X1 Carbon".to_owned())]);
+        assert_eq!(r.not_offered, [("Mi H2D".to_owned(), "Bambu Lab H2D".to_owned())]);
         assert!(r.skipped.contains(&("Raro".to_owned(), Skip::UnknownParent("No existe @BBL A1".to_owned()))));
         assert!(r.skipped.contains(&("0.20mm Standard @BBL A1".to_owned(), Skip::SystemName)));
         let m = vendor.flatten(Kind::Machine, "Mi A1 mini").unwrap();

@@ -33,11 +33,18 @@ pub(crate) fn plan(max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
     let mut h = cfg.first_layer_height;
     // Integer layer counting avoids drift: top = first + k * layer_height.
     let mut k = 0u32;
+    // Where the last layer is, Bambu decides with its own running sum
+    // (`generate_object_layers`: `print_z += height`), whose drift adds a
+    // layer when the object's height is a multiple of the layer height
+    // (23 mm at 0.4 mm: 22.7999.. + 0.2 < 23).
+    let mut bambu_z = 0.0f64;
     loop {
         let slice_z = bottom + h / 2.0;
-        if slice_z >= max_z {
+        let past = if k > 0 && cfg.bambu_layer_count { bambu_z + h / 2.0 } else { slice_z };
+        if past >= max_z {
             break;
         }
+        bambu_z = if k == 0 { cfg.first_layer_height } else { bambu_z + h };
         let top = if k == 0 {
             cfg.first_layer_height
         } else {

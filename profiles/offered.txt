@@ -1,0 +1,9 @@
+# Machine presets the app offers: those that pass scripts/parity_all_machines.py (it rewrites this file).
+Bambu Lab A1 0.2 nozzle
+Bambu Lab A1 0.4 nozzle
+Bambu Lab A1 0.6 nozzle
+Bambu Lab A1 0.8 nozzle
+Bambu Lab A1 mini 0.2 nozzle
+Bambu Lab A1 mini 0.4 nozzle
+Bambu Lab A1 mini 0.6 nozzle
+Bambu Lab A1 mini 0.8 nozzle

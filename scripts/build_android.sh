@@ -6,7 +6,7 @@
 # arm64 is for phones, x86_64 for the emulator; the default is both in one APK. The app is `apps/gui`'s library
 # built as `libnudl_gui.so` (`cargo rustc --lib --crate-type cdylib`), packed with no Gradle: javac + d8 for
 # `apps/gui/android/java`, aapt2 for the manifest and resources, zipalign, apksigner. Assets: a sample model
-# (`scripts/make_test_models.py`'s arch); Bambu's profiles are inside the library (`profiles/bbl-system.gz`).
+# (`scripts/make_test_models.py`'s arch); Bambu Studio's profiles (every vendor's) are inside the library (`profiles/system.gz`).
 # Default profile quick-release, debuggable (`run-as` works), debug key.
 #
 # --release: the release profile, not debuggable, versionName = the workspace version, signed with the release key

@@ -11,10 +11,15 @@ This project includes or derives from:
   (apps/gui/assets/fonts/, SIL OFL 1.1).
 - Bambu Studio (https://github.com/bambulab/BambuStudio, AGPL-3.0): the printer,
   process and filament profiles under profiles/, including the start, end and
-  layer-change G-code templates of its printers: profiles/bbl-system.gz holds
-  Bambu's BBL system profiles (BBL.json version 02.07.00.08, as Bambu Studio
-  02.07.01.62 installs them), minified and gzipped, unchanged otherwise;
-  profiles/bbl-a1-0.4 is the A1 set flattened from them.
+  layer-change G-code templates of the printers: profiles/system.gz holds the
+  system profiles of every vendor Bambu Studio 02.07.01.62 installs in its
+  resources/profiles (BBL 02.07.00.08; Anker, Anycubic, Creality, Elegoo,
+  Geeetech, Prusa, Qidi, Tronxy, Vivedino, Voron and Voxelab 02.00.00.02, each
+  vendor's index naming its profiles), minified and gzipped, unchanged
+  otherwise. They come with Bambu Studio's source under its AGPL-3.0; none of
+  their files carries another license note. profiles/bbl-a1-0.4 is the A1 set
+  flattened from them, and profiles/bambu-defaults.json holds Bambu Studio's
+  built-in option defaults (PrintConfig.cpp, as its CLI writes them).
   Also its measured flush volumes, profiles/flush/flush_data_standard.txt
   (resources/flush of Bambu Studio 02.07.01.62).
 - Clipper2 (Angus Johnson, BSL-1.0) through clipper2-rust (Lars Brubaker).

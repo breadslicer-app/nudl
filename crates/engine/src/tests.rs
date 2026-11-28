@@ -192,6 +192,7 @@ fn supports_only_when_asked_and_under_the_overhang() {
 fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     let mut cfg = a1_config();
     cfg.adaptive_layer_height = true;
+    cfg.adaptive_layers = true;
     let print = slice(&cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 10.0]), &cfg).unwrap();
     let hs: Vec<f64> = print.layers.iter().map(|l| l.height).collect();
     assert!((hs[0] - cfg.first_layer_height).abs() < 1e-9);

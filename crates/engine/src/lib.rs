@@ -199,7 +199,7 @@ pub fn slice_plate_volumes(
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let specs = if cfg.adaptive_layer_height {
+    let specs = if cfg.adaptive_layers {
         layers::plan_adaptive(mesh, max_z, cfg)
     } else {
         layers::plan(max_z, cfg)
