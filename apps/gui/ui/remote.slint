@@ -246,6 +246,8 @@ component PcRow inherits Rectangle {
 component PrinterCard inherits RemoteCard {
     in property <RemotePrinter> p;
     in property <bool> can-send;
+    // Why nothing can be sent (another vendor's printer is picked), else "".
+    in property <string> send-why;
     callback pick-speed();
 
     title: root.p.name + (root.p.model != "" ? " · " + root.p.model : "");
@@ -377,11 +379,11 @@ component PrinterCard inherits RemoteCard {
         icon: Icons.printer;
         kind: ButtonKind.primary;
         button-height: 48px;
-        enabled: Remote.connected && root.p.online && !root.p.active;
+        enabled: Remote.connected && root.p.online && !root.p.active && root.send-why == "";
         clicked => { Remote.send-sheet = true; }
     }
     if !root.can-send && !root.p.active: Text {
-        text: Strings.send-need-slice;
+        text: root.send-why != "" ? root.send-why : Strings.send-need-slice;
         font-size: Theme.font-sm;
         color: Theme.text-muted;
         wrap: word-wrap;
@@ -498,6 +500,8 @@ component FilesCard inherits RemoteCard {
 export component PhonePrinters inherits VerticalLayout {
     // A package is sliced and up to date.
     in property <bool> can-send;
+    // Why nothing can be sent (another vendor's printer is picked), else "".
+    in property <string> send-why;
     // Opens the speed list (the phone's bottom sheet lives in main.slint).
     callback pick-speed();
     spacing: 8px;
@@ -537,6 +541,7 @@ export component PhonePrinters inherits VerticalLayout {
     if Remote.paired && Remote.selected >= 0 && Remote.selected < Remote.printers.length: PrinterCard {
         p: Remote.printers[Remote.selected];
         can-send: root.can-send;
+        send-why: root.send-why;
         pick-speed => { root.pick-speed(); }
     }
     if Remote.paired && Remote.selected >= 0 && Remote.printers[Remote.selected].online: CameraCard { }
@@ -546,6 +551,7 @@ export component PhonePrinters inherits VerticalLayout {
 // The send sheet and the confirmations, over the whole window.
 export component PhoneRemoteSheets inherits Rectangle {
     in property <bool> can-send;
+    in property <string> send-why;
     in property <length> top-inset;
     in property <length> bottom-inset;
     // What the result bar says ("1h 12m · 14.2 g").
@@ -644,7 +650,7 @@ export component PhoneRemoteSheets inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if !root.can-send: Text {
-                    text: Strings.send-need-slice;
+                    text: root.send-why != "" ? root.send-why : Strings.send-need-slice;
                     font-size: Theme.font-sm;
                     color: Theme.text-muted;
                     wrap: word-wrap;

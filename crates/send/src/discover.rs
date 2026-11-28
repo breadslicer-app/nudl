@@ -50,19 +50,14 @@ impl Found {
     }
 }
 
-/// The commercial name of a Bambu model code.
+/// The commercial name of a Bambu model code (`nudl_profile::PRINTERS`; the
+/// two-nozzle H2D nudl does not slice for is named too), else the code.
 #[must_use]
 pub fn model_name(code: &str) -> &str {
-    match code {
-        "N2S" => "Bambu Lab A1",
-        "N1" => "Bambu Lab A1 mini",
-        "C11" => "Bambu Lab P1P",
-        "C12" => "Bambu Lab P1S",
-        "C13" => "Bambu Lab X1E",
-        "BL-P001" => "Bambu Lab X1 Carbon",
-        "BL-P002" => "Bambu Lab X1",
-        "O1D" => "Bambu Lab H2D",
-        other => other,
+    match nudl_profile::PRINTERS.iter().find(|p| p.code == code) {
+        Some(p) => p.model,
+        None if code == "O1D" => "Bambu Lab H2D",
+        None => code,
     }
 }
 

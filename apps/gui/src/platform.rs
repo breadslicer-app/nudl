@@ -68,10 +68,12 @@ pub(crate) fn pick_models() -> Vec<PathBuf> {
 /// the user cancelled.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
-    let path = rfd::FileDialog::new()
-        .add_filter("Bambu .gcode.3mf", &["3mf"])
-        .set_file_name(file_name)
-        .save_file()?;
+    let dialog = if file_name.ends_with(".gcode") {
+        rfd::FileDialog::new().add_filter("G-code", &["gcode"])
+    } else {
+        rfd::FileDialog::new().add_filter("Bambu .gcode.3mf", &["3mf"])
+    };
+    let path = dialog.set_file_name(file_name).save_file()?;
     Some(match std::fs::write(&path, bytes) {
         Ok(()) => format!("Guardado en {}", path.display()),
         Err(e) => format!("No se pudo guardar: {e}"),

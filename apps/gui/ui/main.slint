@@ -295,6 +295,9 @@ export component MainWindow inherits Window {
     // Parallel to browse-names: an imported preset (it can be deleted).
     in property <[bool]> browse-mine;
     in property <string> browse-title;
+    // Set by browse-pick: the printer picker opened a vendor or a model, so
+    // the list stays open.
+    in-out property <bool> browse-stay;
 
     // Settings.
     in-out property <bool> advanced;
@@ -329,6 +332,9 @@ export component MainWindow inherits Window {
     in property <bool> has-verdict;
     in property <string> verdict-detail;
     in property <bool> can-export;
+    // The machine is one of Bambu Lab's: only those take nudl's .gcode.3mf
+    // and LAN sending (others get a plain .gcode to save or share).
+    in property <bool> bambu-printer: true;
 
     // The printer (sending).
     in property <bool> send-available;
@@ -547,7 +553,9 @@ export component MainWindow inherits Window {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => {
                             root.browse-pick(name);
-                            browse-popup.close();
+                            if (!root.browse-stay) {
+                                browse-popup.close();
+                            }
                         }
                         Rectangle {
                             background: parent.has-hover ? Theme.hover : transparent;
@@ -757,6 +765,12 @@ export component MainWindow inherits Window {
                     text: Strings.opt-timelapse;
                     checked <=> root.opt-timelapse;
                 }
+                if !root.bambu-printer: Text {
+                    text: Strings.send-not-bambu;
+                    font-size: Theme.font-sm;
+                    color: Theme.warning;
+                    wrap: word-wrap;
+                }
                 if root.send-busy: ScProgress { progress: root.send-progress; }
                 if root.send-status != "": Text {
                     text: root.send-status;
@@ -769,14 +783,14 @@ export component MainWindow inherits Window {
                     icon: Icons.printer;
                     kind: ButtonKind.primary;
                     button-height: 32px;
-                    enabled: root.send-available && root.can-export && root.printer-index >= 0 && !root.send-busy;
+                    enabled: root.send-available && root.can-export && root.bambu-printer && root.printer-index >= 0 && !root.send-busy;
                     clicked => { root.send-to-printer(); }
                 }
                 ScButton {
                     text: Strings.send-connect;
                     icon: Icons.printer;
                     button-height: 32px;
-                    enabled: root.can-export && !root.send-busy;
+                    enabled: root.can-export && root.bambu-printer && !root.send-busy;
                     clicked => { root.send-to-connect(); }
                 }
             }
@@ -1113,7 +1127,7 @@ export component MainWindow inherits Window {
                         }
                         ToolButton {
                             icon: Icons.export;
-                            label: Strings.export;
+                            label: root.bambu-printer ? Strings.export : Strings.export-gcode;
                             shortcut: "^E";
                             enabled: root.can-export;
                             clicked => { root.export-package(); }
@@ -1984,7 +1998,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             ScButton {
-                                text: Strings.export;
+                                text: root.bambu-printer ? Strings.export : Strings.export-gcode;
                                 icon: Icons.export;
                                 kind: ButtonKind.primary;
                                 button-height: 32px;
@@ -1994,7 +2008,7 @@ export component MainWindow inherits Window {
                             ScButton {
                                 text: Strings.send;
                                 icon: Icons.printer;
-                                enabled: root.can-export;
+                                enabled: root.can-export && root.bambu-printer;
                                 clicked => { root.show-printer(); }
                             }
                         }
@@ -2606,7 +2620,8 @@ export component MainWindow inherits Window {
 
                             // Issue #24: the printers of the PC's bridge (`ui/remote.slint`).
                             if root.phone-tab == 2: PhonePrinters {
-                                can-send: root.can-export;
+                                can-send: root.can-export && root.bambu-printer;
+                                send-why: root.bambu-printer ? "" : Strings.send-not-bambu;
                                 pick-speed => { phone-ui.open-sheet(5, Strings.speed, Strings.speeds, -1); }
                             }
                         }
@@ -2936,7 +2951,8 @@ export component MainWindow inherits Window {
         PhoneRemoteSheets {
             width: root.width;
             height: root.height;
-            can-send: root.can-export;
+            can-send: root.can-export && root.bambu-printer;
+            send-why: root.bambu-printer ? "" : Strings.send-not-bambu;
             top-inset: root.safe-area-insets.top;
             bottom-inset: root.safe-area-insets.bottom;
             summary: root.time-text != "" ? root.time-text + " · " + root.weight-text : "";
@@ -3027,7 +3043,9 @@ export component MainWindow inherits Window {
                             delete => { root.browse-delete(name); }
                             clicked => {
                                 root.browse-pick(name);
-                                browse-sheet.close();
+                                if (!root.browse-stay) {
+                                    browse-sheet.close();
+                                }
                             }
                         }
                     }

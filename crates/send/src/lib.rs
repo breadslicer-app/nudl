@@ -181,13 +181,14 @@ impl Printer {
         if !self.model.is_empty() {
             return Some(model_name(&self.model));
         }
-        if self.serial.starts_with("039") {
-            Some("Bambu Lab A1")
-        } else if self.serial.starts_with("030") {
-            Some("Bambu Lab A1 mini")
-        } else {
-            None
-        }
+        nudl_profile::printer_for_device("", &self.serial).map(|p| p.model)
+    }
+
+    /// Whether its LAN camera is the JPEG stream nudl reads (A1, P1; the
+    /// X1's is RTSP). A printer of unknown model is tried.
+    #[must_use]
+    pub fn jpeg_camera(&self) -> bool {
+        nudl_profile::printer_for_device(&self.model, &self.serial).is_none_or(|p| p.jpeg_camera)
     }
 
     /// Refuses `package` when it was sliced for another printer model

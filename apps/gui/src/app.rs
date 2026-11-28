@@ -48,6 +48,23 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     });
 }
 
+/// The file name of an output: `<stem>.gcode.3mf` for a package, `<stem>.gcode`
+/// for plain G-code (another vendor's printer).
+fn output_name(bytes: &[u8], stem: &str) -> String {
+    if bytes.starts_with(b"PK") { format!("{stem}.gcode.3mf") } else { format!("{stem}.gcode") }
+}
+
+/// What a row of the printer picker does.
+#[derive(Clone, Debug, PartialEq)]
+enum BrowseRow {
+    /// Back to the list above.
+    Back,
+    /// Opens a vendor's models or a model's nozzles.
+    Open(String),
+    /// Chooses this machine preset.
+    Pick(String),
+}
+
 /// The package to send and its name, when one is sliced and up to date
 /// (the phone's Impresoras tab, `remote.rs`).
 pub(crate) fn current_package() -> Option<(Arc<Vec<u8>>, String)> {
@@ -111,6 +128,11 @@ struct State {
     plates: Vec<BedType>,
     search: String,
     browse_kind: usize,
+    /// The printer picker's place: the vendor, then the model (empty: the
+    /// vendors).
+    browse_path: Vec<String>,
+    /// The printer picker's rows as listed (what a picked label does).
+    browse_rows: Vec<(String, BrowseRow)>,
     drag: Option<Drag>,
     package: Option<(u64, Arc<Vec<u8>>)>,
     layer_z: Vec<f64>,
@@ -240,6 +262,8 @@ impl App {
                 saved,
                 search,
                 browse_kind: 0,
+                browse_path: Vec::new(),
+                browse_rows: Vec::new(),
                 drag: None,
                 package: None,
                 layer_z: Vec::new(),
@@ -336,7 +360,7 @@ impl App {
         cb!(on_profile_picked, |app, kind: i32, index: i32| app.profile_picked(kind, index));
         cb!(on_browse, |app, kind: i32| app.browse(kind));
         cb!(on_browse_filter, |app, q: SharedString| app.browse_filter(&q));
-        cb!(on_browse_pick, |app, name: SharedString| app.choose_profile(None, &name));
+        cb!(on_browse_pick, |app, name: SharedString| app.browse_pick(&name));
         cb!(on_browse_delete, |app, name: SharedString| app.delete_imported(&name));
         cb!(on_import_profiles, |app| app.pick_profiles());
         cb!(on_plate_picked, |app, index: i32| {
@@ -1268,6 +1292,7 @@ impl App {
     /// The bed of the machine: its shape, the plates it takes and, with
     /// nothing on it, the camera on the whole bed.
     fn refresh_bed(&self) {
+        self.ui.set_bambu_printer(nudl_profile::is_bambu_machine(&self.st.borrow().profiles[0]));
         let pts = self.st.borrow().profiles[0].points("printable_area");
         self.renderer.borrow_mut().set_bed(&pts);
         self.refresh_plates();
@@ -1293,10 +1318,15 @@ impl App {
             }
             let want = BedType::ALL[st.saved.plate.min(3)];
             st.bed = if plates.contains(&want) { want } else { plates[0] };
-            let names: Vec<SharedString> = plates
-                .iter()
-                .filter_map(|b| all.row_data(BedType::ALL.iter().position(|a| a == b)?))
-                .collect();
+            let names: Vec<SharedString> = if nudl_profile::is_bambu_machine(&st.profiles[0]) {
+                plates
+                    .iter()
+                    .filter_map(|b| all.row_data(BedType::ALL.iter().position(|a| a == b)?))
+                    .collect()
+            } else {
+                // Another vendor's printer: its own bed.
+                vec![self.ui.global::<crate::Strings>().get_plate_own()]
+            };
             let index = plates.iter().position(|b| *b == st.bed).unwrap_or(0);
             st.plates = plates;
             (names, index)
@@ -1320,16 +1350,59 @@ impl App {
 
     fn browse(&self, kind: i32) {
         let k = usize::try_from(kind).unwrap_or(0).min(2);
-        self.st.borrow_mut().browse_kind = k;
-        let title = ["Impresoras", "Procesos", "Filamentos"][k];
-        self.ui.set_browse_title(format!("{title}: todos los compatibles").into());
+        {
+            let mut st = self.st.borrow_mut();
+            st.browse_kind = k;
+            st.browse_path.clear();
+        }
         self.browse_filter("");
         // The combo box now shows "Ver todos…"; put the current profile back.
         self.refresh_profiles();
     }
 
+    /// A row of the "Ver todos…" list picked: a profile is chosen; in the
+    /// printer picker a vendor or a model opens its list (the list stays).
+    fn browse_pick(self: &Rc<Self>, label: &str) {
+        let row = {
+            let st = self.st.borrow();
+            if st.browse_kind == 0 {
+                st.browse_rows.iter().find(|(l, _)| l == label).map(|(_, r)| r.clone())
+            } else {
+                None
+            }
+        };
+        let stay = match row {
+            Some(BrowseRow::Back) => {
+                self.st.borrow_mut().browse_path.pop();
+                true
+            }
+            Some(BrowseRow::Open(part)) => {
+                self.st.borrow_mut().browse_path.push(part);
+                true
+            }
+            Some(BrowseRow::Pick(name)) => {
+                self.choose_profile(None, &name);
+                false
+            }
+            None => {
+                self.choose_profile(None, label);
+                false
+            }
+        };
+        self.ui.set_browse_stay(stay);
+        if stay {
+            self.browse_filter("");
+        }
+    }
+
     fn browse_filter(&self, query: &str) {
         let k = self.st.borrow().browse_kind;
+        if k == 0 {
+            self.browse_machines(query);
+            return;
+        }
+        let title = ["Impresoras", "Procesos", "Filamentos"][k];
+        self.ui.set_browse_title(format!("{title}: todos los compatibles").into());
         let machine = self.st.borrow().names[0].clone();
         let cat = self.catalog.borrow();
         let found = cat.browse(KINDS[k], &machine, query);
@@ -1337,6 +1410,67 @@ impl App {
         let names: Vec<SharedString> = found.into_iter().map(SharedString::from).collect();
         self.ui.set_browse_names(ModelRc::new(VecModel::from(names)));
         self.ui.set_browse_mine(ModelRc::new(VecModel::from(mine)));
+    }
+
+    /// The printer picker: vendors, a vendor's models, a model's nozzles (as
+    /// Bambu Studio's "Seleccionar impresoras"); with a search, every
+    /// printer whose name has it.
+    fn browse_machines(&self, query: &str) {
+        let entries = self.catalog.borrow().machines();
+        let path = self.st.borrow().browse_path.clone();
+        let q = query.trim().to_lowercase();
+        let mut rows: Vec<(String, BrowseRow)> = Vec::new();
+        let mut title = String::from("Impresoras");
+        if !q.is_empty() {
+            for e in entries.iter().filter(|e| e.name.to_lowercase().contains(&q) || e.vendor.to_lowercase().contains(&q)) {
+                rows.push((e.name.clone(), BrowseRow::Pick(e.name.clone())));
+            }
+        } else {
+            match path.as_slice() {
+                [] => {
+                    let mut vendors: Vec<(String, usize)> = Vec::new();
+                    for e in &entries {
+                        match vendors.last_mut() {
+                            Some((v, n)) if *v == e.vendor => *n += 1,
+                            _ => vendors.push((e.vendor.clone(), 1)),
+                        }
+                    }
+                    for (v, n) in vendors {
+                        rows.push((format!("{v}  ({n})  ›"), BrowseRow::Open(v)));
+                    }
+                }
+                [vendor] => {
+                    title = format!("Impresoras › {vendor}");
+                    rows.push(("‹ Atrás".to_owned(), BrowseRow::Back));
+                    let mut models: Vec<String> = Vec::new();
+                    for e in entries.iter().filter(|e| e.vendor == *vendor) {
+                        if models.last() != Some(&e.model) {
+                            models.push(e.model.clone());
+                        }
+                    }
+                    for m in models {
+                        rows.push((format!("{m}  ›"), BrowseRow::Open(m)));
+                    }
+                }
+                [vendor, model, ..] => {
+                    title = format!("{model}: boquilla");
+                    rows.push(("‹ Atrás".to_owned(), BrowseRow::Back));
+                    for e in entries.iter().filter(|e| e.vendor == *vendor && e.model == *model) {
+                        rows.push((e.nozzle.clone(), BrowseRow::Pick(e.name.clone())));
+                    }
+                }
+            }
+        }
+        self.ui.set_browse_title(title.into());
+        let cat = self.catalog.borrow();
+        let mine: Vec<bool> = rows
+            .iter()
+            .map(|(_, r)| matches!(r, BrowseRow::Pick(n) if cat.is_imported(nudl_profile::Kind::Machine, n)))
+            .collect();
+        let names: Vec<SharedString> = rows.iter().map(|(l, _)| SharedString::from(l.as_str())).collect();
+        self.ui.set_browse_names(ModelRc::new(VecModel::from(names)));
+        self.ui.set_browse_mine(ModelRc::new(VecModel::from(mine)));
+        self.st.borrow_mut().browse_rows = rows;
     }
 
     // ---------- Imported presets ----------
@@ -1772,7 +1906,7 @@ impl App {
         let Some(path) = self.export_to.borrow_mut().take() else { return };
         let names = self.st.borrow().names.clone();
         eprintln!("[nudl-gui] export: profiles {names:?}");
-        match self.current_package() {
+        match self.current_output() {
             Some((bytes, _)) => match std::fs::write(&path, &*bytes) {
                 Ok(()) => eprintln!("[nudl-gui] exported {}", path.display()),
                 Err(e) => eprintln!("[nudl-gui] cannot write {}: {e}", path.display()),
@@ -1830,7 +1964,15 @@ impl App {
         }
     }
 
+    /// The current package for a Bambu printer (a `.gcode.3mf`): what can be
+    /// sent. A plain `.gcode` (another vendor's printer) is not.
     fn current_package(&self) -> Option<(Arc<Vec<u8>>, String)> {
+        self.current_output().filter(|(b, _)| b.starts_with(b"PK"))
+    }
+
+    /// The current output, a `.gcode.3mf` or (another vendor's printer) a
+    /// plain `.gcode`, and its stem, if it is up to date.
+    fn current_output(&self) -> Option<(Arc<Vec<u8>>, String)> {
         let st = self.st.borrow();
         let (generation, bytes) = st.package.clone()?;
         if generation != self.latest.load(Ordering::Acquire) {
@@ -1848,16 +1990,16 @@ impl App {
     }
 
     fn export(&self) {
-        let Some((bytes, stem)) = self.current_package() else { return };
-        if let Some(note) = crate::platform::save_package(&bytes, &format!("{stem}.gcode.3mf")) {
+        let Some((bytes, stem)) = self.current_output() else { return };
+        if let Some(note) = crate::platform::save_package(&bytes, &output_name(&bytes, &stem)) {
             self.set_note(note);
         }
     }
 
     /// Hands the package to another app (the phone's share sheet).
     fn share(&self) {
-        let Some((bytes, stem)) = self.current_package() else { return };
-        if let Some(note) = crate::platform::share_package(&bytes, &format!("{stem}.gcode.3mf")) {
+        let Some((bytes, stem)) = self.current_output() else { return };
+        if let Some(note) = crate::platform::share_package(&bytes, &output_name(&bytes, &stem)) {
             self.set_note(note);
         }
     }
@@ -2403,7 +2545,8 @@ impl App {
             }
             3 => {
                 save("toolpaths-infill25.png");
-                self.browse(1);
+                // The printer picker: vendors, then models and nozzles.
+                self.browse(0);
                 self.ui.invoke_show_browse();
             }
             4 => {

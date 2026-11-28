@@ -2,9 +2,12 @@
 //!
 //! The pickers show the profiles the user has used (the A1 0.4 / 0.20mm
 //! Standard / PLA Basic set the first time) and "Ver todos…", which lists
-//! every compatible profile among Bambu's system profiles nudl carries
-//! (`nudl_profile::system`, the same on the desktop and the phone) for the
-//! printers in `nudl_profile::PRINTERS`. Choosing one adds it to the used
+//! every compatible profile among Bambu Studio's system profiles nudl
+//! carries (`nudl_profile::system`, every vendor's, the same on the desktop
+//! and the phone). The printers are the machine presets nudl offers
+//! (`nudl_profile::offered_machines`: those whose output matches Bambu
+//! Studio's), by vendor, model and nozzle ([`Catalog::machines`]). Choosing
+//! one adds it to the used
 //! list, saved in `used_profiles.json` of the app's folder (`%APPDATA%\nudl`
 //! on the desktop). The user's own Bambu Studio presets
 //! (`%APPDATA%\BambuStudio\user\<id>`) and the presets imported into nudl
@@ -70,14 +73,29 @@ fn lists(vendor: &VendorDir) -> ([Vec<String>; 3], [Vec<String>; 3]) {
     (mine, all)
 }
 
-/// Whether the system process or filament `name` is made for one of
-/// `nudl_profile::PRINTERS` (its `@BBL <tag>` suffix: `@BBL A1` is not
-/// `@BBL A1M`).
-fn for_supported_printer(name: &str) -> bool {
-    let Some((_, after)) = name.rsplit_once("@BBL ") else { return false };
-    nudl_profile::PRINTERS
-        .iter()
-        .any(|p| after.strip_prefix(p.tag).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+/// One machine preset of the printer picker.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MachineEntry {
+    /// The vendor as shown ("Bambu Lab", "Creality"); the user's presets
+    /// are under [`MINE`].
+    pub(crate) vendor: String,
+    /// The printer model (`printer_model`: "Creality Ender-3 V2").
+    pub(crate) model: String,
+    /// The nozzle as shown ("0.4 mm"), or the preset's name for the user's.
+    pub(crate) nozzle: String,
+    /// The preset's name.
+    pub(crate) name: String,
+}
+
+/// The picker's group of the user's own printer presets.
+pub(crate) const MINE: &str = "Mis impresoras";
+
+/// A vendor folder's name as the picker shows it.
+fn vendor_label(folder: &str) -> String {
+    match folder {
+        nudl_profile::system::BBL => "Bambu Lab".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 impl Catalog {
@@ -164,18 +182,58 @@ impl Catalog {
     }
 
     /// Whether the machine `name` (a system profile or a user preset) is one
-    /// the pickers offer: a nozzle of a printer in `nudl_profile::PRINTERS`.
+    /// the pickers offer: a machine preset nudl offers, or a user preset of
+    /// one (its system machine, or for a full preset its printer model's).
     fn offered_machine(&self, name: &str) -> bool {
         if self.is_mine(Kind::Machine, name) {
-            // Its printer model (own or inherited), so a full preset with no
-            // parent counts too.
-            return self
-                .vendor
-                .inherited_value(Kind::Machine, name, "printer_model")
-                .and_then(|m| m.as_str().map(str::to_owned))
-                .is_some_and(|m| nudl_profile::PRINTERS.iter().any(|p| p.model == m));
+            return nudl_profile::is_offered(&self.system_machine(name));
         }
-        name.ends_with(" nozzle") && nudl_profile::printer_of(name).is_some()
+        nudl_profile::is_offered(name)
+    }
+
+    /// The printers the picker offers, by vendor (Bambu Lab first, then by
+    /// name, the user's presets last), model and nozzle.
+    pub(crate) fn machines(&self) -> Vec<MachineEntry> {
+        let bundle = nudl_profile::system::bundled();
+        let mut out: Vec<MachineEntry> = nudl_profile::offered_machines()
+            .iter()
+            .map(|&name| {
+                let model = nudl_profile::printer_model_of(name).to_owned();
+                let nozzle = name
+                    .strip_prefix(model.as_str())
+                    .map(|r| r.trim().trim_end_matches("nozzle").trim())
+                    .filter(|d| !d.is_empty())
+                    .map_or_else(|| name.to_owned(), |d| format!("{d} mm"));
+                let vendor = vendor_label(bundle.vendor_of(Kind::Machine, name).unwrap_or_default());
+                MachineEntry {
+                    vendor,
+                    model,
+                    nozzle,
+                    name: name.to_owned(),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (a.vendor != "Bambu Lab", &a.vendor, &a.model, &a.nozzle).cmp(&(b.vendor != "Bambu Lab", &b.vendor, &b.model, &b.nozzle))
+        });
+        for name in &self.mine[0] {
+            if self.offered_machine(name) {
+                out.push(MachineEntry {
+                    vendor: MINE.to_owned(),
+                    model: nudl_profile::printer_model_of(&self.system_machine(name)).to_owned(),
+                    nozzle: name.clone(),
+                    name: name.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The vendor folder of system profile `name` of `kind` (BBL, Creality),
+    /// or of a user preset's system profile.
+    fn vendor_of(&self, kind: Kind, name: &str) -> Option<String> {
+        let base = if kind == Kind::Machine { self.system_machine(name) } else { self.base_name(kind, name)? };
+        self.vendor.system_vendor(kind, &base)
     }
 
     /// The system machine a machine stands for: itself, the system profile a
@@ -241,14 +299,22 @@ impl Catalog {
     pub(crate) fn browse(&self, kind: Kind, machine: &str, query: &str) -> Vec<String> {
         let i = kind_index(kind);
         let q = query.to_lowercase();
+        // A system process or filament comes from the machine's vendor (each
+        // vendor lists its own printers): the others are not even read.
+        let vendor = self.vendor_of(Kind::Machine, machine);
+        let bundle = nudl_profile::system::bundled();
         self.all[i]
             .iter()
             .filter(|n| match kind {
                 Kind::Machine => self.offered_machine(n),
                 // A user preset is offered when it fits, whatever its name.
                 Kind::Process | Kind::Filament => {
-                    self.is_mine(kind, n) && self.base_name(kind, n).is_some()
-                        || for_supported_printer(n)
+                    if self.is_mine(kind, n) {
+                        self.base_name(kind, n).is_some()
+                    } else {
+                        // Bases list no printer: `compatible` leaves them out.
+                        bundle.vendor_of(kind, n) == vendor.as_deref()
+                    }
                 }
             })
             .filter(|n| (q.is_empty() || n.to_lowercase().contains(&q)) && self.compatible(kind, n, machine))
@@ -314,6 +380,13 @@ impl Catalog {
         if let Some(n) = self.used[i].iter().find(|n| self.compatible(kind, n, machine)) {
             return Some(n.clone());
         }
+        // What Bambu Studio starts the machine with.
+        if let Some((process, filament)) = nudl_profile::default_profiles(&self.vendor, &self.system_machine(machine)) {
+            let n = if kind == Kind::Process { process } else { filament };
+            if all.contains(&n) {
+                return Some(n);
+            }
+        }
         if kind == Kind::Process
             && let Some(n) = all.iter().find(|n| n.contains("Standard"))
         {
@@ -347,30 +420,33 @@ impl Catalog {
 mod tests {
     use super::*;
 
+    /// The pickers offer exactly the machines nudl offers, by vendor; every
+    /// one has processes and filaments that flatten and read, and switching
+    /// to another vendor's printer picks Bambu Studio's defaults.
     #[test]
-    fn suffix_picks_the_printer() {
-        assert!(for_supported_printer("0.20mm Standard @BBL A1"));
-        assert!(for_supported_printer("0.20mm Standard @BBL A1M"));
-        assert!(for_supported_printer("0.18mm Fine @BBL A1M 0.6 nozzle"));
-        assert!(!for_supported_printer("0.20mm Standard @BBL P1P"));
-        assert!(!for_supported_printer("0.20mm Standard @BBL A1X"));
-        assert!(!for_supported_printer("Bambu PLA Basic @base"));
-    }
-
-    /// The pickers offer every nozzle of the A1 and the A1 mini, only them,
-    /// and each machine's processes and filaments, which flatten and read.
-    #[test]
-    fn a1_and_a1_mini_profiles_load() {
+    fn offered_machines_and_their_profiles_load() {
         let cat = Catalog::load().expect("catalog");
         let machines: Vec<String> =
             cat.browse(Kind::Machine, "", "").into_iter().filter(|n| !cat.is_mine(Kind::Machine, n)).collect();
-        let want: Vec<String> = ["Bambu Lab A1", "Bambu Lab A1 mini"]
-            .iter()
-            .flat_map(|m| ["0.2", "0.4", "0.6", "0.8"].map(|d| format!("{m} {d} nozzle")))
-            .collect();
-        let mut sorted = want.clone();
-        sorted.sort();
-        assert_eq!(machines, sorted);
+        let mut want: Vec<String> = nudl_profile::offered_machines().iter().map(|s| (*s).to_owned()).collect();
+        want.sort();
+        assert_eq!(machines, want);
+        let entries = cat.machines();
+        assert_eq!(entries.first().map(|e| e.vendor.as_str()), Some("Bambu Lab"));
+        let a1 = entries.iter().find(|e| e.name == "Bambu Lab A1 0.4 nozzle").expect("A1");
+        assert_eq!((a1.model.as_str(), a1.nozzle.as_str()), ("Bambu Lab A1", "0.4 mm"));
+        if let Some(other) = entries.iter().find(|e| e.vendor != "Bambu Lab" && e.vendor != MINE) {
+            let p = cat.pick_compatible(Kind::Process, &other.name, nudl_profile::bundled::A1_PROCESS);
+            let f = cat.pick_compatible(Kind::Filament, &other.name, nudl_profile::bundled::A1_FILAMENT);
+            let defaults = nudl_profile::default_profiles(&VendorDir::bundled(), &other.name).expect("defaults");
+            assert!(p.is_some() && f.is_some(), "{}", other.name);
+            if p.as_deref() != Some(defaults.0.as_str()) {
+                // Only the same process for that printer may win over the default.
+                assert!(p.as_deref().unwrap_or_default().starts_with("0.20mm Standard"), "{p:?}");
+            }
+            assert!(cat.compatible(Kind::Filament, f.as_deref().unwrap_or_default(), &other.name));
+        }
+        let want: Vec<String> = want.into_iter().filter(|m| m.starts_with("Bambu Lab A1")).collect();
         for machine in &want {
             let processes = cat.browse(Kind::Process, machine, "");
             assert!(processes.len() > 3, "{machine}: {processes:?}");

@@ -582,6 +582,12 @@ impl Bridge {
     ) -> Result<(String, u64, f32), Failure> {
         let link = self.online_link(printer)?;
         let p = link.printer();
+        if !p.jpeg_camera() {
+            return Err(Failure::new(
+                ErrorCode::Unavailable,
+                format!("sin cámara: la de {} no es la que nudl lee", p.model_name().unwrap_or("esta impresora")),
+            ));
+        }
         let hub = Arc::clone(lock(&self.inner.cameras).entry(p.serial.clone()).or_insert_with(CameraHub::new));
         let token = self.next_id();
         let cap = hub.add(p.clone(), &self.inner.shared, token, id, tx, max_fps, relayed);
