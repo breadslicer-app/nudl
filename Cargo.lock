@@ -4565,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "nudl-bridge"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "iroh",
  "nudl-check",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "nudl-tray"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "nudl-bridge",
  "png",
