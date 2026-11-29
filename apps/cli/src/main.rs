@@ -76,6 +76,8 @@ SLICE OPTIONS:
                          (default: the profile's end G-code, 100 mm on the A1)
       --no-check         Skip the printer-safety check of the output
                          (on by default; exit code 1 when it fails)
+      --no-caliper       Repair a broken mesh with nudl's own repair only
+                         (by default Caliper repairs it first when installed)
       --center X,Y       Where to place the model on the bed, mm (default: bed centre)
       --filaments <list> AMS slots, comma-separated: a colour (#RRGGBB, the
                          profile's filament in that colour), a filament
@@ -146,6 +148,8 @@ struct SliceArgs {
     center: Option<(f64, f64)>,
     runs: usize,
     check: bool,
+    /// A broken mesh goes to Caliper first when it is installed.
+    caliper: bool,
     filaments: Vec<String>,
     object_filaments: Vec<usize>,
 }
@@ -165,6 +169,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         center: None,
         runs: 5,
         check: true,
+        caliper: true,
         filaments: Vec::new(),
         object_filaments: Vec::new(),
     };
@@ -201,6 +206,7 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
             "--no-timelapse" => out.timelapse = false,
             "--end-lift" => out.end_lift = Some(value(a)?.parse().context("--end-lift takes mm")?),
             "--no-check" => out.check = false,
+            "--no-caliper" => out.caliper = false,
             "--center" => {
                 let v = value(a)?;
                 let (x, y) = v.split_once(',').context("--center takes X,Y")?;
@@ -304,6 +310,7 @@ fn support_paint_notes(cfg: &PrintConfig, paint: &nudl_engine::SupportFacets) {
 fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let mut a = parse_slice_args(args)?;
     let t_total = Instant::now();
+    nudl_model::use_caliper(a.caliper);
 
     let t = Instant::now();
     let mut set = match &a.profiles {

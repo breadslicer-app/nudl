@@ -19,6 +19,8 @@
 
 mod arrange;
 pub mod bread;
+#[cfg(not(target_os = "android"))]
+pub mod caliper;
 mod fill_bed;
 pub mod filaments;
 mod hull;
@@ -43,6 +45,15 @@ pub use object::{
 pub use orient::best_up;
 pub use project::{SaveError, project_scene, save_project, write_project};
 pub use repair::{Repaired, repair_for_slicing, repair_note};
+
+/// Lets the repair on opening hand broken meshes to Caliper when it is
+/// installed (see [`caliper`]); off by default. Android has no Caliper.
+pub fn use_caliper(on: bool) {
+    #[cfg(not(target_os = "android"))]
+    caliper::use_caliper(on);
+    #[cfg(target_os = "android")]
+    let _ = on;
+}
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 pub use volumes::{BedShape, BedVolume, LayerRange, Settings, Volume, VolumeKind};
 

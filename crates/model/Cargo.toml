@@ -16,6 +16,7 @@ nudl-paint.workspace = true
 nudl-profile.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
+serde_json.workspace = true
 sc-mesh-core.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true

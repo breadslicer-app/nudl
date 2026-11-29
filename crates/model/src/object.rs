@@ -524,7 +524,7 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
             object.filaments = runs;
         }
         // Paint is per face: a repair that changed the faces drops it.
-        if repaired.is_some_and(|r| r.rebuilt) {
+        if repaired.as_ref().is_some_and(|r| r.rebuilt) {
             paint = PaintData::default();
         }
         object.support_paint = Arc::new(paint);

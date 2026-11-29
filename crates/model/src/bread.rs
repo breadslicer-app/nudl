@@ -153,7 +153,7 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
             .unwrap_or_else(|| if many { format!("{stem} {}", objects.len() + 1) } else { stem.to_owned() });
         let mut object = Object::new(name, baked, at);
         // Paint is per face: a repair that changed the faces drops it.
-        object.support_paint = Arc::new(if repaired.is_some_and(|r| r.rebuilt) { PaintData::default() } else { paint });
+        object.support_paint = Arc::new(if repaired.as_ref().is_some_and(|r| r.rebuilt) { PaintData::default() } else { paint });
         object.repaired = repaired;
         // Spec v3: the leaf's `VOLM` volumes go into `object.volumes`, and
         // nudl's private per-object support settings into `object.settings`.

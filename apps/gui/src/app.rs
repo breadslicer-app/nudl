@@ -3131,6 +3131,9 @@ enum Opened {
 /// (by its name, or a 3MF with no model that holds a plate G-code). Errors
 /// are in Spanish, for the note.
 fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
+    // A mesh with errors goes to Caliper first when it is installed (as in
+    // Breadslicer; nothing on Android).
+    nudl_model::use_caliper(true);
     let sliced = |bytes: Vec<u8>| crate::sliced::read(bytes).map(|f| Opened::Sliced(Box::new(f)));
     if crate::sliced::is_sliced_name(path) {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -3157,6 +3160,9 @@ fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
 /// What the repair on opening changed in an object's mesh, for the note.
 fn repair_text(name: &str, r: &nudl_model::Repaired) -> String {
     let mut done = Vec::new();
+    if let Some(version) = &r.caliper {
+        done.push(fill(tr("with Caliper {}"), &[version]));
+    }
     if r.flipped_faces > 0 {
         done.push(fill(tr("flipped faces: {}"), &[&r.flipped_faces]));
     }

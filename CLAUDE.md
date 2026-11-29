@@ -314,6 +314,10 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   is never touched. Bambu runs admesh on STL only and closes holes per layer instead; on the generated broken cubes
   (`crates/model/src/tests_repair.rs`, `crates/gcode/tests/import_and_settings.rs`) both give the sound cube's output.
   A repair that changes the faces (not just flips) drops the object's support paint (`Repaired::rebuilt`).
+  When Caliper is installed (SynrgStudio's repairer; never shipped or installed by nudl), the mesh goes to its
+  `caliper-cli repair` first (`crates/model/src/caliper.rs`, Breadslicer's port) and its mesh is kept only if it
+  slices. Off in the library (tests never see it); the app and `nudl slice` turn it on (`--no-caliper`); not on
+  Android. Try the installed one: `cargo test -p nudl-model caliper -- --ignored --nocapture`.
 - `.bread` (Breadslicer's format; crates.io `bread-format` 0.5 = spec v2) opens through `nudl_model::bread`, which
   `load_objects_noted` and `load_on_bed_volumes` pick by extension: one object per model leaf; resin supports and rafts
   (`SUPP`, `ROLE`, or Breadslicer's legacy mesh names when there is no `ROLE`), `SPRV` and `PROJ` are dropped and told;

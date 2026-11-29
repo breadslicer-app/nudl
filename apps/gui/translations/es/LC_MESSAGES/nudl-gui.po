@@ -1438,6 +1438,10 @@ msgid "{}: it has no part to slice."
 msgstr "{}: no tiene ninguna pieza para cortar."
 
 #: apps/gui/src/app.rs
+msgid "with Caliper {}"
+msgstr "con Caliper {}"
+
+#: apps/gui/src/app.rs
 msgid "flipped faces: {}"
 msgstr "caras invertidas: {}"
 

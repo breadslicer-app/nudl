@@ -427,7 +427,7 @@ fn a_broken_mesh_is_repaired_on_opening() {
         ..BreadFile::default()
     };
     let l = open(&file).unwrap();
-    let repaired: Vec<_> = l.objects.iter().map(|o| o.repaired.map(|r| (r.flipped_faces, r.holes_filled))).collect();
+    let repaired: Vec<_> = l.objects.iter().map(|o| o.repaired.as_ref().map(|r| (r.flipped_faces, r.holes_filled))).collect();
     assert_eq!(repaired, [Some((1, 0)), Some((0, 1)), None]);
     for o in &l.objects {
         assert!(o.mesh.is_sliceable(), "{}", o.name);

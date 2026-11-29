@@ -8,6 +8,10 @@
 //! where admesh leaves a hole open and Bambu's slicer closes the gap in each
 //! layer, it fills the hole in 3D, which gives the same layers on the
 //! defects downloaded models have (a missing or flipped facet).
+//!
+//! When Caliper is installed and turned on ([`crate::use_caliper`]), it gets
+//! the mesh first, as in Breadslicer; its mesh is kept only if it slices,
+//! else nudl's own repair runs ([`crate::caliper`]).
 
 use sc_mesh_core::IndexedMesh;
 use sc_mesh_core::indexed_mesh::repair::repaired_copy;
@@ -15,8 +19,11 @@ use sc_mesh_core::indexed_mesh::{MeshFix, RepairPasses};
 
 /// What the repair changed in an object's mesh (Bambu's
 /// `RepairedMeshErrors`, counted as `sc_mesh_core` repairs).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Repaired {
+    /// Caliper repaired it (its version); the counts below are nudl's own
+    /// repair's, which then had nothing to do on that part.
+    pub caliper: Option<String>,
     /// Faces turned to wind as their neighbours (Bambu's "facets reversed").
     pub flipped_faces: usize,
     /// Holes closed, and the faces that closed them.
@@ -73,6 +80,9 @@ impl Repaired {
         self.vertices_welded += other.vertices_welded;
         self.edges_split += other.edges_split;
         self.rebuilt |= other.rebuilt;
+        if self.caliper.is_none() {
+            self.caliper.clone_from(&other.caliper);
+        }
     }
 
     /// How many errors were repaired, as Bambu's object list counts them.
@@ -85,6 +95,9 @@ impl Repaired {
 impl std::fmt::Display for Repaired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut parts = Vec::new();
+        if let Some(v) = &self.caliper {
+            parts.push(format!("with Caliper {v}"));
+        }
         let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
         if self.flipped_faces > 0 {
             parts.push(n(self.flipped_faces, "face flipped", "faces flipped"));
@@ -112,6 +125,46 @@ pub fn repair_for_slicing(mesh: &mut IndexedMesh) -> Option<Repaired> {
     if mesh.faces().is_empty() || mesh.is_sliceable() {
         return None;
     }
+    #[cfg(not(target_os = "android"))]
+    if let Some(caliper) = crate::caliper::lookup()
+        && let Some(r) = repair_with_caliper(mesh, &caliper)
+    {
+        return Some(r);
+    }
+    repair_here(mesh)
+}
+
+/// Hands `mesh` to `caliper` and keeps its mesh only if it slices; `None`
+/// (and `mesh` as it was) otherwise.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn repair_with_caliper(mesh: &mut IndexedMesh, caliper: &crate::caliper::Caliper) -> Option<Repaired> {
+    use crate::caliper::Outcome;
+    match caliper.repair(mesh) {
+        Outcome::Repaired(mut repaired) if repaired.is_sliceable() => {
+            // Caliper writes geometry only: the name stays.
+            repaired.set_meta(mesh.meta().clone());
+            let r = Repaired {
+                caliper: Some(caliper.version.clone()),
+                rebuilt: !same_faces(mesh, &repaired),
+                ..Repaired::default()
+            };
+            *mesh = repaired;
+            Some(r)
+        }
+        Outcome::Repaired(_) => {
+            eprintln!("[nudl] caliper: its mesh still did not slice; repairing it with nudl");
+            None
+        }
+        Outcome::AlreadyClean => None,
+        Outcome::Failed(why) => {
+            eprintln!("[nudl] caliper: {why}; repairing it with nudl");
+            None
+        }
+    }
+}
+
+/// nudl's own repair (mesh-core's).
+fn repair_here(mesh: &mut IndexedMesh) -> Option<Repaired> {
     let (report, copy) = repaired_copy(mesh, RepairPasses::default_repair());
     let copy = copy?;
     let mut r = Repaired::from_fixes(&report.fixes);
@@ -129,6 +182,73 @@ fn same_faces(a: &IndexedMesh, b: &IndexedMesh) -> bool {
         c
     };
     a.faces().len() == b.faces().len() && (0..a.faces().len()).all(|i| corners(a, i) == corners(b, i))
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
+
+    pub(crate) const SOUND: u8 = 0;
+    pub(crate) const FLIPPED: u8 = 1;
+    pub(crate) const MISSING: u8 = 2;
+
+    /// A 20 mm cube wound outward, sound, with face 0 flipped, or without it.
+    pub(crate) fn cube(defect: u8) -> IndexedMesh {
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let mut faces: Vec<[u32; 3]> = quads.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+        match defect {
+            FLIPPED => faces[0].swap(1, 2),
+            MISSING => {
+                faces.remove(0);
+            }
+            _ => {}
+        }
+        let vertices = (0..8u32).map(|i| Vertex::new([i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|k| k as f32 * 20.0))).collect();
+        IndexedMesh::new(None, vertices, faces.into_iter().map(IndexedTriangle::from_raw_indices).collect())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::tests_support::{FLIPPED, MISSING, SOUND, cube};
+    use super::*;
+    use crate::caliper::Caliper;
+
+    /// A stand-in for `caliper-cli`: a batch file that answers `repair <in>
+    /// --output <out> ...` by copying `answer` to `<out>` and exiting with
+    /// `code`.
+    fn fake(dir: &std::path::Path, name: &str, answer: &IndexedMesh, code: i32) -> Caliper {
+        let stl = dir.join(format!("{name}.stl"));
+        let mut b = Vec::new();
+        sc_mesh_formats::stl::write_stlb(answer, &mut b).unwrap();
+        std::fs::write(&stl, b).unwrap();
+        let exe = dir.join(format!("{name}.cmd"));
+        std::fs::write(&exe, format!("@echo off\r\ncopy /y \"{}\" %4 >nul\r\nexit /b {code}\r\n", stl.display())).unwrap();
+        Caliper { exe, version: "0.9.9-test".into() }
+    }
+
+    #[test]
+    fn calipers_mesh_is_taken_only_when_it_slices() {
+        let dir = std::env::temp_dir().join(format!("nudl-fake-caliper-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // It answers with a sound cube: kept, and told.
+        let good = fake(&dir, "good", &cube(SOUND), 0);
+        let mut mesh = cube(MISSING);
+        let r = repair_with_caliper(&mut mesh, &good).expect("Caliper repaired it");
+        assert_eq!(r.caliper.as_deref(), Some("0.9.9-test"));
+        assert!(r.rebuilt);
+        assert!(mesh.is_sliceable());
+        assert_eq!(repair_note("cube", &r), "cube: the mesh had errors, repaired on opening: with Caliper 0.9.9-test");
+        // Its mesh still does not slice, or it fails: nudl repairs it.
+        for bad in [fake(&dir, "open", &cube(MISSING), 0), fake(&dir, "fails", &cube(SOUND), 6)] {
+            let mut mesh = cube(FLIPPED);
+            assert_eq!(repair_with_caliper(&mut mesh, &bad), None);
+            assert_eq!(mesh.faces(), cube(FLIPPED).faces());
+            let r = repair_here(&mut mesh).unwrap();
+            assert_eq!((r.caliper, r.flipped_faces), (None, 1));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The note to tell about an object's repair (English).
