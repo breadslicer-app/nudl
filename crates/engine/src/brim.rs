@@ -234,8 +234,11 @@ pub(crate) fn make_brim(objects: &[BrimObject], support_islands: &ExPolygons, cf
         return Brim::default();
     }
     if kind == BrimKind::Ears {
-        // Brim ears need painted or detected ear points; Bambu falls back to
-        // its outer brim shape for them. Not ported yet: no brim.
+        // Brim ears are circles at the points the user placed
+        // (`make_brim_ears`); with none, Bambu prints no brim at all, nor
+        // does nudl (`PrintWarning::BrimEarsNonePlaced` says so). A 3MF that
+        // has points prints an outer brim instead: callers set `brim_type`
+        // to `outer_only` (`nudl_profile::unsupported`, #56).
         return Brim::default();
     }
     let spacing_mm = brim_spacing(cfg);

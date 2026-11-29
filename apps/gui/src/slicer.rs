@@ -18,6 +18,7 @@ const WRITER_OPTIONS: WriterOptions = WriterOptions {
     timelapse: true,
     end_lift: Some(15.0),
     objects: Vec::new(),
+    not_applied: Vec::new(),
 };
 use rayon::prelude::*;
 use nudl_model::WorldMesh;
@@ -136,20 +137,40 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             continue;
         }
         let g = job.generation;
-        let cfg = match PrintConfig::from_raw(&job.raw, job.bed) {
+        let mut cfg = match PrintConfig::from_raw(&job.raw, job.bed) {
             Ok(c) => c,
             Err(e) => {
                 post(Outcome::Failed { generation: g, message: e.to_string() });
                 continue;
             }
         };
-        // Patterns nudl lacks are printed with another one: say so, and
-        // record the one used in the package.
-        let substitutions = nudl_engine::substitutions(&cfg);
-        nudl_engine::record_substitutions(&mut job.raw, &substitutions);
         let t = Instant::now();
         let parts = by_slot(&job);
         let merge_ms = ms(t);
+        // Bambu's checks before slicing: refuse what it refuses, tell what
+        // it warns about.
+        let facts = nudl_profile::Plate {
+            objects: job.objects.len(),
+            filaments: parts.len(),
+            multi_material_object: job.objects.iter().any(|o| o.slots().len() > 1 || o.has_volumes()),
+            brim_ear_points: job.objects.iter().any(|o| o.brim_ears),
+        };
+        let warnings = match nudl_profile::validate(&job.raw, job.bed, &facts) {
+            Ok(w) => w,
+            Err(r) => {
+                post(Outcome::Failed { generation: g, message: refusal_text(&r) });
+                continue;
+            }
+        };
+        // Settings and patterns nudl lacks are printed otherwise: say so,
+        // and record what was used in the package.
+        let substitutions = nudl_engine::not_applied(&cfg, &job.raw, &facts);
+        if !substitutions.is_empty() {
+            nudl_engine::record_substitutions(&mut job.raw, &substitutions);
+            if let Ok(c) = PrintConfig::from_raw(&job.raw, job.bed) {
+                cfg = c;
+            }
+        }
         let t = Instant::now();
         // Every object, for what the engine decides per object (the auto
         // brim); one object needs nothing.
@@ -247,11 +268,13 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             build_ms: ms(t),
             changed_at: job.changed_at,
             from_paint: job.from_paint,
-            notes: substitutions
+            notes: warnings
                 .iter()
-                .map(|s| {
-                    crate::i18n::fill(crate::i18n::tr("{} = {}: nudl does not have it yet, it prints with {}."), &[&s.key, &s.requested, &s.used])
-                })
+                .map(warning_text)
+                .chain(substitutions.iter().map(|s| {
+                    let used = format!("{} = {}", s.key, s.used);
+                    crate::i18n::fill(crate::i18n::tr("{} = {}: nudl does not have it yet, it prints with {}."), &[&s.key, &s.requested, &used])
+                }))
                 .collect(),
             paint_supports_off,
             volume_supports_off,
@@ -264,7 +287,10 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                 &print,
                 &cfg,
                 &job.raw,
-                &WRITER_OPTIONS,
+                &WriterOptions {
+                    not_applied: substitutions.clone(),
+                    ..WRITER_OPTIONS
+                },
                 &job.name,
                 &nudl_gcode::MultiFilament {
                     plan,
@@ -282,6 +308,7 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
                         }],
                         _ => Vec::new(),
                     },
+                    not_applied: substitutions.clone(),
                     ..WRITER_OPTIONS
                 };
                 nudl_gcode::export::export_gcode_3mf(&print, &cfg, &job.raw, &options, &job.name)
@@ -330,6 +357,49 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             export_ms,
             check_ms: ms(t),
         })));
+    }
+}
+
+/// Why Bambu Studio (and so nudl) does not slice the plate, for the note.
+fn refusal_text(r: &nudl_profile::Refusal) -> String {
+    use crate::i18n::{fill, tr};
+    use nudl_profile::Refusal as R;
+    match r {
+        R::SpiralSeveralObjects => tr("Spiral vase prints one object at a time: set the print sequence to \"By object\" to print several.").to_owned(),
+        R::SpiralSeveralMaterials => tr("Spiral vase does not work on an object with more than one filament or modifier.").to_owned(),
+        R::SmoothTimelapseByObject => tr("The smooth timelapse does not work with the \"By object\" print sequence.").to_owned(),
+        R::LayerAboveNozzle { key } => fill(tr("The layer height cannot exceed the nozzle diameter ({})."), &[key]),
+        R::LineTooThin { key } => fill(tr("Too small line width ({}): it must be wider than the layer height."), &[key]),
+        R::LineTooWide { key } => fill(tr("Too large line width ({}): at most 2.5 times the nozzle."), &[key]),
+        R::TowerFilamentDiameters => tr("The prime tower needs filaments of the same diameter.").to_owned(),
+        R::TowerAbsoluteE => tr("The prime tower needs relative extrusion (use_relative_e_distances = 1).").to_owned(),
+        R::TowerOozePrevention => tr("Ooze prevention does not work with the prime tower.").to_owned(),
+        R::BedTypeFilament { bed, filament } => {
+            fill(tr("The {} does not take filament {}: its bed temperature there is 0. Pick another plate."), &[&bed.bambu_name(), filament])
+        }
+        R::HighLowTemperatures => {
+            tr("High- and low-temperature filaments together may clog the nozzle or damage the printer: nudl does not slice them, as Bambu Studio.")
+                .to_owned()
+        }
+    }
+}
+
+/// What Bambu Studio warns about before slicing, for the note.
+fn warning_text(w: &nudl_profile::PrintWarning) -> String {
+    use crate::i18n::{fill, tr};
+    use nudl_profile::PrintWarning as W;
+    match w {
+        W::PreciseOuterWallIgnored => tr("Precise outer wall only works with the inner/outer wall order: it is ignored.").to_owned(),
+        W::HighMidTemperatures | W::MidLowTemperatures => {
+            tr("Filaments of different temperatures together may clog the nozzle or damage the printer.").to_owned()
+        }
+        W::NozzleTooSoft { filament, nozzle } => fill(
+            tr("{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."),
+            &[filament, nozzle],
+        ),
+        W::BrimEarsNonePlaced => {
+            tr("Brim ears: no ears are placed on the model, so no brim is printed (as in Bambu Studio). Pick an outer brim for one.").to_owned()
+        }
     }
 }
 

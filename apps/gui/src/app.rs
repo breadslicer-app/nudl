@@ -782,6 +782,21 @@ impl App {
             }
             self.set_note(note);
         }
+        // Meshes with errors were repaired as they loaded, as Bambu does.
+        let repaired: Vec<String> = self.st.borrow().objects[first_new..]
+            .iter()
+            .filter_map(|o| o.repaired.as_ref().map(|r| repair_text(&o.name, r)))
+            .collect();
+        if !repaired.is_empty() {
+            let mut note = if nudl_model::is_project_file(path) || !notes.is_empty() { self.st.borrow().note.clone() } else { String::new() };
+            for r in repaired {
+                if !note.is_empty() {
+                    note.push(' ');
+                }
+                note.push_str(&r);
+            }
+            self.set_note(note);
+        }
         self.ui.set_show_paths(false);
         self.plate_changed();
     }
@@ -2903,6 +2918,27 @@ fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
             Err(text)
         }
     }
+}
+
+/// What the repair on opening changed in an object's mesh, for the note.
+fn repair_text(name: &str, r: &nudl_model::Repaired) -> String {
+    let mut done = Vec::new();
+    if r.flipped_faces > 0 {
+        done.push(fill(tr("flipped faces: {}"), &[&r.flipped_faces]));
+    }
+    if r.holes_filled > 0 {
+        done.push(fill(tr("filled holes: {}"), &[&r.holes_filled]));
+    }
+    if r.faces_removed > 0 {
+        done.push(fill(tr("removed bad faces: {}"), &[&r.faces_removed]));
+    }
+    if r.vertices_welded > 0 {
+        done.push(fill(tr("closed cracks: {}"), &[&r.vertices_welded]));
+    }
+    if r.edges_split > 0 {
+        done.push(fill(tr("separated touching parts: {}"), &[&r.edges_split]));
+    }
+    fill(tr("{}: its mesh had errors, repaired on opening ({})."), &[&name, &done.join(", ")])
 }
 
 /// The arrange's bed and gap.

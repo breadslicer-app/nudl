@@ -22,10 +22,14 @@ pub mod import;
 mod regions;
 pub mod system;
 mod slots;
+pub mod unsupported;
+pub mod validate;
 mod walls;
 
 pub use regions::{REGION_KEYS, is_region_key};
 pub use slots::{MAX_SLOTS, Slot};
+pub use unsupported::{Plate, Substitution};
+pub use validate::{PrintWarning, Refusal, validate};
 pub use walls::WallSequence;
 
 /// Kind of a Bambu profile, which is also its sub-folder in the vendor folder.
@@ -711,7 +715,9 @@ impl BedType {
         Self::ALL.into_iter().filter(|b| !not.contains(&b.bambu_name())).collect()
     }
 
-    fn temp_key(self) -> &'static str {
+    /// The option holding a filament's bed temperature on this plate.
+    #[must_use]
+    pub fn temp_key(self) -> &'static str {
         match self {
             BedType::TexturedPei => "textured_plate_temp",
             BedType::SmoothPei => "hot_plate_temp",

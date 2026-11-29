@@ -47,6 +47,10 @@ pub struct WriterOptions {
     /// plate of one object is labelled: the toolpaths do not say which
     /// object each path is of.
     pub objects: Vec<ObjectLabel>,
+    /// The settings nudl did not apply (`nudl_engine::not_applied`): the
+    /// header names each one after `HEADER_BLOCK_END`, which `nudl check`
+    /// reads back. Empty: the header is as Bambu's.
+    pub not_applied: Vec<nudl_profile::Substitution>,
 }
 
 /// An object of the plate as Klipper's `EXCLUDE_OBJECT_DEFINE` names it.
@@ -101,6 +105,7 @@ impl Default for WriterOptions {
             timelapse: true,
             end_lift: None,
             objects: Vec::new(),
+            not_applied: Vec::new(),
         }
     }
 }
@@ -2225,7 +2230,7 @@ fn write_gcode_inner(
         };
         let _ = write!(
             h,
-            "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n{}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n; CONFIG_BLOCK_START\n",
+            "; HEADER_BLOCK_START\n; nudl {} (Bambu Studio {} compatible)\n{}\n; total layer number: {}\n; total filament length [mm] : {:.2}\n; total filament volume [cm^3] : {:.2}\n; total filament weight [g] : {:.2}\n; filament_density: {}\n; filament_diameter: {}\n; max_z_height: {:.2}\n; filament: 1\n; HEADER_BLOCK_END\n\n",
             env!("CARGO_PKG_VERSION"),
             nudl_bambu::package::BAMBU_COMPAT_VERSION,
             // Bambu's model time leaves out only the start and end G-code:
@@ -2240,6 +2245,11 @@ fn write_gcode_inner(
             g(cfg.filament_diameter),
             top,
         );
+        for n in &opts.not_applied {
+            h.push_str(&n.header_line());
+            h.push('\n');
+        }
+        h.push_str("; CONFIG_BLOCK_START\n");
         if let Some(m) = &mf {
             m.header_lists(&mut h, &stats, cfg);
         }

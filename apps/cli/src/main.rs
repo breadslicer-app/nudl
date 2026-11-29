@@ -240,14 +240,30 @@ fn apply_sets(raw: &mut nudl_profile::RawConfig, sets: &[(String, String)]) {
     }
 }
 
-/// Warns about fill patterns nudl does not have and records in `raw` the
-/// ones it prints instead, so the package says what was used.
-fn warn_substitutions(raw: &mut nudl_profile::RawConfig, cfg: &PrintConfig) {
-    let subs = nudl_engine::substitutions(cfg);
+/// Bambu Studio's checks before slicing (`nudl_profile::validate`) and the
+/// settings nudl does not apply (`nudl_engine::not_applied`): refuses what
+/// Bambu refuses, with its reason, warns about the rest, records in `raw`
+/// what is printed instead (so the package says what was used; `cfg` is
+/// read again from it) and returns those settings for the G-code header.
+fn settings_checks(
+    raw: &mut nudl_profile::RawConfig,
+    cfg: &mut PrintConfig,
+    bed: BedType,
+    plate: &nudl_profile::Plate,
+) -> Result<Vec<nudl_profile::Substitution>> {
+    let warnings = nudl_profile::validate(raw, bed, plate).map_err(|r| anyhow::anyhow!("Bambu Studio does not slice this either: {r}"))?;
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
+    let subs = nudl_engine::not_applied(cfg, raw, plate);
     for s in &subs {
         eprintln!("warning: {s}");
     }
-    nudl_engine::record_substitutions(raw, &subs);
+    if !subs.is_empty() {
+        nudl_engine::record_substitutions(raw, &subs);
+        *cfg = PrintConfig::from_raw(raw, bed)?;
+    }
+    Ok(subs)
 }
 
 /// What a project asks for about colours that nudl does not print as
@@ -314,8 +330,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     }
     let mut raw = set.merged();
     apply_sets(&mut raw, &a.sets);
-    let cfg = PrintConfig::from_raw(&raw, a.bed)?;
-    warn_substitutions(&mut raw, &cfg);
+    let mut cfg = PrintConfig::from_raw(&raw, a.bed)?;
     let t_profile = t.elapsed();
 
     let t = Instant::now();
@@ -328,6 +343,13 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     for note in &model.notes {
         eprintln!("note: {note}");
     }
+    let facts = nudl_profile::Plate {
+        objects: parts.len().max(1),
+        filaments: 1,
+        multi_material_object: model.volumes.iter().any(|v| v.kind == nudl_model::VolumeKind::Modifier),
+        brim_ear_points: model.brim_ear_points,
+    };
+    let not_applied = settings_checks(&mut raw, &mut cfg, a.bed, &facts)?;
     colour_notes(&a.model, 1);
     support_paint_notes(&cfg, &paint);
     volume_notes(&cfg, &volumes, &model.object_only);
@@ -349,6 +371,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
             }],
             _ => Vec::new(),
         },
+        not_applied,
     };
 
     if bench {
@@ -456,11 +479,10 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
             r
         })
         .collect();
-    let cfg = PrintConfig::from_raw(&raw, a.bed)?;
-    warn_substitutions(&mut raw, &cfg);
+    let mut cfg = PrintConfig::from_raw(&raw, a.bed)?;
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
     let (mut objects, notes) = nudl_model::load_objects_noted(&a.model, [center.0, center.1])?;
-    for note in &notes {
+    for note in notes.iter().chain(&nudl_model::repair_notes(&objects)) {
         eprintln!("note: {note}");
     }
     for (o, &f) in objects.iter_mut().zip(&a.object_filaments) {
@@ -475,6 +497,13 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     }
     let t = Instant::now();
     let by_slot = nudl_model::merge_by_slot(&objects);
+    let facts = nudl_profile::Plate {
+        objects: objects.len(),
+        filaments: by_slot.len(),
+        multi_material_object: objects.iter().any(|o| o.slots().len() > 1 || o.has_volumes()),
+        brim_ear_points: objects.iter().any(|o| o.brim_ears),
+    };
+    let not_applied = settings_checks(&mut raw, &mut cfg, a.bed, &facts)?;
     // Every object, for what the engine decides per object (the auto brim).
     let plate: Vec<nudl_engine::PlateObject> = if objects.len() > 1 {
         objects
@@ -530,6 +559,7 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         timelapse: a.timelapse,
         end_lift: a.end_lift,
         objects: Vec::new(),
+        not_applied,
     };
     let t = Instant::now();
     let multi = nudl_gcode::MultiFilament {

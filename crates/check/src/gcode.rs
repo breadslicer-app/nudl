@@ -206,8 +206,16 @@ pub struct Analysis {
     /// Timelapse frames in the print body (`M1004 S5`, the A1's shutter),
     /// one per layer when the file has them.
     pub timelapse_frames: usize,
+    /// Settings the slicer says it did not apply (nudl's header lines
+    /// `; not applied by nudl: key = asked (printed: used)`), as written
+    /// after the prefix.
+    pub not_applied: Vec<String>,
     pub issues: Vec<Issue>,
 }
+
+/// How nudl's header names a setting it did not apply
+/// (`nudl_profile::unsupported::HEADER_PREFIX`, without its `; `).
+const NOT_APPLIED: &str = "not applied by nudl: ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -645,6 +653,15 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     }
     final_checks(&mut a, last_m73_p, &mut f);
     a.issues = f.into_issues();
+    // What the slicer printed other than asked: printable, but not the
+    // print the settings describe.
+    for n in &a.not_applied {
+        a.issues.push(Issue::new(
+            Severity::Warning,
+            "setting-not-applied",
+            format!("the slicer did not apply {n}"),
+        ));
+    }
     a
 }
 
@@ -942,6 +959,9 @@ fn read_header_and_config(text: &str, a: &mut Analysis) {
             "HEADER_BLOCK_END" => in_header = false,
             "CONFIG_BLOCK_START" => in_config = true,
             "CONFIG_BLOCK_END" => break,
+            _ if !in_config && c.starts_with(NOT_APPLIED) => {
+                a.not_applied.push(c[NOT_APPLIED.len()..].to_owned());
+            }
             _ if in_header => read_header_line(c, &mut a.header),
             _ if in_config => {
                 if let Some((k, v)) = c.split_once(" = ") {

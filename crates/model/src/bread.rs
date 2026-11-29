@@ -143,7 +143,8 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
             leaf_paint(&entries, mesh.triangles.len(), &fp)
         };
         tilted |= is_tilted(&inst.world);
-        let baked = bake(mesh, &inst.world);
+        let mut baked = bake(mesh, &inst.world);
+        let repaired = crate::repair_for_slicing(&mut baked);
         let (lo, hi) = crate::bounds(&baked);
         let at = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0];
         let name = inst
@@ -151,7 +152,9 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
             .clone()
             .unwrap_or_else(|| if many { format!("{stem} {}", objects.len() + 1) } else { stem.to_owned() });
         let mut object = Object::new(name, baked, at);
-        object.support_paint = Arc::new(paint);
+        // Paint is per face: a repair that changed the faces drops it.
+        object.support_paint = Arc::new(if repaired.is_some_and(|r| r.rebuilt) { PaintData::default() } else { paint });
+        object.repaired = repaired;
         // Spec v3: the leaf's `VOLM` volumes go into `object.volumes`, and
         // nudl's private per-object support settings into `object.settings`.
         objects.push(object);

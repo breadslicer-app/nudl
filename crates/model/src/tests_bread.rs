@@ -409,3 +409,29 @@ fn tilted_models_and_credits_are_told() {
     flat.scene.nodes[0].transform = linear([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]);
     assert!(!open(&flat).unwrap().notes.iter().any(|n| n.contains("tilted")));
 }
+
+#[test]
+fn a_broken_mesh_is_repaired_on_opening() {
+    // One face wound the wrong way, and one left out.
+    let mut flipped = cube([10.0, 10.0, 10.0], None);
+    flipped.triangles[0].swap(1, 2);
+    let mut open_cube = cube([10.0, 10.0, 10.0], None);
+    open_cube.triangles.remove(0);
+    let file = BreadFile {
+        scene: Scene {
+            meshes: vec![flipped, open_cube, cube([5.0, 5.0, 5.0], None)],
+            nodes: vec![leaf(0, Some("Flipped"), None), leaf(1, Some("Open"), moved([20.0, 0.0, 0.0])), leaf(2, Some("Sound"), moved([40.0, 0.0, 0.0]))],
+            roots: vec![0, 1, 2],
+            ..Scene::default()
+        },
+        ..BreadFile::default()
+    };
+    let l = open(&file).unwrap();
+    let repaired: Vec<_> = l.objects.iter().map(|o| o.repaired.map(|r| (r.flipped_faces, r.holes_filled))).collect();
+    assert_eq!(repaired, [Some((1, 0)), Some((0, 1)), None]);
+    for o in &l.objects {
+        assert!(o.mesh.is_sliceable(), "{}", o.name);
+        assert!((signed_volume(o) - size(o).iter().product::<f64>()).abs() < 1e-3, "{}", o.name);
+    }
+    assert_eq!(crate::repair_notes(&l.objects).len(), 2);
+}

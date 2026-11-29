@@ -1401,6 +1401,30 @@ msgstr "Capas {}–{} de 0–{} · Z {} mm"
 msgid "{}: it has no part to slice."
 msgstr "{}: no tiene ninguna pieza para cortar."
 
+#: apps/gui/src/app.rs
+msgid "flipped faces: {}"
+msgstr "caras invertidas: {}"
+
+#: apps/gui/src/app.rs
+msgid "filled holes: {}"
+msgstr "agujeros cerrados: {}"
+
+#: apps/gui/src/app.rs
+msgid "removed bad faces: {}"
+msgstr "caras defectuosas quitadas: {}"
+
+#: apps/gui/src/app.rs
+msgid "closed cracks: {}"
+msgstr "grietas cerradas: {}"
+
+#: apps/gui/src/app.rs
+msgid "separated touching parts: {}"
+msgstr "piezas en contacto separadas: {}"
+
+#: apps/gui/src/app.rs
+msgid "{}: its mesh had errors, repaired on opening ({})."
+msgstr "{}: su malla tenía errores, reparados al abrirla ({})."
+
 #: apps/gui/src/catalog.rs
 msgid "My printers"
 msgstr "Mis impresoras"
@@ -1520,3 +1544,63 @@ msgstr "no es un archivo cortado que se pueda imprimir ({})"
 #: apps/gui/src/slicer.rs
 msgid "{} = {}: nudl does not have it yet, it prints with {}."
 msgstr "{} = {}: nudl todavía no lo tiene, se imprime con {}."
+
+#: apps/gui/src/slicer.rs
+msgid "Spiral vase prints one object at a time: set the print sequence to \"By object\" to print several."
+msgstr "El vaso espiral imprime un objeto a la vez: elegí la secuencia \"Por objeto\" para imprimir varios."
+
+#: apps/gui/src/slicer.rs
+msgid "Spiral vase does not work on an object with more than one filament or modifier."
+msgstr "El vaso espiral no funciona en un objeto con más de un filamento o modificador."
+
+#: apps/gui/src/slicer.rs
+msgid "The smooth timelapse does not work with the \"By object\" print sequence."
+msgstr "El timelapse suave no funciona con la secuencia de impresión \"Por objeto\"."
+
+#: apps/gui/src/slicer.rs
+msgid "The layer height cannot exceed the nozzle diameter ({})."
+msgstr "La altura de capa no puede superar el diámetro de la boquilla ({})."
+
+#: apps/gui/src/slicer.rs
+msgid "Too small line width ({}): it must be wider than the layer height."
+msgstr "Ancho de línea demasiado chico ({}): tiene que ser mayor que la altura de capa."
+
+#: apps/gui/src/slicer.rs
+msgid "Too large line width ({}): at most 2.5 times the nozzle."
+msgstr "Ancho de línea demasiado grande ({}): como mucho 2,5 veces la boquilla."
+
+#: apps/gui/src/slicer.rs
+msgid "The prime tower needs filaments of the same diameter."
+msgstr "La torre de purga necesita filamentos del mismo diámetro."
+
+#: apps/gui/src/slicer.rs
+msgid "The prime tower needs relative extrusion (use_relative_e_distances = 1)."
+msgstr "La torre de purga necesita extrusión relativa (use_relative_e_distances = 1)."
+
+#: apps/gui/src/slicer.rs
+msgid "Ooze prevention does not work with the prime tower."
+msgstr "La prevención de goteo no funciona con la torre de purga."
+
+#: apps/gui/src/slicer.rs
+msgid "The {} does not take filament {}: its bed temperature there is 0. Pick another plate."
+msgstr "La {} no admite el filamento {}: su temperatura de cama ahí es 0. Elegí otra placa."
+
+#: apps/gui/src/slicer.rs
+msgid "High- and low-temperature filaments together may clog the nozzle or damage the printer: nudl does not slice them, as Bambu Studio."
+msgstr "Filamentos de alta y de baja temperatura juntos pueden tapar la boquilla o dañar la impresora: nudl no los corta, como Bambu Studio."
+
+#: apps/gui/src/slicer.rs
+msgid "Precise outer wall only works with the inner/outer wall order: it is ignored."
+msgstr "La pared exterior precisa solo funciona con el orden de paredes interior/exterior: se ignora."
+
+#: apps/gui/src/slicer.rs
+msgid "Filaments of different temperatures together may clog the nozzle or damage the printer."
+msgstr "Filamentos de temperaturas distintas juntos pueden tapar la boquilla o dañar la impresora."
+
+#: apps/gui/src/slicer.rs
+msgid "{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."
+msgstr "{} es más duro de lo que aguanta la boquilla de {}: la desgasta, y puede gotear y extruir de forma despareja."
+
+#: apps/gui/src/slicer.rs
+msgid "Brim ears: no ears are placed on the model, so no brim is printed (as in Bambu Studio). Pick an outer brim for one."
+msgstr "Orejas de borde: el modelo no tiene orejas puestas, así que no se imprime borde (como en Bambu Studio). Elegí un borde exterior para tenerlo."

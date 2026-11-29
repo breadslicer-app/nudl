@@ -46,7 +46,9 @@ mod volumes;
 #[cfg(test)]
 mod tests;
 
-pub use fill::{SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, record_substitutions, substitutions};
+pub use fill::{
+    SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, not_applied, record_substitutions, substitutions,
+};
 pub use nudl_paint::SupportFacets;
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 pub use volumes::{Modifier, VolumeShape, Volumes};

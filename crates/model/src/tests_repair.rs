@@ -1,0 +1,170 @@
+//! Meshes with errors are repaired as they load (Bambu's
+//! `trianglemesh_repair_on_import`), in every format; sound meshes stay as
+//! the file has them. The broken cubes are generated here.
+
+use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
+
+use super::*;
+
+const SIZE: f32 = 20.0;
+
+/// A 20 mm cube's 12 faces wound outward, as corner indices (x + 2y + 4z).
+fn cube_faces() -> Vec<[usize; 3]> {
+    let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    quads.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect()
+}
+
+fn corner(i: usize) -> [f32; 3] {
+    [(i & 1) as f32 * SIZE, ((i >> 1) & 1) as f32 * SIZE, ((i >> 2) & 1) as f32 * SIZE]
+}
+
+/// The cube with one defect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    None,
+    /// Face 0 wound the other way.
+    Flipped,
+    /// Face 0 left out: a hole.
+    Missing,
+    /// A face naming one corner twice.
+    Degenerate,
+    /// Face 3 stored twice.
+    Duplicate,
+}
+
+fn faces(defect: Defect) -> Vec<[usize; 3]> {
+    let mut f = cube_faces();
+    match defect {
+        Defect::None => {}
+        Defect::Flipped => f[0].swap(1, 2),
+        Defect::Missing => {
+            f.remove(0);
+        }
+        Defect::Degenerate => f.push([0, 1, 1]),
+        Defect::Duplicate => f.push(f[3]),
+    }
+    f
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("nudl-repair-{}-{name}", std::process::id()))
+}
+
+fn write_stl(path: &Path, faces: &[[usize; 3]]) {
+    let mut b = vec![0u8; 80];
+    b.extend_from_slice(&u32::try_from(faces.len()).unwrap().to_le_bytes());
+    for f in faces {
+        b.extend_from_slice(&[0u8; 12]);
+        for &i in f {
+            for c in corner(i) {
+                b.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        b.extend_from_slice(&[0, 0]);
+    }
+    std::fs::write(path, b).unwrap();
+}
+
+fn write_obj(path: &Path, faces: &[[usize; 3]]) {
+    let mut s = String::new();
+    for i in 0..8 {
+        let [x, y, z] = corner(i);
+        s.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    for f in faces {
+        s.push_str(&format!("f {} {} {}\n", f[0] + 1, f[1] + 1, f[2] + 1));
+    }
+    std::fs::write(path, s).unwrap();
+}
+
+fn indexed(faces: &[[usize; 3]]) -> IndexedMesh {
+    let vertices = (0..8).map(|i| Vertex::new(corner(i))).collect();
+    let tris = faces.iter().map(|f| IndexedTriangle::from_raw_indices(f.map(|i| i as u32))).collect();
+    IndexedMesh::new(None, vertices, tris)
+}
+
+/// A Bambu-style 3MF of one object with `faces`, written by nudl's saver.
+fn write_3mf(path: &Path, faces: &[[usize; 3]]) {
+    let object = Object::new("cube".into(), indexed(faces), [128.0, 128.0]);
+    save_project(&[object], path).unwrap();
+}
+
+/// The signed volume of a mesh, mm³ (positive when it faces outward).
+fn volume(mesh: &IndexedMesh) -> f64 {
+    let v = mesh.vertices();
+    mesh.faces()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.vertices.map(|i| <[f32; 3]>::from(v[usize::from(i)]).map(f64::from));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+        })
+        .sum()
+}
+
+fn expected(defect: Defect) -> Option<Repaired> {
+    let r = Repaired::default();
+    match defect {
+        Defect::None => None,
+        Defect::Flipped => Some(Repaired { flipped_faces: 1, ..r }),
+        Defect::Missing => Some(Repaired { holes_filled: 1, faces_added: 1, rebuilt: true, ..r }),
+        Defect::Degenerate | Defect::Duplicate => Some(Repaired { faces_removed: 1, rebuilt: true, ..r }),
+    }
+}
+
+const DEFECTS: [Defect; 5] = [Defect::None, Defect::Flipped, Defect::Missing, Defect::Degenerate, Defect::Duplicate];
+
+fn check(o: &Object, defect: Defect, format: &str) {
+    assert_eq!(o.repaired, expected(defect), "{format} {defect:?}");
+    assert!(o.mesh.is_sliceable(), "{format} {defect:?}");
+    assert_eq!(o.mesh.faces().len(), 12, "{format} {defect:?}");
+    let v = volume(&o.mesh);
+    assert!((v - 8000.0).abs() < 1e-2, "{format} {defect:?}: volume {v}");
+}
+
+#[test]
+fn broken_cubes_are_repaired_on_opening_in_every_format() {
+    for defect in DEFECTS {
+        for (format, write) in [
+            ("stl", write_stl as fn(&Path, &[[usize; 3]])),
+            ("obj", write_obj),
+            ("3mf", write_3mf),
+        ] {
+            let path = temp(&format!("{defect:?}.{format}"));
+            write(&path, &faces(defect));
+            let (objects, notes) = load_objects_noted(&path, [128.0, 128.0]).unwrap();
+            let bed = load_on_bed_volumes(&path, (128.0, 128.0)).unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(objects.len(), 1);
+            check(&objects[0], defect, format);
+            // The loader's notes are a .bread file's; the repair has its own.
+            assert!(notes.is_empty(), "{notes:?}");
+            assert_eq!(repair_notes(&objects).len(), usize::from(defect != Defect::None));
+            // `nudl slice`'s loader: repaired too, and told.
+            assert!(bed.mesh.is_sliceable(), "{format} {defect:?}");
+            assert_eq!(bed.mesh.faces().len(), 12);
+            let told = bed.notes.iter().any(|n| n.contains("repaired on opening"));
+            assert_eq!(told, defect != Defect::None, "{format} {defect:?}: {:?}", bed.notes);
+        }
+    }
+}
+
+#[test]
+fn a_sound_mesh_is_never_touched() {
+    let path = temp("sound.stl");
+    write_stl(&path, &faces(Defect::None));
+    let before = sc_mesh_formats::load_mesh_from_path(&path, None, None).unwrap();
+    let leaves = sc_sl1cer::sliceable_leaves(&before.graph).unwrap();
+    let raw = sc_scene::bake::bake_leaf_to_world(&before.graph, leaves[0]).unwrap();
+    let mut mesh = raw.clone();
+    assert_eq!(repair_for_slicing(&mut mesh), None);
+    assert_eq!(mesh.vertices(), raw.vertices());
+    assert_eq!(mesh.faces(), raw.faces());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_repair_note_says_what_changed() {
+    let r = Repaired { flipped_faces: 1, holes_filled: 2, faces_added: 3, ..Repaired::default() };
+    assert_eq!(repair_note("cube", &r), "cube: the mesh had errors, repaired on opening: 1 face flipped, 2 holes filled (3 faces added)");
+    assert_eq!(r.errors(), 3);
+}

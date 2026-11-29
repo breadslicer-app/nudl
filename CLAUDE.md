@@ -287,6 +287,20 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   applies Bambu's rules. Enforcers with supports off are told (`support_paint_note`), never silent. Test projects:
   `scripts/make_paint_models.py` (paint-* oracles in `oracle_suite.sh`); check a real project's strings with
   `cargo run --profile quick-release -p nudl-model --example paint_roundtrip -- <file.3mf>`.
+- A setting nudl does not apply is never silent: one table, `nudl_profile::unsupported::UNSUPPORTED` (key, values,
+  what is printed instead; implementing a feature = deleting its row). `nudl_engine::not_applied` (table + missing
+  patterns) feeds the CLI's warnings, the app's notes, `record_substitutions` (the package says what was printed) and
+  `WriterOptions::not_applied` (a `; not applied by nudl:` header line, which `nudl check` reports as
+  `setting-not-applied`). Bambu's `Print::validate` for one extruder is `nudl_profile::validate`: a `Refusal` stops the
+  slice with Bambu's reason (its CLI returns -51), a `PrintWarning` is told. The default A1 must hit no row (a test);
+  rows its own profile triggers (`pre_start_fan_time`) stay out, or every slice would warn and the output change.
+- Brim ears: Bambu prints them only at points placed with its gizmo (`Metadata/brim_ear_points.txt`); with none it
+  prints no brim at all (checked with its CLI), and so does nudl, with a note. A 3MF with points prints an outer brim.
+- Meshes the slicer refuses are repaired on opening (`nudl_model::repair_for_slicing`, mesh-core's repair: flips,
+  holes, degenerate and repeated faces), in every loader (STL, OBJ, 3MF, `.bread`); a mesh `is_sliceable()` already
+  is never touched. Bambu runs admesh on STL only and closes holes per layer instead; on the generated broken cubes
+  (`crates/model/src/tests_repair.rs`, `crates/gcode/tests/import_and_settings.rs`) both give the sound cube's output.
+  A repair that changes the faces (not just flips) drops the object's support paint (`Repaired::rebuilt`).
 - `.bread` (Breadslicer's format; crates.io `bread-format` 0.5 = spec v2) opens through `nudl_model::bread`, which
   `load_objects_noted` and `load_on_bed_volumes` pick by extension: one object per model leaf; resin supports and rafts
   (`SUPP`, `ROLE`, or Breadslicer's legacy mesh names when there is no `ROLE`), `SPRV` and `PROJ` are dropped and told;

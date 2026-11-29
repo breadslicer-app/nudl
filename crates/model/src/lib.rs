@@ -25,18 +25,24 @@ mod hull;
 mod object;
 mod orient;
 mod project;
+mod repair;
 mod vec3;
 pub mod volumes;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_repair;
 
 pub use nudl_paint;
 pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange, arrange_with};
 pub use fill_bed::{FillPlan, GRID_MIN_CAPACITY, plan_fill_bed};
-pub use object::{Object, Placement, WorldMesh, load_objects, load_objects_noted, merge, merge_by_slot, split_by_slot};
+pub use object::{
+    Object, Placement, WorldMesh, load_objects, load_objects_noted, merge, merge_by_slot, repair_notes, split_by_slot,
+};
 pub use orient::best_up;
 pub use project::{SaveError, project_scene, save_project, write_project};
+pub use repair::{Repaired, repair_for_slicing, repair_note};
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
 pub use volumes::{BedShape, BedVolume, LayerRange, Settings, Volume, VolumeKind};
 
@@ -64,6 +70,31 @@ pub fn is_project_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("3mf"))
+}
+
+/// The objects of a 3MF that have brim ears placed (Bambu's
+/// `Metadata/brim_ear_points.txt`), 0-based in the file's object order.
+/// nudl does not print ears: they become an outer brim
+/// (`nudl_profile::unsupported`).
+#[must_use]
+pub fn brim_ear_objects(path: &Path) -> Vec<usize> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    let read = std::fs::File::open(path)
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(f).ok())
+        .and_then(|mut z| z.by_name("Metadata/brim_ear_points.txt").ok().and_then(|mut f| f.read_to_string(&mut text).ok()));
+    if read.is_none() {
+        return Vec::new();
+    }
+    // `object_id=N|x y z r [volume] ...` per object, after a version line.
+    text.lines()
+        .filter_map(|l| {
+            let (id, points) = l.split_once('|')?;
+            let n: usize = id.split_once('=')?.1.trim().parse().ok()?;
+            (n > 0 && !points.trim().is_empty()).then(|| n - 1)
+        })
+        .collect()
 }
 
 /// Centre of the printable area (the bed polygon's bounding box), mm.
@@ -162,9 +193,11 @@ pub struct BedModel {
     /// applies: `(object name, keys)` (see
     /// [`volumes::object_only_settings`]).
     pub object_only: Vec<(String, Vec<String>)>,
-    /// What to tell the user about what was left out (English; a `.bread`
-    /// file's resin supports, for one).
+    /// What to tell the user about what was left out or changed (English;
+    /// a `.bread` file's resin supports, a mesh repaired on opening).
     pub notes: Vec<String>,
+    /// Some object has brim ears placed (a 3MF's; see [`brim_ear_objects`]).
+    pub brim_ear_points: bool,
 }
 
 /// [`load_on_bed_painted`], also giving a 3MF's non-printing volumes and
@@ -177,7 +210,9 @@ pub struct BedModel {
 pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, LoadError> {
     if bread::is_bread_file(path) {
         let loaded = bread::load_bread(path, [center.0, center.1])?;
-        return Ok(objects_on_bed(&loaded.objects, loaded.notes));
+        let mut notes = loaded.notes;
+        notes.extend(repair_notes(&loaded.objects));
+        return Ok(objects_on_bed(&loaded.objects, notes));
     }
     let err = |e: &dyn fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
@@ -200,13 +235,21 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
             }
         }
     }
-    let paint = leaves_support_paint(&loaded.graph, &leaves);
+    let mut paint = leaves_support_paint(&loaded.graph, &leaves);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
     // Each part's range of vertices.
     let mut ranges = Vec::new();
-    for &leaf in &leaves {
-        let m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
+    // What the repair on opening changed, per object.
+    let mut repaired: Vec<Option<Repaired>> = vec![None; groups.len()];
+    let mut repair = |object: usize, m: &mut IndexedMesh| {
+        if let Some(r) = repair_for_slicing(m) {
+            repaired[object].get_or_insert_with(Repaired::default).add(&r);
+        }
+    };
+    for (&leaf, &object) in leaves.iter().zip(&object_of_leaf) {
+        let mut m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
+        repair(object, &mut m);
         let base = u32::try_from(vertices.len()).map_err(|_| err(&"model too large"))?;
         vertices.extend_from_slice(m.vertices());
         ranges.push(base as usize..vertices.len());
@@ -245,6 +288,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     }
     for &(i, kind, leaf, k) in &others {
         let mut m = sc_scene::bake::bake_leaf_to_world(&loaded.graph, leaf).map_err(|e| err(&e))?;
+        repair(i, &mut m);
         for v in &mut m.vertices {
             for (c, d) in shift.iter().enumerate() {
                 v[c] += d;
@@ -261,8 +305,19 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     let names: Vec<String> = groups
         .iter()
         .enumerate()
-        .map(|(i, (n, _))| n.clone().unwrap_or_else(|| format!("object {}", i + 1)))
+        .map(|(i, (n, _))| {
+            n.clone().unwrap_or_else(|| {
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("object");
+                if groups.len() > 1 { format!("{stem} {}", i + 1) } else { stem.to_owned() }
+            })
+        })
         .collect();
+    // Paint is per face: a repair that changed the faces drops it.
+    if repaired.iter().flatten().any(|r| r.rebuilt) {
+        paint = PaintData::default();
+    }
+    let notes = names.iter().zip(&repaired).filter_map(|(n, r)| r.as_ref().map(|r| repair_note(n, r))).collect();
+    let ears = if is_project_file(path) { brim_ear_objects(path) } else { Vec::new() };
     let object_only = settings.as_ref().map_or_else(Vec::new, |all| {
         volumes::object_only_settings(
             all.iter().zip(&names).map(|(s, n)| (n.as_str(), s.settings.as_slice(), s.layer_ranges.as_slice())),
@@ -293,7 +348,8 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         paint,
         volumes: bed_volumes,
         object_only,
-        notes: Vec::new(),
+        notes,
+        brim_ear_points: !ears.is_empty(),
     })
 }
 
@@ -314,6 +370,7 @@ fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
         volumes: Vec::new(),
         object_only: Vec::new(),
         notes,
+        brim_ear_points: objects.iter().any(|o| o.brim_ears),
     }
 }
 

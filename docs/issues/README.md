@@ -20,8 +20,6 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#41](041-app-y-cli-la-misma-malla-al-abrir.md) App y CLI: la misma malla al abrir (G-code idéntico)
 - [#42](042-abrir-un-gcode-3mf-grande-cierra-la-app.md) Abrir un .gcode.3mf grande cierra la app (buffer de recorridos > 256 MB)
 - [#43](043-impresoras-que-no-pasan-la-paridad.md) Impresoras que todavía no pasan la paridad con Bambu Studio
-- [#44](044-reparar-mallas-al-abrir.md) Reparar mallas al abrir (agujeros, caras invertidas) como Bambu
-- [#45](045-avisar-ajustes-que-nudl-no-aplica.md) Avisar los ajustes que nudl no aplica y validar como `Print::validate`
 - [#46](046-vaso-espiral.md) Vaso espiral (`spiral_mode`) (depende de #45)
 - [#47](047-impresion-por-objeto.md) Impresión por objeto (`print_sequence = by object`) con chequeo de choques (depende de #45)
 - [#48](048-pausa-cambio-de-color-y-gcode-en-una-capa.md) Pausa, cambio de color y G-code propio en una capa

@@ -10,7 +10,8 @@ depends: [#45]
 `Print::_make_skirt` con `draft_shield` (falda hasta arriba).
 
 ## nudl hoy
-`brim.rs` devuelve un borde vacío con `brim_ears` (ver #45). `draft_shield` no se lee. No hay pincel de orejas.
+Sin orejas puestas no se imprime borde, como en Bambu (lo avisa `PrintWarning::BrimEarsNonePlaced`); un 3MF con
+`Metadata/brim_ear_points.txt` imprime el borde exterior (`nudl_profile::unsupported`). `draft_shield` no se lee. No hay pincel de orejas.
 
 ## Criterio de aceptación
 - Oráculo `four-cubes` y uno con esquinas agudas con `brim_type=brim_ears`: mismas orejas (área del primer piso

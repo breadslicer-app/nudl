@@ -82,20 +82,9 @@ pub fn effective_solid_pattern(requested: &str) -> &str {
     }
 }
 
-/// A fill pattern nudl does not have, and the one it prints instead.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Substitution {
-    /// The setting (`sparse_infill_pattern`, `top_surface_pattern`, ...).
-    pub key: &'static str,
-    pub requested: String,
-    pub used: &'static str,
-}
-
-impl std::fmt::Display for Substitution {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} = {} is not implemented in nudl: printing {} instead", self.key, self.requested, self.used)
-    }
-}
+/// A fill pattern nudl does not have, and the one it prints instead (the
+/// same type as the settings of [`nudl_profile::unsupported`]).
+pub use nudl_profile::Substitution;
 
 /// The patterns of `cfg` that nudl replaces, never silently: callers warn
 /// and record what was used ([`record_substitutions`]).
@@ -133,12 +122,21 @@ pub fn substitutions(cfg: &nudl_profile::PrintConfig) -> Vec<Substitution> {
     out
 }
 
-/// Writes the patterns nudl prints with into `raw`, so the package's
-/// settings say what was actually used.
+/// Everything of `raw` nudl prints other than asked on `plate`: the
+/// settings of [`nudl_profile::unsupported::UNSUPPORTED`], then the fill
+/// patterns it lacks ([`substitutions`]). Callers warn, [`record_substitutions`]
+/// and pass them to the G-code writer.
+#[must_use]
+pub fn not_applied(cfg: &nudl_profile::PrintConfig, raw: &nudl_profile::RawConfig, plate: &nudl_profile::Plate) -> Vec<Substitution> {
+    let mut out = nudl_profile::unsupported::not_applied(raw, plate);
+    out.extend(substitutions(cfg));
+    out
+}
+
+/// Writes the patterns and settings nudl prints with into `raw`, so the
+/// package's settings say what was actually used.
 pub fn record_substitutions(raw: &mut nudl_profile::RawConfig, subs: &[Substitution]) {
-    for s in subs {
-        raw.set_text(s.key, s.used);
-    }
+    nudl_profile::unsupported::record(raw, subs);
 }
 
 /// How one kind of surface is filled.

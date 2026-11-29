@@ -78,6 +78,11 @@ pub struct Object {
     pub settings: Arc<Settings>,
     /// Its layer range settings (`layer_config_ranges.xml`).
     pub layer_ranges: Arc<Vec<LayerRange>>,
+    /// What the repair on opening changed in its mesh, when it had errors
+    /// ([`crate::repair_for_slicing`]).
+    pub repaired: Option<crate::Repaired>,
+    /// Its 3MF placed brim ears (printed as an outer brim).
+    pub brim_ears: bool,
 }
 
 /// The mesh of an object in bed space, and its bounds.
@@ -113,6 +118,8 @@ impl Object {
             volumes: Arc::default(),
             settings: Arc::default(),
             layer_ranges: Arc::default(),
+            repaired: None,
+            brim_ears: false,
         }
     }
 
@@ -421,8 +428,9 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
 }
 
 /// [`load_objects`], also giving what to tell the user about what was left
-/// out or changed (English; so far only a `.bread` file has any, see
-/// [`crate::bread`]).
+/// out or changed (English: a `.bread` file's, see [`crate::bread`]).
+/// Meshes with errors are repaired as they load ([`Object::repaired`]; the
+/// notes do not tell it, [`repair_notes`] does).
 ///
 /// # Errors
 ///
@@ -450,6 +458,7 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
     let project = crate::is_project_file(path);
     let file_filaments = if project { crate::filaments::read_3mf_filaments(path) } else { None };
     let file_settings = if project { crate::volumes::read_3mf_settings(path) } else { None };
+    let ear_objects = if project { crate::brim_ear_objects(path) } else { Vec::new() };
     let groups = object_groups(graph, &leaves, file_settings.as_ref().map(Vec::len));
 
     let many = groups.len() > 1;
@@ -459,11 +468,15 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
         let kinds = crate::volumes::part_kinds(settings, ids.len());
         let printed: Vec<sc_scene::NodeId> =
             ids.iter().zip(&kinds).filter(|(_, k)| **k == VolumeKind::Part).map(|(&id, _)| id).collect();
-        let paint = crate::leaves_support_paint(graph, &printed);
+        let mut paint = crate::leaves_support_paint(graph, &printed);
         let mut parts = Vec::new();
         let mut volumes = Vec::new();
+        let mut repaired: Option<crate::Repaired> = None;
         for (k, (&leaf, &kind)) in ids.iter().zip(&kinds).enumerate() {
-            let mesh = sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?;
+            let mut mesh = sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?;
+            if let Some(r) = crate::repair_for_slicing(&mut mesh) {
+                repaired.get_or_insert_with(crate::Repaired::default).add(&r);
+            }
             if kind == VolumeKind::Part {
                 parts.push(mesh);
             } else {
@@ -510,8 +523,14 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
         if let Some(runs) = runs {
             object.filaments = runs;
         }
+        // Paint is per face: a repair that changed the faces drops it.
+        if repaired.is_some_and(|r| r.rebuilt) {
+            paint = PaintData::default();
+        }
         object.support_paint = Arc::new(paint);
         object.volumes = Arc::new(volumes);
+        object.repaired = repaired;
+        object.brim_ears = ear_objects.contains(&i);
         if let Some(s) = settings {
             object.settings = Arc::new(s.settings.clone());
             object.layer_ranges = Arc::new(s.layer_ranges.clone());
@@ -523,6 +542,13 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
     }
     centre_group(&mut objects, center);
     Ok(objects)
+}
+
+/// What to tell about the objects whose mesh was repaired on opening
+/// (English).
+#[must_use]
+pub fn repair_notes(objects: &[Object]) -> Vec<String> {
+    objects.iter().filter_map(|o| o.repaired.as_ref().map(|r| crate::repair_note(&o.name, r))).collect()
 }
 
 /// Moves `objects` together so their footprint is centred on `center`.
