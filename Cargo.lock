@@ -4579,6 +4579,8 @@ dependencies = [
 name = "nudl-bambu"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "itoa",
  "md-5",
  "nudl-profile",
@@ -4661,8 +4663,6 @@ dependencies = [
 name = "nudl-gcode"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
- "flate2",
  "itoa",
  "nudl-bambu",
  "nudl-check",

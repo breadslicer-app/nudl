@@ -58,7 +58,7 @@ pub fn export_gcode_3mf(
 
 /// Which plate of a project a package holds: its files are
 /// `Metadata/plate_<number>.*` (Bambu's export of one plate).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Plate<'a> {
     /// 1-based.
     pub number: usize,
@@ -68,16 +68,20 @@ pub struct Plate<'a> {
     /// lists (`identify_id`s, the pick picture). Empty: the package lists
     /// one object, the plate's name for it.
     pub objects: &'a [ObjectLabel],
+    /// The meshes the pictures are drawn from, as Bambu draws them; parallel
+    /// to `objects` for the pick picture to be their silhouettes. Empty:
+    /// drawn from the extrusions, the pick picture from the footprints.
+    pub solids: &'a [thumbnail::Solid<'a>],
 }
 
 impl<'a> Plate<'a> {
     /// Plate 1, unnamed: what a one-plate project exports.
-    pub const FIRST: Plate<'static> = Plate { number: 1, name: "", objects: &[] };
+    pub const FIRST: Plate<'static> = Plate { number: 1, name: "", objects: &[], solids: &[] };
 
     /// Plate `number` (1-based), named `name`.
     #[must_use]
     pub const fn new(number: usize, name: &'a str) -> Self {
-        Self { number, name, objects: &[] }
+        Self { number, name, objects: &[], solids: &[] }
     }
 }
 
@@ -162,29 +166,45 @@ fn export_inner(
         ([0.0, 0.0], [256.0, 256.0])
     };
     let view = thumbnail::TopView::new(bed, 512);
-    let picks: Vec<(u32, &[[f64; 2]])> =
-        plate.objects.iter().enumerate().map(|(k, o)| (FIRST_IDENTIFY_ID + u32::try_from(k).unwrap_or(0), o.hull.as_slice())).collect();
-    // The pictures need only the paths: drawn on threads of their own
-    // while the G-code is written (the writer takes longer than all of
-    // them together).
+    let id = |k: usize| FIRST_IDENTIFY_ID + u32::try_from(k).unwrap_or(0);
+    let picks: Vec<(u32, &[[f64; 2]])> = plate.objects.iter().enumerate().map(|(k, o)| (id(k), o.hull.as_slice())).collect();
+    // Each slot's colour, for the pictures drawn from the meshes.
+    let colours: Vec<[u8; 3]> = match multi {
+        Some(m) => m.slots.iter().map(|r| r.str("filament_colour").filter(|c| !c.is_empty()).map_or(color, thumbnail::parse_color)).collect(),
+        None => vec![color],
+    };
+    let solids = plate.solids;
+    let solid_picks: Vec<(u32, thumbnail::Solid<'_>)> =
+        if solids.len() == plate.objects.len() { solids.iter().enumerate().map(|(k, &s)| (id(k), s)).collect() } else { Vec::new() };
+    // The pictures need only the meshes or the paths: drawn on threads of
+    // their own while the G-code is written (the writer takes longer than
+    // all of them together).
     let (gcode, pictures) = std::thread::scope(|scope| {
-        let lit = scope.spawn(|| thumbnail::encode_png(&thumbnail::render(print, 512, color)));
-        let flat = scope.spawn(|| thumbnail::encode_png(&thumbnail::render_flat(print, 512, color)));
+        let big = scope.spawn(|| {
+            if solids.is_empty() {
+                (thumbnail::encode_png(&thumbnail::render(print, 512, color)), thumbnail::encode_png(&thumbnail::render_flat(print, 512, color)))
+            } else {
+                let (lit, flat) = thumbnail::render_solids(solids, 512, &colours);
+                (thumbnail::encode_png(&lit), thumbnail::encode_png(&flat))
+            }
+        });
         let rest = scope.spawn(|| {
-            let small = thumbnail::encode_png(&thumbnail::render(print, 128, color));
+            let small = if solids.is_empty() { thumbnail::render(print, 128, color) } else { thumbnail::render_solids_lit(solids, 128, &colours) };
             let above = (!picks.is_empty()).then(|| {
-                (thumbnail::encode_png(&thumbnail::render_top(print, view, color)), thumbnail::encode_png(&thumbnail::render_pick(&picks, view)))
+                let top = if solids.is_empty() { thumbnail::render_top(print, view, color) } else { thumbnail::render_solids_top(solids, view, &colours) };
+                let pick = if solid_picks.is_empty() { thumbnail::render_pick(&picks, view) } else { thumbnail::render_solids_pick(&solid_picks, view) };
+                (thumbnail::encode_png(&top), thumbnail::encode_png(&pick))
             });
-            (small, above)
+            (thumbnail::encode_png(&small), above)
         });
         let gcode = match multi {
             Some(m) => write_gcode_multi(print, cfg, raw, opts, m),
             None => write_gcode(print, cfg, raw, opts),
         };
-        (gcode, (joined(lit), joined(flat), joined(rest)))
+        (gcode, (joined(big), joined(rest)))
     });
     let gcode = gcode.map_err(ExportError::Gcode)?;
-    let (big, no_light, (small, above)) = pictures;
+    let ((big, no_light), (small, above)) = pictures;
     let (top, pick) = above.unzip();
     lap("gcode and thumbnails", &mut timings);
 

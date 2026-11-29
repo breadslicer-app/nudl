@@ -1,14 +1,17 @@
-//! Thumbnails of the print for the printer's screen and Bambu Studio: the
-//! extrusions seen from the front and above, shaded by height and feature
-//! (`plate_<n>.png`) or in the filament's flat colour
-//! (`plate_no_light_<n>.png`); the bed seen from above (`top_<n>.png`) and
-//! its objects each in its own colour (`pick_<n>.png`, what the printer's
-//! object skipping reads: the colour is the object's `identify_id`), as
-//! Bambu Studio writes them.
-
-use std::io::Write as _;
+//! Thumbnails of the print for the printer's screen and Bambu Studio, as
+//! Bambu Studio writes them: the plate lit (`plate_<n>.png`) and in the
+//! filament's flat colour (`plate_no_light_<n>.png`); the bed seen from
+//! above (`top_<n>.png`) and its objects each in its own colour
+//! (`pick_<n>.png`, what the printer's object skipping reads: the colour is
+//! the object's `identify_id`). Drawn from the objects' meshes as Bambu
+//! draws them ([`Solid`]); without meshes, from the extrusions (seen from
+//! the front and above, shaded by height and feature), which is also what a
+//! plain `.gcode`'s `; THUMBNAIL_BLOCK` shows.
 
 use nudl_engine::{Role, SlicedPrint};
+
+mod solid;
+pub use solid::{Solid, render_solids, render_solids_lit, render_solids_pick, render_solids_top};
 
 /// An RGBA image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,122 +215,15 @@ fn render_view(print: &SlicedPrint, size: u32, color: [u8; 3], lit: bool) -> Ima
     Image { width: size, height: size, rgba }
 }
 
-/// PNG's Paeth predictor.
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let p = i16::from(a) + i16::from(b) - i16::from(c);
-    let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let mut h = crc32fast::Hasher::new();
-    h.update(kind);
-    h.update(data);
-    out.extend_from_slice(&h.finalize().to_be_bytes());
-}
-
-/// Encodes an RGBA image as PNG: each row with the filter that leaves the
-/// least to compress (none, sub, up or Paeth: the usual heuristic, the sum
-/// of the filtered bytes as signed), then deflate. Flat thumbnails shrink
-/// to a few KB, as Bambu's.
+/// Encodes an RGBA image as PNG (`nudl_bambu::png::encode_rgba`).
 #[must_use]
 pub fn encode_png(img: &Image) -> Vec<u8> {
-    let stride = img.width as usize * 4;
-    let mut raw = Vec::with_capacity((stride + 1) * img.height as usize);
-    let zero = vec![0u8; stride];
-    let mut prev: &[u8] = &zero;
-    let mut tries: [Vec<u8>; 4] = std::array::from_fn(|_| vec![0u8; stride]);
-    for row in img.rgba.chunks_exact(stride) {
-        for i in 0..stride {
-            let a = if i >= 4 { row[i - 4] } else { 0 };
-            let (b, c) = (prev[i], if i >= 4 { prev[i - 4] } else { 0 });
-            tries[0][i] = row[i];
-            tries[1][i] = row[i].wrapping_sub(a);
-            tries[2][i] = row[i].wrapping_sub(b);
-            tries[3][i] = row[i].wrapping_sub(paeth(a, b, c));
-        }
-        let cost = |t: &[u8]| t.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum::<u64>();
-        let best = (0..4).min_by_key(|&k| cost(&tries[k])).unwrap_or(0);
-        // PNG's filter types: 0 none, 1 sub, 2 up, 4 Paeth (3 is average).
-        raw.push([0, 1, 2, 4][best]);
-        raw.extend_from_slice(&tries[best]);
-        prev = row;
-    }
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    let _ = z.write_all(&raw);
-    let idat = z.finish().unwrap_or_default();
-
-    let mut out = Vec::with_capacity(idat.len() + 64);
-    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&img.width.to_be_bytes());
-    ihdr.extend_from_slice(&img.height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
-    chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &idat);
-    chunk(&mut out, b"IEND", &[]);
-    out
+    nudl_bambu::png::encode_rgba(img.width, img.height, &img.rgba)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn png_has_signature_and_chunks() {
-        let img = Image {
-            width: 2,
-            height: 2,
-            rgba: vec![255; 16],
-        };
-        let png = encode_png(&img);
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(&png[12..16], b"IHDR");
-        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
-    }
-
-    /// What the filters write decodes back to the image, by PNG's filter
-    /// types (a picture that only this encoder read back once passed with
-    /// Paeth written as type 3, which decoders take for average).
-    #[test]
-    fn filtered_png_decodes_to_the_image() {
-        let (w, h) = (37u32, 11u32);
-        let rgba: Vec<u8> = (0..w * h * 4).map(|i| ((i * 7 + i / 13 * 31) % 251) as u8).collect();
-        let png = encode_png(&Image { width: w, height: h, rgba: rgba.clone() });
-        let idat_len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
-        assert_eq!(&png[37..41], b"IDAT");
-        let mut raw = Vec::new();
-        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&png[41..41 + idat_len]), &mut raw).unwrap();
-        let stride = (w * 4) as usize;
-        let mut out = vec![0u8; stride * h as usize];
-        for y in 0..h as usize {
-            let f = raw[y * (stride + 1)];
-            for i in 0..stride {
-                let x = raw[y * (stride + 1) + 1 + i];
-                let a = if i >= 4 { out[y * stride + i - 4] } else { 0 };
-                let b = if y > 0 { out[(y - 1) * stride + i] } else { 0 };
-                let c = if y > 0 && i >= 4 { out[(y - 1) * stride + i - 4] } else { 0 };
-                out[y * stride + i] = match f {
-                    0 => x,
-                    1 => x.wrapping_add(a),
-                    2 => x.wrapping_add(b),
-                    3 => x.wrapping_add(((u16::from(a) + u16::from(b)) / 2) as u8),
-                    4 => x.wrapping_add(paeth(a, b, c)),
-                    _ => panic!("filter {f}"),
-                };
-            }
-        }
-        assert_eq!(out, rgba);
-    }
 
     #[test]
     fn pick_colours_are_the_ids() {

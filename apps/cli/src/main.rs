@@ -35,7 +35,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use nudl_gcode::WriterOptions;
-use nudl_gcode::export::export_gcode_3mf;
 use nudl_profile::{BedType, Kind, PrintConfig, ProfileSet, VendorDir};
 
 const USAGE: &str = "\
@@ -412,7 +411,9 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let t_slice = t.elapsed();
 
     let t = Instant::now();
-    let exported = export_gcode_3mf(&print, &cfg, &raw, &options, &name)?;
+    let solids = [nudl_gcode::thumbnail::Solid::new(&mesh)];
+    let plate = nudl_gcode::Plate { solids: &solids, ..nudl_gcode::Plate::FIRST };
+    let exported = nudl_gcode::export_plate(&print, &cfg, &raw, &options, &name, None, plate)?;
     let t_export = t.elapsed();
 
     let output = a
@@ -596,7 +597,12 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         slots: &per_slot,
         flush: &flush,
     };
-    let exported = nudl_gcode::export_gcode_3mf_multi(&print, &cfg, &raw, &options, &name, &multi)?;
+    // The pictures from the meshes, each slot's in its colour.
+    let slot_runs: Vec<[(usize, usize); 1]> = by_slot.iter().map(|(s, _)| [(0, *s)]).collect();
+    let solids: Vec<nudl_gcode::thumbnail::Solid<'_>> =
+        by_slot.iter().zip(&slot_runs).map(|((_, mesh), runs)| nudl_gcode::thumbnail::Solid { mesh, runs }).collect();
+    let plate = nudl_gcode::Plate { solids: &solids, ..nudl_gcode::Plate::FIRST };
+    let exported = nudl_gcode::export_plate(&print, &cfg, &raw, &options, &name, Some(&multi), plate)?;
     let t_export = t.elapsed();
     let output = a.output.clone().unwrap_or_else(|| default_output(&a.model));
     std::fs::write(&output, &exported.package).with_context(|| format!("cannot write {}", output.display()))?;
@@ -680,7 +686,9 @@ fn bench_runs(
     for _ in 0..runs.max(1) {
         let t = Instant::now();
         let print = nudl_engine::slice_plate_volumes(mesh, &[], paint, volumes, cfg)?;
-        let exported = export_gcode_3mf(&print, cfg, raw, options, name)?;
+        let solids = [nudl_gcode::thumbnail::Solid::new(mesh)];
+        let plate = nudl_gcode::Plate { solids: &solids, ..nudl_gcode::Plate::FIRST };
+        let exported = nudl_gcode::export_plate(&print, cfg, raw, options, name, None, plate)?;
         let total = t.elapsed();
         totals.push(total);
         if best.as_ref().is_none_or(|(b, _)| total < *b) {

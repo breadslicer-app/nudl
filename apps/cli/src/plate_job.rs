@@ -285,7 +285,17 @@ pub(crate) fn export(
         }),
         _ => None,
     };
-    let plate = nudl_gcode::Plate { objects: &objects, ..plate };
+    // The pictures are drawn from the meshes, each face in its slot's colour.
+    let solids: Vec<nudl_gcode::thumbnail::Solid<'_>> = input
+        .meshes
+        .iter()
+        .enumerate()
+        .map(|(i, w)| nudl_gcode::thumbnail::Solid {
+            mesh: &w.mesh,
+            runs: input.multi.and_then(|m| m.runs.get(i)).map_or(&[][..], Vec::as_slice),
+        })
+        .collect();
+    let plate = nudl_gcode::Plate { objects: &objects, solids: &solids, ..plate };
     nudl_gcode::export_plate(&sliced.print, &sliced.cfg, &sliced.raw, &options, name, multi.as_ref(), plate).map_err(|e| e.to_string())
 }
 

@@ -14,7 +14,8 @@
 //! object labels, `M624`/`M625`, so the printer cannot skip one).
 //! [`write_gcode_3mf`] writes one plate (Bambu's "export plate n"),
 //! [`merge_packages`] several (Bambu's "export all"), copying each plate's
-//! entries as they are compressed. One difference: Bambu also stores the full
+//! entries as they are compressed but for its objects' numbers, renumbered
+//! in every file that says them (the pick picture and `plate_<n>.json` too). One difference: Bambu also stores the full
 //! mesh of every object (`3D/Objects/object_N.model`, 17 MB for a Benchy),
 //! which only matters for reopening the project in the slicer. nudl writes an
 //! empty but valid `3D/3dmodel.model` instead.
@@ -586,60 +587,200 @@ fn is_point(s: &str) -> bool {
         .is_some_and(|(a, b)| a.trim().parse::<f64>().is_ok() && b.trim().parse::<f64>().is_ok())
 }
 
+/// How hard the package deflates: level 5 makes the G-code as small as
+/// Bambu Studio's packages (3-plate oracle: 83 KB against Bambu's 86 KB and
+/// level 1's 144 KB; smaller uploads to the printer) for about 3x level 1's
+/// time (a few ms per MB of G-code).
+const DEFLATE_LEVEL: i64 = 5;
+
 /// Writes the package to `w`.
 ///
 /// # Errors
 ///
 /// I/O and zip errors.
 pub fn write_gcode_3mf<W: Write + Seek>(w: W, input: &PackageInput<'_>) -> Result<W, PackageError> {
+    // The G-code's MD5 and its deflated bytes, on threads of their own while
+    // the rest is written.
+    std::thread::scope(|scope| {
+        let md5 = scope.spawn(|| md5_upper_hex(input.gcode));
+        let gcode = scope.spawn(|| deflated_entry(input.gcode, DEFLATE_LEVEL));
+        write_package(w, input, || joined(md5), || joined(gcode))
+    })
+}
+
+/// A scoped thread's result (its panic goes on).
+fn joined<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn write_package<W: Write + Seek>(
+    w: W,
+    input: &PackageInput<'_>,
+    md5: impl FnOnce() -> String,
+    gcode: impl FnOnce() -> Option<Vec<u8>>,
+) -> Result<W, PackageError> {
     let mut zip = ZipWriter::new(w);
-    // Deflate level 1: 4x faster than the default for ~1.6x the size of the
-    // G-code, which compresses well anyway.
     let deflate = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(1))
-        .large_file(input.gcode.len() >= u32::MAX as usize);
+        .compression_level(Some(DEFLATE_LEVEL));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let n = input.plate.max(1);
 
-    let mut put = |name: &str, data: &[u8], opts: SimpleFileOptions| -> Result<(), PackageError> {
+    let put = |zip: &mut ZipWriter<W>, name: &str, data: &[u8], opts: SimpleFileOptions| -> Result<(), PackageError> {
         zip.start_file(name, opts)?;
         zip.write_all(data)?;
         Ok(())
     };
-    put("[Content_Types].xml", CONTENT_TYPES.as_bytes(), deflate)?;
-    put("_rels/.rels", rels(n).as_bytes(), deflate)?;
-    put("3D/3dmodel.model", model_xml().as_bytes(), deflate)?;
+    put(&mut zip, "[Content_Types].xml", CONTENT_TYPES.as_bytes(), deflate)?;
+    put(&mut zip, "_rels/.rels", rels(n).as_bytes(), deflate)?;
+    put(&mut zip, "3D/3dmodel.model", model_xml().as_bytes(), deflate)?;
     // PNGs are already compressed.
-    put(&format!("Metadata/plate_{n}.png"), input.thumbnail_png, stored)?;
+    put(&mut zip, &format!("Metadata/plate_{n}.png"), input.thumbnail_png, stored)?;
     let no_light = if input.thumbnail_no_light_png.is_empty() { input.thumbnail_png } else { input.thumbnail_no_light_png };
-    put(&format!("Metadata/plate_no_light_{n}.png"), no_light, stored)?;
-    put(&format!("Metadata/plate_{n}_small.png"), input.thumbnail_small_png, stored)?;
+    put(&mut zip, &format!("Metadata/plate_no_light_{n}.png"), no_light, stored)?;
+    put(&mut zip, &format!("Metadata/plate_{n}_small.png"), input.thumbnail_small_png, stored)?;
     let pictures = !input.top_png.is_empty() && !input.pick_png.is_empty();
     if pictures {
-        put(&format!("Metadata/top_{n}.png"), input.top_png, stored)?;
-        put(&format!("Metadata/pick_{n}.png"), input.pick_png, stored)?;
+        put(&mut zip, &format!("Metadata/top_{n}.png"), input.top_png, stored)?;
+        put(&mut zip, &format!("Metadata/pick_{n}.png"), input.pick_png, stored)?;
     }
-    put(&format!("Metadata/plate_{n}.json"), plate_json(input.config, input.info).as_bytes(), deflate)?;
-    put(
+    put(&mut zip, &format!("Metadata/plate_{n}.json"), plate_json(input.config, input.info).as_bytes(), deflate)?;
+    put(&mut zip, 
         "Metadata/project_settings.config",
         &project_settings(input.config, input.info),
         deflate,
     )?;
-    put(
+    put(&mut zip, 
         "Metadata/model_settings.config",
         model_settings_xml(&[Listed { n, name: input.plate_name, sliced: Some((input.info, pictures)) }]).as_bytes(),
         deflate,
     )?;
-    put("Metadata/_rels/model_settings.config.rels", model_settings_rels(&[n]).as_bytes(), deflate)?;
-    put(
+    put(&mut zip, "Metadata/_rels/model_settings.config.rels", model_settings_rels(&[n]).as_bytes(), deflate)?;
+    put(&mut zip, 
         "Metadata/slice_info.config",
         slice_info_xml(input.config, &[(n, input.info)], FIRST_IDENTIFY_ID).as_bytes(),
         deflate,
     )?;
-    put(&format!("Metadata/plate_{n}.gcode.md5"), md5_upper_hex(input.gcode).as_bytes(), deflate)?;
-    put(&format!("Metadata/plate_{n}.gcode"), input.gcode, deflate)?;
+    put(&mut zip, &format!("Metadata/plate_{n}.gcode.md5"), md5().as_bytes(), deflate)?;
+    match gcode() {
+        Some(entry) => {
+            let mut one = zip::ZipArchive::new(std::io::Cursor::new(entry.as_slice()))?;
+            zip.raw_copy_file_rename(one.by_index_raw(0)?, format!("Metadata/plate_{n}.gcode"))?;
+        }
+        None => put(&mut zip, &format!("Metadata/plate_{n}.gcode"), input.gcode, deflate.large_file(true))?,
+    }
     Ok(zip.finish()?)
+}
+
+/// `data` as a zip of one entry, deflated at `level`: in chunks on several
+/// threads when it is big (each chunk primed with the 32 KB before it and
+/// sync-flushed, so the chunks make one deflate stream about as small as one
+/// thread's), for [`ZipWriter::raw_copy_file`]. `None` for 2 GB or more.
+fn deflated_entry(data: &[u8], level: i64) -> Option<Vec<u8>> {
+    // Leaves a G-code of 4 GB or more to the zip crate's zip64.
+    let size = u32::try_from(data.len()).ok().filter(|&s| s < u32::MAX / 2)?;
+    const CHUNK: usize = 1 << 20;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let chunk = data.len().div_ceil(threads).max(CHUNK);
+    let count = data.len().div_ceil(chunk).max(1);
+    let level = flate2::Compression::new(u32::try_from(level).unwrap_or(6));
+    let parts: Vec<(Vec<u8>, crc32fast::Hasher)> = if count == 1 {
+        vec![deflate_chunk(data, 0, data.len(), level, true)]
+    } else {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (1..count)
+                .map(|k| s.spawn(move || deflate_chunk(data, k * chunk, ((k + 1) * chunk).min(data.len()), level, k + 1 == count)))
+                .collect();
+            let mut v = vec![deflate_chunk(data, 0, chunk, level, false)];
+            v.extend(hs.into_iter().map(joined));
+            v
+        })
+    };
+    let mut crc = crc32fast::Hasher::new();
+    let mut body = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
+    for (bytes, c) in parts {
+        crc.combine(&c);
+        body.extend_from_slice(&bytes);
+    }
+    Some(one_entry_zip(b"g", &body, crc.finalize(), size))
+}
+
+/// `data[start..end]` raw-deflated, primed with the 32 KB before it; ended
+/// when `last`, else sync-flushed (byte-aligned, no final block) for the
+/// next chunk to follow. With its CRC.
+fn deflate_chunk(data: &[u8], start: usize, end: usize, level: flate2::Compression, last: bool) -> (Vec<u8>, crc32fast::Hasher) {
+    use flate2::{Compress, FlushCompress, Status};
+    const WINDOW: usize = 32 * 1024;
+    let piece = &data[start..end];
+    let mut c = Compress::new(level, false);
+    if start > 0 {
+        let _ = c.set_dictionary(&data[start.saturating_sub(WINDOW)..start]);
+    }
+    let mut out = Vec::with_capacity(piece.len() / 4 + 4096);
+    let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+    loop {
+        let read = usize::try_from(c.total_in()).unwrap_or(usize::MAX).min(piece.len());
+        if out.capacity() - out.len() < 4096 {
+            out.reserve(piece.len() / 8 + 4096);
+        }
+        match c.compress_vec(&piece[read..], &mut out, flush) {
+            Ok(Status::StreamEnd) | Err(_) => break,
+            // A sync flush is done once all is read and it left room.
+            Ok(_) if !last && usize::try_from(c.total_in()).ok() == Some(piece.len()) && out.len() < out.capacity() => break,
+            Ok(_) => {}
+        }
+    }
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(piece);
+    (out, crc)
+}
+
+/// A zip holding one deflated entry `name` (under 4 GB), its headers
+/// written by hand.
+fn one_entry_zip(name: &[u8], deflated: &[u8], crc: u32, size: u32) -> Vec<u8> {
+    let mut z = Vec::with_capacity(deflated.len() + 128);
+    let le16 = |z: &mut Vec<u8>, v: u16| z.extend_from_slice(&v.to_le_bytes());
+    let le32 = |z: &mut Vec<u8>, v: u32| z.extend_from_slice(&v.to_le_bytes());
+    let csize = u32::try_from(deflated.len()).unwrap_or(u32::MAX);
+    let name_len = u16::try_from(name.len()).unwrap_or(0);
+    // Version 2.0, no flags, deflated, DOS time and date 1980-01-01 (the
+    // zip crate's default), CRC, sizes.
+    let common = |z: &mut Vec<u8>| {
+        for v in [0u16, 8, 0, 0x21] {
+            le16(z, v);
+        }
+        le32(z, crc);
+        le32(z, csize);
+        le32(z, size);
+        le16(z, name_len);
+    };
+    le32(&mut z, 0x0403_4b50);
+    le16(&mut z, 20);
+    common(&mut z);
+    le16(&mut z, 0);
+    z.extend_from_slice(name);
+    z.extend_from_slice(deflated);
+    let cd = u32::try_from(z.len()).unwrap_or(u32::MAX);
+    le32(&mut z, 0x0201_4b50);
+    le16(&mut z, 20);
+    le16(&mut z, 20);
+    common(&mut z);
+    // Extra, comment, disk, attributes, offset.
+    for v in [0u16, 0, 0, 0] {
+        le16(&mut z, v);
+    }
+    le32(&mut z, 0);
+    le32(&mut z, 0);
+    z.extend_from_slice(name);
+    let cd_len = u32::try_from(z.len()).unwrap_or(u32::MAX) - cd;
+    le32(&mut z, 0x0605_4b50);
+    for v in [0u16, 0, 1, 1] {
+        le16(&mut z, v);
+    }
+    le32(&mut z, cd_len);
+    le32(&mut z, cd);
+    le16(&mut z, 0);
+    z
 }
 
 /// One plate of a project for [`merge_packages`].
@@ -684,7 +825,7 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
     };
     let total: usize = plates.iter().filter_map(|p| p.sliced.map(|s| s.0.len())).sum();
     let mut out = ZipWriter::new(Cursor::new(Vec::with_capacity(total + 64 * 1024)));
-    let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(Some(1));
+    let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(Some(DEFLATE_LEVEL));
     let put = |zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]| -> Result<(), PackageError> {
         zip.start_file(name, deflate)?;
         zip.write_all(data)?;
@@ -698,7 +839,35 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
     put(&mut out, "[Content_Types].xml", CONTENT_TYPES.as_bytes())?;
     put(&mut out, "_rels/.rels", rels(first).as_bytes())?;
     put(&mut out, "3D/3dmodel.model", model_xml().as_bytes())?;
-    for (n, own, src, _, pictures) in &mut sources {
+    // Each plate's objects numbered on across the package: every file that
+    // names them (`slice_info.config`, `model_settings.config`, the pick
+    // picture, `plate_<n>.json`) says the same numbers.
+    let bases = id_bases(sources.iter().map(|s| s.3));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    // The pick pictures of plates after the first, renumbered on threads
+    // (a few ms each).
+    let picks: Vec<Option<Result<Vec<u8>, PackageError>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sources
+            .iter_mut()
+            .zip(&bases)
+            .map(|((n, own, src, _, pictures), &base)| {
+                let shift = i64::from(base) - i64::from(FIRST_IDENTIFY_ID);
+                let from = format!("Metadata/pick_{own}.png");
+                let png = (*pictures && shift != 0).then(|| -> Result<Vec<u8>, PackageError> {
+                    let mut png = Vec::new();
+                    std::io::Read::read_to_end(&mut src.by_name(&from)?, &mut png)?;
+                    Ok(png)
+                });
+                let n = *n;
+                scope.spawn(move || {
+                    png.map(|png| crate::png::shift_pick_ids(&png?, shift).ok_or_else(|| bad(format!("plate {n}: {from} is not a PNG nudl reads"))))
+                })
+            })
+            .collect();
+        handles.into_iter().map(joined).collect()
+    });
+    for (((n, own, src, _, pictures), &base), pick) in sources.iter_mut().zip(&bases).zip(picks) {
+        let shift = i64::from(base) - i64::from(FIRST_IDENTIFY_ID);
         let mut files = vec![
             (format!("Metadata/plate_{own}.png"), format!("Metadata/plate_{n}.png")),
             (format!("Metadata/plate_no_light_{own}.png"), format!("Metadata/plate_no_light_{n}.png")),
@@ -706,11 +875,36 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
         ];
         if *pictures {
             files.push((format!("Metadata/top_{own}.png"), format!("Metadata/top_{n}.png")));
-            files.push((format!("Metadata/pick_{own}.png"), format!("Metadata/pick_{n}.png")));
         }
-        files.push((format!("Metadata/plate_{own}.json"), format!("Metadata/plate_{n}.json")));
         for (from, to) in files {
             copy(&mut out, src, &from, &to)?;
+        }
+        if *pictures {
+            let from = format!("Metadata/pick_{own}.png");
+            let to = format!("Metadata/pick_{n}.png");
+            match pick {
+                Some(png) => {
+                    out.start_file(to.as_str(), stored)?;
+                    out.write_all(&png?)?;
+                }
+                None => copy(&mut out, src, &from, &to)?,
+            }
+        }
+        let json = format!("Metadata/plate_{own}.json");
+        if shift == 0 {
+            copy(&mut out, src, &json, &format!("Metadata/plate_{n}.json"))?;
+        } else {
+            let mut text = Vec::new();
+            std::io::Read::read_to_end(&mut src.by_name(&json)?, &mut text)?;
+            let mut v: serde_json::Value = serde_json::from_slice(&text).map_err(|e| bad(format!("plate {n}: {json}: {e}")))?;
+            if let Some(objects) = v.get_mut("bbox_objects").and_then(serde_json::Value::as_array_mut) {
+                for o in objects {
+                    if let Some(id) = o.get("id").and_then(serde_json::Value::as_i64) {
+                        o["id"] = (id + shift).into();
+                    }
+                }
+            }
+            put(&mut out, &format!("Metadata/plate_{n}.json"), v.to_string().as_bytes())?;
         }
     }
     if let Some((_, _, src, _, _)) = sources.first_mut() {
@@ -729,7 +923,6 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
     put(&mut out, "Metadata/_rels/model_settings.config.rels", model_settings_rels(&numbers).as_bytes())?;
     // Each plate's block, from its own settings (its filaments' colours),
     // its objects numbered on across the package.
-    let bases = id_bases(sources.iter().map(|s| s.3));
     let mut info = String::new();
     for ((n, own, src, _, _), base) in sources.iter_mut().zip(bases) {
         let mut text = String::new();
@@ -805,6 +998,26 @@ pub fn gcode_3mf_bytes(input: &PackageInput<'_>) -> Result<Vec<u8>, PackageError
 mod tests {
     use super::*;
     use std::io::Read;
+
+    /// A G-code deflated in chunks on several threads reads back whole (the
+    /// zip reader checks its CRC), about as small as in one piece.
+    #[test]
+    fn gcode_deflates_in_parallel_chunks() {
+        let gcode: Vec<u8> = (0..120_000u32).flat_map(|i| format!("G1 X{}.{} Y{} E{}\n", i % 251, i % 7, i % 199, i / 3).into_bytes()).collect();
+        assert!(gcode.len() > 2 << 20, "{}", gcode.len());
+        for data in [&gcode[..], &gcode[..1000], &[][..]] {
+            let entry = deflated_entry(data, DEFLATE_LEVEL).unwrap();
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&entry)).unwrap();
+            let mut back = Vec::new();
+            zip.by_index(0).unwrap().read_to_end(&mut back).unwrap();
+            assert_eq!(back, data);
+        }
+        let parallel = deflated_entry(&gcode, DEFLATE_LEVEL).unwrap().len();
+        let mut one = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(5));
+        one.write_all(&gcode).unwrap();
+        let one = one.finish().unwrap().len();
+        assert!(parallel < one + one / 50, "{parallel} vs {one}");
+    }
 
     #[test]
     fn md5_is_uppercase_hex() {
@@ -1002,6 +1215,12 @@ mod tests {
     fn plates_merge_into_one_package_as_bambus_export_all() {
         let config = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
         let png = [0x89, b'P', b'N', b'G', 1];
+        // A plate's one object in its own package's first number.
+        let mut px = vec![0u8; 8 * 8 * 4];
+        for p in &mut px.as_chunks_mut::<4>().0[9..12] {
+            *p = crate::png::pick_colour(FIRST_IDENTIFY_ID);
+        }
+        let pick = crate::png::encode_rgba(8, 8, &px);
         let infos = [info(100.0), info(200.0), info(300.0)];
         let gcodes: Vec<Vec<u8>> = (0..3).map(|k| format!("; plate {k}\nG1 X{k}\n").repeat(500).into_bytes()).collect();
         // Each plate's own package; plate 3 exported as plate 7 once (its
@@ -1017,7 +1236,7 @@ mod tests {
                     thumbnail_no_light_png: &png,
                     thumbnail_small_png: &png,
                     top_png: &png,
-                    pick_png: &png,
+                    pick_png: &pick,
                     config: &config,
                     info: &infos[k],
                 })
@@ -1069,6 +1288,16 @@ mod tests {
             assert!(ms.contains(&format!("<metadata key=\"identify_id\" value=\"{id}\"/>")), "{ms}");
         }
         assert!(ms.contains(r#"<metadata key="pick_file" value="Metadata/pick_4.png"/>"#));
+        // The pick pictures and plate_<n>.json say the same numbers (each
+        // plate's own package numbers its objects from 101), as Bambu's
+        // export of all plates on the 3-plate oracle.
+        for (n, id) in [(1, 101), (3, 102), (4, 103)] {
+            let (_, _, px) = crate::png::decode_rgba(&read(&bytes, &format!("Metadata/pick_{n}.png"))).unwrap();
+            let opaque: std::collections::BTreeSet<[u8; 4]> = px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).copied().collect();
+            assert_eq!(opaque.into_iter().collect::<Vec<_>>(), [crate::png::pick_colour(id)], "pick_{n}.png");
+            let pj: serde_json::Value = serde_json::from_slice(&read(&bytes, &format!("Metadata/plate_{n}.json"))).unwrap();
+            assert_eq!(pj["bbox_objects"][0]["id"], id, "plate_{n}.json");
+        }
         let rels = String::from_utf8(read(&bytes, "Metadata/_rels/model_settings.config.rels")).unwrap();
         assert!(rels.contains("/Metadata/plate_1.gcode") && rels.contains("/Metadata/plate_3.gcode") && rels.contains("/Metadata/plate_4.gcode"));
         let cover = String::from_utf8(read(&bytes, "_rels/.rels")).unwrap();

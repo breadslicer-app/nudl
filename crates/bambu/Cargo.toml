@@ -10,6 +10,8 @@ description = "Bambu Lab specifics: the placeholder (template) language of the s
 workspace = true
 
 [dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
 itoa.workspace = true
 md-5.workspace = true
 nudl-profile.workspace = true
