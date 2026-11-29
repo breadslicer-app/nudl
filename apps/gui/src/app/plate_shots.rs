@@ -167,14 +167,17 @@ impl App {
 
     /// `--only priority` (open a project of several heavy plates): the
     /// active plate edited 3 times with nothing else slicing, then 3 times
-    /// right after every other plate changed and "Slice all" started; each
-    /// edit's change → preview is logged. A step waits for the preview,
-    /// the next for every plate.
+    /// right after every other plate changed and "Slice all" started, then
+    /// 3 times twice, the second edit half a slice after the first (its
+    /// slice no longer wanted); each edit's change → preview is logged (the
+    /// second's for a double edit). A step waits for the preview, the next
+    /// for every plate.
     pub(super) fn priority_shot(self: &Rc<Self>, step: u32) {
         const ROUNDS: u32 = 3;
         let round = step / 2;
-        let during = round >= ROUNDS;
-        if round >= 2 * ROUNDS {
+        let during = (ROUNDS..2 * ROUNDS).contains(&round);
+        let twice = round >= 2 * ROUNDS;
+        if round >= 3 * ROUNDS {
             let _ = slint::quit_event_loop();
             return;
         }
@@ -192,10 +195,19 @@ impl App {
                 .enumerate()
                 .filter(|(p, s)| *p != active && **s == super::plates::Status::Slicing)
                 .count();
-            eprintln!(
-                "[nudl-gui] priority: edit {} → preview {ms:.0} ms ({busy} other plate(s) slicing at the preview)",
-                if during { "during slice all" } else { "alone" }
-            );
+            let alone = self.shots.borrow().as_ref().map_or(f64::NAN, |s| s.alone_ms.iter().sum::<f64>() / s.alone_ms.len().max(1) as f64);
+            let gap = std::env::var("NUDL_PRIORITY_GAP_MS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(alone / 2.0);
+            let what = if twice {
+                format!("again {gap:.0} ms after the edit before")
+            } else if during {
+                "during slice all".to_owned()
+            } else {
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.alone_ms.push(ms);
+                }
+                "alone".to_owned()
+            };
+            eprintln!("[nudl-gui] priority: edit {what} → preview {ms:.0} ms ({busy} other plate(s) slicing at the preview)");
             next(self);
             // The next round starts with nothing slicing.
             if during {
@@ -231,6 +243,25 @@ impl App {
         // Somewhere it never was: no slice of it is kept.
         nudge(self, &|p| p == Some(active), 0.5);
         self.plate_changed();
+        if twice {
+            // Edited again half a slice later: the preview waited for is
+            // the second edit's.
+            // `NUDL_PRIORITY_GAP_MS` sets the gap.
+            let half = std::env::var("NUDL_PRIORITY_GAP_MS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| {
+                self.shots.borrow().as_ref().map_or(0.0, |s| s.alone_ms.iter().sum::<f64>() / s.alone_ms.len().max(1) as f64 / 2.0)
+            });
+            let weak = Rc::downgrade(self);
+            slint::Timer::single_shot(std::time::Duration::from_secs_f64(half / 1000.0), move || {
+                let Some(app) = weak.upgrade() else { return };
+                nudge(&app, &|p| p == Some(active), 0.5);
+                app.plate_changed();
+                if let Some(s) = app.shots.borrow_mut().as_mut() {
+                    s.wait_preview = true;
+                    s.step += 1;
+                }
+            });
+            return;
+        }
         if let Some(s) = self.shots.borrow_mut().as_mut() {
             s.wait_preview = true;
             s.step += 1;

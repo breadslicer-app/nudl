@@ -270,6 +270,8 @@ struct Shots {
     wait_preview: bool,
     /// The last preview's time from its change, ms.
     last_preview_ms: Option<f64>,
+    /// `--only priority`: the edits' times alone, ms.
+    alone_ms: Vec<f64>,
     /// The next step waits for every plate to be sliced.
     wait_all: bool,
     /// When "Slice all" was pressed (the log says how long every plate
@@ -423,6 +425,7 @@ impl App {
                 only_priority: only == 3,
                 wait_preview: false,
                 last_preview_ms: None,
+                alone_ms: Vec::new(),
                 wait_all: false,
                 slice_all_at: None,
                 wait_slice: false,

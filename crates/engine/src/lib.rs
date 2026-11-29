@@ -112,6 +112,42 @@ pub enum SliceError {
     Mesh(sc_sl1cer::error::SliceError),
     /// Nothing to print: the mesh is empty or below the bed.
     Empty,
+    /// Stopped early: [`Cancel`] asked for it.
+    Cancelled,
+}
+
+/// Stops a slice early when its result is no longer wanted: checked
+/// between the stages and per layer in the walls and the infill, so a
+/// slice stops within one layer's work or one stage. A stage cut short
+/// leaves nothing usable: once set, the flag must stay set and the slice
+/// ends in [`SliceError::Cancelled`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cancel<'a>(Option<&'a std::sync::atomic::AtomicBool>);
+
+impl<'a> Cancel<'a> {
+    /// Never stops.
+    pub const NEVER: Cancel<'static> = Cancel(None);
+
+    /// Stops once `flag` is set.
+    #[must_use]
+    pub const fn on(flag: &'a std::sync::atomic::AtomicBool) -> Self {
+        Self(Some(flag))
+    }
+
+    /// Whether the slice should stop.
+    #[must_use]
+    pub fn asked(self) -> bool {
+        self.0.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// `Err(Cancelled)` when the slice should stop.
+    ///
+    /// # Errors
+    ///
+    /// [`SliceError::Cancelled`].
+    pub fn check(self) -> Result<(), SliceError> {
+        if self.asked() { Err(SliceError::Cancelled) } else { Ok(()) }
+    }
 }
 
 impl std::fmt::Display for SliceError {
@@ -119,6 +155,7 @@ impl std::fmt::Display for SliceError {
         match self {
             Self::Mesh(e) => write!(f, "the mesh cannot be sliced: {e}"),
             Self::Empty => write!(f, "nothing to print"),
+            Self::Cancelled => write!(f, "stopped: no longer wanted"),
         }
     }
 }
@@ -189,11 +226,29 @@ pub fn slice_plate_volumes(
     volumes: &Volumes,
     cfg: &PrintConfig,
 ) -> Result<SlicedPrint, SliceError> {
+    slice_plate_until(mesh, objects, paint, volumes, cfg, Cancel::NEVER)
+}
+
+/// [`slice_plate_volumes`] that stops early when `cancel` asks.
+///
+/// # Errors
+///
+/// See [`SliceError`].
+pub fn slice_plate_until(
+    mesh: &IndexedMesh,
+    objects: &[PlateObject],
+    paint: &SupportFacets,
+    volumes: &Volumes,
+    cfg: &PrintConfig,
+    cancel: Cancel<'_>,
+) -> Result<SlicedPrint, SliceError> {
     let mut timings = Vec::new();
     let mut clock = Instant::now();
-    let mut lap = |name: &'static str, timings: &mut Vec<(&'static str, Duration)>| {
+    // Each stage's time; the slice stops there when asked.
+    let mut lap = |name: &'static str, timings: &mut Vec<(&'static str, Duration)>| -> Result<(), SliceError> {
         timings.push((name, clock.elapsed()));
         clock = Instant::now();
+        cancel.check()
     };
 
     let max_z = mesh
@@ -223,6 +278,7 @@ pub fn slice_plate_volumes(
                 Some(volumes::slice_volumes(&volumes.negatives, &specs, cfg.resolution, cfg.slice_closing_radius)?)
             };
             let (mut slices, first_uncompensated) = layers::slice_layers(mesh, &specs, cfg, negative.as_deref())?;
+            cancel.check()?;
             let mut specs = specs.clone();
             // Layers above the last one with anything in it are not printed.
             while slices.last().is_some_and(Vec::is_empty) {
@@ -258,7 +314,7 @@ pub fn slice_plate_volumes(
                 None => {
                     let walls: Vec<Vec<perimeters::IslandWalls>> = (0..slices.len())
                         .into_par_iter()
-                        .map(|i| perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb(i)))
+                        .map(|i| if cancel.asked() { Vec::new() } else { perimeters::make_walls(&slices[i], specs[i].height(), &widths[i], cfg, nb(i)) })
                         .collect();
                     (walls, None)
                 }
@@ -268,6 +324,9 @@ pub fn slice_plate_volumes(
                     let rw: Vec<LayerRegionWalls> = (0..slices.len())
                         .into_par_iter()
                         .map(|i| {
+                            if cancel.asked() {
+                                return (Vec::new(), (Vec::new(), Vec::new()));
+                            }
                             let w: Vec<LayerWidths> = r.configs.iter().map(|c| LayerWidths::for_layer(c, i == 0)).collect();
                             let mut out = volumes::make_walls(i, &split[i], specs[i].height(), &w, &r.configs, nb(i));
                             // Gap fill of a slower region.
@@ -290,13 +349,14 @@ pub fn slice_plate_volumes(
         },
     );
     let (slices, first_uncompensated, specs, widths, outlines, mut walls, region_walls, split, t_slice, t_walls) = front?;
+    cancel.check()?;
     // Fuzzy skin moves the wall loops before anything follows them (Bambu
     // fuzzes the loop polygons in the perimeter generator; per region, in
     // `volumes::make_walls`).
     if cfg.fuzzy_skin.kind != "none" && region_walls.is_none() {
         walls.par_iter_mut().enumerate().for_each(|(i, islands)| fuzzy::apply(islands, i, &cfg.fuzzy_skin));
     }
-    lap("front", &mut timings);
+    lap("front", &mut timings)?;
     let total = timings.pop().map_or(Duration::ZERO, |t| t.1);
     timings.push(("slice", t_slice));
     timings.push(("perimeters", t_walls));
@@ -320,7 +380,7 @@ pub fn slice_plate_volumes(
         .collect();
     let seams = seam::place(visibility.as_ref(), &seam_inputs, &outlines, seam_setup, cfg.nozzle_diameter, cfg.seam_away_from_overhangs);
     drop(seam_inputs);
-    lap("seams", &mut timings);
+    lap("seams", &mut timings)?;
 
     // The fill patterns' origin: each object's bounding box centre (Bambu's
     // `Fill::_infill_direction`).
@@ -371,7 +431,7 @@ pub fn slice_plate_volumes(
             (vec![s], vec![l])
         }
     };
-    lap("surfaces", &mut timings);
+    lap("surfaces", &mut timings)?;
 
     let support_heights: Vec<support::Layer> = specs
         .iter()
@@ -390,7 +450,7 @@ pub fn slice_plate_volumes(
         painted.add_volumes(enforcers?, blockers?);
     }
     if !paint.is_empty() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
-        lap("support paint", &mut timings);
+        lap("support paint", &mut timings)?;
     }
     let support = support::generate(&slices, &support_heights, &painted, cfg);
     // Bambu's own trees (slim, strong, hybrid) print on layers of their own.
@@ -411,12 +471,15 @@ pub fn slice_plate_volumes(
     } else {
         Vec::new()
     };
-    lap("support", &mut timings);
+    lap("support", &mut timings)?;
 
     let last_layer = specs.len() - 1;
     let infill: Vec<Vec<Vec<fill::FillGroup>>> = (0..specs.len())
         .into_par_iter()
         .map(|i| {
+            if cancel.asked() {
+                return Vec::new();
+            }
             let mut fills = match &regions {
                 Some(r) => {
                     let inputs: Vec<infill::RegionFill<'_>> = (0..r.configs.len())
@@ -456,7 +519,7 @@ pub fn slice_plate_volumes(
             fills
         })
         .collect();
-    lap("infill", &mut timings);
+    lap("infill", &mut timings)?;
 
     let mut layers: Vec<LayerToolpaths> = walls
         .par_iter()
@@ -528,11 +591,11 @@ pub fn slice_plate_volumes(
     if !tree_layers.is_empty() {
         merge_tree_layers(&mut layers, tree_layers);
     }
-    lap("ordering", &mut timings);
+    lap("ordering", &mut timings)?;
 
     let groups = brim_objects(&first_uncompensated, objects, max_z);
     let mut hull = add_skirt_and_brim(&mut layers, &slices, &first_uncompensated, &groups, cfg);
-    lap("brim", &mut timings);
+    lap("brim", &mut timings)?;
 
     // Bambu's `first_layer_projection`: every object's bounding box and the
     // first layer's convex hull (islands, support, brim, skirt).

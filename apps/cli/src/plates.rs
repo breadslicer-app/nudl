@@ -127,11 +127,13 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
                 raw: &raw,
                 bed: a.bed,
                 multi: multi.as_ref(),
+                cancel: nudl_engine::Cancel::NEVER,
             };
             let sliced = plate_job::slice(&input).map_err(|stop| match stop {
                 Stop::Refused(r) => anyhow::anyhow!("plate {}: Bambu Studio does not slice this either: {r}", p + 1),
                 Stop::Config(m) | Stop::Failed(m) => anyhow::anyhow!("plate {}: {m}", p + 1),
                 Stop::Empty => anyhow::anyhow!("plate {}: nothing to print", p + 1),
+                Stop::Cancelled => anyhow::anyhow!("plate {}: stopped", p + 1),
             })?;
             let notes: Vec<String> = sliced
                 .warnings

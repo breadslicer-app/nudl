@@ -44,6 +44,8 @@ pub(crate) struct PlateInput<'a> {
     pub(crate) raw: &'a RawConfig,
     pub(crate) bed: BedType,
     pub(crate) multi: Option<&'a MultiJob>,
+    /// Stops the slice early (its result no longer wanted).
+    pub(crate) cancel: nudl_engine::Cancel<'a>,
 }
 
 /// Why a plate was not sliced.
@@ -57,6 +59,8 @@ pub(crate) enum Stop {
     Failed(String),
     /// Nothing to print.
     Empty,
+    /// Stopped early: [`PlateInput::cancel`] asked for it.
+    Cancelled,
 }
 
 /// A plate sliced, ready to export.
@@ -211,10 +215,13 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
         .zip(&slot_volumes)
         .map(|((slot, mesh), volumes)| {
             let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
-            nudl_engine::slice_plate_volumes(mesh, &plate, painted, volumes, &cfg).map(|p| (*slot, p))
+            nudl_engine::slice_plate_until(mesh, &plate, painted, volumes, &cfg, input.cancel).map(|p| (*slot, p))
         })
         .collect::<Result<_, _>>()
-        .map_err(|e| Stop::Failed(e.to_string()))?;
+        .map_err(|e| match e {
+            nudl_engine::SliceError::Cancelled => Stop::Cancelled,
+            e => Stop::Failed(e.to_string()),
+        })?;
     let (print, plan) = match input.multi {
         Some(m) => {
             let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
