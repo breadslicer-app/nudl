@@ -155,6 +155,28 @@ impl Plates {
     }
 }
 
+/// What "Select all" and "Delete all" take, by each object's plate
+/// (`members`): the active plate's objects, as Bambu's act on the plate
+/// shown, and with one plate those on no plate too (in object order).
+pub(super) fn plate_scope(members: &[Option<usize>], active: usize, count: usize) -> Vec<usize> {
+    members
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| match m {
+            Some(p) => *p == active,
+            None => count == 1,
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The plates "Export all" still has to ask for: every plate key with
+/// neither a slice nor a failure (a plate edited while it waits has a new
+/// key, which nothing else would ask for).
+pub(super) fn export_wants(keys: &[PlateKey], results: &HashMap<u64, PlateResult>, failed: &HashMap<u64, String>) -> Vec<u64> {
+    keys.iter().flatten().copied().filter(|k| !results.contains_key(k) && !failed.contains_key(k)).collect()
+}
+
 /// The active plate once plate `deleted` is gone, `left` plates on: the
 /// same plate when it stays (one slot back when it was past the deleted
 /// one), else the one now in the deleted one's slot (the last, at the end).
@@ -393,17 +415,9 @@ impl State {
         (0..self.objects.len()).filter(|&i| self.plate_of(i) == Some(p)).collect()
     }
 
-    /// What "Select all" and "Delete all" take: the active plate's objects,
-    /// and with one plate those on no plate too (in object order).
+    /// What "Select all" and "Delete all" take ([`plate_scope`]).
     pub(super) fn plate_scope(&self) -> Vec<usize> {
-        let active = self.plates.active;
-        let one = self.plates.count() == 1;
-        (0..self.objects.len())
-            .filter(|&i| match self.plate_of(i) {
-                Some(p) => p == active,
-                None => one,
-            })
-            .collect()
+        plate_scope(&self.members(), self.plates.active, self.plates.count())
     }
 
     /// The objects of plate `p` that print.
@@ -1150,6 +1164,27 @@ mod tests {
         let long = short_label("Plate with a rather long descriptive name number 16");
         assert_eq!(long.chars().count(), 28);
         assert!(long.ends_with('…'));
+    }
+
+    /// Ctrl+A and "Delete all" take the plate shown's objects, not every
+    /// plate's (Bambu's); with one plate the stray ones too.
+    #[test]
+    fn select_all_and_delete_all_take_the_plate_shown() {
+        let members = [Some(0), Some(1), None, Some(1), Some(2)];
+        assert_eq!(plate_scope(&members, 1, 3), vec![1, 3]);
+        assert_eq!(plate_scope(&members, 0, 3), vec![0]);
+        assert_eq!(plate_scope(&[Some(0), None, Some(0)], 0, 1), vec![0, 1, 2]);
+    }
+
+    /// "Export all" waits for plate 2; plate 3 is edited meanwhile (a new
+    /// key): it is asked for too, so the export does not wait forever.
+    #[test]
+    fn export_all_asks_for_a_plate_edited_while_it_waits() {
+        let results: HashMap<u64, PlateResult> = HashMap::new();
+        let mut failed = HashMap::new();
+        failed.insert(5, "no".to_owned());
+        let keys: Vec<PlateKey> = vec![Some(1), None, Some(9), Some(5)];
+        assert_eq!(export_wants(&keys, &results, &failed), vec![1, 9]);
     }
 
     #[test]

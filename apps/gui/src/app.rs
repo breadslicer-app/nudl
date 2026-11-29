@@ -2367,11 +2367,8 @@ impl App {
         // "Export all" waits: a plate edited meanwhile slices again too.
         if self.st.borrow().export_all_pending {
             let mut st = self.st.borrow_mut();
-            for key in keys.iter().flatten() {
-                if !st.plates.results.contains_key(key) && !st.plates.failed.contains_key(key) {
-                    st.plates.requested.insert(*key);
-                }
-            }
+            let wanted = plates::export_wants(&keys, &st.plates.results, &st.plates.failed);
+            st.plates.requested.extend(wanted);
         }
         let raw = self.effective();
         let jobs: Vec<Job> = {
