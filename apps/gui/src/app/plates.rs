@@ -7,14 +7,23 @@
 //! exported; "Slice all" slices the others in the background.
 //!
 //! Each plate's slice is kept under its content key ([`plate_key`]: its
-//! objects, their place on the plate and the settings), so editing one
-//! plate makes only that plate stale, undo brings a kept slice back, and a
-//! plate that did not change is never sliced again. A result holds the
-//! plate's own package (compressed, a few MB at most) and what the UI shows;
-//! its toolpath preview lives on the GPU only while it is shown or was
-//! shown last (`Renderer`'s preview cache) and is rebuilt from the
-//! package's G-code when needed again.
+//! objects, their place on the plate to the nanometre and the settings), so
+//! editing one plate makes only that plate stale, undo brings a kept slice
+//! back, a plate that did not change is never sliced again, and one that
+//! only moved (another plate deleted before it) keeps its slice. An
+//! object's mesh, painting, volumes and settings count by their content id
+//! ([`ContentIds`]: a number per allocation, never reused), not by address.
+//! A result holds the plate's own package (compressed, a few MB at most)
+//! and what the UI shows; its toolpath preview lives on the GPU only while
+//! it is shown or was shown last (`Renderer`'s preview cache) and is
+//! rebuilt from the package's G-code when needed again.
+//!
+//! Membership (the plate of each object, whether it prints) is worked out
+//! once per object change ([`Members`], checked against its bounds), not on
+//! every question: a drag over 32 plates of 10 objects asked it thousands
+//! of times per pointer move.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -32,23 +41,83 @@ use crate::i18n::{fill, tr};
 use crate::slicer::Exported;
 use crate::{PlateRow, SceneRow};
 
-/// What a plate's key is made of, held so it stays allocated (no other
-/// mesh takes its address, so its key) while a result lives.
-pub(super) type Held = Weak<dyn std::any::Any + Send + Sync>;
-pub(super) type Keep = Vec<Held>;
-/// A plate's content key and what keeps it unique (`None`: the plate
-/// prints nothing).
-pub(super) type PlateKey = Option<(u64, Keep)>;
+/// A plate's content key (`None`: the plate prints nothing).
+pub(super) type PlateKey = Option<u64>;
 
 /// How many slices of plates that no longer look that way are kept (for
 /// undo).
 const KEEP_OLD: usize = 24;
 
+/// An allocation, held without keeping its content alive.
+type Held = Weak<dyn std::any::Any + Send + Sync>;
+
+/// A number for each allocation an object shares by `Arc` (its mesh,
+/// painting, volumes, settings): the same while it lives, never given
+/// again. A slice kept for content that is gone can never be taken for new
+/// content that happens to land at the same address.
+#[derive(Default)]
+pub(super) struct ContentIds {
+    next: Cell<u64>,
+    /// By address: the allocation (held, so the address stays its own
+    /// while listed) and its number.
+    ids: RefCell<HashMap<usize, (Held, u64)>>,
+}
+
+impl ContentIds {
+    /// The number of `a`'s allocation.
+    pub(super) fn of<T: std::any::Any + Send + Sync>(&self, a: &Arc<T>) -> u64 {
+        let at = Arc::as_ptr(a).cast::<()>() as usize;
+        let mut ids = self.ids.borrow_mut();
+        // Listed and alive: it. (A dead entry still holds its address, so a
+        // live `a` there is only possible once the entry is pruned.)
+        if let Some((held, id)) = ids.get(&at)
+            && held.strong_count() > 0
+        {
+            return *id;
+        }
+        let id = self.next.get() + 1;
+        self.next.set(id);
+        let held: Held = Arc::downgrade(a) as Held;
+        ids.insert(at, (held, id));
+        id
+    }
+
+    /// Forgets allocations nothing uses any more (their addresses free).
+    pub(super) fn prune(&self) {
+        self.ids.borrow_mut().retain(|_, (held, _)| held.strong_count() > 0);
+    }
+}
+
+/// Where an object stands among the plates, for the bounds it had.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Member {
+    min: [f64; 3],
+    max: [f64; 3],
+    /// How many plates there were.
+    count: usize,
+    plate: Option<usize>,
+    printable: bool,
+}
+
+/// Each object's plate and whether it prints, kept until its bounds or the
+/// plate count change, and the plates' layout until the machine changes.
+#[derive(Default)]
+pub(super) struct Members {
+    /// The layout and the printable height.
+    geometry: Cell<Option<(PlateLayout, f64)>>,
+    entries: RefCell<Vec<Option<Member>>>,
+}
+
+impl Members {
+    /// The machine changed: its bed and height are read again.
+    pub(super) fn forget_machine(&self) {
+        self.geometry.set(None);
+        self.entries.borrow_mut().clear();
+    }
+}
+
 /// A plate's slice, kept under its content key.
 pub(super) struct PlateResult {
-    /// What the key's `Arc`s point to stays allocated while the result
-    /// lives, so no other mesh can take its address and its key.
-    _keep: Keep,
     pub(super) out: Box<Exported>,
     /// When it was last the plate's (for dropping the oldest).
     pub(super) used: Instant,
@@ -67,6 +136,10 @@ pub(super) struct Plates {
     pub(super) requested: HashSet<u64>,
     /// Keys whose slice failed, and why.
     pub(super) failed: HashMap<u64, String>,
+    /// The content ids keys are made of.
+    pub(super) ids: ContentIds,
+    /// Each object's plate.
+    pub(super) members: Members,
 }
 
 impl Plates {
@@ -82,6 +155,40 @@ impl Plates {
     }
 }
 
+/// The active plate once plate `deleted` is gone, `left` plates on: the
+/// same plate when it stays (one slot back when it was past the deleted
+/// one), else the one now in the deleted one's slot (the last, at the end).
+pub(super) fn active_after_delete(active: usize, deleted: usize, left: usize) -> usize {
+    let active = if active > deleted { active - 1 } else { active };
+    active.min(left.saturating_sub(1))
+}
+
+/// The active plate's package for export or sending: its plate's number,
+/// name and the project's other plates (`names`) as they are now, written
+/// over what its slice says (a plate renamed or moved since), as Bambu
+/// exports plate n.
+///
+/// # Errors
+///
+/// When `bytes` is not a package `merge_packages` takes.
+pub(super) fn plate_package(
+    bytes: &[u8],
+    info: &nudl_gcode::export::SliceInfo,
+    names: &[String],
+    active: usize,
+) -> Result<Vec<u8>, String> {
+    let plates: Vec<nudl_gcode::export::MergePlate<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| nudl_gcode::export::MergePlate {
+            plate: i + 1,
+            name,
+            sliced: (i == active).then_some((bytes, info)),
+        })
+        .collect();
+    nudl_gcode::export::merge_packages(&plates).map_err(|e| e.to_string())
+}
+
 /// The shown name of plate `i`: its own, else "Plate N".
 pub(super) fn plate_label(info: &PlateInfo, i: usize) -> String {
     if info.name.trim().is_empty() { fill(tr("Plate {}"), &[&(i + 1)]) } else { info.name.clone() }
@@ -89,24 +196,19 @@ pub(super) fn plate_label(info: &PlateInfo, i: usize) -> String {
 
 /// What plate `p`'s slice depends on: `settings` (the configuration and
 /// filaments) and each of its printed objects, its mesh, painting, volumes
-/// and settings (by `Arc`, kept allocated by the result) and its place on
-/// the plate (its offset taken off).
-pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64) -> (u64, Keep) {
+/// and settings (by content id) and its place on the plate (its offset
+/// taken off, to the nanometre as it is sliced: `plate_job::on_plate_one`),
+/// so a plate that moves to another slot keeps its key.
+pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64, ids: &ContentIds) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     settings.hash(&mut h);
-    let mut keep: Keep = Vec::with_capacity(objects.len() * 5);
+    let nm = |v: f64| (v * 1e6).round() as i64;
     for o in objects {
-        (Arc::as_ptr(&o.mesh) as usize).hash(&mut h);
-        (Arc::as_ptr(&o.support_paint) as usize).hash(&mut h);
-        (Arc::as_ptr(&o.volumes) as usize).hash(&mut h);
-        (Arc::as_ptr(&o.settings) as usize).hash(&mut h);
-        (Arc::as_ptr(&o.layer_ranges) as usize).hash(&mut h);
-        let mesh: Held = Arc::downgrade(&o.mesh) as Held;
-        keep.push(mesh);
-        keep.push(Arc::downgrade(&o.support_paint) as Held);
-        keep.push(Arc::downgrade(&o.volumes) as Held);
-        keep.push(Arc::downgrade(&o.settings) as Held);
-        keep.push(Arc::downgrade(&o.layer_ranges) as Held);
+        ids.of(&o.mesh).hash(&mut h);
+        ids.of(&o.support_paint).hash(&mut h);
+        ids.of(&o.volumes).hash(&mut h);
+        ids.of(&o.settings).hash(&mut h);
+        ids.of(&o.layer_ranges).hash(&mut h);
         o.filaments.hash(&mut h);
         o.name.hash(&mut h);
         o.brim_ears.hash(&mut h);
@@ -114,10 +216,10 @@ pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64) ->
         for v in p.rotation.iter().flatten().chain(&p.scale) {
             v.to_bits().hash(&mut h);
         }
-        (p.position[0] - offset[0]).to_bits().hash(&mut h);
-        (p.position[1] - offset[1]).to_bits().hash(&mut h);
+        nm(p.position[0] - offset[0]).hash(&mut h);
+        nm(p.position[1] - offset[1]).hash(&mut h);
     }
-    (h.finish(), keep)
+    h.finish()
 }
 
 /// A plate's state for the UI (`PlateRow.status`).
@@ -134,25 +236,75 @@ pub(super) enum Status {
 }
 
 impl State {
+    /// The plates' layout and the printable height, read from the machine
+    /// once.
+    fn geometry(&self) -> (PlateLayout, f64) {
+        if let Some(g) = self.plates.members.geometry.get() {
+            return g;
+        }
+        let (lo, hi) = bed_rect_of(&self.profiles[0]);
+        let g = (PlateLayout::new(lo, hi), self.profiles[0].f64_or("printable_height", 250.0));
+        self.plates.members.geometry.set(Some(g));
+        g
+    }
+
     /// Where the plates lie: the printer's bed is plate 1.
     pub(super) fn layout(&self) -> PlateLayout {
-        let (lo, hi) = bed_rect_of(&self.profiles[0]);
-        PlateLayout::new(lo, hi)
+        self.geometry().0
+    }
+
+    /// Object `i`'s plate (`None`: on none) and whether it prints there (on
+    /// its plate, within it and not too tall); worked out again only when
+    /// its bounds or the plate count changed.
+    pub(super) fn member(&self, i: usize) -> (Option<usize>, bool) {
+        let Some(w) = self.world.get(i) else { return (None, false) };
+        let count = self.plates.count();
+        let mut entries = self.plates.members.entries.borrow_mut();
+        if entries.len() < self.world.len() {
+            entries.resize(self.world.len(), None);
+        }
+        if let Some(m) = entries[i]
+            && m.min == w.min
+            && m.max == w.max
+            && m.count == count
+        {
+            return (m.plate, m.printable);
+        }
+        let (layout, top) = self.geometry();
+        let plate = layout.plate_of(count, w.min, w.max);
+        let printable = plate.is_some_and(|p| layout.holds(p, w.min, w.max, top));
+        entries[i] = Some(Member { min: w.min, max: w.max, count, plate, printable });
+        (plate, printable)
     }
 
     /// The plate object `i` belongs to (`None`: on none).
     pub(super) fn plate_of(&self, i: usize) -> Option<usize> {
-        let w = self.world.get(i)?;
-        self.layout().plate_of(self.plates.count(), w.min, w.max)
+        self.member(i).0
     }
 
     /// Whether object `i` prints: on its plate, within it and not too tall.
     pub(super) fn printable(&self, i: usize) -> bool {
-        let top = self.profiles[0].f64_or("printable_height", 250.0);
-        match (self.plate_of(i), self.world.get(i)) {
-            (Some(p), Some(w)) => self.layout().holds(p, w.min, w.max, top),
-            _ => false,
+        self.member(i).1
+    }
+
+    /// Every object's plate, in object order.
+    pub(super) fn members(&self) -> Vec<Option<usize>> {
+        (0..self.objects.len()).map(|i| self.plate_of(i)).collect()
+    }
+
+    /// Each plate's objects (printable or not, in object order), and, with
+    /// `printed`, only those that print.
+    pub(super) fn by_plate(&self, printed: bool) -> Vec<Vec<usize>> {
+        let mut on = vec![Vec::new(); self.plates.count()];
+        for i in 0..self.objects.len() {
+            if let (Some(p), ok) = self.member(i)
+                && (ok || !printed)
+                && let Some(list) = on.get_mut(p)
+            {
+                list.push(i);
+            }
         }
+        on
     }
 
     /// The objects of plate `p` (printable or not), in object order.
@@ -160,9 +312,22 @@ impl State {
         (0..self.objects.len()).filter(|&i| self.plate_of(i) == Some(p)).collect()
     }
 
+    /// What "Select all" and "Delete all" take: the active plate's objects,
+    /// and with one plate those on no plate too (in object order).
+    pub(super) fn plate_scope(&self) -> Vec<usize> {
+        let active = self.plates.active;
+        let one = self.plates.count() == 1;
+        (0..self.objects.len())
+            .filter(|&i| match self.plate_of(i) {
+                Some(p) => p == active,
+                None => one,
+            })
+            .collect()
+    }
+
     /// The objects of plate `p` that print.
     pub(super) fn printed_on(&self, p: usize) -> Vec<usize> {
-        self.objects_on(p).into_iter().filter(|&i| self.printable(i)).collect()
+        (0..self.objects.len()).filter(|&i| self.member(i) == (Some(p), true)).collect()
     }
 }
 
@@ -207,14 +372,15 @@ impl App {
         let settings = self.settings_key();
         let st = self.st.borrow();
         let layout = st.layout();
-        (0..st.plates.count())
-            .map(|p| {
-                let on = st.printed_on(p);
+        st.by_plate(true)
+            .iter()
+            .enumerate()
+            .map(|(p, on)| {
                 if on.is_empty() {
                     return None;
                 }
                 let objects: Vec<&Object> = on.iter().map(|&i| &st.objects[i]).collect();
-                Some(plate_key(&objects, layout.offset(p), settings))
+                Some(plate_key(&objects, layout.offset(p), settings, &st.plates.ids))
             })
             .collect()
     }
@@ -247,8 +413,15 @@ impl App {
 
     /// The active plate's key, if anything prints on it.
     pub(super) fn active_key(&self) -> Option<u64> {
-        let active = self.st.borrow().plates.active;
-        self.plate_keys().get(active).and_then(|k| k.as_ref().map(|k| k.0))
+        let settings = self.settings_key();
+        let st = self.st.borrow();
+        let p = st.plates.active;
+        let on = st.printed_on(p);
+        if on.is_empty() {
+            return None;
+        }
+        let objects: Vec<&Object> = on.iter().map(|&i| &st.objects[i]).collect();
+        Some(plate_key(&objects, st.layout().offset(p), settings, &st.plates.ids))
     }
 
     /// Each plate's state, from its key.
@@ -257,7 +430,7 @@ impl App {
         keys.iter()
             .map(|k| match k {
                 None => Status::Empty,
-                Some((key, _)) => match st.plates.results.get(key) {
+                Some(key) => match st.plates.results.get(key) {
                     Some(r) if r.out.ok => Status::Ready,
                     Some(_) => Status::NotOk,
                     None if self.slicer.has(*key) => Status::Slicing,
@@ -278,8 +451,9 @@ impl App {
     /// Drops the slices of plates that no longer look that way, but the
     /// newest few (undo brings them back).
     pub(super) fn prune_results(&self) {
-        let current: HashSet<u64> = self.plate_keys().into_iter().flatten().map(|k| k.0).collect();
+        let current: HashSet<u64> = self.plate_keys().into_iter().flatten().collect();
         let mut st = self.st.borrow_mut();
+        st.plates.ids.prune();
         let now = Instant::now();
         for k in &current {
             if let Some(r) = st.plates.results.get_mut(k) {
@@ -303,16 +477,17 @@ impl App {
         st.plates.failed.retain(|k, _| current.contains(k));
     }
 
-    /// A plate's slice came in.
+    /// A plate's slice came in (a plate that changed meanwhile: its old
+    /// look, kept for undo; its key can never be taken by other content).
     pub(super) fn keep_result(&self, out: Box<Exported>) {
-        let keys = self.plate_keys();
-        let keep = keys.iter().flatten().find(|k| k.0 == out.key).map(|k| k.1.clone());
-        // A plate that changed meanwhile: its old look is kept too (undo).
-        let keep = keep.unwrap_or_default();
-        let mut st = self.st.borrow_mut();
-        st.plates.requested.remove(&out.key);
-        st.plates.failed.remove(&out.key);
-        st.plates.results.insert(out.key, PlateResult { _keep: keep, out, used: Instant::now() });
+        let key = out.key;
+        {
+            let mut st = self.st.borrow_mut();
+            st.plates.requested.remove(&key);
+            st.plates.failed.remove(&key);
+            st.plates.results.insert(key, PlateResult { out, used: Instant::now() });
+        }
+        self.slicer.stored(key);
     }
 
     // ---------- Plate operations (each one undo step) ----------
@@ -381,10 +556,7 @@ impl App {
             st.selection.clear();
             st.multi = false;
             st.plates.list.remove(p);
-            st.plates.active = st.plates.active.min(st.plates.list.len() - 1);
-            if st.plates.active > p {
-                st.plates.active -= 1;
-            }
+            st.plates.active = active_after_delete(st.plates.active, p, st.plates.list.len());
             gone
         };
         self.ui.set_hint(
@@ -481,7 +653,7 @@ impl App {
         let keys = self.plate_keys();
         {
             let mut st = self.st.borrow_mut();
-            for (key, _) in keys.iter().flatten() {
+            for key in keys.iter().flatten() {
                 if !st.plates.results.contains_key(key) {
                     st.plates.requested.insert(*key);
                     st.plates.failed.remove(key);
@@ -504,7 +676,7 @@ impl App {
             .enumerate()
             .map(|(i, info)| {
                 let status = statuses.get(i).copied().unwrap_or(Status::Empty);
-                let result = keys.get(i).and_then(|k| k.as_ref()).and_then(|(k, _)| st.plates.results.get(k));
+                let result = keys.get(i).copied().flatten().and_then(|k| st.plates.results.get(&k));
                 PlateRow {
                     number: i32::try_from(i + 1).unwrap_or(0),
                     name: info.name.clone().into(),
@@ -582,22 +754,91 @@ mod tests {
 
     #[test]
     fn the_key_follows_the_plate_not_where_it_lies() {
+        let ids = ContentIds::default();
         let a = cube([50.0, 50.0]);
-        let (k1, _) = plate_key(&[&a], [0.0, 0.0], 7);
+        let k1 = plate_key(&[&a], [0.0, 0.0], 7, &ids);
         // The same object on plate 2, at the same place on it.
         let mut b = a.clone();
         b.placement.position[0] += 296.0;
-        let (k2, _) = plate_key(&[&b], [296.0, 0.0], 7);
-        assert_eq!(k1, k2);
+        assert_eq!(plate_key(&[&b], [296.0, 0.0], 7, &ids), k1);
         // Moved on its plate, other settings, another mesh: another key.
         let mut c = a.clone();
         c.placement.position[1] += 1.0;
-        assert_ne!(plate_key(&[&c], [0.0, 0.0], 7).0, k1);
-        assert_ne!(plate_key(&[&a], [0.0, 0.0], 8).0, k1);
+        assert_ne!(plate_key(&[&c], [0.0, 0.0], 7, &ids), k1);
+        assert_ne!(plate_key(&[&a], [0.0, 0.0], 8, &ids), k1);
         let d = cube([50.0, 50.0]);
-        assert_ne!(plate_key(&[&d], [0.0, 0.0], 7).0, k1, "a mesh of its own");
+        assert_ne!(plate_key(&[&d], [0.0, 0.0], 7, &ids), k1, "a mesh of its own");
         // Its copy (same mesh, same place) is the same plate.
-        assert_eq!(plate_key(&[&a.clone()], [0.0, 0.0], 7).0, k1);
+        assert_eq!(plate_key(&[&a.clone()], [0.0, 0.0], 7, &ids), k1);
+    }
+
+    /// Deleting a plate moves the plates after it one slot back: their
+    /// objects move by the difference of two offsets, which floating point
+    /// does not always undo exactly. The key, to the nanometre as the slice,
+    /// stays: the plate keeps its slice.
+    #[test]
+    fn a_plate_moved_to_another_slot_keeps_its_key() {
+        let ids = ContentIds::default();
+        let layout = PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+        let mut differs = 0;
+        for k in 0..200 {
+            let d = [0.1 + 0.37 * f64::from(k), 13.3 - 0.11 * f64::from(k)];
+            let (from, to) = (5 + k as usize % 7, 4 + k as usize % 7);
+            let c = layout.centre(from);
+            let a = cube([c[0] + d[0], c[1] + d[1]]);
+            let mut b = a.clone();
+            let (o1, o2) = (layout.offset(from), layout.offset(to));
+            b.placement.position[0] += o2[0] - o1[0];
+            b.placement.position[1] += o2[1] - o1[1];
+            if (a.placement.position[0] - o1[0]).to_bits() != (b.placement.position[0] - o2[0]).to_bits()
+                || (a.placement.position[1] - o1[1]).to_bits() != (b.placement.position[1] - o2[1]).to_bits()
+            {
+                differs += 1;
+            }
+            assert_eq!(plate_key(&[&a], o1, 7, &ids), plate_key(&[&b], o2, 7, &ids), "plate {} to {}, {d:?}", from + 1, to + 1);
+        }
+        assert!(differs > 0, "no case where the move is not exact in floating point");
+    }
+
+    /// A slice kept for content that is gone (a result that came in after
+    /// its plate changed) is never taken for new content at the same
+    /// address.
+    #[test]
+    fn new_content_where_old_content_was_is_another_key() {
+        let ids = ContentIds::default();
+        let a = cube([50.0, 50.0]);
+        let old = plate_key(&[&a], [0.0, 0.0], 7, &ids);
+        let at = Arc::as_ptr(&a.mesh) as usize;
+        drop(a);
+        ids.prune();
+        // New meshes until one lands where the old one was.
+        let mut reused = false;
+        let mut kept = Vec::new();
+        let mut b = cube([50.0, 50.0]);
+        for _ in 0..256 {
+            if Arc::as_ptr(&b.mesh) as usize == at {
+                reused = true;
+                break;
+            }
+            kept.push(b);
+            b = cube([50.0, 50.0]);
+        }
+        assert_ne!(plate_key(&[&b], [0.0, 0.0], 7, &ids), old, "reused address: {reused}");
+        // A live allocation keeps its number.
+        assert_eq!(ids.of(&b.mesh), ids.of(&b.mesh));
+    }
+
+    /// With plates 1-3 and plate 3 active, deleting plate 1 leaves plate 3
+    /// active (now the second); deleting the active plate shows the one
+    /// that took its slot, or the last.
+    #[test]
+    fn the_active_plate_stays_when_another_goes() {
+        assert_eq!(active_after_delete(2, 0, 2), 1);
+        assert_eq!(active_after_delete(2, 1, 2), 1);
+        assert_eq!(active_after_delete(0, 2, 2), 0);
+        assert_eq!(active_after_delete(1, 1, 2), 1, "the next plate takes its slot");
+        assert_eq!(active_after_delete(2, 2, 2), 1, "the last went: the new last");
+        assert_eq!(active_after_delete(0, 0, 1), 0);
     }
 
     #[test]

@@ -178,6 +178,7 @@ impl App {
         self.checkpoint();
         self.paint_leave();
         self.paint_forget_history();
+        let mut added = None;
         if n > group.len() {
             let first_new = {
                 let mut st = self.st.borrow_mut();
@@ -189,7 +190,7 @@ impl App {
                 }
                 first_new
             };
-            self.arrange(first_new);
+            added = Some(first_new);
         } else {
             let mut st = self.st.borrow_mut();
             let mut drop: Vec<usize> = group[1..].iter().rev().take(group.len() - n).copied().collect();
@@ -202,6 +203,10 @@ impl App {
             st.multi = false;
         }
         self.plate_changed();
+        // The new copies go where there is room, on the arrange's thread.
+        if let Some(first_new) = added {
+            self.arrange_new(first_new);
+        }
     }
 
     /// "Llenar la cama": as many copies of the selected object as fit,
@@ -454,21 +459,28 @@ impl App {
         self.plate_changed();
     }
 
-    /// "Borrar todo": an empty plate.
+    /// "Delete all": the active plate's objects go (Bambu's delete all
+    /// acts on the plate shown), the other plates stay. With one plate,
+    /// objects on no plate go too.
     pub(super) fn clear_plate(self: &Rc<Self>) {
-        if !self.st.borrow().objects.is_empty() {
+        let gone = self.st.borrow().plate_scope();
+        if !gone.is_empty() {
             self.checkpoint();
         }
         self.paint_leave();
         self.paint_forget_history();
         {
             let mut st = self.st.borrow_mut();
-            st.objects.clear();
-            st.world.clear();
+            for &i in gone.iter().rev() {
+                st.objects.remove(i);
+                st.world.remove(i);
+            }
             st.selection.clear();
             st.multi = false;
             st.lay_mode = false;
-            st.height_changes.clear();
+            if st.objects.is_empty() {
+                st.height_changes.clear();
+            }
             st.tower = None;
             st.drag = None;
             st.gizmo = None;
@@ -590,7 +602,11 @@ impl App {
                     .collect()
             }
         };
-        self.ui.set_plate_labels(slint::ModelRc::new(slint::VecModel::from(labels)));
+        // Every frame asks; the view's list changes only when they move.
+        if *self.plate_labels.borrow() != labels {
+            self.ui.set_plate_labels(slint::ModelRc::new(slint::VecModel::from(labels.clone())));
+            *self.plate_labels.borrow_mut() = labels;
+        }
     }
 }
 

@@ -10,6 +10,14 @@
 //! Each job posts its toolpath preview as soon as the engine is done (only
 //! when asked: the plate shown), then its package with its printer-safety
 //! check. The steps themselves are `nudl slice`'s (`plate_job.rs`).
+//!
+//! The plate shown comes first: one worker takes only its jobs (an edit
+//! never waits for a worker to free up), the others take the rest on a
+//! pool of their own whose threads run at a low priority (the plate shown
+//! slices on the shared pool and gets the cores first), and they start
+//! nothing new while a job of the plate shown waits or runs. A key stays
+//! taken from its start until the UI says it stored the result
+//! ([`Slicer::stored`]), so a submit in between never slices it twice.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex};
@@ -130,19 +138,93 @@ pub(crate) enum Outcome {
     Failed { key: u64, message: String },
 }
 
+/// What the queue needs to know of a job.
+trait Queued {
+    fn key(&self) -> u64;
+    /// A job of the plate shown.
+    fn front(&self) -> bool;
+}
+
+impl Queued for Job {
+    fn key(&self) -> u64 {
+        self.key
+    }
+    fn front(&self) -> bool {
+        self.preview
+    }
+}
+
 /// What waits and what runs.
-#[derive(Default)]
-struct Queue {
+struct Queue<J> {
     /// Most wanted first.
-    pending: Vec<Job>,
-    /// Keys being sliced.
-    running: HashSet<u64>,
+    pending: Vec<J>,
+    /// Keys being sliced, and whether each is the plate shown's.
+    running: Vec<(u64, bool)>,
+    /// Keys whose result is posted but not yet stored by the UI: not
+    /// sliced again meanwhile.
+    delivered: HashSet<u64>,
     /// Keys the UI still wants; a running job whose key left stops.
     wanted: HashSet<u64>,
 }
 
+impl<J> Default for Queue<J> {
+    fn default() -> Self {
+        Self { pending: Vec::new(), running: Vec::new(), delivered: HashSet::new(), wanted: HashSet::new() }
+    }
+}
+
+impl<J: Queued> Queue<J> {
+    /// The jobs wanted now, most wanted first: they replace what waits. A
+    /// key being sliced, or sliced and not yet stored, is not started again.
+    fn submit(&mut self, jobs: Vec<J>) {
+        self.wanted = jobs.iter().map(Queued::key).collect();
+        let (running, delivered) = (&self.running, &self.delivered);
+        self.pending = jobs
+            .into_iter()
+            .filter(|j| !running.iter().any(|r| r.0 == j.key()) && !delivered.contains(&j.key()))
+            .collect();
+    }
+
+    /// The next job for a worker: the front worker takes only the plate
+    /// shown's; the others take the rest, and nothing while a job of the
+    /// plate shown waits or runs.
+    fn take(&mut self, front: bool) -> Option<J> {
+        let at = if front {
+            self.pending.iter().position(Queued::front)?
+        } else {
+            if self.running.iter().any(|r| r.1) || self.pending.iter().any(Queued::front) {
+                return None;
+            }
+            self.pending.iter().position(|j| !j.front())?
+        };
+        let job = self.pending.remove(at);
+        self.running.push((job.key(), job.front()));
+        Some(job)
+    }
+
+    /// A job's result (or its failure) is about to go to the UI, which
+    /// says when it stored it ([`Slicer::stored`]): marked before it goes,
+    /// so the UI can never store it first.
+    fn deliver(&mut self, key: u64) {
+        self.delivered.insert(key);
+    }
+
+    /// A job ended (done, or stopped because its key is no longer wanted).
+    fn finish(&mut self, key: u64) {
+        if let Some(i) = self.running.iter().position(|r| r.0 == key) {
+            self.running.remove(i);
+        }
+        self.wanted.remove(&key);
+    }
+
+    /// Whether a key waits, runs, or has its result on the way.
+    fn has(&self, key: u64) -> bool {
+        self.wanted.contains(&key) || self.delivered.contains(&key)
+    }
+}
+
 struct Shared {
-    queue: Mutex<Queue>,
+    queue: Mutex<Queue<Job>>,
     ready: Condvar,
 }
 
@@ -158,15 +240,42 @@ impl std::fmt::Debug for Slicer {
     }
 }
 
-/// How many plates slice at once: each is parallel itself, so a few fill
-/// the cores (10 Benchy plates on 16 threads: 4.4 s one at a time, 2.9 s
-/// two, 2.7 s three, 2.7 s four; `NUDL_SLICE_WORKERS` overrides).
+/// How many plates slice at once in the background: each is parallel
+/// itself, so a few fill the cores (10 Benchy plates on 16 threads: 4.4 s
+/// one at a time, 2.9 s two, 2.7 s three, 2.7 s four; `NUDL_SLICE_WORKERS`
+/// overrides). The plate shown has a worker of its own besides.
 fn workers() -> usize {
     if let Some(n) = std::env::var("NUDL_SLICE_WORKERS").ok().and_then(|v| v.parse::<usize>().ok()) {
         return n.clamp(1, 16);
     }
     let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
     (cores / 5).clamp(1, 3)
+}
+
+/// The calling thread yields the cores to the others (the background
+/// slices' threads): Windows' lowest priority, nice 10 on Android.
+fn lower_priority() {
+    #[cfg(windows)]
+    {
+        // Safe: plain Win32 calls on the current thread's pseudo-handle.
+        #[allow(unsafe_code)]
+        unsafe {
+            unsafe extern "system" {
+                fn GetCurrentThread() -> isize;
+                fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+            }
+            const THREAD_PRIORITY_LOWEST: i32 = -2;
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        // Safe: Linux sets the calling thread's nice value with `who` 0.
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        }
+    }
 }
 
 impl Slicer {
@@ -177,12 +286,28 @@ impl Slicer {
             ready: Condvar::new(),
         });
         let post: Arc<dyn Fn(Outcome) + Send + Sync> = Arc::new(post);
-        for n in 0..workers() {
+        // The background slices' own pool, its threads at a low priority.
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(cores)
+            .thread_name(|n| format!("nudl-slice-bg-{n}"))
+            .start_handler(|_| lower_priority())
+            .build()
+            .ok()
+            .map(Arc::new);
+        for n in 0..=workers() {
             let shared = shared.clone();
             let post = post.clone();
+            let pool = pool.clone();
+            let front = n == 0;
             let _ = std::thread::Builder::new()
-                .name(format!("nudl-slicer-{n}"))
-                .spawn(move || worker(&shared, &*post));
+                .name(if front { "nudl-slicer-front".into() } else { format!("nudl-slicer-{n}") })
+                .spawn(move || {
+                    if !front {
+                        lower_priority();
+                    }
+                    worker(&shared, &*post, front, pool.as_deref().filter(|_| !front));
+                });
         }
         Self { shared }
     }
@@ -192,27 +317,32 @@ impl Slicer {
     /// whose key is not among these stops at its next step.
     pub(crate) fn submit(&self, jobs: Vec<Job>) {
         let Ok(mut q) = self.shared.queue.lock() else { return };
-        q.wanted = jobs.iter().map(|j| j.key).collect();
-        let running = q.running.clone();
-        q.pending = jobs.into_iter().filter(|j| !running.contains(&j.key)).collect();
+        q.submit(jobs);
         drop(q);
         self.shared.ready.notify_all();
     }
 
-    /// Whether a plate with this key is waiting or being sliced.
+    /// Whether a plate with this key is waiting, being sliced, or has its
+    /// result on the way.
     pub(crate) fn has(&self, key: u64) -> bool {
-        self.shared.queue.lock().is_ok_and(|q| q.wanted.contains(&key))
+        self.shared.queue.lock().is_ok_and(|q| q.has(key))
+    }
+
+    /// The UI stored the result (or the failure) of `key`: it may be
+    /// sliced again when wanted (once its result is dropped).
+    pub(crate) fn stored(&self, key: u64) {
+        if let Ok(mut q) = self.shared.queue.lock() {
+            q.delivered.remove(&key);
+        }
     }
 }
 
-fn worker(shared: &Shared, post: &dyn Fn(Outcome)) {
+fn worker(shared: &Shared, post: &(dyn Fn(Outcome) + Send + Sync), front: bool, pool: Option<&rayon::ThreadPool>) {
     loop {
         let job = {
             let Ok(mut q) = shared.queue.lock() else { return };
             loop {
-                if !q.pending.is_empty() {
-                    let job = q.pending.remove(0);
-                    q.running.insert(job.key);
+                if let Some(job) = q.take(front) {
                     break job;
                 }
                 q = match shared.ready.wait(q) {
@@ -223,16 +353,28 @@ fn worker(shared: &Shared, post: &dyn Fn(Outcome)) {
         };
         let key = job.key;
         let wanted = || shared.queue.lock().is_ok_and(|q| q.wanted.contains(&key));
-        run(job, &wanted, post);
-        if let Ok(mut q) = shared.queue.lock() {
-            q.running.remove(&key);
-            // Done: no longer wanted (a later submit of the same key slices
-            // it again only if its result was lost).
-            q.wanted.remove(&key);
+        // A result or a failure is the job's last word: delivered first.
+        let send = |o: Outcome| {
+            if !matches!(o, Outcome::Preview(_))
+                && let Ok(mut q) = shared.queue.lock()
+            {
+                q.deliver(key);
+            }
+            post(o);
+        };
+        match pool {
+            Some(pool) => pool.install(|| run(job, &wanted, &send)),
+            None => run(job, &wanted, &send),
         }
+        if let Ok(mut q) = shared.queue.lock() {
+            q.finish(key);
+        }
+        // The plate shown's job ended: the background may start again.
+        shared.ready.notify_all();
     }
 }
 
+/// Slices one plate, unless its key is no longer wanted.
 fn run(job: Job, wanted: &dyn Fn() -> bool, post: &dyn Fn(Outcome)) {
     if !wanted() {
         return;
@@ -392,4 +534,64 @@ fn warning_text(w: &nudl_profile::PrintWarning) -> String {
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct J(u64, bool);
+    impl Queued for J {
+        fn key(&self) -> u64 {
+            self.0
+        }
+        fn front(&self) -> bool {
+            self.1
+        }
+    }
+
+    /// A slice done but not yet stored by the UI is not sliced again when
+    /// the UI asks for its key meanwhile (a change, then its undo).
+    #[test]
+    fn a_key_is_not_sliced_again_before_its_result_is_stored() {
+        let mut q: Queue<J> = Queue::default();
+        q.submit(vec![J(7, true)]);
+        let job = q.take(true).unwrap();
+        assert!(q.take(true).is_none());
+        // Done and posted; the UI asks again before it stored it.
+        q.deliver(job.0);
+        q.finish(job.0);
+        q.submit(vec![J(7, true)]);
+        assert!(q.take(true).is_none(), "sliced twice");
+        assert!(q.has(7));
+        // Stored: wanted again later (its result was dropped), it slices.
+        q.delivered.remove(&7);
+        q.submit(vec![J(7, true)]);
+        assert!(q.take(true).is_some());
+        // A job that stopped (not wanted any more) posted nothing: free at
+        // once.
+        q.finish(7);
+        q.submit(vec![J(7, true)]);
+        assert!(q.take(true).is_some());
+    }
+
+    /// The plate shown has its own worker, and the background starts
+    /// nothing while a job of it waits or runs.
+    #[test]
+    fn the_plate_shown_goes_first() {
+        let mut q: Queue<J> = Queue::default();
+        q.submit(vec![J(1, false), J(2, false), J(3, true)]);
+        assert!(q.take(false).is_none(), "the background waits for the plate shown");
+        assert_eq!(q.take(true).map(|j| j.0), Some(3));
+        assert!(q.take(false).is_none(), "nor while it runs");
+        assert!(q.take(true).is_none(), "the front worker takes only the plate shown");
+        q.deliver(3);
+        q.finish(3);
+        assert_eq!(q.take(false).map(|j| j.0), Some(1));
+        // An edit of the plate shown while the background runs: the front
+        // worker takes it at once, the background starts nothing new.
+        q.submit(vec![J(4, true), J(2, false)]);
+        assert!(q.take(false).is_none());
+        assert_eq!(q.take(true).map(|j| j.0), Some(4));
+    }
 }

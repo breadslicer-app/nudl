@@ -164,18 +164,20 @@ impl App {
         self.request_render();
     }
 
-    /// "Todos" and Ctrl+A: every object selected. On the phone it goes on in
-    /// multi-select, so a tap takes one out.
+    /// "Select all" and Ctrl+A: every object of the active plate selected,
+    /// as Bambu's (with one plate, those on no plate too). On the phone it
+    /// goes on in multi-select, so a tap takes one out.
     pub(super) fn select_all(self: &Rc<Self>) {
-        let (n, main) = {
+        let (on, main) = {
             let st = self.st.borrow();
-            (st.objects.len(), st.selected())
+            (st.plate_scope(), st.selected())
         };
-        if n == 0 {
+        if on.is_empty() {
             return;
         }
-        // The main object stays the main one.
-        let which: Vec<usize> = (0..n).filter(|&i| Some(i) != main).chain(main).collect();
+        // The main object stays the main one when it is among them.
+        let main = main.filter(|m| on.contains(m));
+        let which: Vec<usize> = on.iter().copied().filter(|&i| Some(i) != main).chain(main).collect();
         self.st.borrow_mut().multi = self.ui.get_phone();
         self.set_selection(which);
     }

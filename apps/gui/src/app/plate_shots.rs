@@ -165,6 +165,126 @@ impl App {
         );
     }
 
+    /// `--only priority` (open a project of several heavy plates): the
+    /// active plate edited 3 times with nothing else slicing, then 3 times
+    /// right after every other plate changed and "Slice all" started; each
+    /// edit's change → preview is logged. A step waits for the preview,
+    /// the next for every plate.
+    pub(super) fn priority_shot(self: &Rc<Self>, step: u32) {
+        const ROUNDS: u32 = 3;
+        let round = step / 2;
+        let during = round >= ROUNDS;
+        if round >= 2 * ROUNDS {
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        let next = |app: &Rc<Self>| {
+            if let Some(s) = app.shots.borrow_mut().as_mut() {
+                s.step += 1;
+            }
+        };
+        if step % 2 == 1 {
+            let ms = self.shots.borrow_mut().as_mut().and_then(|s| s.last_preview_ms.take()).unwrap_or(f64::NAN);
+            let active = self.st.borrow().plates.active;
+            let busy = self
+                .plate_statuses(&self.plate_keys())
+                .iter()
+                .enumerate()
+                .filter(|(p, s)| *p != active && **s == super::plates::Status::Slicing)
+                .count();
+            eprintln!(
+                "[nudl-gui] priority: edit {} → preview {ms:.0} ms ({busy} other plate(s) slicing at the preview)",
+                if during { "during slice all" } else { "alone" }
+            );
+            next(self);
+            // The next round starts with nothing slicing.
+            if during {
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.wait_all = true;
+                }
+                self.shot_plates_done();
+            } else {
+                self.next_shot(std::time::Duration::from_millis(2500));
+            }
+            return;
+        }
+        let active = self.st.borrow().plates.active;
+        let nudge = |app: &Rc<Self>, which: &dyn Fn(Option<usize>) -> bool, by: f64| {
+            let mut st = app.st.borrow_mut();
+            for i in 0..st.objects.len() {
+                if which(st.plate_of(i)) {
+                    st.objects[i].placement.position[0] += by;
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                }
+            }
+        };
+        self.checkpoint();
+        if during {
+            // Every other plate changes and slices in the background.
+            nudge(self, &|p| p.is_some_and(|p| p != active), 0.2);
+            self.plate_changed();
+            if let Some(s) = self.shots.borrow_mut().as_mut() {
+                s.slice_all_at = Some(Instant::now());
+            }
+            self.slice_all();
+        }
+        // Somewhere it never was: no slice of it is kept.
+        nudge(self, &|p| p == Some(active), 0.5);
+        self.plate_changed();
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.wait_preview = true;
+            s.step += 1;
+        }
+    }
+
+    /// The drag path as the mouse drives it, on the objects standing now:
+    /// a press on object 0, `moves` pointer moves (each: the gizmo's edit,
+    /// the scene's refresh, the plates' keys and rows, the view's upload, the
+    /// frame's overlays; no GPU frame) and the release (one undo step, the
+    /// plate stale, its slice scheduled).
+    pub(super) fn shot_bench_drag(self: &Rc<Self>, moves: usize) {
+        self.ui.set_show_paths(false);
+        self.frame_plates(true);
+        let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
+        let at = {
+            let st = self.st.borrow();
+            let Some(wm) = st.world.first() else { return };
+            let c = glam::Vec3::new(
+                ((wm.min[0] + wm.max[0]) / 2.0) as f32,
+                ((wm.min[1] + wm.max[1]) / 2.0) as f32,
+                wm.max[2] as f32,
+            );
+            crate::pick::project(&self.camera.borrow(), c, w, h)
+        };
+        let Some((x, y)) = at else { return };
+        let keys = super::gizmo_input::Keys::default();
+        let n = self.st.borrow().objects.len();
+        let plates = self.st.borrow().plates.count();
+        let t = Instant::now();
+        self.pointer(0, 0, x, y, keys);
+        let press = t.elapsed().as_secs_f64() * 1000.0;
+        let mut times = Vec::with_capacity(moves);
+        for k in 0..moves {
+            let t = Instant::now();
+            self.pointer(2, 0, x + 6.0 + k as f32 * 0.25, y + (k % 7) as f32 * 0.1, keys);
+            self.update_overlays();
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let t = Instant::now();
+        self.pointer(1, 0, x + 6.0 + moves as f32 * 0.25, y, keys);
+        let release = t.elapsed().as_secs_f64() * 1000.0;
+        let moved = self.st.borrow().objects.first().map(|o| o.placement.position);
+        times.sort_by(f64::total_cmp);
+        let avg = times.iter().sum::<f64>() / times.len().max(1) as f64;
+        eprintln!(
+            "[nudl-gui] bench drag: {plates} plate(s), {n} objects: press {press:.2} ms; pointer move avg {avg:.3} ms, median {:.3} ms, p95 {:.3} ms, max {:.3} ms ({moves} moves); release {release:.2} ms (object 0 now at {moved:?})",
+            times.get(times.len() / 2).copied().unwrap_or(0.0),
+            times.get(times.len() * 95 / 100).copied().unwrap_or(0.0),
+            times.last().copied().unwrap_or(0.0),
+        );
+        self.scene_undo(false);
+    }
+
     /// Frame time with `plates` plates of `per` objects each (copies of the
     /// first object), the camera turning: CPU and GPU, each frame waited for.
     pub(super) fn shot_bench_view(self: &Rc<Self>, plates: usize, per: usize) {

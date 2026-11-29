@@ -233,7 +233,8 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
                 only = match what.as_str() {
                     "paint" => 1,
                     "plates" => 2,
-                    _ => return Err(format!("--only takes paint or plates, got {what:?}").into()),
+                    "priority" => 3,
+                    _ => return Err(format!("--only takes paint, plates or priority, got {what:?}").into()),
                 };
             }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),

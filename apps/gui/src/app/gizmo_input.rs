@@ -242,11 +242,26 @@ impl App {
             })
         };
         let Some(text) = result else { return };
+        // Where the dragged objects stood among the plates: the lists are
+        // made again only when that changes (onto another plate, over an
+        // edge), the transform fields every move.
+        let before: Vec<(Option<usize>, bool)> = {
+            let st = self.st.borrow();
+            st.selection.iter().map(|&i| st.member(i)).collect()
+        };
         self.apply_gizmo_edit();
         let n = self.st.borrow().selection.len();
         let label = if n > 1 { format!("{n} · {text}") } else { text };
         self.show_gizmo_label(&label, x, y);
-        self.refresh_scene();
+        let moved_out = {
+            let st = self.st.borrow();
+            st.selection.iter().map(|&i| st.member(i)).ne(before)
+        };
+        if moved_out {
+            self.refresh_scene();
+        } else {
+            self.refresh_transform();
+        }
         self.upload_model();
         self.request_render();
     }
