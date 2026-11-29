@@ -439,6 +439,17 @@ impl<R: Read + ReadTimeout, W: Write> Client<R, W> {
         force: bool,
         mut progress: impl FnMut(PrintStage, u64, u64),
     ) -> Result<Printed, ClientError> {
+        // A plate of several: the package of that plate alone, which any
+        // daemon prints right (`crate::plate`).
+        let single;
+        let package = match options.plate {
+            Some(n) if crate::plate::plates_in(package).len() > 1 => {
+                single = crate::plate::single_plate(package, n)
+                    .map_err(|e| ClientError::Io(io::Error::new(io::ErrorKind::InvalidInput, e)))?;
+                single.as_slice()
+            }
+            _ => package,
+        };
         let id = self.send(Request::Print {
             printer: printer.to_owned(),
             file_name: file_name.to_owned(),

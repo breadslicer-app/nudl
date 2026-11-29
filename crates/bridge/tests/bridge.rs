@@ -277,6 +277,38 @@ fn uploads_and_prints_through_the_api() {
     assert_eq!(t.mqtt.control.connects(), 1);
 }
 
+/// A package of several plates with plate 2 chosen: the printer gets plate
+/// 2's package alone, so a daemon from before `PrintOptions::plate` (which
+/// ignores the field and prints the first plate it finds) prints plate 2.
+#[test]
+fn a_plate_of_several_goes_alone() {
+    let t = setup_with("plate", passes, true);
+    let mut c = t.client();
+    wait_until_online(&mut c);
+    let pkg = {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut out);
+        let o = zip::write::SimpleFileOptions::default();
+        for (n, bed) in [(1, "textured_plate"), (2, "cool_plate"), (3, "eng_plate")] {
+            zip.start_file(format!("Metadata/plate_{n}.gcode"), o).unwrap();
+            zip.write_all(format!("; HEADER_BLOCK_START\n; plate {n}\nG28\n").as_bytes()).unwrap();
+            zip.start_file(format!("Metadata/plate_{n}.json"), o).unwrap();
+            zip.write_all(format!(r#"{{"bed_type":"{bed}"}}"#).as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        out.into_inner()
+    };
+    let opts = PrintOptions { plate: Some(2), ..PrintOptions::default() };
+    let printed = c.print(SERIAL, "three.gcode.3mf", &pkg, &opts, false, |_, _, _| {}).unwrap();
+    assert_eq!(printed.plate, 2);
+    assert_eq!(printed.bed_type, "cool_plate");
+    let sent = t.files.files.lock().unwrap()["three.gcode.3mf"].clone();
+    assert_eq!(nudl_bridge::plate::plates_in(&sent), vec![2], "only plate 2 reaches the printer");
+    let reqs = t.mqtt.requests.lock().unwrap();
+    let pf = reqs.iter().find(|r| r["print"]["command"] == "project_file").unwrap();
+    assert_eq!(pf["print"]["param"], "Metadata/plate_2.gcode");
+}
+
 fn wait_until_online(c: &mut LocalClient) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !c.printers().unwrap().iter().any(online_idle) {

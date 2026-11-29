@@ -42,6 +42,7 @@ pub mod autostart;
 #[cfg(feature = "daemon")]
 mod camera;
 mod client;
+pub mod plate;
 #[cfg(feature = "daemon")]
 mod daemon;
 pub mod frame;

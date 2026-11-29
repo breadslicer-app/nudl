@@ -127,6 +127,18 @@ impl PlateLayout {
         min[0] >= lo[0] - tol && min[1] >= lo[1] - tol && max[0] <= hi[0] + tol && max[1] <= hi[1] + tol && max[2] <= top + tol
     }
 
+    /// How far along X a point `p` (an object's footprint centre) must go
+    /// to stand on no plate however many plates come: past the rows' last
+    /// column when it is on a cell, 0 when it is off them.
+    #[must_use]
+    pub fn park_shift(&self, p: [f64; 2]) -> f64 {
+        if self.cell_at(MAX_PLATES, p).is_none() {
+            return 0.0;
+        }
+        let edge = self.centre(0)[0] + (PLATES_PER_ROW as f64 - 0.5) * self.pitch()[0];
+        edge + self.size()[0] / 2.0 - p[0]
+    }
+
     /// What `count` plates cover together: `(min, max)`.
     #[must_use]
     pub fn extent(&self, count: usize) -> ([f64; 2], [f64; 2]) {
@@ -196,6 +208,17 @@ impl BambuGrid {
         }
         let index = row as usize * cols + col as usize;
         (index < self.count).then_some(index)
+    }
+
+    /// How far along X a point `p` must go to stand on none of the grid's
+    /// plates (0: it is off them): past its last column.
+    #[must_use]
+    pub fn park_shift(&self, p: [f64; 2]) -> f64 {
+        if self.plate_at(p).is_none() {
+            return 0.0;
+        }
+        let edge = self.centre(0)[0] + (Self::columns(self.count) as f64 - 0.5) * self.stride()[0];
+        edge + (self.bed_max[0] - self.bed_min[0]) / 2.0 - p[0]
     }
 
     /// How to move an object of plate `index` from this grid to `layout`'s
@@ -318,6 +341,9 @@ pub struct FilePlates {
     /// The project printer's printable area, when its settings say:
     /// `(min, max)`.
     pub bed: Option<([f64; 2], [f64; 2])>,
+    /// Where nudl had the objects it parked off the plates, by build item
+    /// (nudl's own projects, [`BED_FILE`]): `(item, position)`.
+    pub parked: Vec<(usize, [f64; 2])>,
 }
 
 /// The plates of the 3MF at `path`; `None` when it has no plate list.
@@ -339,9 +365,11 @@ pub fn read_plates(path: &Path) -> Option<FilePlates> {
     let build = build_items(&model);
     // Bambu's projects say their printer's bed; nudl's say the bed their
     // plates were laid out on.
+    let nudl = read(BED_FILE);
     let bed = read("Metadata/project_settings.config")
         .and_then(|s| printable_area(&s))
-        .or_else(|| read(BED_FILE).and_then(|s| printable_area(&s)));
+        .or_else(|| nudl.as_deref().and_then(printable_area));
+    let parked = nudl.as_deref().map(parked_of).unwrap_or_default();
     let count = parsed.last().map_or(0, |p| p.0).min(MAX_PLATES);
     let mut plates = vec![PlateInfo::default(); count];
     let mut listed = vec![None; build.len()];
@@ -361,7 +389,7 @@ pub fn read_plates(path: &Path) -> Option<FilePlates> {
         }
         plates[slot] = info;
     }
-    Some(FilePlates { plates, listed, bed })
+    Some(FilePlates { plates, listed, bed, parked })
 }
 
 /// The build items' object ids, in build order.
@@ -387,12 +415,31 @@ fn build_items(model: &str) -> Vec<String> {
 /// files it does not know.
 pub const BED_FILE: &str = "Metadata/nudl_plates.json";
 
-/// [`BED_FILE`]'s text for `layout`.
+/// [`BED_FILE`]'s text for `layout`, and where the objects parked off the
+/// plates stand in nudl, `(build item, position)` (the file has them
+/// outside Bambu's grid: `SavePlates::file_shift`).
 #[must_use]
-pub fn bed_file(layout: &PlateLayout) -> String {
+pub fn bed_file(layout: &PlateLayout, parked: &[(usize, [f64; 2])]) -> String {
     let (lo, hi) = (layout.bed_min, layout.bed_max);
     let p = |x: f64, y: f64| format!("{x}x{y}");
-    serde_json::json!({ "printable_area": [p(lo[0], lo[1]), p(hi[0], lo[1]), p(hi[0], hi[1]), p(lo[0], hi[1])] }).to_string()
+    let mut v = serde_json::json!({ "printable_area": [p(lo[0], lo[1]), p(hi[0], lo[1]), p(hi[0], hi[1]), p(lo[0], hi[1])] });
+    if !parked.is_empty() {
+        v["parked"] = parked.iter().map(|(k, at)| serde_json::json!([k, at[0], at[1]])).collect();
+    }
+    v.to_string()
+}
+
+/// [`BED_FILE`]'s parked objects.
+fn parked_of(text: &str) -> Vec<(usize, [f64; 2])> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
+    let Some(list) = v.get("parked").and_then(serde_json::Value::as_array) else { return Vec::new() };
+    list.iter()
+        .filter_map(|e| {
+            let e = e.as_array()?;
+            let k = usize::try_from(e.first()?.as_u64()?).ok()?;
+            Some((k, [e.get(1)?.as_f64()?, e.get(2)?.as_f64()?]))
+        })
+        .collect()
 }
 
 /// `printable_area` of a `project_settings.config`: its bounding box.
@@ -481,7 +528,7 @@ pub struct Project {
 pub fn load_project(path: &Path, layout: &PlateLayout) -> Result<Project, crate::LoadError> {
     let file = if crate::is_project_file(path) { read_plates(path) } else { None };
     let file = match file {
-        Some(f) if f.plates.len() > 1 => f,
+        Some(f) if f.plates.len() > 1 || !f.parked.is_empty() => f,
         other => {
             let c = layout.centre(0);
             let (objects, notes) = crate::load_objects_noted(path, c)?;
@@ -493,6 +540,20 @@ pub fn load_project(path: &Path, layout: &PlateLayout) -> Result<Project, crate:
     let (bed_min, bed_max) = file.bed.unwrap_or((layout.bed_min, layout.bed_max));
     let grid = BambuGrid { bed_min, bed_max, count: file.plates.len() };
     for (o, &item) in objects.iter_mut().zip(&items) {
+        // On no plate's list: off the plates (Bambu lists every object that
+        // is on one), where nudl had it when the file says.
+        if file.listed.get(item).is_some_and(Option::is_none) {
+            if let Some((_, at)) = file.parked.iter().find(|(k, _)| *k == item) {
+                o.placement.position = *at;
+                continue;
+            }
+            let d = grid.to_layout(layout, 0);
+            o.placement.position[0] += d[0];
+            o.placement.position[1] += d[1];
+            let (lo, hi) = o.world_bounds();
+            o.placement.position[0] += layout.park_shift([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]);
+            continue;
+        }
         let (lo, hi) = o.world_bounds();
         let at = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let plate = grid.plate_at(at).or_else(|| file.listed.get(item).copied().flatten()).unwrap_or(0);
@@ -514,17 +575,26 @@ pub struct SavePlates<'a> {
 
 impl SavePlates<'_> {
     /// How to move an object of plate `plate` onto Bambu's grid for the
-    /// file.
-    pub(crate) fn file_shift(&self, plate: Option<usize>) -> [f64; 2] {
+    /// file. One on no plate (its footprint's centre at `centre`) keeps its
+    /// place from plate 1, unless one of Bambu's plates is there (Bambu's
+    /// rows go to -Y, nudl's to +Y): then it goes past the grid's last
+    /// column, where Bambu has no plate.
+    pub(crate) fn file_shift(&self, plate: Option<usize>, centre: [f64; 2]) -> [f64; 2] {
         let grid = BambuGrid { bed_min: self.layout.bed_min, bed_max: self.layout.bed_max, count: self.plates.len().max(1) };
         let d = grid.to_layout(&self.layout, plate.unwrap_or(0));
-        [-d[0], -d[1]]
+        let shift = [-d[0], -d[1]];
+        if plate.is_some() {
+            return shift;
+        }
+        [shift[0] + grid.park_shift([centre[0] + shift[0], centre[1] + shift[1]]), shift[1]]
     }
 
-    /// Whether the file needs the plate list: several plates, or a named
-    /// one or one with settings.
+    /// Whether the file needs the plate list: several plates, a named one
+    /// or one with settings, or an object off the plates.
     pub(crate) fn listed(&self) -> bool {
-        self.plates.len() > 1 || self.plates.iter().any(|p| !p.name.is_empty() || !p.settings.is_empty() || p.locked)
+        self.plates.len() > 1
+            || self.plates.iter().any(|p| !p.name.is_empty() || !p.settings.is_empty() || p.locked)
+            || self.plate_of.iter().any(Option::is_none)
     }
 }
 

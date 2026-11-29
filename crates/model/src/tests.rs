@@ -499,6 +499,101 @@ fn a_saved_project_keeps_its_plates_names_and_places() {
     assert_eq!(on, plate_of);
 }
 
+/// An object parked off the plates stays off them in the file (outside every
+/// cell of Bambu's grid, on no plate's list) and back in nudl (where it
+/// was), and an object no plate lists in a Bambu file stays off nudl's.
+#[test]
+fn an_object_off_the_plates_stays_off_them() {
+    use crate::plates::{BambuGrid, PlateInfo, PlateLayout, SavePlates, load_project};
+    let layout = PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+    let c = |p: usize| layout.centre(p);
+    // Three plates; the fourth object in front of plate 1, on none (in
+    // Bambu's grid, -Y is where its plate 3 is).
+    let objects = vec![
+        Object::new("a".into(), cuboid([20.0, 20.0, 10.0]), c(0)),
+        Object::new("b".into(), cuboid([30.0, 20.0, 10.0]), c(1)),
+        Object::new("c".into(), cuboid([12.0, 12.0, 30.0]), c(2)),
+        Object::new("parked".into(), cuboid([10.0, 10.0, 10.0]), [128.0, -150.0]),
+    ];
+    let plates = vec![PlateInfo::default(); 3];
+    let plate_of: Vec<Option<usize>> =
+        objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); layout.plate_of(3, lo, hi) }).collect();
+    assert_eq!(plate_of, vec![Some(0), Some(1), Some(2), None]);
+    let path = std::env::temp_dir().join(format!("nudl-parked-{}.3mf", std::process::id()));
+    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of };
+    save_project_plates(&objects, Some(&save), &path).expect("save");
+    let fp = plates::read_plates(&path).expect("plate list");
+    assert_eq!(fp.listed, vec![Some(0), Some(1), Some(2), None]);
+    // Where Bambu Studio sees it: on no plate of its grid.
+    let raw = object::load_mesh_objects(&path, None).expect("raw").0;
+    let grid = BambuGrid { bed_min: [0.0, 0.0], bed_max: [256.0, 256.0], count: 3 };
+    let (lo, hi) = raw[3].world_bounds();
+    assert_eq!(grid.plate_at([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]), None, "Bambu prints it: {lo:?} {hi:?}");
+    // Back in nudl: on no plate, where it was.
+    let back = load_project(&path, &layout).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    let on: Vec<Option<usize>> = back.objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); layout.plate_of(3, lo, hi) }).collect();
+    assert_eq!(on, plate_of);
+    for (a, b) in objects.iter().zip(&back.objects) {
+        let (alo, _) = a.world_bounds();
+        let (blo, _) = b.world_bounds();
+        assert!((alo[0] - blo[0]).abs() < 1e-3 && (alo[1] - blo[1]).abs() < 1e-3, "{}: {alo:?} / {blo:?}", a.name);
+    }
+
+    // A Bambu project whose plate lists leave out an object that stands
+    // where nudl has a plate: it stays off nudl's plates.
+    let bambu = std::env::temp_dir().join(format!("nudl-unlisted-{}.3mf", std::process::id()));
+    let save = SavePlates { layout, plates: &plates, plate_of: &[Some(0), Some(1), Some(2), Some(0)] };
+    let mut moved = objects.clone();
+    // At Bambu's x of nudl's plate 3, behind Bambu's grid (y > 256).
+    moved[3].placement.position = [c(2)[0], 400.0];
+    save_project_plates(&moved, Some(&save), &bambu).expect("save");
+    // Take it off plate 1's list, as Bambu leaves an object off the plates.
+    let text = {
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&bambu).unwrap()).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("Metadata/model_settings.config").unwrap(), &mut s).unwrap();
+        s
+    };
+    let last = text.rfind("    <model_instance>").unwrap();
+    let plate1_end = text.find("  </plate>").unwrap();
+    let ids = plates::parse_plates(&text);
+    assert_eq!(ids[0].2.len(), 2);
+    let cut = text[..plate1_end].rfind("    <model_instance>").unwrap();
+    let end = cut + text[cut..].find("    </model_instance>\n").unwrap() + "    </model_instance>\n".len();
+    assert!(cut < last);
+    let edited = format!("{}{}", &text[..cut], &text[end..]);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    {
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&bambu).unwrap()).unwrap();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut d = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut d).unwrap();
+            let name = f.name().to_owned();
+            // Bambu's file: no nudl hint.
+            if name == plates::BED_FILE {
+                continue;
+            }
+            files.push((name, d));
+        }
+    }
+    {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&bambu).unwrap());
+        for (name, d) in &files {
+            w.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+            let d = if name == "Metadata/model_settings.config" { edited.as_bytes() } else { d.as_slice() };
+            std::io::Write::write_all(&mut w, d).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let back = load_project(&bambu, &layout).expect("reload Bambu's");
+    let _ = std::fs::remove_file(&bambu);
+    let (lo, hi) = back.objects[3].world_bounds();
+    assert_eq!(layout.plate_of(3, lo, hi), None, "{lo:?} {hi:?}");
+    assert_eq!(layout.plate_of(4, lo, hi), None, "a fourth plate would take it: {lo:?} {hi:?}");
+}
+
 #[test]
 fn a_one_plate_project_opens_as_before() {
     use crate::plates::{PlateLayout, load_project};

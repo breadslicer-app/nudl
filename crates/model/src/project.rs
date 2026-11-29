@@ -204,7 +204,7 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
 }
 
 /// Adds the model's settings files to the 3MF package in `package`.
-fn add_model_settings(objects: &[Object], package: Vec<u8>, plates: Option<&SavePlates<'_>>) -> Result<Vec<u8>, SaveError> {
+fn add_model_settings(objects: &[Object], package: Vec<u8>, plates: Option<&SavePlates<'_>>, parked: &[(usize, [f64; 2])]) -> Result<Vec<u8>, SaveError> {
     use std::io::Read as _;
     let err = |e: &dyn fmt::Display| SaveError(e.to_string());
     let mut model = String::new();
@@ -215,7 +215,7 @@ fn add_model_settings(objects: &[Object], package: Vec<u8>, plates: Option<&Save
         .read_to_string(&mut model)
         .map_err(|e| err(&e))?;
     let (config, ranges) = model_settings(objects, &model, plates);
-    let bed = plates.map(|p| crate::plates::bed_file(&p.layout)).unwrap_or_default();
+    let bed = plates.map(|p| crate::plates::bed_file(&p.layout, parked)).unwrap_or_default();
     let mut zip = zip::ZipWriter::new_append(Cursor::new(package)).map_err(|e| err(&e))?;
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, text) in [
@@ -251,13 +251,23 @@ pub fn write_project(objects: &[Object], out: &mut impl Write) -> Result<(), Sav
 /// When the package cannot be built or written.
 pub fn write_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>, out: &mut impl Write) -> Result<(), SaveError> {
     let plates = plates.filter(|p| p.listed());
+    // Objects off the plates: where they stand in nudl, for the file.
+    let mut parked = Vec::new();
     let moved: Option<Vec<Object>> = plates.map(|p| {
         objects
             .iter()
             .enumerate()
             .map(|(i, o)| {
                 let mut o = o.clone();
-                let d = p.file_shift(p.plate_of.get(i).copied().flatten());
+                let plate = p.plate_of.get(i).copied().flatten();
+                let centre = if plate.is_none() {
+                    parked.push((i, o.placement.position));
+                    let (lo, hi) = o.world_bounds();
+                    [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
+                } else {
+                    [0.0; 2]
+                };
+                let d = p.file_shift(plate, centre);
                 o.placement.position[0] += d[0];
                 o.placement.position[1] += d[1];
                 o
@@ -269,7 +279,7 @@ pub fn write_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>,
     let mut package = Vec::new();
     sc_mesh_formats::threemf::write_threemf(&scene, &mut package).map_err(|e| SaveError(e.to_string()))?;
     if has_model_settings(objects) || plates.is_some() {
-        package = add_model_settings(objects, package, plates)?;
+        package = add_model_settings(objects, package, plates, &parked)?;
     }
     out.write_all(&package).map_err(|e| SaveError(e.to_string()))
 }

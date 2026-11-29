@@ -129,7 +129,9 @@ pub struct PrintOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_name: Option<String>,
     /// Which plate of a package of several to print (1-based); default:
-    /// its first. Added within version 1 (an older daemon prints the first).
+    /// its first. Added within version 1: an older daemon ignores it, so
+    /// [`crate::Client::print`] sends that plate's package alone
+    /// ([`crate::plate::single_plate`]) and every daemon prints it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plate: Option<u32>,
 }

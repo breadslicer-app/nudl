@@ -25,6 +25,8 @@ nudl-send = { workspace = true, optional = true }
 ring = { version = "0.17", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+# A plate out of a package of several (`plate.rs`, the client side).
+zip.workspace = true
 # The remote transport (#21): QUIC with NAT traversal and relays, keys as identities.
 iroh = { version = "1.5", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
 tokio = { version = "1.54", features = ["rt-multi-thread", "time", "sync"], optional = true }
@@ -35,4 +37,3 @@ png = { version = "0.18", optional = true }
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-zip.workspace = true
