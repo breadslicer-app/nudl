@@ -84,18 +84,22 @@ pub(crate) struct Sliced {
 }
 
 /// `objects` (on their plate, `offset` from plate 1) moved onto plate 1,
-/// with their bed-space meshes: what slicing a plate takes. Plate 1's own
-/// objects keep `meshes`.
+/// with their bed-space meshes: what slicing a plate takes. Their places are
+/// rounded to the nanometre (the engine's unit), so a plate gives the same
+/// G-code wherever it lies (`424 - 296` is not always `128` in floating
+/// point). Meshes whose place does not change are kept.
 pub(crate) fn on_plate_one(objects: &[Object], meshes: &[Arc<WorldMesh>], offset: [f64; 2]) -> (Vec<Object>, Vec<Arc<WorldMesh>>) {
-    if offset == [0.0, 0.0] {
-        return (objects.to_vec(), meshes.to_vec());
-    }
+    let nm = |v: f64| (v * 1e6).round() / 1e6;
     objects
         .par_iter()
-        .map(|o| {
+        .zip(meshes)
+        .map(|(o, w)| {
+            let at = [nm(o.placement.position[0] - offset[0]), nm(o.placement.position[1] - offset[1])];
+            if offset == [0.0, 0.0] && at == o.placement.position {
+                return (o.clone(), w.clone());
+            }
             let mut o = o.clone();
-            o.placement.position[0] -= offset[0];
-            o.placement.position[1] -= offset[1];
+            o.placement.position = at;
             let w = Arc::new(o.world_mesh());
             (o, w)
         })

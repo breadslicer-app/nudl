@@ -253,6 +253,9 @@ struct Shots {
     only_plates: bool,
     /// The next step waits for every plate to be sliced.
     wait_all: bool,
+    /// When "Slice all" was pressed (the log says how long every plate
+    /// took).
+    slice_all_at: Option<Instant>,
     /// The next step waits for the slice in flight to be exported.
     wait_slice: bool,
     /// A part of the step (a step that renders between its shots).
@@ -278,6 +281,9 @@ pub(crate) struct App {
     hint_timer: slint::Timer,
     /// Drives `Anim`.
     anim_timer: slint::Timer,
+    /// Screenshot runs: goes on when the slice a step waits for is kept
+    /// already (a plate that looks as before is not sliced again).
+    kick_timer: slint::Timer,
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
@@ -380,6 +386,7 @@ impl App {
             status_timer: slint::Timer::default(),
             hint_timer: slint::Timer::default(),
             anim_timer: slint::Timer::default(),
+            kick_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -389,6 +396,7 @@ impl App {
                 only_paint: only == 1,
                 only_plates: only == 2,
                 wait_all: false,
+                slice_all_at: None,
                 wait_slice: false,
                 sub: 0,
             })),
@@ -899,6 +907,7 @@ impl App {
     }
 
     fn objects_loaded(self: &Rc<Self>, path: &Path, project: LoadedProject, replace: bool, load_ms: f64) {
+        let on_ui = Instant::now();
         let LoadedProject { objects, world, plates: file_plates, notes, placed } = project;
         let notes = &notes;
         eprintln!(
@@ -1028,6 +1037,11 @@ impl App {
         }
         self.ui.set_show_paths(false);
         self.plate_changed();
+        // Nothing prints on the active plate: no first preview to time.
+        if self.active_key().is_none() {
+            self.st.borrow_mut().opened_at = None;
+        }
+        eprintln!("[nudl-gui] model in place on the UI thread in {:.0} ms", on_ui.elapsed().as_secs_f64() * 1000.0);
     }
 
     fn set_note(&self, note: String) {
@@ -1189,24 +1203,67 @@ impl App {
         self.arrange_in_background(&|i| movable[i], plan, ArrangeScope::All);
     }
 
+    /// An arrange on a thread: the objects' footprints, the turn along Y,
+    /// the arrange and the moved objects' meshes all off the UI thread
+    /// (seconds with 200 objects), which only takes the objects (their
+    /// meshes are `Arc`s) and puts the result back.
     fn arrange_in_background(self: &Rc<Self>, movable: &dyn Fn(usize) -> bool, plan: PlatePlan, scope: ArrangeScope) {
         let before = self.snapshot();
         let starts: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
-        let items = self.arrange_items(movable, &plan.order);
-        let (count, generation) = {
+        let towers: Vec<PlateItem> = {
+            let st = self.st.borrow();
+            plan.order
+                .iter()
+                .filter_map(|&p| self.tower_item_on(&st, p).map(|t| PlateItem { footprint: t.footprint, fixed: Some(p) }))
+                .collect()
+        };
+        let (objects, plate_of, count, generation) = {
             let mut st = self.st.borrow_mut();
             st.arranging = true;
             st.pending = Some(before);
-            (st.objects.len(), st.plate_gen)
+            let plate_of: Vec<Option<usize>> = (0..st.objects.len()).map(|i| st.plate_of(i)).collect();
+            (st.objects.clone(), plate_of, st.objects.len(), st.plate_gen)
         };
-        let moving = (0..count).filter(|&i| movable(i)).count();
+        let movable: Vec<bool> = (0..count).map(movable).collect();
+        let moving = movable.iter().filter(|m| **m).count();
+        let align = self.st.borrow().profiles[0].str("printer_structure") == Some("i3");
         let params: Vec<ArrangeParams> = (0..MAX_PLATES).map(|p| self.plate_params(p)).collect();
         self.ui.set_busy(true);
         let t = Instant::now();
         std::thread::spawn(move || {
+            use rayon::prelude::*;
+            let mut objects = objects;
+            // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
+            let turned: Vec<bool> =
+                objects.par_iter_mut().zip(&movable).map(|(o, &m)| m && align && o.align_to_y_axis()).collect();
+            let items: Vec<PlateItem> = objects
+                .par_iter()
+                .zip(&movable)
+                .zip(&plate_of)
+                .map(|((o, &m), p)| PlateItem {
+                    footprint: o.footprint(),
+                    fixed: (!m).then(|| p.unwrap_or(usize::MAX)),
+                })
+                .chain(towers)
+                .collect();
             let placed = nudl_model::arrange_plates(&items, |p| params[p.min(params.len() - 1)], &plan, true);
+            // Each moved or turned object's new placement and mesh.
+            let moved: Vec<(usize, nudl_model::Placement, Arc<WorldMesh>)> = objects
+                .par_iter_mut()
+                .enumerate()
+                .filter_map(|(i, o)| {
+                    let by = match placed.get(i) {
+                        Some(OnPlate::Moved { by, .. }) => *by,
+                        _ if turned[i] => [0.0, 0.0],
+                        _ => return None,
+                    };
+                    o.placement.position[0] += by[0];
+                    o.placement.position[1] += by[1];
+                    Some((i, o.placement, Arc::new(o.world_mesh())))
+                })
+                .collect();
             let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| app.arrange_all_done(generation, count, &placed, &starts, scope, moving, t));
+                with_app(|app| app.arrange_all_done(generation, count, &placed, &moved, &starts, scope, moving, t));
             });
         });
     }
@@ -1219,6 +1276,7 @@ impl App {
         generation: u64,
         count: usize,
         placed: &[OnPlate],
+        moved: &[(usize, nudl_model::Placement, Arc<WorldMesh>)],
         starts: &[[f64; 2]],
         scope: ArrangeScope,
         moving: usize,
@@ -1235,11 +1293,25 @@ impl App {
                 return;
             }
         }
+        let t_apply = Instant::now();
         let plates_before = self.st.borrow().plates.count();
-        let no_room = self.apply_arrange(placed, count);
+        let no_room = {
+            let mut guard = self.st.borrow_mut();
+            let st = &mut *guard;
+            for (i, placement, world) in moved {
+                st.objects[*i].placement = *placement;
+                st.world[*i] = world.clone();
+            }
+            let last = placed.iter().take(count).filter_map(|p| if let OnPlate::Moved { plate, .. } = p { Some(*plate) } else { None }).max();
+            while last.is_some_and(|l| st.plates.list.len() <= l) && st.plates.list.len() < MAX_PLATES {
+                st.plates.list.push(PlateInfo::default());
+            }
+            placed.iter().take(count).filter(|p| **p == OnPlate::NoRoom).count()
+        };
+        let apply_ms = t_apply.elapsed().as_secs_f64() * 1000.0;
         let plates_now = self.st.borrow().plates.count();
         eprintln!(
-            "[nudl-gui] arrange {moving} object(s) ({scope:?}) in {:.0} ms (background), {plates_now} plate(s)",
+            "[nudl-gui] arrange {moving} object(s) ({scope:?}) in {:.0} ms (background), {plates_now} plate(s); applied on the UI thread in {apply_ms:.1} ms",
             t.elapsed().as_secs_f64() * 1000.0
         );
         if let Some(before) = before {
@@ -3319,9 +3391,41 @@ impl App {
         if !left {
             if let Some(s) = self.shots.borrow_mut().as_mut() {
                 s.wait_all = false;
+                if let Some(t) = s.slice_all_at.take() {
+                    let n = self.st.borrow().plates.count();
+                    eprintln!("[nudl-gui] plates: all {n} plates sliced in {:.0} ms (slice all)", t.elapsed().as_secs_f64() * 1000.0);
+                }
             }
             self.next_shot(Duration::from_millis(700));
         }
+    }
+
+    /// A step waits for a slice: when the active plate's slice is kept
+    /// already and nothing is under way, it goes on without one.
+    fn shot_kick(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.kick_timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+            let Some(app) = weak.upgrade() else { return };
+            let waiting = app.shots.borrow().as_ref().is_some_and(|s| s.wait_slice);
+            if !waiting {
+                app.kick_timer.stop();
+                return;
+            }
+            let idle = {
+                let st = app.st.borrow();
+                !st.filling && !st.arranging && st.opened_at.is_none() && st.sliced.is_none()
+            };
+            // Nothing prints on the plate (no slice comes), or its slice is
+            // kept.
+            let done = match app.active_key() {
+                None => true,
+                Some(k) => !app.slicer.has(k) && app.active_result().is_some(),
+            };
+            if idle && !app.debounce.running() && done {
+                app.kick_timer.stop();
+                app.shot_slice_done();
+            }
+        });
     }
 
     /// A slice was exported: a step waiting for it goes on.
@@ -3566,7 +3670,9 @@ impl App {
             // Zero: wait for the slice in flight instead.
             s.wait_slice = wait.is_zero();
         }
-        if !wait.is_zero() {
+        if wait.is_zero() {
+            self.shot_kick();
+        } else {
             self.next_shot(wait);
         }
     }
@@ -3647,16 +3753,29 @@ impl App {
                 // The same objects on one plate: what plates cost apart from
                 // what stands on them.
                 self.shot_bench_view(1, 320);
+                // 200 of them arranged over the plates, in the background.
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.objects.truncate(200);
+                    st.world.truncate(200);
+                }
+                self.refresh_scene();
+                let t = Instant::now();
+                self.arrange_plates();
+                eprintln!("[nudl-gui] plates: arrange all plates of 200 objects started, the UI thread back in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+                wait = Some(Duration::from_millis(8000));
+            }
+            7 => {
                 // The package of several plates, opened as it is.
                 self.open(dir.join("plates.gcode.3mf"), true);
                 wait = Some(Duration::from_millis(2500));
             }
-            7 => {
+            8 => {
                 save("plates-sliced.png");
                 self.plate_clicked(1);
                 wait = Some(Duration::from_millis(1500));
             }
-            8 => {
+            9 => {
                 save("plates-sliced-2.png");
                 let _ = slint::quit_event_loop();
                 return;
@@ -3840,7 +3959,9 @@ impl App {
             s.step += 1;
             s.wait_slice = wait.is_zero();
         }
-        if !wait.is_zero() {
+        if wait.is_zero() {
+            self.shot_kick();
+        } else {
             self.next_shot(wait);
         }
     }

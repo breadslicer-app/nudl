@@ -20,7 +20,22 @@ impl App {
     /// Three plates of the opened model: two copies on plate 1, one turned on
     /// plate 2 (the active one), three on plate 3, named; every plate sliced.
     pub(super) fn shot_three_plates(self: &Rc<Self>) {
-        let Some(model) = self.st.borrow().objects.first().cloned() else { return };
+        // A project of its own plates opened for the run: those, sliced.
+        if self.st.borrow().plates.count() >= 3 && self.st.borrow().sliced.is_none() {
+            let t = Instant::now();
+            if let Some(s) = self.shots.borrow_mut().as_mut() {
+                s.slice_all_at = Some(t);
+            }
+            self.slice_all();
+            self.frame_plates(true);
+            eprintln!("[nudl-gui] plates: slicing the project's {} plates (asked in {:.1} ms)", self.st.borrow().plates.count(), t.elapsed().as_secs_f64() * 1000.0);
+            return;
+        }
+        // The opened model; after a sliced file, a 20 mm cube.
+        let model = self.st.borrow().objects.first().cloned().unwrap_or_else(|| {
+            Object::new("cube".into(), crate::geometry::cuboid([0.0; 3], [20.0; 3]), [0.0, 0.0])
+        });
+        self.leave_sliced();
         let layout = self.st.borrow().layout();
         self.checkpoint();
         {

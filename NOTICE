@@ -15,6 +15,10 @@ This project includes or derives from:
   gizmo_entries.rs, pipelines/gizmo.rs and shaders/gizmo.wgsl, adapted) and
   apps/gui/src/app/box_select.rs (its viewport/box_select.rs); the files keep
   their SPDX headers.
+- Breadslicer's build plates (SynrgStudio, AGPL-3.0-only): the plate layout and
+  membership of crates/model/src/plates.rs (its crates/render/src/plates.rs and
+  plate_layout.rs) and the instanced plates and active-plate edge of
+  apps/gui/src/render.rs (its mesh_render/shaders/plate.wgsl, adapted).
 - Bambu Studio (https://github.com/bambulab/BambuStudio, AGPL-3.0): the printer,
   process and filament profiles under profiles/, including the start, end and
   layer-change G-code templates of the printers: profiles/system.gz holds the

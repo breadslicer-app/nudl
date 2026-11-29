@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use nudl_paint::PaintData;
 use rayon::prelude::*;
+use sc_mesh_core::transform::{AffineTransform3D, Transform3D};
 use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
 
 use crate::LoadError;
@@ -476,8 +477,30 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         let mut parts = Vec::new();
         let mut volumes = Vec::new();
         let mut repaired: Option<crate::Repaired> = None;
+        // Baked about the object's own place (its first part's X and Y, in
+        // f64), so its mesh keeps the same precision wherever it stands in
+        // the file: a far plate of a Bambu project lies hundreds of mm out.
+        let anchor = ids
+            .first()
+            .and_then(|&l| graph.world_transform_of(l).ok())
+            .map_or([0.0; 2], |t| match t {
+                Transform3D::Affine(a) => [a.translation()[0], a.translation()[1]],
+                Transform3D::Identity => [0.0; 2],
+            });
         for (k, (&leaf, &kind)) in ids.iter().zip(&kinds).enumerate() {
-            let mut mesh = sc_scene::bake::bake_leaf_to_world(graph, leaf).map_err(|e| err(&e))?;
+            let world = match graph.world_transform_of(leaf).map_err(|e| err(&e))? {
+                Transform3D::Affine(a) => {
+                    let t = a.translation();
+                    Transform3D::Affine(AffineTransform3D::from_linear_and_translation(*a.linear(), [t[0] - anchor[0], t[1] - anchor[1], t[2]]))
+                }
+                Transform3D::Identity if anchor != [0.0; 2] => {
+                    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                    Transform3D::Affine(AffineTransform3D::from_linear_and_translation(id, [-anchor[0], -anchor[1], 0.0]))
+                }
+                Transform3D::Identity => Transform3D::Identity,
+            };
+            let source = graph.mesh_at_leaf(leaf).map_err(|e| err(&e))?;
+            let mut mesh = sc_scene::bake::bake_mesh_to_world(source, &world).map_err(|e| err(&e))?;
             if let Some(r) = crate::repair_for_slicing(&mut mesh) {
                 repaired.get_or_insert_with(crate::Repaired::default).add(&r);
             }
@@ -515,8 +538,8 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         // or arranges.
         let (lo, hi) = crate::bounds(&mesh);
         let at = [
-            f64::from(lo[0] + hi[0]) / 2.0,
-            f64::from(lo[1] + hi[1]) / 2.0,
+            anchor[0] + f64::from(lo[0] + hi[0]) / 2.0,
+            anchor[1] + f64::from(lo[1] + hi[1]) / 2.0,
         ];
         // The volumes move with the mesh, which `Object::new` centres.
         let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);

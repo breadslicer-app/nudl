@@ -24,6 +24,10 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   scripts/bambu_oracle.sh model.3mf <out>`; test projects from `scripts/make_multi_models.py` (Bambu's CLI ignores the
   triangle-range parts of `capped-cube.3mf`: no oracle for per-part filaments yet).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
+  A project's plates: `--plate N` (Bambu's export of plate n) or `--all-plates` (one package; also what a project of
+  several plates slices with neither, as Bambu's CLI `--slice 0`), through `apps/cli/src/plate_job.rs`, the app's own
+  steps (`#[path]` in `apps/gui/src/slicer.rs`), so CLI and app give the same package; `nudl send --plate N`.
+  2- and 3-plate Bambu projects: `python -I scripts/make_plate_models.py` (2-plate oracle: `.local/oracle/two-plates`).
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...
   [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, the settings menu, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`: two picked by mouse, the
   gizmo on them, `select:` log line; `plate-rotate.png`: a Z-ring drag held, `gizmo:` line; `plate-paths.png`) and
@@ -45,7 +49,9 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   object selected, its sheet, 4 copies, several selected (`phone-multi`, `phone-all`, `phone-all-sheet`), the bed
   filled, the panel folded, the Impresoras tab with made-up states; the `touch:` log line drives tap, drag, the gizmo's Z
   ring and ball, an undo and a two-finger twist as fingers would, `touch multi:` double tap, taps, the XY square, the Z
-  ring, a group twist, "Centrar" and an undo). Use a small model (`.local/models/wedge.stl`): a Benchy bed reopened as `.gcode.3mf` hits #42. adb can't
+  ring, a group twist, "Centrar" and an undo). Both runs end with the plate shots (`--only plates` alone):
+  `plates.png`, `plates-paths*.png`, `plates-sliced*.png`, `phone-plates*.png`, `phone-plate-sheet.png`, and log a move across plates and its undo, export all read back, the
+  project's plates read back, and `bench view:` frame and upload times from 1 to 32 plates of 10 objects. adb can't
   multi-touch: test twists on the phone by hand.
 - Selection (`apps/gui/src/app/selection.rs`): `State::selection` (indices into `State::objects`, last = main object,
   what the inspector/sheet show); desktop Shift/Ctrl+click toggles, Shift+drag is a box (`app/box_select.rs`, touching is
@@ -103,6 +109,19 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   min size follows `keys` (else a phone window could not be narrower than the desktop's). On Android mimalloc needs
   `local_dynamic_tls` (Android refuses initial-exec TLS in a dlopened library), and Skia draws through the app's wgpu
   device on Vulkan only (Slint's Skia-on-wgpu has no GLES path): minSdk 29.
+- Plates (`nudl_model::plates`, app `apps/gui/src/app/plates.rs`): Breadslicer's layout, plate 1 the machine's bed,
+  the others in rows of 4 to +X then +Y, 40 mm apart, at most 36 (Bambu's). No assignment: an object belongs to the
+  plate whose cell holds its footprint's centre; off its plate (or on none) it is flagged and never sliced. The app's
+  `bed_rect` is the active plate's. A plate's slice is kept under a content key (its printed objects' mesh/paint/volume
+  `Arc`s, kept allocated by the result, their place minus the plate's offset, and the settings' inputs), so only
+  edited plates go stale and undo brings slices back; jobs go to `slicer::Slicer` (a few plates at once, the active one
+  first, a job stops when its key is no longer wanted). A plate is sliced on plate 1 (`plate_job::on_plate_one`,
+  positions rounded to the nm) and its preview drawn with its offset. 3MF: Bambu lays plates on its own grid
+  (`ceil(sqrt(n))` columns, a fifth of the bed apart, rows to -Y) and rebuilds membership from positions;
+  `load_project`/`save_project_plates` convert both ways and keep `<plate>` names and settings (for #74; not applied).
+  A package of several plates: `plate_<n>.*` per plate, a `<plate>` block per plate in `model_settings.config` and
+  `slice_info.config` (`merge_packages` copies each plate's entries compressed). See what nudl opens: `cargo run
+  --profile quick-release -p nudl-model --example plates -- <file.3mf>`.
 - The plate (`crates/model`): objects keep their mesh centred and a `Placement`; they always rest on the bed. Arrange
   is Bambu's `Arrange.cpp` + libnest2d NFP placer, auto-orient is `Orient.cpp` with `OrientParamsArea` (what Bambu's
   Orient button uses); keep their constants as in Bambu. The GUI merges the objects for the engine on the slicing

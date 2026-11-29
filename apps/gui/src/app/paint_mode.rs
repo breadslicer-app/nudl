@@ -627,7 +627,7 @@ impl App {
             if st.objects.is_empty() {
                 return;
             }
-            let name = plate_name(&st.objects);
+            let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
             let stem = std::path::Path::new(&name)
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -642,13 +642,19 @@ impl App {
         self.write_project(objects, path);
     }
 
-    /// Writes the project in the background and says how it went.
+    /// Writes the project with its plates in the background and says how
+    /// it went.
     pub(super) fn write_project(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) {
         // A screenshot run also reads it back, to check the round trip.
         let check = self.shots.borrow().is_some();
+        let (plates, plate_of, layout) = {
+            let st = self.st.borrow();
+            (st.plates.list.clone(), (0..objects.len()).map(|i| st.plate_of(i)).collect::<Vec<_>>(), st.layout())
+        };
         std::thread::spawn(move || {
             let t = Instant::now();
-            let res = nudl_model::save_project(&objects, &path);
+            let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
+            let res = nudl_model::save_project_plates(&objects, Some(&save), &path);
             let took = ms(t);
             if check && res.is_ok() {
                 let same = nudl_model::load_objects(&path, [128.0, 128.0]).is_ok_and(|back| {

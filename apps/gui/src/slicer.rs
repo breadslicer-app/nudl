@@ -159,10 +159,14 @@ impl std::fmt::Debug for Slicer {
 }
 
 /// How many plates slice at once: each is parallel itself, so a few fill
-/// the cores (measured on 16 threads: see `CLAUDE.md`).
+/// the cores (10 Benchy plates on 16 threads: 4.4 s one at a time, 2.9 s
+/// two, 2.7 s three, 2.7 s four; `NUDL_SLICE_WORKERS` overrides).
 fn workers() -> usize {
+    if let Some(n) = std::env::var("NUDL_SLICE_WORKERS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return n.clamp(1, 16);
+    }
     let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    (cores / 6).clamp(1, 3)
+    (cores / 5).clamp(1, 3)
 }
 
 impl Slicer {
