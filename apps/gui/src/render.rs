@@ -1,7 +1,20 @@
-//! The 3D view: the bed, the model and the toolpaths, drawn with wgpu into a
-//! texture that Slint shows as an image. Renders on demand only.
+//! The 3D view: the plates, the model and the toolpaths, drawn with wgpu
+//! into a texture that Slint shows as an image. Renders on demand only.
+//!
+//! - The plates are one quad drawn once per plate (instances, its offset
+//!   from the plate count and pitch in the uniforms): one draw for 1 or 36.
+//! - Each mesh is uploaded once, in its own frame, and drawn as instances,
+//!   one per object using it (copies share a mesh); moving, turning or
+//!   selecting objects rewrites only the small instance buffer.
+//! - Toolpaths are cut into chunks of whole layers under the device's
+//!   buffer limit (#42); a few previews stay on the GPU (the plate shown and
+//!   the last ones), the rest are rebuilt when shown again.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
+use sc_mesh_core::IndexedMesh;
 use slint::wgpu_30::wgpu;
 use wgpu::util::DeviceExt as _;
 
@@ -32,6 +45,40 @@ struct Uniforms {
     /// Overhang highlight: `.x` the world normal Z under which a face is
     /// highlighted, `.y` 1 when on.
     slope: [f32; 4],
+    /// The plates: from one to the next along X and Y, how many, the active
+    /// one (`nudl_model::plates::PlateLayout`, rows of 4).
+    plates: [f32; 4],
+    /// Where the toolpaths shown lie: their plate's offset from plate 1
+    /// (they are sliced on plate 1).
+    paths_shift: [f32; 4],
+}
+
+/// One object drawn: rotation and scale then the offset onto the bed (rows
+/// of `Object::world_affine`, plus a slide), its colour and flags in the
+/// alpha (`geometry::FLAG_*`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct InstanceRaw {
+    rows: [[f32; 4]; 3],
+    color: [u8; 4],
+}
+
+/// An object to draw: its mesh (as loaded, in its own frame) and placement.
+#[derive(Clone, Debug)]
+pub(crate) struct Instance<'a> {
+    pub(crate) mesh: &'a Arc<IndexedMesh>,
+    /// Row-major 3 x 4: mesh to bed space.
+    pub(crate) affine: [[f32; 4]; 3],
+    pub(crate) color: [u8; 4],
+}
+
+/// The plates as the view draws them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlateGrid {
+    /// From one plate to the next, mm.
+    pub(crate) pitch: [f32; 2],
+    pub(crate) count: u32,
+    pub(crate) active: u32,
 }
 
 /// The brush's ring under the mouse, in world millimetres.
@@ -53,6 +100,7 @@ const SHADER: &str = r"
 struct U {
     view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32>,
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
+    plates: vec4<f32>, paths_shift: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -60,6 +108,8 @@ struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) color: vec4<f32>,
+    // The plate drawn (the bed only).
+    @location(2) @interpolate(flat) plate: u32,
 };
 
 @vertex
@@ -68,6 +118,51 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
     o.clip = u.view_proj * vec4<f32>(pos, 1.0);
     o.world = pos;
     o.color = color;
+    o.plate = 0u;
+    return o;
+}
+
+// The toolpaths, on their plate.
+@vertex
+fn vs_paths(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
+    var o: VOut;
+    let world = pos + vec3<f32>(u.paths_shift.xy, 0.0);
+    o.clip = u.view_proj * vec4<f32>(world, 1.0);
+    o.world = world;
+    o.color = color;
+    o.plate = 0u;
+    return o;
+}
+
+// An object: its mesh in its own frame, placed by its instance.
+@vertex
+fn vs_object(@location(0) pos: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
+             @location(3) r2: vec4<f32>, @location(4) color: vec4<f32>) -> VOut {
+    let p = vec4<f32>(pos, 1.0);
+    let world = vec3<f32>(dot(r0, p), dot(r1, p), dot(r2, p));
+    var o: VOut;
+    o.clip = u.view_proj * vec4<f32>(world, 1.0);
+    o.world = world;
+    o.color = color;
+    o.plate = 0u;
+    return o;
+}
+
+// Plate `i` from plate 1: rows of 4 (`nudl_model::plates`).
+fn plate_offset(i: u32) -> vec2<f32> {
+    return vec2<f32>(f32(i % 4u) * u.plates.x, f32(i / 4u) * u.plates.y);
+}
+
+// The bed quad, once per plate.
+@vertex
+fn vs_bed(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @builtin(instance_index) plate: u32) -> VOut {
+    var o: VOut;
+    let world = pos + vec3<f32>(plate_offset(plate), 0.0);
+    o.clip = u.view_proj * vec4<f32>(world, 1.0);
+    // In plate 1's frame: the grid and the edges are measured on it.
+    o.world = pos;
+    o.color = color;
+    o.plate = plate;
     return o;
 }
 
@@ -102,6 +197,10 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     if ((code & 128u) != 0u) {
         // Breadslicer's `warning` #e9c85a.
         c = mix(c, vec3<f32>(0.914, 0.784, 0.353), 0.45);
+    }
+    if ((code & 32u) != 0u) {
+        // On another plate than the active one: out of focus.
+        c = mix(c, vec3<f32>(0.067, 0.075, 0.082), 0.35);
     }
     if ((code & 64u) != 0u) {
         // The selection's amber #e2a750 along the silhouette and a warm
@@ -166,16 +265,30 @@ fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
     var c = vec3<f32>(0.078, 0.090, 0.102);
     c = mix(c, vec3<f32>(0.122, 0.141, 0.157), minor * fade);
     c = mix(c, vec3<f32>(0.192, 0.224, 0.247), major);
-    c = mix(c, vec3<f32>(0.235, 0.271, 0.302), hairline(edge, aa, 1.5));
-    // The front (-Y, where one stands at the A1; Bambu's bed origin is its
-    // front left corner): the edge in the selection's amber #e2a750 and an
-    // arrow pointing at it from the middle.
+    let several = u.plates.z > 1.5;
+    let shown = f32(i.plate) == u.plates.w;
     let amber = vec3<f32>(0.886, 0.655, 0.314);
-    let front = i.world.y - u.bed.y;
-    c = mix(c, amber, 0.8 * hairline(front, aa, 2.5));
-    let ax = abs(i.world.x - (u.bed.x + u.bed.z) * 0.5);
-    let tri = max(max(4.0 - front, front - 16.0), (ax - (front - 4.0) * 0.75) * 0.8);
-    c = mix(c, amber, 0.45 * clamp(0.5 - tri / aa, 0.0, 1.0));
+    if (several && shown) {
+        // The active plate among several: its outline in the selection's
+        // amber, as Breadslicer marks it.
+        c = mix(c, amber, hairline(edge, aa, 3.0));
+    } else {
+        c = mix(c, vec3<f32>(0.235, 0.271, 0.302), hairline(edge, aa, 1.5));
+    }
+    if (!several || shown) {
+        // The front (-Y, where one stands at the A1; Bambu's bed origin is
+        // its front left corner): the edge in amber and an arrow pointing at
+        // it from the middle.
+        let front = i.world.y - u.bed.y;
+        c = mix(c, amber, 0.8 * hairline(front, aa, 2.5));
+        let ax = abs(i.world.x - (u.bed.x + u.bed.z) * 0.5);
+        let tri = max(max(4.0 - front, front - 16.0), (ax - (front - 4.0) * 0.75) * 0.8);
+        c = mix(c, amber, 0.45 * clamp(0.5 - tri / aa, 0.0, 1.0));
+    }
+    if (several && !shown) {
+        // The other plates, out of focus: towards the ground #111315.
+        c = mix(c, vec3<f32>(0.067, 0.075, 0.082), 0.45);
+    }
     return vec4<f32>(c, 1.0);
 }
 ";
@@ -193,12 +306,38 @@ struct GpuSoup {
     count: u32,
 }
 
-/// The toolpaths: one mesh, with the first index of every layer so a layer
-/// range is one draw call.
-struct GpuPaths {
+/// Part of a preview: whole layers, under the device's buffer limit.
+struct PathChunk {
     mesh: GpuMesh,
-    layer_starts: Vec<u32>,
+    /// Its first layer.
+    first: usize,
+    /// The first index of each of its layers, and the end.
+    starts: Vec<u32>,
 }
+
+/// A plate's toolpaths on the GPU.
+struct GpuPaths {
+    chunks: Vec<PathChunk>,
+    layers: usize,
+    bytes: u64,
+}
+
+/// A mesh on the GPU, in its own frame, while an object uses it.
+struct GpuObjectMesh {
+    /// The mesh it is: while this lives, no other mesh takes its address.
+    _mesh: Weak<IndexedMesh>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+/// Previews kept on the GPU: the plate shown and the last ones shown.
+const PREVIEWS_KEPT: usize = 2;
+/// And at most this much of them, bytes.
+const PREVIEW_BUDGET: u64 = 384 << 20;
+/// The biggest buffer a preview chunk takes, under the device's limit (a
+/// phone may have less than the desktop's 256 MB).
+const CHUNK_MAX: u64 = 128 << 20;
 
 struct Targets {
     width: u32,
@@ -227,6 +366,10 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     lit: wgpu::RenderPipeline,
+    /// `fs_lit` with `vs_paths`: the toolpaths, on their plate.
+    paths_pipeline: wgpu::RenderPipeline,
+    /// `fs_lit` with `vs_object`: the objects, as instances of their mesh.
+    objects_pipeline: wgpu::RenderPipeline,
     /// `fs_lit` drawn just in front of the model: the paint overlay.
     paint_pipeline: wgpu::RenderPipeline,
     /// `fs_glass`, blended and without depth writes: the volumes.
@@ -236,10 +379,22 @@ pub(crate) struct Renderer {
     bind_group: wgpu::BindGroup,
     bed: GpuMesh,
     bed_rect: [f32; 4],
-    model: Option<GpuMesh>,
+    grid: PlateGrid,
+    /// Each mesh in use, by its `Arc`'s address.
+    meshes: HashMap<usize, GpuObjectMesh>,
+    /// The objects: an instance each, grouped by mesh.
+    instances: Option<wgpu::Buffer>,
+    instance_capacity: usize,
+    /// Per mesh: its address and its instances' range.
+    draws: Vec<(usize, std::ops::Range<u32>)>,
     /// The objects' modifiers, negative and support volumes.
     volumes: Option<GpuMesh>,
-    paths: Option<GpuPaths>,
+    /// Previews by plate key, the one shown last at the end.
+    previews: Vec<(u64, GpuPaths)>,
+    /// The preview shown.
+    paths: Option<u64>,
+    /// Its plate's offset from plate 1, mm.
+    paths_shift: [f32; 2],
     /// The paint overlay, by chunk (`paint::CHUNK` faces of an object);
     /// `None` where a chunk has nothing painted.
     paint: Vec<Option<GpuSoup>>,
@@ -302,13 +457,13 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
         };
-        let make = |fs: &str, label: &str, overlay: bool, glass: bool| {
+        let make = |vs: &str, fs: &str, label: &str, overlay: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs"),
+                    entry_point: Some(vs),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(vertex_layout.clone())],
                 },
@@ -356,10 +511,60 @@ impl Renderer {
                 cache: None,
             })
         };
-        let lit = make("fs_lit", "nudl lit", false, false);
-        let paint_pipeline = make("fs_lit", "nudl paint", true, false);
-        let glass_pipeline = make("fs_glass", "nudl volumes", false, true);
-        let bed_pipeline = make("fs_bed", "nudl bed", false, false);
+        let lit = make("vs", "fs_lit", "nudl lit", false, false);
+        let paths_pipeline = make("vs_paths", "fs_lit", "nudl toolpaths", false, false);
+        let paint_pipeline = make("vs", "fs_lit", "nudl paint", true, false);
+        let glass_pipeline = make("vs", "fs_glass", "nudl volumes", false, true);
+        let bed_pipeline = make("vs_bed", "fs_bed", "nudl bed", false, false);
+        let objects_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nudl objects"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_object"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<InstanceRaw>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Unorm8x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..wgpu::MultisampleState::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_lit"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let (lo, hi) = bed_rect(bed);
         let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
@@ -370,6 +575,9 @@ impl Renderer {
             device,
             queue,
             lit,
+            paths_pipeline,
+            paths_shift: [0.0; 2],
+            objects_pipeline,
             paint_pipeline,
             glass_pipeline,
             bed_pipeline,
@@ -377,8 +585,13 @@ impl Renderer {
             bind_group,
             bed,
             bed_rect: [lo.0, lo.1, hi.0, hi.1],
-            model: None,
+            grid: PlateGrid { pitch: [0.0; 2], count: 1, active: 0 },
+            meshes: HashMap::new(),
+            instances: None,
+            instance_capacity: 0,
+            draws: Vec::new(),
             volumes: None,
+            previews: Vec::new(),
             paths: None,
             paint: Vec::new(),
             cursor: None,
@@ -397,8 +610,14 @@ impl Renderer {
         self.bed_rect = [lo.0, lo.1, hi.0, hi.1];
     }
 
+    /// The plates to draw.
+    pub(crate) fn set_plates(&mut self, grid: PlateGrid) {
+        self.grid = grid;
+    }
+
     pub(crate) fn clear_model(&mut self) {
-        self.model = None;
+        self.draws.clear();
+        self.meshes.clear();
         self.volumes = None;
     }
 
@@ -407,23 +626,129 @@ impl Renderer {
         self.volumes = (!indices.is_empty()).then(|| upload(&self.device, vertices, indices, "volumes"));
     }
 
-    pub(crate) fn set_model(&mut self, vertices: &[Vertex], indices: &[u32]) {
-        self.model = Some(upload(&self.device, vertices, indices, "model"));
+    /// The objects to draw. A mesh already on the GPU stays there (only new
+    /// meshes are uploaded, meshes no object uses any more are dropped);
+    /// the placements go in one small buffer. Returns how many meshes were
+    /// uploaded.
+    pub(crate) fn set_objects(&mut self, objects: &[Instance<'_>]) -> usize {
+        // Grouped by mesh, in first-seen order.
+        let mut order: Vec<usize> = Vec::new();
+        let mut by_mesh: HashMap<usize, Vec<InstanceRaw>> = HashMap::new();
+        let mut uploaded = 0;
+        for o in objects {
+            let id = Arc::as_ptr(o.mesh) as usize;
+            if !self.meshes.contains_key(&id) {
+                self.meshes.insert(id, upload_object_mesh(&self.device, o.mesh));
+                uploaded += 1;
+            }
+            by_mesh
+                .entry(id)
+                .or_insert_with(|| {
+                    order.push(id);
+                    Vec::new()
+                })
+                .push(InstanceRaw { rows: o.affine, color: o.color });
+        }
+        self.meshes.retain(|id, _| by_mesh.contains_key(id));
+        let mut raw: Vec<InstanceRaw> = Vec::with_capacity(objects.len());
+        self.draws.clear();
+        for id in order {
+            let list = &by_mesh[&id];
+            let start = u32::try_from(raw.len()).unwrap_or(u32::MAX);
+            raw.extend_from_slice(list);
+            self.draws.push((id, start..u32::try_from(raw.len()).unwrap_or(u32::MAX)));
+        }
+        if raw.is_empty() {
+            return uploaded;
+        }
+        if self.instances.is_none() || self.instance_capacity < raw.len() {
+            let capacity = raw.len().next_power_of_two().max(64);
+            self.instances = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instances"),
+                size: (capacity * size_of::<InstanceRaw>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.instance_capacity = capacity;
+        }
+        if let Some(buf) = &self.instances {
+            self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&raw));
+        }
+        uploaded
     }
 
-    pub(crate) fn set_paths(&mut self, vertices: &[Vertex], indices: &[u32], layer_starts: Vec<u32>) {
-        self.paths = if indices.is_empty() {
-            None
-        } else {
-            Some(GpuPaths {
-                mesh: upload(&self.device, vertices, indices, "toolpaths"),
-                layer_starts,
-            })
+    /// A plate's toolpaths (`key`: the plate's content key), cut in chunks
+    /// of whole layers, shown at once and kept with the last previews.
+    pub(crate) fn set_paths(&mut self, key: u64, vertices: &[Vertex], indices: &[u32], layer_starts: &[u32]) {
+        self.previews.retain(|(k, _)| *k != key);
+        if indices.is_empty() || layer_starts.len() < 2 {
+            self.paths = None;
+            return;
+        }
+        let limit = CHUNK_MAX.min(self.device.limits().max_buffer_size);
+        let paths = upload_paths(&self.device, vertices, indices, layer_starts, limit);
+        self.previews.push((key, paths));
+        // The oldest go first, the one shown stays.
+        while self.previews.len() > PREVIEWS_KEPT
+            || (self.previews.len() > 1 && self.previews.iter().map(|p| p.1.bytes).sum::<u64>() > PREVIEW_BUDGET)
+        {
+            self.previews.remove(0);
+        }
+        self.paths = Some(key);
+    }
+
+    /// Shows the kept preview of `key`; `false` when it is not kept (build
+    /// it again with [`Self::set_paths`]).
+    pub(crate) fn show_paths(&mut self, key: u64) -> bool {
+        let Some(at) = self.previews.iter().position(|(k, _)| *k == key) else {
+            return false;
         };
+        let p = self.previews.remove(at);
+        self.previews.push(p);
+        self.paths = Some(key);
+        true
     }
 
+    /// Where the toolpaths shown lie: their plate's offset from plate 1.
+    pub(crate) fn set_paths_offset(&mut self, offset: [f64; 2]) {
+        self.paths_shift = [offset[0] as f32, offset[1] as f32];
+    }
+
+    /// Shows no toolpaths (the previews stay kept).
     pub(crate) fn clear_paths(&mut self) {
         self.paths = None;
+    }
+
+    /// Drops every kept preview (a sliced file opened, the plate emptied).
+    pub(crate) fn forget_paths(&mut self) {
+        self.paths = None;
+        self.previews.clear();
+    }
+
+    /// The previews on the GPU: how many and their bytes.
+    pub(crate) fn preview_memory(&self) -> (usize, u64) {
+        (self.previews.len(), self.previews.iter().map(|p| p.1.bytes).sum())
+    }
+
+    /// Waits for the GPU to finish what was submitted (frame timing).
+    pub(crate) fn wait_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Uploads a merged mesh and drops it: what every change cost before
+    /// the objects were instances (`--screenshot`'s measurement).
+    /// `false` when it is over the device's buffer limit (the old view
+    /// failed there).
+    pub(crate) fn bench_upload(&self, vertices: &[Vertex], indices: &[u32]) -> bool {
+        let max = self.device.limits().max_buffer_size;
+        if size_of_val(vertices) as u64 > max || size_of_val(indices) as u64 > max {
+            return false;
+        }
+        let m = upload(&self.device, vertices, indices, "bench");
+        self.queue.submit([]);
+        self.wait_idle();
+        drop(m);
+        true
     }
 
     /// Replaces paint chunk `id` (an empty list clears it).
@@ -529,6 +854,8 @@ impl Renderer {
                 Some(z) if view.show_paint => [z, 1.0, 0.0, 0.0],
                 _ => [0.0; 4],
             },
+            plates: [self.grid.pitch[0], self.grid.pitch[1], self.grid.count as f32, self.grid.active as f32],
+            paths_shift: [self.paths_shift[0], self.paths_shift[1], 0.0, 0.0],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
 
@@ -576,13 +903,23 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.bed_pipeline);
-            draw(&mut pass, &self.bed, 0..self.bed.index_count);
-            pass.set_pipeline(&self.lit);
+            pass.set_vertex_buffer(0, self.bed.vertices.slice(..));
+            pass.set_index_buffer(self.bed.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.bed.index_count, 0, 0..self.grid.count.max(1));
             if view.show_model
-                && let Some(m) = &self.model
+                && let Some(inst) = &self.instances
+                && !self.draws.is_empty()
             {
-                draw(&mut pass, m, 0..m.index_count);
+                pass.set_pipeline(&self.objects_pipeline);
+                pass.set_vertex_buffer(1, inst.slice(..));
+                for (id, range) in &self.draws {
+                    let Some(m) = self.meshes.get(id) else { continue };
+                    pass.set_vertex_buffer(0, m.vertices.slice(..));
+                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.index_count, 0, range.clone());
+                }
             }
+            pass.set_pipeline(&self.lit);
             if view.show_model && view.show_paint {
                 pass.set_pipeline(&self.paint_pipeline);
                 for soup in self.paint.iter().flatten() {
@@ -599,13 +936,20 @@ impl Renderer {
                 pass.set_pipeline(&self.lit);
             }
             if view.show_paths
-                && let Some(p) = &self.paths
+                && let Some(key) = self.paths
+                && let Some((_, p)) = self.previews.iter().find(|(k, _)| *k == key)
+                && p.layers > 0
             {
-                let n = p.layer_starts.len().saturating_sub(1);
-                if n > 0 {
-                    let lo = view.layers.0.min(n - 1);
-                    let hi = view.layers.1.clamp(lo, n - 1);
-                    draw(&mut pass, &p.mesh, p.layer_starts[lo]..p.layer_starts[hi + 1]);
+                let lo = view.layers.0.min(p.layers - 1);
+                let hi = view.layers.1.clamp(lo, p.layers - 1);
+                pass.set_pipeline(&self.paths_pipeline);
+                for c in &p.chunks {
+                    let n = c.starts.len() - 1;
+                    let (a, b) = (lo.max(c.first), hi.min(c.first + n - 1));
+                    if a > b || b < c.first {
+                        continue;
+                    }
+                    draw(&mut pass, &c.mesh, c.starts[a - c.first]..c.starts[b - c.first + 1]);
                 }
             }
         }
@@ -641,6 +985,91 @@ fn bed_vertices(lo: (f32, f32), hi: (f32, f32)) -> [Vertex; 4] {
         Vertex { pos: [hi.0, hi.1, z], color: c },
         Vertex { pos: [lo.0, hi.1, z], color: c },
     ]
+}
+
+/// A mesh as loaded, positions only.
+fn upload_object_mesh(device: &wgpu::Device, mesh: &Arc<IndexedMesh>) -> GpuObjectMesh {
+    let positions: Vec<[f32; 3]> = mesh.vertices().iter().map(|v| [v[0], v[1], v[2]]).collect();
+    let indices: Vec<u32> = mesh
+        .faces()
+        .iter()
+        .flat_map(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0)))
+        .collect();
+    GpuObjectMesh {
+        _mesh: Arc::downgrade(mesh),
+        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("object mesh"),
+            contents: bytemuck::cast_slice(&positions),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("object mesh"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        }),
+        index_count: u32::try_from(indices.len()).unwrap_or(u32::MAX),
+    }
+}
+
+/// The toolpaths in chunks of whole layers, each buffer at most `limit`
+/// bytes (a layer bigger than that alone gets a chunk of its own, cut down
+/// to the limit).
+fn upload_paths(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], starts: &[u32], limit: u64) -> GpuPaths {
+    let vsize = size_of::<Vertex>() as u64;
+    let layers = starts.len() - 1;
+    let mut chunks = Vec::new();
+    let mut bytes = 0;
+    let mut first = 0;
+    while first < layers {
+        // Each layer's vertices are its own and follow the last layer's:
+        // the range of a run of layers is its smallest and largest index.
+        let (mut lo, mut hi) = (u32::MAX, 0u32);
+        let mut last = first;
+        while last < layers {
+            let (a, b) = (starts[last] as usize, starts[last + 1] as usize);
+            let (mut llo, mut lhi) = (lo, hi);
+            for &i in &indices[a..b] {
+                llo = llo.min(i);
+                lhi = lhi.max(i);
+            }
+            let vbytes = if llo == u32::MAX { 0 } else { u64::from(lhi - llo + 1) * vsize };
+            let ibytes = u64::from(starts[last + 1] - starts[first]) * 4;
+            if last > first && (vbytes > limit || ibytes > limit) {
+                break;
+            }
+            (lo, hi) = (llo, lhi);
+            last += 1;
+        }
+        let (a, b) = (starts[first] as usize, starts[last] as usize);
+        let (lo, hi) = if lo == u32::MAX { (0, 0) } else { (lo, hi) };
+        let mut verts = &vertices[lo as usize..=(hi as usize).min(vertices.len().saturating_sub(1))];
+        let mut idx: Vec<u32> = indices[a..b].iter().map(|&i| i - lo).collect();
+        // One layer over the limit alone: drawn as far as it goes.
+        if verts.len() as u64 * vsize > limit {
+            let max_v = (limit / vsize) as u32;
+            verts = &verts[..max_v as usize];
+            idx = idx.chunks(3).filter(|t| t.iter().all(|&i| i < max_v)).flatten().copied().collect();
+        }
+        if idx.len() as u64 * 4 > limit {
+            idx.truncate((limit / 12 * 3) as usize);
+        }
+        let base = starts[first];
+        let mut local: Vec<u32> = starts[first..=last].iter().map(|s| s - base).collect();
+        if let Some(end) = local.last_mut() {
+            *end = (*end).min(u32::try_from(idx.len()).unwrap_or(u32::MAX));
+        }
+        for s in &mut local {
+            *s = (*s).min(u32::try_from(idx.len()).unwrap_or(u32::MAX));
+        }
+        bytes += verts.len() as u64 * vsize + idx.len() as u64 * 4;
+        chunks.push(PathChunk {
+            mesh: upload(device, verts, &idx, "toolpaths"),
+            first,
+            starts: local,
+        });
+        first = last;
+    }
+    GpuPaths { chunks, layers, bytes }
 }
 
 fn upload(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], label: &str) -> GpuMesh {

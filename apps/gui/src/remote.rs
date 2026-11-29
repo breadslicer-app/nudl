@@ -350,6 +350,7 @@ fn options(r: &Remote<'_>) -> PrintOptions {
         vibration_calibration: r.get_opt_vibration(),
         timelapse: r.get_opt_timelapse(),
         task_name: None,
+        plate: crate::app::send_plate(),
     }
 }
 

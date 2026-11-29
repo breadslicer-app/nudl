@@ -15,6 +15,9 @@ pub(crate) struct Before {
     pub flow_calibration: bool,
     pub vibration_calibration: bool,
     pub timelapse: bool,
+    /// Which plate of a package of several (1-based; `None`: its only or
+    /// first one).
+    pub plate: Option<u32>,
 }
 
 /// A saved printer (none on Android).

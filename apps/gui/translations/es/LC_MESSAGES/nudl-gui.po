@@ -714,6 +714,70 @@ msgid "Fill bed with copies"
 msgstr "Llenar la cama"
 
 #: apps/gui/ui/strings.slint
+msgid "Add plate"
+msgstr "Añadir placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete plate"
+msgstr "Borrar placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Arrange this plate"
+msgstr "Acomodar esta placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Arrange all plates"
+msgstr "Acomodar todas las placas"
+
+#: apps/gui/ui/strings.slint
+msgid "Fit this plate"
+msgstr "Ver esta placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Fit all plates"
+msgstr "Ver todas las placas"
+
+#: apps/gui/ui/strings.slint
+msgid "Slice plate"
+msgstr "Laminar placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Slice all"
+msgstr "Laminar todas"
+
+#: apps/gui/ui/strings.slint
+msgid "Export plate"
+msgstr "Exportar placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Export all plates"
+msgstr "Exportar todas las placas"
+
+#: apps/gui/ui/strings.slint
+msgid "Outside the plates"
+msgstr "Fuera de las placas"
+
+#: apps/gui/ui/strings.slint
+msgid "Empty"
+msgstr "Vacía"
+
+#: apps/gui/ui/strings.slint
+msgid "Could not slice"
+msgstr "No se pudo laminar"
+
+#: apps/gui/ui/strings.slint
+msgid " plate(s) not sliced"
+msgstr " placa(s) sin laminar"
+
+#: apps/gui/ui/strings.slint
+msgid "Plate to send"
+msgstr "Placa a enviar"
+
+#: apps/gui/ui/strings.slint
+msgid "Send"
+msgstr "Enviar"
+
+#: apps/gui/ui/strings.slint
 msgid "Number of copies"
 msgstr "Cantidad de copias"
 
@@ -1309,6 +1373,26 @@ msgstr "No entra ninguna copia más en la cama."
 msgid "Added {} copies to fill the bed."
 msgstr "Se agregaron {} copias para llenar la cama."
 
+#: apps/gui/src/app/plates.rs
+msgid "Plate {}"
+msgstr "Placa {}"
+
+#: apps/gui/src/app/plates.rs
+msgid "A project has at most {} plates."
+msgstr "Un proyecto tiene como máximo {} placas."
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} added"
+msgstr "Placa {} añadida"
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} deleted with its {} object(s) (Ctrl+Z brings it back)"
+msgstr "Placa {} borrada con sus {} objeto(s) (Ctrl+Z la recupera)"
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} deleted"
+msgstr "Placa {} borrada"
+
 #: apps/gui/src/app.rs
 msgid "Could not open it: {}"
 msgstr "No se pudo abrir: {}"
@@ -1316,6 +1400,10 @@ msgstr "No se pudo abrir: {}"
 #: apps/gui/src/app.rs
 msgid "Only the 3MF's geometry was opened: your printer, filament and process did not change."
 msgstr "Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron."
+
+#: apps/gui/src/app.rs
+msgid " Its {} plates came with their objects and names."
+msgstr " Sus {} placas vinieron con sus objetos y nombres."
 
 #: apps/gui/src/app.rs
 msgid " It has painted colors: nudl does not print color painting yet; each object prints with its filament."
@@ -1352,6 +1440,14 @@ msgstr "Se acomodaron {} objeto(s) seleccionado(s) alrededor de los demás"
 #: apps/gui/src/app.rs
 msgid "Arranged {} object(s)"
 msgstr "Se acomodaron {} objeto(s)"
+
+#: apps/gui/src/app.rs
+msgid "Arranged {} object(s) on {} plate(s)"
+msgstr "{} objeto(s) acomodados en {} placa(s)"
+
+#: apps/gui/src/app.rs
+msgid " ({} new plate(s))"
+msgstr " ({} placa(s) nueva(s))"
 
 #: apps/gui/src/app.rs
 msgid "It was already in the best orientation."
@@ -1400,6 +1496,18 @@ msgstr " y "
 #: apps/gui/src/app.rs
 msgid "{} filament changes · {}"
 msgstr "{} cambios de filamento · {}"
+
+#: apps/gui/src/app.rs
+msgid "Nothing to export: no plate has anything to print."
+msgstr "Nada que exportar: ninguna placa tiene algo para imprimir."
+
+#: apps/gui/src/app.rs
+msgid "Could not save: {}"
+msgstr "No se pudo guardar: {}"
+
+#: apps/gui/src/app.rs
+msgid " {} plate(s) could not be sliced and were left out."
+msgstr " {} placa(s) no se pudieron laminar y quedaron fuera."
 
 #: apps/gui/src/app.rs
 msgid "{} · on the network, the access code is missing"
@@ -1484,10 +1592,6 @@ msgstr "Modelos 3D"
 #: apps/gui/src/platform.rs
 msgid "Saved to {}"
 msgstr "Guardado en {}"
-
-#: apps/gui/src/platform.rs
-msgid "Could not save: {}"
-msgstr "No se pudo guardar: {}"
 
 #: apps/gui/src/platform.rs
 msgid "Could not share: {}"
@@ -1580,6 +1684,10 @@ msgstr "Imagen del QR"
 #: apps/gui/src/sliced.rs
 msgid "it is not a sliced file that can be printed ({})"
 msgstr "no es un archivo cortado que se pueda imprimir ({})"
+
+#: apps/gui/src/slicer.rs
+msgid "Nothing to print."
+msgstr "Nada para imprimir."
 
 #: apps/gui/src/slicer.rs
 msgid "{} = {}: nudl does not have it yet, it prints with {}."

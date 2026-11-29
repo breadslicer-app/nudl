@@ -41,25 +41,53 @@ fn path_color(path: &nudl_engine::ExtrusionPath) -> [u8; 4] {
 pub(crate) const FLAG_SELECTED: u8 = 64;
 /// Flag of an object off the printable area.
 pub(crate) const FLAG_OUTSIDE: u8 = 128;
+/// Flag of an object on another plate than the active one (dimmed).
+pub(crate) const FLAG_OTHER_PLATE: u8 = 32;
 
-/// The plate's objects as one triangle list, each with its flags and an
-/// offset (mm; an arranged object sliding into place).
+/// The model's colour with `flags` in its alpha.
 #[must_use]
-pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8, [f32; 3])]) -> (Vec<Vertex>, Vec<u32>) {
-    let nv: usize = objects.iter().map(|(m, _, _)| m.vertices().len()).sum();
-    let nf: usize = objects.iter().map(|(m, _, _)| m.faces().len()).sum();
+pub(crate) fn model_color(flags: u8) -> [u8; 4] {
+    let mut c = MODEL_COLOR;
+    c[3] = 255 - flags;
+    c
+}
+
+/// The transform an object is drawn with: from its mesh (as loaded) to its
+/// bed-space mesh `world`, slid by `slide` (mm). The offset is the one
+/// `Object::world_mesh` put its first vertex at, so the drawn object lies
+/// exactly on its picking mesh without walking all its vertices.
+#[must_use]
+pub(crate) fn instance_affine(o: &nudl_model::Object, world: &nudl_model::WorldMesh, slide: [f32; 3]) -> [[f32; 4]; 3] {
+    let m = o.placement.linear();
+    let (Some(v), Some(w)) = (o.mesh.vertices().first(), world.mesh.vertices().first()) else {
+        return [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    };
+    let v = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+    [0, 1, 2].map(|r| {
+        let moved = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
+        let off = f64::from(w[r]) - moved + f64::from(slide[r]);
+        [m[r][0] as f32, m[r][1] as f32, m[r][2] as f32, off as f32]
+    })
+}
+
+/// Every object's bed-space mesh in one vertex and index list: what the view
+/// uploaded on every change before it drew instances (for `--screenshot`'s
+/// measurement only).
+#[must_use]
+pub(crate) fn merged_for_bench(world: &[std::sync::Arc<nudl_model::WorldMesh>]) -> (Vec<Vertex>, Vec<u32>) {
+    let nv: usize = world.iter().map(|w| w.mesh.vertices().len()).sum();
+    let nf: usize = world.iter().map(|w| w.mesh.faces().len()).sum();
     let mut vertices = Vec::with_capacity(nv);
     let mut indices = Vec::with_capacity(nf * 3);
-    for &(mesh, flags, d) in objects {
+    for w in world {
         let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        let mut color = MODEL_COLOR;
-        color[3] = 255 - flags;
-        vertices.par_extend(mesh.vertices().par_iter().map(|v| Vertex {
-            pos: [v[0] + d[0], v[1] + d[1], v[2] + d[2]],
-            color,
+        vertices.par_extend(w.mesh.vertices().par_iter().map(|v| Vertex {
+            pos: [v[0], v[1], v[2]],
+            color: MODEL_COLOR,
         }));
         indices.par_extend(
-            mesh.faces()
+            w.mesh
+                .faces()
                 .par_iter()
                 .flat_map_iter(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0) + base)),
         );

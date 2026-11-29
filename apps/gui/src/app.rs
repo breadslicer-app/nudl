@@ -5,6 +5,8 @@ mod gizmo_input;
 mod history;
 mod paint_mode;
 mod phone_edit;
+mod plate_shots;
+mod plates;
 mod selection;
 mod transform;
 
@@ -12,24 +14,23 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use nudl_model::{ArrangeItem, ArrangeParams, Object, Placed, WorldMesh};
+use nudl_model::plates::{MAX_PLATES, PlateInfo};
+use nudl_model::{ArrangeParams, Object, OnPlate, PlateItem, PlatePlan, WorldMesh};
 use nudl_profile::{BedType, ProfileSet, RawConfig};
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
-use crate::geometry::{FLAG_OUTSIDE, FLAG_SELECTED};
+use crate::geometry::{FLAG_OTHER_PLATE, FLAG_OUTSIDE, FLAG_SELECTED};
 use crate::i18n::{fill, tr};
 use crate::paint::{Brush, Geometry, History};
 use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
 use crate::settings::{self, Overrides};
-use crate::slicer::{self, Job, Outcome};
+use crate::slicer::{self, Job, Outcome, Slicer};
 use crate::state::Saved;
 use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow};
 
@@ -74,6 +75,18 @@ enum BrowseRow {
 /// (the phone's Impresoras tab, `remote.rs`).
 pub(crate) fn current_package() -> Option<(Arc<Vec<u8>>, String)> {
     APP.with(|a| a.borrow().as_ref().and_then(|app| app.current_package()))
+}
+
+/// The plate of the current package to print, when it holds several (a
+/// `.gcode.3mf` of several plates open as it is: the plate shown).
+pub(crate) fn send_plate() -> Option<u32> {
+    APP.with(|a| {
+        let a = a.borrow();
+        let st = a.as_ref()?.st.borrow();
+        (st.sliced.is_some() && st.sliced_plates.len() > 1)
+            .then(|| st.sliced_plates.get(st.sliced_active).and_then(|p| u32::try_from(p.number).ok()))
+            .flatten()
+    })
 }
 
 /// Why the current package must not go to a printer of model `printer`
@@ -158,9 +171,11 @@ struct State {
     overrides: Overrides,
     saved: Saved,
     bed: BedType,
-    /// The plates the machine takes (`BedType::supported_by`), as the plate
-    /// picker lists them.
-    plates: Vec<BedType>,
+    /// The plate types the machine takes (`BedType::supported_by`), as the
+    /// plate type picker lists them.
+    bed_types: Vec<BedType>,
+    /// The project's plates and their slices (`app/plates.rs`).
+    plates: plates::Plates,
     search: String,
     browse_kind: usize,
     /// The printer picker's place: the vendor, then the model (empty: the
@@ -169,7 +184,9 @@ struct State {
     /// The printer picker's rows as listed (what a picked label does).
     browse_rows: Vec<(String, BrowseRow)>,
     drag: Option<Drag>,
-    package: Option<(u64, Arc<Vec<u8>>)>,
+    /// The `.gcode.3mf` open as it is (`sliced`): what is exported and sent.
+    sliced_package: Option<Arc<Vec<u8>>>,
+    /// The layers of the toolpaths shown.
     layer_z: Vec<f64>,
     note: String,
     printers: Vec<SavedPrinter>,
@@ -188,8 +205,8 @@ struct State {
     /// The opened project's filament changes by height, `(z, 1-based
     /// filament)` (Bambu's `ToolChange`, one filament per object).
     height_changes: Vec<(f64, usize)>,
-    /// The prime tower of the last slice, as a box on the plate.
-    tower: Option<sc_mesh_core::IndexedMesh>,
+    /// The prime tower of the shown plate's slice, as a box on it.
+    tower: Option<Arc<sc_mesh_core::IndexedMesh>>,
     /// Support painting, while on (`app/paint_mode.rs`).
     paint: Option<paint_mode::PaintMode>,
     brush: Brush,
@@ -209,10 +226,19 @@ struct State {
     /// A fill-bed arrange is running.
     filling: bool,
     /// A `.gcode.3mf` is open as it is (its name without the extension):
-    /// `package` is that file, the plate is empty and nothing slices.
+    /// `sliced_package` is that file, the plate is empty and nothing slices.
     sliced: Option<String>,
+    /// Its plates, and which is shown.
+    sliced_plates: Vec<crate::sliced::SlicedPlate>,
+    sliced_active: usize,
     /// The printer model that file was sliced for, when it says.
     sliced_model: Option<String>,
+    /// The project's name: the file it was opened from (its stem).
+    project: Option<String>,
+    /// "Export all" waits for the plates to slice.
+    export_all_pending: bool,
+    /// Where "Export all" writes, without asking (`--screenshot`).
+    export_all_path: Option<PathBuf>,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -223,6 +249,10 @@ struct Shots {
     layer: Option<i32>,
     /// `--only paint`: the paint shots only.
     only_paint: bool,
+    /// `--only plates`: the plate shots only.
+    only_plates: bool,
+    /// The next step waits for every plate to be sliced.
+    wait_all: bool,
     /// The next step waits for the slice in flight to be exported.
     wait_slice: bool,
     /// A part of the step (a step that renders between its shots).
@@ -231,6 +261,8 @@ struct Shots {
 
 /// The first step of the paint shots.
 const PAINT_SHOTS: u32 = 9;
+/// The first step of the plate shots (desktop, phone).
+const PLATE_SHOTS: u32 = 100;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -238,8 +270,7 @@ pub(crate) struct App {
     camera: RefCell<OrbitCamera>,
     st: RefCell<State>,
     catalog: RefCell<Catalog>,
-    jobs: Sender<Job>,
-    latest: Arc<AtomicU64>,
+    slicer: Slicer,
     debounce: slint::Timer,
     shot_timer: slint::Timer,
     status_timer: slint::Timer,
@@ -260,14 +291,13 @@ impl App {
         renderer: Renderer,
         catalog: Catalog,
         started: Instant,
-        screenshot: Option<(PathBuf, Option<i32>, bool)>,
+        screenshot: Option<(PathBuf, Option<i32>, u8)>,
         export: Option<PathBuf>,
         sets: &[(String, String)],
     ) -> Rc<Self> {
         let screenshot_dir = screenshot.as_ref().map(|(d, _, _)| d.clone());
         let fresh = screenshot_dir.is_some() || export.is_some();
-        let latest = Arc::new(AtomicU64::new(0));
-        let jobs = slicer::spawn(latest.clone(), |outcome| {
+        let slicer = Slicer::spawn(|outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
         });
         let names: [String; 3] = catalog.used.clone().map(|l| l.first().cloned().unwrap_or_default());
@@ -307,14 +337,15 @@ impl App {
                 profiles,
                 overrides,
                 bed: BedType::ALL[saved.plate.min(3)],
-                plates: BedType::ALL.to_vec(),
+                bed_types: BedType::ALL.to_vec(),
+                plates: plates::Plates::new(),
                 saved,
                 search,
                 browse_kind: 0,
                 browse_path: Vec::new(),
                 browse_rows: Vec::new(),
                 drag: None,
-                package: None,
+                sliced_package: None,
                 layer_z: Vec::new(),
                 note: String::new(),
                 printer: (!printers.is_empty()).then_some(0),
@@ -335,11 +366,15 @@ impl App {
                 plate_gen: 0,
                 filling: false,
                 sliced: None,
+                sliced_plates: Vec::new(),
+                sliced_active: 0,
                 sliced_model: None,
+                project: None,
+                export_all_pending: false,
+                export_all_path: None,
             }),
             catalog: RefCell::new(catalog),
-            jobs,
-            latest,
+            slicer,
             debounce: slint::Timer::default(),
             shot_timer: slint::Timer::default(),
             status_timer: slint::Timer::default(),
@@ -347,11 +382,13 @@ impl App {
             anim_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
-            shots: RefCell::new(screenshot.map(|(dir, layer, only_paint)| Shots {
+            shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
                 dir,
                 step: 0,
                 layer,
-                only_paint,
+                only_paint: only == 1,
+                only_plates: only == 2,
+                wait_all: false,
                 wait_slice: false,
                 sub: 0,
             })),
@@ -431,14 +468,41 @@ impl App {
         cb!(on_plate_picked, |app, index: i32| {
             {
                 let mut st = app.st.borrow_mut();
-                let i = usize::try_from(index).unwrap_or(0).min(st.plates.len().saturating_sub(1));
-                if let Some(&bed) = st.plates.get(i) {
+                let i = usize::try_from(index).unwrap_or(0).min(st.bed_types.len().saturating_sub(1));
+                if let Some(&bed) = st.bed_types.get(i) {
                     st.bed = bed;
                     st.saved.plate = BedType::ALL.iter().position(|b| *b == bed).unwrap_or(0);
                 }
             }
             app.persist();
-            app.schedule_slice();
+            app.settings_changed();
+        });
+        cb!(on_plate_clicked, |app, index: i32| {
+            if let Ok(p) = usize::try_from(index) {
+                app.plate_clicked(p);
+            }
+        });
+        cb!(on_plate_add, |app| app.add_plate());
+        cb!(on_plate_delete, |app, index: i32| app.delete_plate(usize::try_from(index).unwrap_or(usize::MAX)));
+        cb!(on_plate_rename, |app, index: i32, name: SharedString| {
+            app.rename_plate(usize::try_from(index).unwrap_or(usize::MAX), &name);
+        });
+        cb!(on_plate_arrange, |app, index: i32| {
+            if let Ok(p) = usize::try_from(index) {
+                app.set_active_plate(p);
+                app.select(None);
+                app.arrange_all();
+            }
+        });
+        cb!(on_arrange_plates, |app| app.arrange_plates());
+        cb!(on_fit_view, |app, all: bool| app.frame_plates(all));
+        cb!(on_slice_plate, |app| app.slice_active());
+        cb!(on_slice_all, |app| app.slice_all());
+        cb!(on_export_all, |app| app.export_all());
+        cb!(on_send_plate_picked, |app, index: i32| {
+            if let Ok(p) = usize::try_from(index) {
+                app.set_active_plate(p);
+            }
         });
         cb!(on_lite_edited, |app, which: SharedString, value: i32| app.lite_edited(&which, value));
         cb!(on_supports_toggled, |app, on: bool| {
@@ -514,7 +578,7 @@ impl App {
         cb!(on_colour_mode_changed, |app| {
             let by = app.ui.get_colour_by_filament();
             app.st.borrow_mut().by_filament = by;
-            app.schedule_slice();
+            app.settings_changed();
         });
         cb!(on_object_clicked, |app, index: i32, shift: bool, ctrl: bool| {
             if let Ok(i) = usize::try_from(index) {
@@ -644,14 +708,15 @@ impl App {
             return;
         }
         let center = self.bed_center();
+        let layout = self.st.borrow().layout();
         let t = Instant::now();
         self.st.borrow_mut().opened_at.get_or_insert(t);
         std::thread::spawn(move || {
-            let loaded = open_file(&path, center);
+            let loaded = open_file(&path, &layout, center);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| match loaded {
-                    Ok(Opened::Model(objects, notes)) => app.objects_loaded(&path, objects, &notes, replace, ms),
+                    Ok(Opened::Model(project)) => app.objects_loaded(&path, *project, replace, ms),
                     Ok(Opened::Sliced(file)) => app.sliced_loaded(&path, *file, ms),
                     Err(e) => {
                         app.st.borrow_mut().opened_at = None;
@@ -663,20 +728,23 @@ impl App {
     }
 
     /// A `.gcode.3mf` opened as it is: the plate empties, its paths show
-    /// and it is what export and send take, until a model is opened.
+    /// (each plate's, with several) and it is what export and send take,
+    /// until a model is opened.
     fn sliced_loaded(self: &Rc<Self>, path: &Path, file: crate::sliced::SlicedFile, load_ms: f64) {
         eprintln!(
-            "[nudl-gui] opened sliced {} ({} layers, {} paths) in {load_ms:.0} ms",
+            "[nudl-gui] opened sliced {} ({} plate(s); plate {}: {} layers, {} paths) in {load_ms:.0} ms",
             path.display(),
-            file.print.layers.len(),
-            file.print.layers.iter().map(|l| l.paths.len()).sum::<usize>()
+            file.plates.len(),
+            file.plates.first().map_or(0, |p| p.number),
+            file.first.as_ref().map_or(0, |f| f.layer_z.len()),
+            file.paths,
         );
         self.paint_leave();
         self.paint_forget_history();
         self.forget_scene_history();
         self.debounce.stop();
         // Whatever slice is in flight no longer applies.
-        let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        self.slicer.submit(Vec::new());
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.gcode.3mf").to_owned();
         let stem = name
             .get(..name.len().saturating_sub(".gcode.3mf".len()))
@@ -697,42 +765,110 @@ impl App {
             st.height_changes.clear();
             st.opened_at = None;
             st.plate_gen += 1;
+            st.plates = plates::Plates::new();
             st.sliced = Some(stem);
             st.sliced_model.clone_from(&file.printer_model);
-            st.package = Some((generation, file.package.clone()));
-            st.layer_z = file.print.layers.iter().map(|l| l.print_z).collect();
+            st.sliced_package = Some(file.package.clone());
+            st.sliced_plates = file.plates.clone();
+            st.sliced_active = 0;
         }
         self.ui.set_lay_mode(false);
         self.ui.set_sliced_file(true);
+        self.renderer.borrow_mut().forget_paths();
         self.refresh_scene();
         self.upload_model();
-        let (vertices, indices, starts) = crate::geometry::toolpath_mesh(&file.print, None, None);
-        let count = i32::try_from(starts.len().saturating_sub(1)).unwrap_or(0);
-        self.renderer.borrow_mut().set_paths(&vertices, &indices, starts);
+        if let Some(first) = file.first {
+            self.show_sliced_preview(0, first);
+        }
+        self.ui.set_show_paths(true);
+        self.set_note(self.ui.global::<crate::Strings>().get_sliced_note().to_string());
+        self.maybe_start_screenshots();
+        self.shot_slice_done();
+        self.maybe_export();
+    }
+
+    /// Shows plate `i` of the open sliced file: its preview (built on the
+    /// loading thread) and what its header says.
+    fn show_sliced_preview(self: &Rc<Self>, i: usize, preview: crate::sliced::PlatePreview) {
+        let plate = {
+            let mut st = self.st.borrow_mut();
+            st.sliced_active = i;
+            st.layer_z.clone_from(&preview.layer_z);
+            st.sliced_plates.get(i).cloned()
+        };
+        let Some(plate) = plate else { return };
+        let count = i32::try_from(preview.layer_starts.len().saturating_sub(1)).unwrap_or(0);
+        self.renderer.borrow_mut().set_paths_offset([0.0, 0.0]);
+        self.renderer
+            .borrow_mut()
+            .set_paths(SLICED_KEY + i as u64, &preview.vertices, &preview.indices, &preview.layer_starts);
         self.ui.set_layer_count(count);
         self.ui.set_layer_lo(0);
         self.ui.set_layer_hi((count - 1).max(0));
-        self.ui.set_show_paths(true);
         self.ui.set_busy(false);
-        self.ui.set_time_text(hms(file.time_s).into());
-        self.ui.set_weight_text(format!("{:.1} g", file.grams).into());
-        self.ui.set_layers_text(file.layers.to_string().into());
+        self.ui.set_time_text(hms(plate.time_s).into());
+        self.ui.set_weight_text(format!("{:.1} g", plate.grams).into());
+        self.ui.set_layers_text(plate.layers.to_string().into());
         self.ui.set_changes_text(SharedString::new());
         self.ui.set_has_verdict(true);
-        self.ui.set_verdict_ok(file.ok);
-        self.ui.set_verdict_detail(file.finding.into());
+        self.ui.set_verdict_ok(plate.ok);
+        self.ui.set_verdict_detail(plate.finding.into());
         self.ui.set_can_export(true);
-        let ((x0, y0, z0), (x1, y1, z1)) = file.print.bounds;
+        let ((x0, y0, z0), (x1, y1, z1)) = preview.bounds;
         if x1 > x0 {
             *self.camera.borrow_mut() =
                 OrbitCamera::framing(Vec3::new(x0 as f32, y0 as f32, z0 as f32), Vec3::new(x1 as f32, y1 as f32, z1 as f32));
         }
-        self.set_note(self.ui.global::<crate::Strings>().get_sliced_note().to_string());
+        self.refresh_scene();
         self.update_layer_label();
         self.request_render();
-        self.maybe_start_screenshots();
-        self.shot_slice_done();
-        self.maybe_export();
+    }
+
+    /// Plate `i` of the open sliced file, shown: its preview built on a
+    /// thread from its G-code (a big plate takes a moment).
+    fn sliced_plate_picked(self: &Rc<Self>, i: usize) {
+        let (bytes, number) = {
+            let st = self.st.borrow();
+            let (Some(bytes), Some(p)) = (st.sliced_package.clone(), st.sliced_plates.get(i)) else { return };
+            (bytes, p.number)
+        };
+        if self.renderer.borrow_mut().show_paths(SLICED_KEY + i as u64) {
+            let layer_z = crate::sliced::plate_layers(&bytes, number);
+            {
+                let mut st = self.st.borrow_mut();
+                st.sliced_active = i;
+                st.layer_z = layer_z;
+            }
+            let plate = self.st.borrow().sliced_plates[i].clone();
+            let count = i32::try_from(self.st.borrow().layer_z.len()).unwrap_or(0);
+            self.ui.set_layer_count(count);
+            self.ui.set_layer_lo(0);
+            self.ui.set_layer_hi((count - 1).max(0));
+            self.ui.set_time_text(hms(plate.time_s).into());
+            self.ui.set_weight_text(format!("{:.1} g", plate.grams).into());
+            self.ui.set_layers_text(plate.layers.to_string().into());
+            self.ui.set_verdict_ok(plate.ok);
+            self.ui.set_verdict_detail(plate.finding.into());
+            self.refresh_scene();
+            self.update_layer_label();
+            self.request_render();
+            return;
+        }
+        self.ui.set_busy(true);
+        std::thread::spawn(move || {
+            let preview = crate::sliced::plate_preview(&bytes, number);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if app.st.borrow().sliced.is_none() {
+                        return;
+                    }
+                    match preview {
+                        Some(p) => app.show_sliced_preview(i, p),
+                        None => app.ui.set_busy(false),
+                    }
+                });
+            });
+        });
     }
 
     /// Leaves the sliced-file mode (a model opened, the plate cleared).
@@ -741,9 +877,14 @@ impl App {
         if !was {
             return;
         }
-        self.st.borrow_mut().package = None;
+        {
+            let mut st = self.st.borrow_mut();
+            st.sliced_package = None;
+            st.sliced_plates.clear();
+            st.sliced_active = 0;
+        }
         self.ui.set_sliced_file(false);
-        self.renderer.borrow_mut().clear_paths();
+        self.renderer.borrow_mut().forget_paths();
         self.ui.set_layer_count(0);
         self.ui.set_show_paths(false);
         self.ui.set_has_verdict(false);
@@ -757,11 +898,14 @@ impl App {
         }
     }
 
-    fn objects_loaded(self: &Rc<Self>, path: &Path, objects: Vec<Object>, notes: &[String], replace: bool, load_ms: f64) {
+    fn objects_loaded(self: &Rc<Self>, path: &Path, project: LoadedProject, replace: bool, load_ms: f64) {
+        let LoadedProject { objects, world, plates: file_plates, notes, placed } = project;
+        let notes = &notes;
         eprintln!(
-            "[nudl-gui] loaded {} ({} object(s)) in {load_ms:.0} ms",
+            "[nudl-gui] loaded {} ({} object(s) on {} plate(s)) in {load_ms:.0} ms",
             path.display(),
-            objects.len()
+            objects.len(),
+            file_plates.len()
         );
         self.paint_leave();
         self.paint_forget_history();
@@ -773,33 +917,47 @@ impl App {
             self.checkpoint();
         }
         self.leave_sliced();
+        // A project of several plates opened in place of the plate keeps
+        // them, each object where it stood on its plate.
+        let keep_plates = replace && placed;
         let first_new;
         {
             let mut st = self.st.borrow_mut();
             if replace {
                 st.objects.clear();
                 st.world.clear();
+                st.plates = plates::Plates::new();
+                if keep_plates {
+                    st.plates.list = file_plates;
+                } else if let Some(p) = file_plates.into_iter().next() {
+                    st.plates.list = vec![p];
+                }
+                st.project = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
             }
             first_new = st.objects.len();
-            for o in objects {
-                st.world.push(Arc::new(o.world_mesh()));
-                st.objects.push(o);
-            }
+            st.objects.extend(objects);
+            st.world.extend(world);
             st.selection.clear();
             st.multi = false;
         }
         // New objects go where there is room; a fresh plate keeps the
         // file's own layout when it fits.
-        let fits = self.all_on_bed(first_new);
-        if first_new > 0 || !fits {
-            self.arrange(first_new);
+        if !keep_plates {
+            let fits = self.all_on_bed(first_new);
+            if first_new > 0 || !fits {
+                self.arrange(first_new);
+            }
         }
         if replace {
-            self.frame_plate();
+            self.frame_plates(keep_plates);
         }
         if nudl_model::is_project_file(path) {
             let colours = nudl_model::filaments::read_3mf_colours(path);
             let mut note = String::from(tr("Only the 3MF's geometry was opened: your printer, filament and process did not change."));
+            let count = self.st.borrow().plates.count();
+            if keep_plates && count > 1 {
+                note.push_str(&fill(tr(" Its {} plates came with their objects and names."), &[&count]));
+            }
             if colours.painted {
                 note.push_str(tr(" It has painted colors: nudl does not print color painting yet; each object prints with its filament."));
             }
@@ -877,19 +1035,11 @@ impl App {
         self.st.borrow_mut().note = note;
     }
 
-    /// The printable area's bounding rectangle: `(min, max)`.
+    /// The active plate's printable area (its bounding rectangle, where it
+    /// lies): `(min, max)`. Plate 1's is the machine's own.
     fn bed_rect(&self) -> ([f64; 2], [f64; 2]) {
-        let pts = self.st.borrow().profiles[0].points("printable_area");
-        if pts.len() < 3 {
-            return ([0.0, 0.0], [256.0, 256.0]);
-        }
-        let mut lo = [f64::MAX; 2];
-        let mut hi = [f64::MIN; 2];
-        for (x, y) in pts {
-            lo = [lo[0].min(x), lo[1].min(y)];
-            hi = [hi[0].max(x), hi[1].max(y)];
-        }
-        (lo, hi)
+        let st = self.st.borrow();
+        st.layout().rect(st.plates.active)
     }
 
     fn bed_center(&self) -> [f64; 2] {
@@ -897,148 +1047,185 @@ impl App {
         [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
     }
 
-    fn max_height(&self) -> f64 {
-        self.st.borrow().profiles[0].f64_or("printable_height", 250.0)
-    }
-
-    /// Whether every object from `from` on is on the printable area.
+    /// Whether every object from `from` on prints where it is.
     fn all_on_bed(&self, from: usize) -> bool {
         let st = self.st.borrow();
-        let (lo, hi) = self.bed_rect();
-        let top = self.max_height();
-        st.world[from..].iter().all(|w| !outside(w, lo, hi, top))
+        (from..st.objects.len()).all(|i| st.printable(i))
     }
 
-    /// Arranges the objects from `from` on, the others fixed (all of them
-    /// when `from` is 0). Returns how many found no room.
+    /// The arrange's bed and gap on plate `p`.
+    fn plate_params(&self, p: usize) -> ArrangeParams {
+        let (lo, hi) = self.st.borrow().layout().rect(p);
+        arrange_params(lo, hi)
+    }
+
+    /// Every object as an arrange item: the `movable` ones go where the
+    /// arrange puts them, the others stay, obstacles on their plate (none
+    /// for an object on no plate); the prime tower of each plate in `on`.
+    fn arrange_items(&self, movable: &dyn Fn(usize) -> bool, on: &[usize]) -> Vec<PlateItem> {
+        // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
+        if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
+            let mut st = self.st.borrow_mut();
+            for i in 0..st.objects.len() {
+                if movable(i) && st.objects[i].align_to_y_axis() {
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                }
+            }
+        }
+        let st = self.st.borrow();
+        let mut items: Vec<PlateItem> = st
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| PlateItem {
+                footprint: o.footprint(),
+                fixed: (!movable(i)).then(|| st.plate_of(i).unwrap_or(usize::MAX)),
+            })
+            .collect();
+        for &p in on {
+            items.extend(self.tower_item_on(&st, p).map(|t| PlateItem {
+                footprint: t.footprint,
+                fixed: Some(p),
+            }));
+        }
+        items
+    }
+
+    /// Puts the arrange's result on the first `count` objects (the rest are
+    /// prime towers), adding the plates it filled; returns how many found
+    /// no room.
+    fn apply_arrange(&self, placed: &[OnPlate], count: usize) -> usize {
+        let mut guard = self.st.borrow_mut();
+        let st = &mut *guard;
+        let mut no_room = 0;
+        let mut last = 0;
+        for (i, p) in placed.iter().enumerate().take(count) {
+            match p {
+                OnPlate::Moved { plate, by } => {
+                    st.objects[i].placement.position[0] += by[0];
+                    st.objects[i].placement.position[1] += by[1];
+                    st.world[i] = Arc::new(st.objects[i].world_mesh());
+                    last = last.max(*plate);
+                }
+                OnPlate::NoRoom => no_room += 1,
+                OnPlate::Fixed => {}
+            }
+        }
+        while st.plates.list.len() <= last && st.plates.list.len() < MAX_PLATES {
+            st.plates.list.push(PlateInfo::default());
+        }
+        no_room
+    }
+
+    /// Arranges the objects from `from` on (new ones), the others fixed:
+    /// onto the active plate first, then the plates after it, then new
+    /// plates (Bambu adds plates when nothing fits). Returns how many found
+    /// no room.
     fn arrange(&self, from: usize) -> usize {
-        let placed = self.arrange_where(|i| i < from, true);
-        let no_room = placed.iter().filter(|p| **p == Placed::NoRoom).count();
+        let t = Instant::now();
+        let (count, active) = {
+            let st = self.st.borrow();
+            (st.plates.count(), st.plates.active)
+        };
+        let order: Vec<usize> = (active..count).chain(0..active).collect();
+        let items = self.arrange_items(&|i| i >= from, &order);
+        let plan = PlatePlan {
+            order,
+            new_from: count,
+            max_plates: MAX_PLATES,
+        };
+        let placed = nudl_model::arrange_plates(&items, |p| self.plate_params(p), &plan, true);
+        let n = self.st.borrow().objects.len();
+        let no_room = self.apply_arrange(&placed, n);
+        eprintln!("[nudl-gui] arrange {} new object(s) in {:.0} ms", n - from, t.elapsed().as_secs_f64() * 1000.0);
         if no_room > 0 {
             self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&no_room]));
         }
         no_room
     }
 
-    /// Arranges the objects that are not `fixed` around those that are,
-    /// with or without the final centring (Bambu's `do_final_align`), and
-    /// moves them; returns where each object went.
-    fn arrange_where(&self, fixed: impl Fn(usize) -> bool, final_align: bool) -> Vec<Placed> {
-        let (lo, hi) = self.bed_rect();
-        // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
-        if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
-            let mut st = self.st.borrow_mut();
-            for i in 0..st.objects.len() {
-                if !fixed(i) && st.objects[i].align_to_y_axis() {
-                    st.world[i] = Arc::new(st.objects[i].world_mesh());
-                }
-            }
-        }
-        let items: Vec<ArrangeItem> = {
-            let st = self.st.borrow();
-            st.objects
-                .iter()
-                .enumerate()
-                .map(|(i, o)| ArrangeItem {
-                    footprint: o.footprint(),
-                    fixed: fixed(i),
-                })
-                .chain(self.tower_item(&st))
-                .collect()
-        };
-        let t = Instant::now();
-        let mut placed = nudl_model::arrange_with(&items, &arrange_params(lo, hi), final_align);
-        {
-            let mut st = self.st.borrow_mut();
-            placed.truncate(st.objects.len());
-            for (i, p) in placed.iter().enumerate() {
-                if let Placed::Moved(d) = p {
-                    st.objects[i].placement.position[0] += d[0];
-                    st.objects[i].placement.position[1] += d[1];
-                    st.world[i] = Arc::new(st.objects[i].world_mesh());
-                }
-            }
-        }
-        eprintln!(
-            "[nudl-gui] arrange {} object(s) in {:.0} ms",
-            items.len(),
-            t.elapsed().as_secs_f64() * 1000.0
-        );
-        placed
-    }
-
-    /// "Acomodar": arranges the selected objects around the others, which
-    /// stay where they are, or every object when none is selected. The NFP
+    /// "Arrange" (this plate): the selected objects around the others,
+    /// which stay where they are, or every object of the active plate when
+    /// none is selected; what does not fit stays where it was. The NFP
     /// arrange takes seconds on a phone with many objects (Android kills an
     /// app blocked ~5 s), so it runs on a thread and applies only to the
     /// plate it started from; the objects slide to their places, one undo
     /// step.
     fn arrange_all(self: &Rc<Self>) {
-        {
+        let (active, chosen) = {
             let st = self.st.borrow();
             if st.objects.is_empty() || st.arranging || st.filling {
                 return;
             }
-        }
-        let (lo, hi) = self.bed_rect();
-        let before = self.snapshot();
-        let chosen: Vec<usize> = {
-            let st = self.st.borrow();
-            if st.selection.is_empty() { (0..st.objects.len()).collect() } else { st.selection.clone() }
+            let active = st.plates.active;
+            let chosen: Vec<usize> = if st.selection.is_empty() { st.objects_on(active) } else { st.selection.clone() };
+            (active, chosen)
         };
-        let fixed = |i: usize| !chosen.contains(&i);
-        let starts: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
-        // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
-        if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
-            let mut st = self.st.borrow_mut();
-            for i in 0..st.objects.len() {
-                if !fixed(i) && st.objects[i].align_to_y_axis() {
-                    st.world[i] = Arc::new(st.objects[i].world_mesh());
-                }
-            }
+        if chosen.is_empty() {
+            return;
         }
-        let (items, count, generation) = {
+        let some = !self.st.borrow().selection.is_empty();
+        let count = self.st.borrow().plates.count();
+        let plan = PlatePlan { order: vec![active], new_from: count, max_plates: count };
+        self.arrange_in_background(&|i| chosen.contains(&i), plan, if some { ArrangeScope::Selected } else { ArrangeScope::Plate });
+    }
+
+    /// "Arrange all plates" (Bambu's arrange all): every object of the
+    /// plates not locked, onto the plates in order, as few as fit, new ones
+    /// when they are full.
+    fn arrange_plates(self: &Rc<Self>) {
+        let (order, movable) = {
+            let st = self.st.borrow();
+            if st.objects.is_empty() || st.arranging || st.filling {
+                return;
+            }
+            let locked: Vec<bool> = st.plates.list.iter().map(|p| p.locked).collect();
+            let order: Vec<usize> = (0..st.plates.count()).filter(|&p| !locked[p]).collect();
+            let movable: Vec<bool> = (0..st.objects.len()).map(|i| st.plate_of(i).is_none_or(|p| !locked[p])).collect();
+            (order, movable)
+        };
+        let count = self.st.borrow().plates.count();
+        let plan = PlatePlan { order, new_from: count, max_plates: MAX_PLATES };
+        self.arrange_in_background(&|i| movable[i], plan, ArrangeScope::All);
+    }
+
+    fn arrange_in_background(self: &Rc<Self>, movable: &dyn Fn(usize) -> bool, plan: PlatePlan, scope: ArrangeScope) {
+        let before = self.snapshot();
+        let starts: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
+        let items = self.arrange_items(movable, &plan.order);
+        let (count, generation) = {
             let mut st = self.st.borrow_mut();
             st.arranging = true;
-            let items: Vec<ArrangeItem> = st
-                .objects
-                .iter()
-                .enumerate()
-                .map(|(i, o)| ArrangeItem {
-                    footprint: o.footprint(),
-                    fixed: fixed(i),
-                })
-                .chain(self.tower_item(&st))
-                .collect();
-            (items, st.objects.len(), st.plate_gen)
+            st.pending = Some(before);
+            (st.objects.len(), st.plate_gen)
         };
-        let some = chosen.len() < count;
-        self.st.borrow_mut().pending = Some(before);
+        let moving = (0..count).filter(|&i| movable(i)).count();
+        let params: Vec<ArrangeParams> = (0..MAX_PLATES).map(|p| self.plate_params(p)).collect();
         self.ui.set_busy(true);
-        let params = arrange_params(lo, hi);
         let t = Instant::now();
         std::thread::spawn(move || {
-            let placed = nudl_model::arrange_with(&items, &params, true);
+            let placed = nudl_model::arrange_plates(&items, |p| params[p.min(params.len() - 1)], &plan, true);
             let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| app.arrange_all_done(generation, count, &placed, &starts, some, t));
+                with_app(|app| app.arrange_all_done(generation, count, &placed, &starts, scope, moving, t));
             });
         });
     }
 
-    /// "Acomodar" is back: the objects move (sliding from where they were,
-    /// `starts`), unless the plate changed. `some`: only the selected ones
-    /// were arranged.
+    /// An arrange is back: the objects move (sliding from where they were,
+    /// `starts`), unless the plate changed.
+    #[allow(clippy::too_many_arguments)]
     fn arrange_all_done(
         self: &Rc<Self>,
         generation: u64,
         count: usize,
-        placed: &[Placed],
+        placed: &[OnPlate],
         starts: &[[f64; 2]],
-        some: bool,
+        scope: ArrangeScope,
+        moving: usize,
         t: Instant,
     ) {
         let before = self.st.borrow_mut().pending.take();
-        let no_room = {
+        {
             let mut st = self.st.borrow_mut();
             st.arranging = false;
             if st.plate_gen != generation || st.objects.len() != count {
@@ -1047,21 +1234,12 @@ impl App {
                 self.set_note(tr("Not arranged: the plate changed while arranging.").into());
                 return;
             }
-            let mut no_room = 0;
-            for (i, p) in placed.iter().enumerate().take(count) {
-                if let Placed::Moved(d) = p {
-                    st.objects[i].placement.position[0] += d[0];
-                    st.objects[i].placement.position[1] += d[1];
-                    st.world[i] = Arc::new(st.objects[i].world_mesh());
-                } else if *p == Placed::NoRoom {
-                    no_room += 1;
-                }
-            }
-            no_room
-        };
+        }
+        let plates_before = self.st.borrow().plates.count();
+        let no_room = self.apply_arrange(placed, count);
+        let plates_now = self.st.borrow().plates.count();
         eprintln!(
-            "[nudl-gui] arrange {} of {count} object(s) in {:.0} ms (background)",
-            if some { "the selected" } else { "all" },
+            "[nudl-gui] arrange {moving} object(s) ({scope:?}) in {:.0} ms (background), {plates_now} plate(s)",
             t.elapsed().as_secs_f64() * 1000.0
         );
         if let Some(before) = before {
@@ -1072,16 +1250,19 @@ impl App {
         }
         let moved = self.slide_from(starts, None);
         if moved > 0 {
-            let n = self.st.borrow().selection.len();
-            self.ui.set_hint(
-                if some {
-                    fill(tr("Arranged {} selected object(s) around the others"), &[&n])
-                } else {
-                    fill(tr("Arranged {} object(s)"), &[&count])
-                }
-                .into(),
-            );
+            let mut text = match scope {
+                ArrangeScope::Selected => fill(tr("Arranged {} selected object(s) around the others"), &[&moving]),
+                ArrangeScope::Plate => fill(tr("Arranged {} object(s)"), &[&moving]),
+                ArrangeScope::All => fill(tr("Arranged {} object(s) on {} plate(s)"), &[&moving, &plates_now]),
+            };
+            if plates_now > plates_before {
+                text.push_str(&fill(tr(" ({} new plate(s))"), &[&(plates_now - plates_before)]));
+            }
+            self.ui.set_hint(text.into());
             self.clear_hint_later();
+        }
+        if scope == ArrangeScope::All {
+            self.frame_plates(true);
         }
         self.plate_changed();
     }
@@ -1234,11 +1415,16 @@ impl App {
 
     fn transform_edited(self: &Rc<Self>, field: &str, value: f64) {
         let lock = self.ui.get_scale_lock();
+        // X and Y are on the object's plate.
+        let at = {
+            let st = self.st.borrow();
+            st.selected().and_then(|i| st.plate_of(i)).map_or([0.0; 2], |p| st.layout().offset(p))
+        };
         self.edit_main(|o| {
             let p = &mut o.placement;
             match field {
-                "x" => p.position[0] = value,
-                "y" => p.position[1] = value,
+                "x" => p.position[0] = value + at[0],
+                "y" => p.position[1] = value + at[1],
                 "rx" | "ry" | "rz" => {
                     let mut e = nudl_model::euler_deg(&p.rotation);
                     let k = match field {
@@ -1295,49 +1481,42 @@ impl App {
         });
     }
 
-    /// After objects moved, turned, came or went: the list, the 3D view and
-    /// a new slice.
+    /// After objects moved, turned, came or went: the list, the 3D view, the
+    /// active plate's slice (kept when its plate did not change) and a new
+    /// one when it did.
     fn plate_changed(self: &Rc<Self>) {
         self.leave_sliced();
         self.st.borrow_mut().plate_gen += 1;
+        self.prune_results();
         self.refresh_scene();
         self.paint_plate_changed();
         self.upload_model();
-        {
-            let mut st = self.st.borrow_mut();
-            st.package = None;
-            st.layer_z.clear();
-        }
-        self.renderer.borrow_mut().clear_paths();
-        self.ui.set_layer_count(0);
-        if self.st.borrow().objects.is_empty() {
-            self.ui.set_show_paths(false);
-            self.ui.set_has_verdict(false);
-            self.ui.set_can_export(false);
-            self.ui.set_busy(false);
-            self.ui.set_time_text(SharedString::new());
-            self.ui.set_weight_text(SharedString::new());
-            self.ui.set_layers_text(SharedString::new());
-            self.latest.fetch_add(1, Ordering::AcqRel);
-        } else {
-            self.schedule_slice();
-        }
+        self.show_active_result();
+        self.schedule_slice();
         self.request_render();
     }
 
-    /// The object list, the transform fields and the plate's name.
+    /// A setting, the plate type or the filaments changed: every plate is
+    /// another slice.
+    fn settings_changed(self: &Rc<Self>) {
+        self.prune_results();
+        self.refresh_scene();
+        self.show_active_result();
+        self.schedule_slice();
+    }
+
+    /// The object list, the plates, the transform fields and the plate's
+    /// name.
     fn refresh_scene(&self) {
-        let (lo, hi) = self.bed_rect();
-        let top = self.max_height();
+        self.refresh_plate_rows();
         let st = self.st.borrow();
         let mut outside_count = 0;
         let rows: Vec<ObjectRow> = st
             .objects
             .iter()
-            .zip(&st.world)
             .enumerate()
-            .map(|(i, (o, w))| {
-                let out = outside(w, lo, hi, top);
+            .map(|(i, o)| {
+                let out = !st.printable(i);
                 outside_count += i32::from(out);
                 ObjectRow {
                     name: o.name.clone().into(),
@@ -1346,6 +1525,7 @@ impl App {
                     slot: i32::try_from(o.slot()).unwrap_or(0) + 1,
                     colour: slint_colour(&slot_colour(&st, o.slot())),
                     multi_part: o.slots().len() > 1,
+                    plate: st.plate_of(i).and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
                 }
             })
             .collect();
@@ -1354,8 +1534,27 @@ impl App {
         self.ui.set_has_model(!st.objects.is_empty() || st.sliced.is_some());
         self.ui.set_model_name(match &st.sliced {
             Some(stem) => format!("{stem}.gcode.3mf").into(),
-            None => plate_name(&st.objects).into(),
+            None => st.project.clone().filter(|_| st.plates.count() > 1).unwrap_or_else(|| plate_name(&st.objects)).into(),
         });
+        // The open sliced file's plates, for the switcher.
+        let sliced_rows: Vec<crate::PlateRow> = st
+            .sliced_plates
+            .iter()
+            .enumerate()
+            .map(|(i, p)| crate::PlateRow {
+                number: i32::try_from(p.number).unwrap_or(0),
+                name: p.name.clone().into(),
+                label: if p.name.is_empty() { fill(tr("Plate {}"), &[&p.number]).into() } else { p.name.clone().into() },
+                active: i == st.sliced_active,
+                status: if p.ok { 3 } else { 4 },
+                objects: 1,
+                detail: format!("{} · {:.1} g", hms(p.time_s), p.grams).into(),
+            })
+            .collect();
+        if st.sliced.is_some() {
+            self.ui.set_active_plate(i32::try_from(st.sliced_active).unwrap_or(0));
+            self.ui.set_plates(ModelRc::new(VecModel::from(sliced_rows)));
+        }
         self.ui
             .set_selected_index(st.selected().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
         self.ui.set_selected_count(i32::try_from(st.selection.len()).unwrap_or(0));
@@ -1372,8 +1571,10 @@ impl App {
             } else {
                 100.0
             };
-            self.ui.set_pos_x(o.placement.position[0] as f32);
-            self.ui.set_pos_y(o.placement.position[1] as f32);
+            // X and Y on the object's plate, as Bambu shows them.
+            let at = st.plate_of(i).map_or([0.0; 2], |p| st.layout().offset(p));
+            self.ui.set_pos_x((o.placement.position[0] - at[0]) as f32);
+            self.ui.set_pos_y((o.placement.position[1] - at[1]) as f32);
             self.ui.set_rot_x(e[0] as f32);
             self.ui.set_rot_y(e[1] as f32);
             self.ui.set_rot_z(e[2] as f32);
@@ -1388,17 +1589,25 @@ impl App {
         }
     }
 
-    /// Uploads the plate's objects to the 3D view, with their flags.
+    /// Hands the plate's objects to the 3D view: their placements and
+    /// flags (each mesh uploads once), the plates, the volumes.
     fn upload_model(&self) {
-        let (lo, hi) = self.bed_rect();
-        let top = self.max_height();
+        let t = Instant::now();
         let st = self.st.borrow();
-        if st.world.is_empty() {
+        let layout = st.layout();
+        let pitch = layout.pitch();
+        self.renderer.borrow_mut().set_plates(crate::render::PlateGrid {
+            pitch: [pitch[0] as f32, pitch[1] as f32],
+            count: u32::try_from(st.plates.count()).unwrap_or(1),
+            active: u32::try_from(st.plates.active).unwrap_or(0),
+        });
+        if st.world.is_empty() && st.tower.is_none() {
             self.renderer.borrow_mut().clear_model();
             return;
         }
         // Painting shows the paint, not the selection's wash.
         let painting = st.paint.is_some();
+        let several = st.plates.count() > 1;
         let ease = st.anim.as_ref().map(|a| {
             let t = (a.started.elapsed().as_secs_f32() / ANIM.as_secs_f32()).min(1.0);
             1.0 - (1.0 - t).powi(3)
@@ -1410,24 +1619,43 @@ impl App {
                 .find(|(j, _)| *j == i)
                 .map_or([0.0; 3], |(_, d)| [d[0] * (1.0 - e), d[1] * (1.0 - e), 0.0])
         };
-        let parts: Vec<(&sc_mesh_core::IndexedMesh, u8, [f32; 3])> = st
-            .world
+        let active = st.plates.active;
+        let tower_offset = layout.offset(active);
+        let tower_affine = [
+            [1.0, 0.0, 0.0, tower_offset[0] as f32],
+            [0.0, 1.0, 0.0, tower_offset[1] as f32],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let instances: Vec<crate::render::Instance<'_>> = st
+            .objects
             .iter()
+            .zip(&st.world)
             .enumerate()
-            .map(|(i, w)| {
+            .map(|(i, (o, w))| {
                 let mut flags = 0;
                 if !painting && st.selection.contains(&i) {
                     flags |= FLAG_SELECTED;
                 }
-                if outside(w, lo, hi, top) {
+                if !st.printable(i) {
                     flags |= FLAG_OUTSIDE;
                 }
-                (&w.mesh, flags, offset(i))
+                if several && st.plate_of(i) != Some(active) {
+                    flags |= FLAG_OTHER_PLATE;
+                }
+                crate::render::Instance {
+                    mesh: &o.mesh,
+                    affine: crate::geometry::instance_affine(o, w, offset(i)),
+                    color: crate::geometry::model_color(flags),
+                }
             })
-            .chain(st.tower.iter().map(|t| (t, 0, [0.0; 3])))
+            .chain(st.tower.iter().map(|t| crate::render::Instance {
+                mesh: t,
+                affine: tower_affine,
+                color: crate::geometry::model_color(0),
+            }))
             .collect();
-        let (vertices, indices) = crate::geometry::plate_mesh(&parts);
-        self.renderer.borrow_mut().set_model(&vertices, &indices);
+        let uploaded = self.renderer.borrow_mut().set_objects(&instances);
+        drop(instances);
         // Bambu's modifiers, negative and support volumes, see-through.
         let volumes: Vec<(sc_mesh_core::IndexedMesh, nudl_model::VolumeKind)> = st
             .objects
@@ -1442,16 +1670,29 @@ impl App {
         let refs: Vec<(&sc_mesh_core::IndexedMesh, nudl_model::VolumeKind)> = volumes.iter().map(|(m, k)| (m, *k)).collect();
         let (vertices, indices) = crate::geometry::volumes_mesh(&refs);
         self.renderer.borrow_mut().set_volumes(&vertices, &indices);
+        if uploaded > 0 || st.anim.is_none() && std::env::var_os("NUDL_UPLOAD_LOG").is_some() {
+            eprintln!(
+                "[nudl-gui] view: {} object(s), {uploaded} mesh(es) uploaded, {:.2} ms",
+                st.objects.len(),
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
     }
 
+    /// The camera on the active plate's objects (on the plate when it has
+    /// none).
     fn frame_plate(&self) {
         let st = self.st.borrow();
-        if st.world.is_empty() {
+        let on = st.objects_on(st.plates.active);
+        if on.is_empty() {
+            drop(st);
+            self.frame_plates(false);
             return;
         }
         let mut lo = [f64::MAX; 3];
         let mut hi = [f64::MIN; 3];
-        for w in &st.world {
+        for &i in &on {
+            let w = &st.world[i];
             for k in 0..3 {
                 lo[k] = lo[k].min(w.min[k]);
                 hi[k] = hi[k].max(w.max[k]);
@@ -1493,7 +1734,7 @@ impl App {
         self.ui.set_bambu_printer(nudl_profile::is_bambu_machine(&self.st.borrow().profiles[0]));
         let pts = self.st.borrow().profiles[0].points("printable_area");
         self.renderer.borrow_mut().set_bed(&pts);
-        self.refresh_plates();
+        self.refresh_bed_types();
         if self.st.borrow().world.is_empty() {
             let (lo, hi) = self.bed_rect();
             *self.camera.borrow_mut() = OrbitCamera::framing(
@@ -1506,7 +1747,7 @@ impl App {
     /// The plate picker: the plates the machine takes (the A1 mini has no
     /// Cool or Engineering Plate). The saved plate comes back when the
     /// machine takes it, else the first (Textured PEI, Bambu's default).
-    fn refresh_plates(&self) {
+    fn refresh_bed_types(&self) {
         let all = self.ui.global::<crate::Strings>().get_plates();
         let (names, index) = {
             let mut st = self.st.borrow_mut();
@@ -1526,7 +1767,7 @@ impl App {
                 vec![self.ui.global::<crate::Strings>().get_plate_own()]
             };
             let index = plates.iter().position(|b| *b == st.bed).unwrap_or(0);
-            st.plates = plates;
+            st.bed_types = plates;
             (names, index)
         };
         self.ui.set_plate_names(ModelRc::new(VecModel::from(names)));
@@ -1775,7 +2016,11 @@ impl App {
     /// ones in use do not (never on opening a model).
     fn choose_profile(self: &Rc<Self>, kind: Option<usize>, name: &str) {
         let k = kind.unwrap_or_else(|| self.st.borrow().browse_kind);
-        let old_center = self.bed_center();
+        let old_layout = self.st.borrow().layout();
+        let old_plates: Vec<Option<usize>> = {
+            let st = self.st.borrow();
+            (0..st.objects.len()).map(|i| st.plate_of(i)).collect()
+        };
         if let Err(e) = self.load_profile(k, name) {
             self.set_note(fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
             self.refresh_profiles();
@@ -1803,14 +2048,17 @@ impl App {
                 self.set_note(fill(tr("For {}: {}."), &[&name, &switched.join(tr(" and "))]));
             }
             // A bed of another size (A1 <-> A1 mini): the objects keep their
-            // place from the bed's centre.
-            let center = self.bed_center();
-            if center != old_center {
+            // place from their plate's centre (the plates move apart or
+            // together with the bed).
+            let layout = self.st.borrow().layout();
+            if layout != old_layout {
                 let mut guard = self.st.borrow_mut();
                 let st = &mut *guard;
-                for (o, w) in st.objects.iter_mut().zip(st.world.iter_mut()) {
-                    o.placement.position[0] += center[0] - old_center[0];
-                    o.placement.position[1] += center[1] - old_center[1];
+                for ((o, w), p) in st.objects.iter_mut().zip(st.world.iter_mut()).zip(&old_plates) {
+                    let p = p.unwrap_or(0);
+                    let (a, b) = (old_layout.centre(p), layout.centre(p));
+                    o.placement.position[0] += b[0] - a[0];
+                    o.placement.position[1] += b[1] - a[1];
                     *w = Arc::new(o.world_mesh());
                 }
             }
@@ -1820,7 +2068,7 @@ impl App {
         }
         self.refresh_profiles();
         self.refresh_settings();
-        self.schedule_slice();
+        self.settings_changed();
         self.request_render();
     }
 
@@ -1891,7 +2139,7 @@ impl App {
     fn overrides_changed(self: &Rc<Self>) {
         self.persist();
         self.refresh_settings();
-        self.schedule_slice();
+        self.settings_changed();
     }
 
     /// Sets `key` to `value`, or drops the override when that is the
@@ -1958,78 +2206,252 @@ impl App {
 
     // ---------- Slicing ----------
 
+    /// A change was made: after a short pause, the active plate slices
+    /// again if it has no slice for how it is now (with the plates "Slice
+    /// all" asked for).
     fn schedule_slice(self: &Rc<Self>) {
-        if self.st.borrow().objects.is_empty() {
+        if self.st.borrow().sliced.is_some() {
             return;
         }
-        let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let changed_at = Instant::now();
         // A slice for a paint change (for the log); any other change takes
         // it over.
         let from_paint = self.st.borrow_mut().paint_changed_at.take().is_some();
-        self.ui.set_busy(true);
-        self.ui.set_can_export(false);
+        let waiting = self.active_key().is_some_and(|k| !self.st.borrow().plates.results.contains_key(&k));
+        if waiting {
+            self.ui.set_busy(true);
+            self.ui.set_can_export(false);
+        }
         let weak = Rc::downgrade(self);
         self.debounce.start(slint::TimerMode::SingleShot, DEBOUNCE, move || {
-            let Some(app) = weak.upgrade() else { return };
-            let job = {
-                let st = app.st.borrow();
-                if st.world.is_empty() {
-                    return;
-                }
-                Job {
-                    generation,
-                    multi: app.multi_job(&st),
-                    meshes: st.world.clone(),
-                    support_paint: st.objects.iter().map(|o| o.support_paint.clone()).collect(),
-                    objects: st.objects.clone(),
-                    raw: app.effective(),
-                    bed: st.bed,
-                    name: plate_name(&st.objects),
-                    changed_at,
-                    from_paint,
-                }
-            };
-            let _ = app.jobs.send(job);
+            if let Some(app) = weak.upgrade() {
+                app.submit_slices_at(changed_at, from_paint);
+            }
         });
     }
 
-    fn on_outcome(self: &Rc<Self>, outcome: Outcome) {
-        let latest = self.latest.load(Ordering::Acquire);
-        match outcome {
-            Outcome::Preview(p) if p.generation == latest => {
+    /// Hands the slicer what to slice now, at once.
+    fn submit_slices(self: &Rc<Self>) {
+        self.submit_slices_at(Instant::now(), false);
+    }
+
+    /// The jobs: the active plate first when it has no slice, then the
+    /// plates "Slice all" asked for that have none yet.
+    fn submit_slices_at(self: &Rc<Self>, changed_at: Instant, from_paint: bool) {
+        let keys = self.plate_keys();
+        let raw = self.effective();
+        let jobs: Vec<Job> = {
+            let st = self.st.borrow();
+            let active = st.plates.active;
+            let layout = st.layout();
+            let order = std::iter::once(active).chain((0..st.plates.count()).filter(|&p| p != active));
+            order
+                .filter_map(|p| {
+                    let (key, _) = keys.get(p)?.as_ref()?;
+                    let wanted = (p == active && !st.plates.failed.contains_key(key)) || st.plates.requested.contains(key);
+                    if !wanted || st.plates.results.contains_key(key) {
+                        return None;
+                    }
+                    let on = st.printed_on(p);
+                    let objects: Vec<Object> = on.iter().map(|&i| st.objects[i].clone()).collect();
+                    Some(Job {
+                        key: *key,
+                        plate: p,
+                        plate_name: st.plates.list.get(p).map(|i| i.name.clone()).unwrap_or_default(),
+                        multi: self.multi_job(&st, &on),
+                        meshes: on.iter().map(|&i| st.world[i].clone()).collect(),
+                        name: plate_name(&objects),
+                        objects,
+                        offset: layout.offset(p),
+                        raw: raw.clone(),
+                        bed: st.bed,
+                        preview: p == active,
+                        changed_at,
+                        from_paint,
+                    })
+                })
+                .collect()
+        };
+        let n = jobs.len();
+        if n > 1 {
+            eprintln!("[nudl-gui] slicing {n} plate(s)");
+        }
+        self.slicer.submit(jobs);
+        self.refresh_plate_rows();
+        self.show_busy();
+    }
+
+    /// The result card's "slicing" for the active plate.
+    fn show_busy(&self) {
+        let busy = self.st.borrow().arranging
+            || self.st.borrow().filling
+            || self.active_key().is_some_and(|k| self.slicer.has(k) && !self.st.borrow().plates.results.contains_key(&k));
+        self.ui.set_busy(busy);
+    }
+
+    /// "Slice plate": the active plate again, after a failure, or now.
+    fn slice_active(self: &Rc<Self>) {
+        if let Some(k) = self.active_key() {
+            self.st.borrow_mut().plates.failed.remove(&k);
+        }
+        self.submit_slices();
+    }
+
+    /// Shows the active plate's slice (time, weight, verdict, toolpaths)
+    /// when it has one, else what is going on with it.
+    fn show_active_result(self: &Rc<Self>) {
+        if self.st.borrow().sliced.is_some() {
+            return;
+        }
+        let key = self.active_key();
+        let failed = key.and_then(|k| self.st.borrow().plates.failed.get(&k).cloned());
+        let shown = key.and_then(|k| {
+            let st = self.st.borrow();
+            st.plates.results.get(&k).map(|r| {
+                let o = &r.out;
+                (o.time_s, o.grams, o.changes, o.slot_grams.clone(), o.layers, o.ok, o.finding.clone(), o.layer_z.clone(), o.tower, o.package.clone(), o.plate)
+            })
+        });
+        let Some((time_s, grams, changes, slot_grams, layers, ok, finding, layer_z, tower, package, number)) = shown else {
+            self.renderer.borrow_mut().clear_paths();
+            self.ui.set_layer_count(0);
+            self.ui.set_time_text(SharedString::new());
+            self.ui.set_weight_text(SharedString::new());
+            self.ui.set_layers_text(SharedString::new());
+            self.ui.set_changes_text(SharedString::new());
+            self.ui.set_can_export(false);
+            match failed {
+                Some(message) => {
+                    self.ui.set_has_verdict(true);
+                    self.ui.set_verdict_ok(false);
+                    self.ui.set_verdict_detail(message.into());
+                }
+                None => self.ui.set_has_verdict(false),
+            }
+            let had_tower = self.st.borrow_mut().tower.take().is_some();
+            self.st.borrow_mut().layer_z.clear();
+            if had_tower {
+                self.upload_model();
+            }
+            if key.is_none() {
+                self.ui.set_show_paths(false);
+            }
+            self.show_busy();
+            self.request_render();
+            return;
+        };
+        let key = key.unwrap_or_default();
+        self.ui.set_time_text(hms(time_s).into());
+        self.ui.set_weight_text(format!("{grams:.1} g").into());
+        self.ui.set_changes_text(if changes > 0 {
+            let per: Vec<String> = slot_grams.iter().map(|(s, g)| format!("{}: {g:.1} g", s + 1)).collect();
+            fill(tr("{} filament changes · {}"), &[&changes, &per.join(" · ")]).into()
+        } else {
+            SharedString::new()
+        });
+        self.ui.set_layers_text(layers.to_string().into());
+        self.ui.set_has_verdict(true);
+        self.ui.set_verdict_ok(ok);
+        self.ui.set_verdict_detail(finding.into());
+        self.ui.set_can_export(true);
+        let tower = tower.map(|((x0, y0), (x1, y1), h)| Arc::new(crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h])));
+        let tower_changed = tower.is_some() || self.st.borrow().tower.is_some();
+        self.st.borrow_mut().tower = tower;
+        if tower_changed {
+            self.upload_model();
+        }
+        self.show_busy();
+        let shown_layers = layer_z.len();
+        self.st.borrow_mut().layer_z = layer_z;
+        let offset = {
+            let st = self.st.borrow();
+            st.layout().offset(st.plates.active)
+        };
+        self.renderer.borrow_mut().set_paths_offset(offset);
+        if self.renderer.borrow_mut().show_paths(key) {
+            self.set_layer_count(shown_layers);
+        } else if package.starts_with(b"PK") {
+            // Not on the GPU any more: rebuilt from its G-code, off the UI
+            // thread.
+            self.ui.set_layer_count(0);
+            std::thread::spawn(move || {
                 let t = Instant::now();
-                let tower = p.tower.map(|((x0, y0), (x1, y1), h)| crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h]));
-                let tower_changed = tower.is_some() != self.st.borrow().tower.is_some() || tower.is_some();
+                let preview = crate::sliced::plate_preview(&package, number + 1);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_app(|app| {
+                        let Some(p) = preview else { return };
+                        if app.active_key() != Some(key) {
+                            return;
+                        }
+                        eprintln!("[nudl-gui] preview of plate {} rebuilt from its G-code in {ms:.0} ms", number + 1);
+                        app.renderer.borrow_mut().set_paths(key, &p.vertices, &p.indices, &p.layer_starts);
+                        app.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                        app.request_render();
+                    });
+                });
+            });
+        }
+        self.update_layer_label();
+        self.request_render();
+    }
+
+    /// The layer slider for a preview of `n` layers (the range resets when
+    /// the count changes).
+    fn set_layer_count(&self, n: usize) {
+        let old = usize::try_from(self.ui.get_layer_count()).unwrap_or(0);
+        let count = i32::try_from(n).unwrap_or(0);
+        if old != n {
+            self.ui.set_layer_lo(0);
+            self.ui.set_layer_hi((count - 1).max(0));
+        }
+        self.ui.set_layer_count(count);
+    }
+
+    /// The notes a plate's slice brings (settings not applied, Bambu's
+    /// warnings, painted supports with supports off...).
+    fn show_told(&self, told: &slicer::Told) {
+        let mut notes = told.notes.clone();
+        if told.paint_supports_off {
+            notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
+        }
+        if told.volume_supports_off {
+            notes.push(self.ui.global::<crate::Strings>().get_volume_supports_off().to_string());
+        }
+        let manual = self.ui.global::<crate::Strings>().get_manual_unpainted().to_string();
+        if told.manual_unpainted {
+            notes.push(manual);
+        } else if self.st.borrow().note == manual {
+            // Painted since: the note no longer holds.
+            self.st.borrow_mut().note.clear();
+            self.ui.set_note(SharedString::new());
+        }
+        if !notes.is_empty() {
+            self.set_note(notes.join(" "));
+        }
+    }
+
+    fn on_outcome(self: &Rc<Self>, outcome: Outcome) {
+        match outcome {
+            Outcome::Preview(p) => {
+                if self.active_key() != Some(p.key) {
+                    return;
+                }
+                let t = Instant::now();
+                let offset = {
+                    let st = self.st.borrow();
+                    st.layout().offset(st.plates.active)
+                };
+                self.renderer.borrow_mut().set_paths_offset(offset);
+                self.renderer
+                    .borrow_mut()
+                    .set_paths(p.key, &p.vertices, &p.indices, &p.layer_starts);
+                self.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                let tower = p.tower.map(|((x0, y0), (x1, y1), h)| Arc::new(crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h])));
+                let tower_changed = tower.is_some() || self.st.borrow().tower.is_some();
                 self.st.borrow_mut().tower = tower;
                 if tower_changed {
                     self.upload_model();
-                }
-                let n = p.layer_starts.len().saturating_sub(1);
-                self.renderer
-                    .borrow_mut()
-                    .set_paths(&p.vertices, &p.indices, p.layer_starts.clone());
-                let old = usize::try_from(self.ui.get_layer_count()).unwrap_or(0);
-                let count = i32::try_from(n).unwrap_or(0);
-                if old != n {
-                    self.ui.set_layer_lo(0);
-                    self.ui.set_layer_hi((count - 1).max(0));
-                }
-                self.ui.set_layer_count(count);
-                let mut notes = p.notes.clone();
-                if p.paint_supports_off {
-                    notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
-                }
-                if p.volume_supports_off {
-                    notes.push(self.ui.global::<crate::Strings>().get_volume_supports_off().to_string());
-                }
-                let manual = self.ui.global::<crate::Strings>().get_manual_unpainted().to_string();
-                if p.manual_unpainted {
-                    notes.push(manual);
-                } else if self.st.borrow().note == manual {
-                    // Painted since: the note no longer holds.
-                    self.st.borrow_mut().note.clear();
-                    self.ui.set_note(SharedString::new());
                 }
                 if p.from_paint {
                     eprintln!(
@@ -2039,14 +2461,13 @@ impl App {
                         p.slice_ms
                     );
                 }
-                if !notes.is_empty() {
-                    self.set_note(notes.join(" "));
-                }
+                self.show_told(&p.told);
                 self.st.borrow_mut().layer_z = p.layer_z;
                 self.update_layer_label();
                 self.request_render();
+                let (n, bytes) = self.renderer.borrow().preview_memory();
                 eprintln!(
-                    "[nudl-gui] change → preview {:.0} ms (debounce {} ms, merge {:.0} ms, slice {:.0} ms, preview mesh {:.0} ms, upload {:.0} ms; {} segments)",
+                    "[nudl-gui] change → preview {:.0} ms (debounce {} ms, merge {:.0} ms, slice {:.0} ms, preview mesh {:.0} ms, upload {:.0} ms; {} segments; {n} preview(s) on the GPU, {:.0} MB)",
                     p.changed_at.elapsed().as_secs_f64() * 1000.0,
                     DEBOUNCE.as_millis(),
                     p.merge_ms,
@@ -2054,6 +2475,7 @@ impl App {
                     p.build_ms,
                     t.elapsed().as_secs_f64() * 1000.0,
                     p.indices.len() / 18,
+                    bytes as f64 / 1e6,
                 );
                 if let Some(t0) = self.st.borrow_mut().opened_at.take() {
                     eprintln!(
@@ -2062,40 +2484,44 @@ impl App {
                     );
                 }
             }
-            Outcome::Exported(e) if e.generation == latest => {
-                self.ui.set_busy(false);
-                self.ui.set_time_text(hms(e.time_s).into());
-                self.ui.set_weight_text(format!("{:.1} g", e.grams).into());
-                self.ui.set_changes_text(if e.changes > 0 {
-                    let per: Vec<String> = e.slot_grams.iter().map(|(s, g)| format!("{}: {g:.1} g", s + 1)).collect();
-                    fill(tr("{} filament changes · {}"), &[&e.changes, &per.join(" · ")]).into()
-                } else {
-                    SharedString::new()
-                });
-                self.ui.set_layers_text(e.layers.to_string().into());
-                self.ui.set_has_verdict(true);
-                self.ui.set_verdict_ok(e.ok);
-                self.ui.set_verdict_detail(e.finding.clone().into());
-                self.ui.set_can_export(true);
-                self.st.borrow_mut().package = Some((e.generation, e.package.clone()));
+            Outcome::Exported(e) => {
+                let active = self.active_key() == Some(e.key);
                 eprintln!(
-                    "[nudl-gui] export {:.0} ms, check {:.0} ms: {}",
+                    "[nudl-gui] plate {} sliced: slice {:.0} ms, export {:.0} ms, check {:.0} ms: {}",
+                    e.plate + 1,
+                    e.slice_ms,
                     e.export_ms,
                     e.check_ms,
                     if e.ok { "OK to print" } else { "DO NOT PRINT" }
                 );
-                self.maybe_start_screenshots();
-                self.shot_slice_done();
-                self.maybe_export();
+                if !active && !e.told.notes.is_empty() {
+                    eprintln!("[nudl-gui] plate {}: {}", e.plate + 1, e.told.notes.join(" "));
+                }
+                self.keep_result(e);
+                if active {
+                    self.show_active_result();
+                    self.maybe_start_screenshots();
+                    self.shot_slice_done();
+                    self.maybe_export();
+                }
+                self.refresh_plate_rows();
+                self.export_all_when_ready();
+                self.show_busy();
+                self.shot_plates_done();
             }
-            Outcome::Failed { generation, message } if generation == latest => {
-                self.shot_slice_done();
-                self.ui.set_busy(false);
-                self.ui.set_has_verdict(true);
-                self.ui.set_verdict_ok(false);
-                self.ui.set_verdict_detail(message.into());
+            Outcome::Failed { key, message } => {
+                self.st.borrow_mut().plates.failed.insert(key, message.clone());
+                self.st.borrow_mut().plates.requested.remove(&key);
+                if self.active_key() == Some(key) {
+                    self.shot_slice_done();
+                    self.ui.set_has_verdict(true);
+                    self.ui.set_verdict_ok(false);
+                    self.ui.set_verdict_detail(message.into());
+                }
+                self.refresh_plate_rows();
+                self.export_all_when_ready();
+                self.show_busy();
             }
-            _ => {}
         }
     }
 
@@ -2114,7 +2540,6 @@ impl App {
         let _ = slint::quit_event_loop();
     }
 
-    /// The current package and the name to give it, if it is up to date.
     /// The printer model the current package is for: the opened file's, or
     /// the machine profile's.
     fn package_printer_model(&self) -> Option<String> {
@@ -2169,28 +2594,163 @@ impl App {
         self.current_output().filter(|(b, _)| b.starts_with(b"PK"))
     }
 
-    /// The current output, a `.gcode.3mf` or (another vendor's printer) a
-    /// plain `.gcode`, and its stem, if it is up to date.
-    fn current_output(&self) -> Option<(Arc<Vec<u8>>, String)> {
+    /// The project's name for its files: the file it was opened from, else
+    /// its objects'.
+    fn project_stem(&self) -> String {
         let st = self.st.borrow();
-        let (generation, bytes) = st.package.clone()?;
-        if generation != self.latest.load(Ordering::Acquire) {
-            return None;
+        let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
+        Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned()
+    }
+
+    /// The active plate's output, a `.gcode.3mf` (laid out as Bambu exports
+    /// one plate of a project: its files numbered as the plate, every plate
+    /// listed) or, for another vendor's printer, a plain `.gcode`, and its
+    /// stem, if it is up to date.
+    fn current_output(&self) -> Option<(Arc<Vec<u8>>, String)> {
+        {
+            let st = self.st.borrow();
+            if let (Some(stem), Some(bytes)) = (&st.sliced, &st.sliced_package) {
+                return Some((bytes.clone(), stem.clone()));
+            }
         }
-        if let Some(stem) = &st.sliced {
-            return Some((bytes, stem.clone()));
+        let (bytes, number, info) = {
+            let r = self.active_result()?;
+            (r.out.package.clone(), r.out.plate, r.out.info.clone())
+        };
+        let st = self.st.borrow();
+        let active = st.plates.active;
+        let on: Vec<Object> = st.objects_on(active).into_iter().map(|i| st.objects[i].clone()).collect();
+        let several = st.plates.count() > 1;
+        let base = if several { self.project_stem_of(&st) } else { String::new() };
+        let objects_stem = Path::new(&plate_name(&on)).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned();
+        let stem = if several {
+            format!("{base} - {}", plates::plate_label(&st.plates.list[active], active))
+        } else {
+            objects_stem
+        };
+        if !bytes.starts_with(b"PK") || (!several && number == active) {
+            return Some((bytes, stem));
         }
-        let stem = Path::new(&plate_name(&st.objects))
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("model")
-            .to_owned();
-        Some((bytes, stem))
+        // Renumbered, and every plate listed, as Bambu exports plate n.
+        let names: Vec<String> = st.plates.list.iter().map(|p| p.name.clone()).collect();
+        let plates: Vec<nudl_gcode::export::MergePlate<'_>> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| nudl_gcode::export::MergePlate {
+                plate: i + 1,
+                name,
+                sliced: (i == active).then_some((bytes.as_slice(), &info)),
+            })
+            .collect();
+        match nudl_gcode::export::merge_packages(&plates) {
+            Ok(merged) => Some((Arc::new(merged), stem)),
+            Err(e) => {
+                eprintln!("[nudl-gui] cannot renumber the plate's package: {e}");
+                Some((bytes, stem))
+            }
+        }
+    }
+
+    fn project_stem_of(&self, st: &State) -> String {
+        let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
+        Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned()
     }
 
     fn export(&self) {
         let Some((bytes, stem)) = self.current_output() else { return };
         if let Some(note) = crate::platform::save_package(&bytes, &output_name(&bytes, &stem)) {
+            self.set_note(note);
+        }
+    }
+
+    /// "Export all plates": one `.gcode.3mf` of every plate, as Bambu's
+    /// export all (another vendor's printer: a `.gcode` per plate); the
+    /// plates not sliced yet slice first, then it saves.
+    fn export_all(self: &Rc<Self>) {
+        if self.st.borrow().sliced.is_some() {
+            self.export();
+            return;
+        }
+        self.st.borrow_mut().export_all_pending = true;
+        self.slice_all();
+        self.export_all_when_ready();
+    }
+
+    /// Saves "Export all" once every plate with something to print is
+    /// sliced (or failed: those are left out, and said).
+    fn export_all_when_ready(self: &Rc<Self>) {
+        if !self.st.borrow().export_all_pending {
+            return;
+        }
+        let keys = self.plate_keys();
+        let statuses = self.plate_statuses(&keys);
+        if statuses.iter().any(|s| matches!(s, plates::Status::Slicing | plates::Status::Stale)) {
+            return;
+        }
+        self.st.borrow_mut().export_all_pending = false;
+        type Part = (usize, String, Option<(Arc<Vec<u8>>, nudl_gcode::export::SliceInfo)>);
+        let parts: Vec<Part> = {
+            let st = self.st.borrow();
+            st.plates
+                .list
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let r = keys[i].as_ref().and_then(|(k, _)| st.plates.results.get(k));
+                    (i, p.name.clone(), r.map(|r| (r.out.package.clone(), r.out.info.clone())))
+                })
+                .collect()
+        };
+        let failed = statuses.iter().filter(|s| **s == plates::Status::Failed).count();
+        if parts.iter().all(|p| p.2.is_none()) {
+            self.set_note(tr("Nothing to export: no plate has anything to print.").into());
+            return;
+        }
+        let stem = self.project_stem();
+        let bambu = parts.iter().filter_map(|p| p.2.as_ref()).all(|(b, _)| b.starts_with(b"PK"));
+        let t = Instant::now();
+        let note = if bambu {
+            let plates: Vec<nudl_gcode::export::MergePlate<'_>> = parts
+                .iter()
+                .map(|(i, name, sliced)| nudl_gcode::export::MergePlate {
+                    plate: i + 1,
+                    name,
+                    sliced: sliced.as_ref().map(|(b, info)| (b.as_slice(), info)),
+                })
+                .collect();
+            match nudl_gcode::export::merge_packages(&plates) {
+                Ok(bytes) => {
+                    eprintln!(
+                        "[nudl-gui] export all: {} plate(s) in one package, {} KB, merged in {:.0} ms",
+                        plates.iter().filter(|p| p.sliced.is_some()).count(),
+                        bytes.len() / 1024,
+                        t.elapsed().as_secs_f64() * 1000.0
+                    );
+                    match self.st.borrow_mut().export_all_path.take() {
+                        Some(path) => {
+                            let check = nudl_check::check_bytes(&bytes).map(|r| (r.passes(), r.plates.len(), r.count(nudl_check::Severity::Error)));
+                            eprintln!("[nudl-gui] export all: wrote {} ({check:?}: passes, plates checked, errors)", path.display());
+                            std::fs::write(&path, &bytes).err().map(|e| e.to_string())
+                        }
+                        None => crate::platform::save_package(&bytes, &format!("{stem}.gcode.3mf")),
+                    }
+                }
+                Err(e) => Some(fill(tr("Could not save: {}"), &[&e])),
+            }
+        } else {
+            let files: Vec<(String, Arc<Vec<u8>>)> = parts
+                .iter()
+                .filter_map(|(i, name, sliced)| {
+                    let label = plates::plate_label(&PlateInfo { name: name.clone(), ..PlateInfo::default() }, *i);
+                    sliced.as_ref().map(|(b, _)| (format!("{stem} - {label}.gcode"), b.clone()))
+                })
+                .collect();
+            crate::platform::save_files(&files)
+        };
+        if let Some(mut note) = note {
+            if failed > 0 {
+                note.push_str(&fill(tr(" {} plate(s) could not be sliced and were left out."), &[&failed]));
+            }
             self.set_note(note);
         }
     }
@@ -2201,6 +2761,18 @@ impl App {
         if let Some(note) = crate::platform::share_package(&bytes, &output_name(&bytes, &stem)) {
             self.set_note(note);
         }
+    }
+
+    /// A plate picked in the list, the view's chips or the strip: it
+    /// becomes the active one (of the open sliced file, its plate shows).
+    fn plate_clicked(self: &Rc<Self>, p: usize) {
+        if self.st.borrow().sliced.is_some() {
+            if p != self.st.borrow().sliced_active {
+                self.sliced_plate_picked(p);
+            }
+            return;
+        }
+        self.set_active_plate(p);
     }
 
     // ---------- The printer ----------
@@ -2329,6 +2901,7 @@ impl App {
             flow_calibration: self.ui.get_opt_flow_cali(),
             vibration_calibration: self.ui.get_opt_vibration(),
             timelapse: self.ui.get_opt_timelapse(),
+            plate: send_plate(),
         };
         self.ui.set_send_busy(true);
         self.ui.set_send_progress(0.0);
@@ -2507,6 +3080,13 @@ impl App {
                 });
                 return;
             }
+            // A press on an object makes its plate the active one.
+            if let Some((i, _, _)) = hit {
+                let p = self.st.borrow().plate_of(i);
+                if let Some(p) = p.filter(|&p| p != self.st.borrow().plates.active) {
+                    self.set_active_plate(p);
+                }
+            }
             // A press on a selected object moves the whole selection; on
             // the desktop a press on another object selects it alone first.
             let on_selection = hit.is_some_and(|(i, _, _)| self.st.borrow().selection.contains(&i));
@@ -2576,13 +3156,25 @@ impl App {
                     self.toggle_selected(i);
                 }
             }
-            // The phone: a tap selects what is under it, or nothing.
-            Some(Drag::View { moved: false, tap: Some(hit), .. }) => self.phone_tap(hit),
-            // A click on the empty plate drops the selection.
-            Some(Drag::View { button: 0, moved: false, .. })
-                if !self.ui.get_show_paths() && !self.painting() && !self.st.borrow().selection.is_empty() =>
-            {
-                self.select(None);
+            // The phone: a tap selects what is under it, or nothing; a tap
+            // on another plate's floor makes it the active one.
+            Some(Drag::View { moved: false, tap: Some(hit), x, y, .. }) => {
+                if hit.is_none()
+                    && let Some(p) = self.plate_under(x, y)
+                {
+                    self.set_active_plate(p);
+                }
+                self.phone_tap(hit);
+            }
+            // A click on the empty plate drops the selection; on another
+            // plate's floor it makes that plate the active one.
+            Some(Drag::View { button: 0, moved: false, x, y, .. }) if !self.ui.get_show_paths() && !self.painting() => {
+                if let Some(p) = self.plate_under(x, y) {
+                    self.set_active_plate(p);
+                }
+                if !self.st.borrow().selection.is_empty() {
+                    self.select(None);
+                }
             }
             _ => {}
         }
@@ -2693,10 +3285,13 @@ impl App {
     fn maybe_start_screenshots(self: &Rc<Self>) {
         let start = self.shots.borrow().as_ref().is_some_and(|s| s.step == 0);
         if start {
-            if let Some(s) = self.shots.borrow_mut().as_mut()
-                && s.only_paint
-            {
-                s.step = PAINT_SHOTS;
+            if let Some(s) = self.shots.borrow_mut().as_mut() {
+                if s.only_paint {
+                    s.step = PAINT_SHOTS;
+                }
+                if s.only_plates {
+                    s.step = PLATE_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -2710,6 +3305,22 @@ impl App {
         let _ = std::fs::create_dir_all(dir);
         if std::fs::write(&path, &*bytes).is_ok() {
             self.open(path, true);
+        }
+    }
+
+    /// A plate was sliced: a step waiting for every plate goes on once
+    /// none is left.
+    fn shot_plates_done(self: &Rc<Self>) {
+        if !self.shots.borrow().as_ref().is_some_and(|s| s.wait_all) {
+            return;
+        }
+        let keys = self.plate_keys();
+        let left = self.plate_statuses(&keys).iter().any(|s| matches!(s, plates::Status::Slicing | plates::Status::Stale));
+        if !left {
+            if let Some(s) = self.shots.borrow_mut().as_mut() {
+                s.wait_all = false;
+            }
+            self.next_shot(Duration::from_millis(700));
         }
     }
 
@@ -2937,7 +3548,14 @@ impl App {
             }
             16 => {
                 save("sliced-left.png");
-                let _ = slint::quit_event_loop();
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.step = PLATE_SHOTS;
+                }
+                self.next_shot(Duration::from_millis(300));
+                return;
+            }
+            PLATE_SHOTS.. => {
+                self.plate_shot(step, &dir, &save);
                 return;
             }
             _ => return,
@@ -2955,6 +3573,106 @@ impl App {
 }
 
 impl App {
+    /// The plate shots, desktop or phone (see `app/plate_shots.rs`).
+    fn plate_shot(self: &Rc<Self>, step: u32, dir: &Path, save: &dyn Fn(&str)) {
+        let phone = self.ui.get_phone();
+        // `None`: wait for every plate to be sliced.
+        let mut wait = Some(Duration::from_millis(700));
+        match step - PLATE_SHOTS {
+            0 => {
+                // From a model view of one plate: three plates of it.
+                self.paint_leave();
+                self.ui.set_show_paths(false);
+                self.ui.set_phone_object_sheet(false);
+                self.shot_three_plates();
+                wait = None;
+            }
+            1 => {
+                self.frame_plates(true);
+                self.request_render();
+            }
+            2 => {
+                save(if phone { "phone-plates.png" } else { "plates.png" });
+                if phone {
+                    self.ui.set_phone_plate_sheet(true);
+                } else {
+                    self.shot_move_across();
+                }
+            }
+            3 => {
+                if phone {
+                    save("phone-plate-sheet.png");
+                    self.ui.set_phone_plate_sheet(false);
+                }
+                // The toolpaths of the active plate, with the switcher.
+                self.ui.set_show_paths(true);
+                self.ui.set_layer_lo(0);
+                self.ui.set_layer_hi((self.ui.get_layer_count() - 1).max(0));
+                self.update_layer_label();
+                self.frame_plate();
+                self.request_render();
+            }
+            4 => {
+                save(if phone { "phone-plates-paths.png" } else { "plates-paths.png" });
+                // Another plate's toolpaths: kept on the GPU or rebuilt from
+                // its G-code.
+                let t = Instant::now();
+                self.plate_clicked(2);
+                eprintln!("[nudl-gui] plates: plate 3's toolpaths asked for in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+                self.frame_plate();
+                wait = Some(Duration::from_millis(1500));
+            }
+            5 => {
+                save(if phone { "phone-plates-paths-3.png" } else { "plates-paths-3.png" });
+                let (n, bytes) = self.renderer.borrow().preview_memory();
+                let packages: usize = self.st.borrow().plates.results.values().map(|r| r.out.package.len()).sum();
+                eprintln!(
+                    "[nudl-gui] plates: {n} preview(s) on the GPU ({:.1} MB), {} slice(s) kept ({:.1} MB of packages)",
+                    bytes as f64 / 1e6,
+                    self.st.borrow().plates.results.len(),
+                    packages as f64 / 1e6
+                );
+                if phone {
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                self.ui.set_show_paths(false);
+                self.shot_export_all(&dir.join("plates.gcode.3mf"));
+                self.shot_save_plates(dir.join("plates.3mf"));
+            }
+            6 => {
+                // Frame time from 1 to 32 plates of 10 objects.
+                self.shot_bench_view(1, 10);
+                self.shot_bench_view(32, 10);
+                // The same objects on one plate: what plates cost apart from
+                // what stands on them.
+                self.shot_bench_view(1, 320);
+                // The package of several plates, opened as it is.
+                self.open(dir.join("plates.gcode.3mf"), true);
+                wait = Some(Duration::from_millis(2500));
+            }
+            7 => {
+                save("plates-sliced.png");
+                self.plate_clicked(1);
+                wait = Some(Duration::from_millis(1500));
+            }
+            8 => {
+                save("plates-sliced-2.png");
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            _ => return,
+        }
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.step += 1;
+            s.wait_all = wait.is_none();
+        }
+        match wait {
+            Some(w) => self.next_shot(w),
+            None => self.shot_plates_done(),
+        }
+    }
+
     /// The phone layout's screenshots (`--phone --screenshot <dir>`): its
     /// Ajustes tab, the toolpaths, Perfiles, Impresoras, then editing the
     /// plate by touch: an object selected (handle, actions, the bed's
@@ -3104,7 +3822,16 @@ impl App {
             22 => {
                 save("phone-scan-denied.png");
                 crate::scan::demo(4);
-                let _ = slint::quit_event_loop();
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.step = PLATE_SHOTS;
+                }
+                self.ui.set_phone_tab(0);
+                self.next_shot(Duration::from_millis(300));
+                return;
+            }
+            PLATE_SHOTS.. => {
+                let dir = self.shots.borrow().as_ref().map(|s| s.dir.clone()).unwrap_or_default();
+                self.plate_shot(step, &dir, save);
                 return;
             }
             _ => return,
@@ -3119,18 +3846,31 @@ impl App {
     }
 }
 
+/// A model opened on the loading thread: its objects with their meshes in
+/// bed space, its plates.
+struct LoadedProject {
+    objects: Vec<Object>,
+    world: Vec<Arc<WorldMesh>>,
+    plates: Vec<PlateInfo>,
+    /// What the loader tells about what it left out.
+    notes: Vec<String>,
+    /// Each object stands where the file has it, on its plate.
+    placed: bool,
+}
+
 /// What a file opened as.
 enum Opened {
     /// A model's objects, and what the loader tells about them.
-    Model(Vec<Object>, Vec<String>),
+    Model(Box<LoadedProject>),
     /// A sliced package (`.gcode.3mf`), opened as it is.
     Sliced(Box<crate::sliced::SlicedFile>),
 }
 
-/// Opens `path` off the UI thread: a model's objects, or a sliced package
+/// Opens `path` off the UI thread: a model's objects (a project's plates
+/// with them; one plate's objects centred on `center`), or a sliced package
 /// (by its name, or a 3MF with no model that holds a plate G-code). Errors
-/// are in Spanish, for the note.
-fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
+/// are in the interface's language, for the note.
+fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64; 2]) -> Result<Opened, String> {
     // A mesh with errors goes to Caliper first when it is installed (as in
     // Breadslicer; nothing on Android).
     nudl_model::use_caliper(true);
@@ -3139,8 +3879,28 @@ fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         return sliced(bytes);
     }
-    match nudl_model::load_objects_noted(path, center) {
-        Ok((objects, notes)) => Ok(Opened::Model(objects, notes)),
+    match nudl_model::plates::load_project(path, layout) {
+        Ok(p) => {
+            let mut objects = p.objects;
+            // One plate's objects, centred on the active plate.
+            if !p.placed {
+                let c = layout.centre(0);
+                for o in &mut objects {
+                    o.placement.position[0] += center[0] - c[0];
+                    o.placement.position[1] += center[1] - c[1];
+                }
+            }
+            // The bed-space meshes here, not on the UI thread.
+            use rayon::prelude::*;
+            let world: Vec<Arc<WorldMesh>> = objects.par_iter().map(|o| Arc::new(o.world_mesh())).collect();
+            Ok(Opened::Model(Box::new(LoadedProject {
+                objects,
+                world,
+                plates: p.plates,
+                notes: p.notes,
+                placed: p.placed,
+            })))
+        }
         Err(e) => {
             if nudl_model::is_project_file(path)
                 && let Ok(bytes) = std::fs::read(path)
@@ -3191,20 +3951,22 @@ fn arrange_params(lo: [f64; 2], hi: [f64; 2]) -> ArrangeParams {
     }
 }
 
-/// Whether an object is off the printable area or too tall.
-fn outside(w: &WorldMesh, lo: [f64; 2], hi: [f64; 2], top: f64) -> bool {
-    let tol = 0.01;
-    w.min[0] < lo[0] - tol || w.min[1] < lo[1] - tol || w.max[0] > hi[0] + tol || w.max[1] > hi[1] + tol || w.max[2] > top + tol
+/// What an arrange takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrangeScope {
+    /// The selection, onto the active plate around the rest.
+    Selected,
+    /// The active plate's objects.
+    Plate,
+    /// Every plate's (Bambu's arrange all).
+    All,
 }
 
-/// The plate's name: its object's, or the first one's with the count.
-fn plate_name(objects: &[Object]) -> String {
-    match objects {
-        [] => String::new(),
-        [o] => o.name.clone(),
-        [o, rest @ ..] => format!("{} +{}", o.name, rest.len()),
-    }
-}
+/// The preview keys of an open sliced file's plates (plate keys are hashes
+/// of what plates hold: these stay clear of them).
+const SLICED_KEY: u64 = 0xF000_0000_0000_0000;
+
+use crate::slicer::plate_name;
 
 fn hms(s: f64) -> String {
     let s = s.round() as u64;
@@ -3254,8 +4016,9 @@ impl App {
         v
     }
 
-    /// The worker's multi-filament part: `None` with one slot.
-    fn multi_job(&self, st: &State) -> Option<slicer::MultiJob> {
+    /// The worker's multi-filament part for objects `on` (a plate's): `None`
+    /// with one slot.
+    fn multi_job(&self, st: &State, on: &[usize]) -> Option<slicer::MultiJob> {
         // Filament changes (the AMS, colour by height) are Bambu's: another
         // vendor's printer prints the first filament.
         if st.extra_slots.is_empty() || !nudl_profile::is_bambu_machine(&st.profiles[0]) {
@@ -3285,7 +4048,7 @@ impl App {
         Some(slicer::MultiJob {
             slot_raws,
             flush: set.flush_matrix(&slots),
-            runs: st.objects.iter().map(|o| o.filaments.clone()).collect(),
+            runs: on.iter().map(|&i| st.objects[i].filaments.clone()).collect(),
             colours,
             by_filament: st.by_filament,
             height_changes: st
@@ -3336,8 +4099,7 @@ impl App {
         self.ui.set_colour_by_filament(self.st.borrow().by_filament);
         self.persist();
         self.refresh_slots();
-        self.refresh_scene();
-        self.schedule_slice();
+        self.settings_changed();
     }
 
     /// Adds a slot with the same filament as slot 1, in the next palette
@@ -3419,14 +4181,18 @@ impl App {
             let next = (o.slot() + 1) % n;
             o.set_filament(next);
         }
-        self.refresh_scene();
-        self.schedule_slice();
+        self.plate_changed();
     }
 
-    /// With several filaments, the prime tower's place as a fixed item for
-    /// arrange (Bambu keeps objects off it): at `wipe_tower_x/y`, its width
-    /// at most `prime_tower_width` plus its brim.
-    fn tower_item(&self, st: &State) -> Option<ArrangeItem> {
+    /// With several filaments, the active plate's prime tower as a fixed
+    /// item for arrange (Bambu keeps objects off it).
+    fn tower_item(&self, st: &State) -> Option<nudl_model::ArrangeItem> {
+        self.tower_item_on(st, st.plates.active)
+    }
+
+    /// Plate `p`'s prime tower, with several filaments: at `wipe_tower_x/y`
+    /// on the plate, its width at most `prime_tower_width` plus its brim.
+    fn tower_item_on(&self, st: &State, p: usize) -> Option<nudl_model::ArrangeItem> {
         if st.extra_slots.is_empty() {
             return None;
         }
@@ -3434,9 +4200,10 @@ impl App {
         if !raw.bool_or("enable_prime_tower", true) {
             return None;
         }
-        let (x, y) = (raw.f64_or("wipe_tower_x", 15.0), raw.f64_or("wipe_tower_y", 220.0));
+        let o = st.layout().offset(p);
+        let (x, y) = (raw.f64_or("wipe_tower_x", 15.0) + o[0], raw.f64_or("wipe_tower_y", 220.0) + o[1]);
         let w = raw.f64_or("prime_tower_width", 35.0) + 2.0 * raw.f64_or("prime_tower_brim_width", 3.0);
-        Some(ArrangeItem {
+        Some(nudl_model::ArrangeItem {
             footprint: vec![[x, y], [x + w, y], [x + w, y + w], [x, y + w]],
             fixed: true,
         })

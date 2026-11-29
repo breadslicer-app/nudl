@@ -22,6 +22,9 @@ pub(crate) struct Before {
     pub flow_calibration: bool,
     pub vibration_calibration: bool,
     pub timelapse: bool,
+    /// Which plate of a package of several (1-based; `None`: its only or
+    /// first one).
+    pub plate: Option<u32>,
 }
 
 /// A printer on the LAN (its access code is never logged: `Debug` hides it).
@@ -91,6 +94,7 @@ pub(crate) fn send(
         flow_calibration: before.flow_calibration,
         vibration_calibration: before.vibration_calibration,
         timelapse: before.timelapse,
+        plate: before.plate,
         ..JobOptions::default()
     };
     let sent = nudl_send::send(printer, bytes, file_name, &opts, |done, total| {
@@ -121,6 +125,7 @@ fn send_via_bridge(
         vibration_calibration: before.vibration_calibration,
         timelapse: before.timelapse,
         task_name: None,
+        plate: before.plate,
     };
     let res = client.print(&printer.serial, file_name, bytes, &options, false, |stage, done, total| {
         if stage == PrintStage::Uploading && total > 0 {

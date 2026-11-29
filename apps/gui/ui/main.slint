@@ -14,9 +14,10 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
+import { NameEdit, PhonePlateSheet, PhonePlateStrip, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Language, PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Scan, Strings, Updater }
+export { Language, PcPair, PairedDevice, PlateRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -38,6 +39,17 @@ export struct ObjectRow {
     slot: int,
     colour: color,
     multi-part: bool,
+    // Its plate (0-based; -1: on none).
+    plate: int,
+}
+
+// A plate's name over the 3D view, at its back left corner.
+export struct PlateLabel {
+    x: length,
+    y: length,
+    label: string,
+    number: int,
+    active: bool,
 }
 
 // One AMS slot of the FILAMENTOS section.
@@ -228,6 +240,75 @@ component TransformRow inherits NumberField {
     decimals: 2;
 }
 
+// An object of the list: its filament, its name, a warning when it is
+// off its plate.
+component SceneObjectRow inherits Rectangle {
+    in property <ObjectRow> o;
+    in property <int> i;
+    in property <length> indent;
+    in property <bool> show-slot;
+    callback clicked(bool, bool);
+    callback slot-cycle();
+
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: root.o.selected ? Theme.hover : obj-touch.has-hover ? Theme.raised : transparent;
+    if root.o.selected: Rectangle {
+        x: root.indent;
+        y: 6px;
+        width: 2px;
+        height: parent.height - 12px;
+        background: Theme.selection;
+    }
+    obj-touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left && self.has-hover) {
+                root.clicked(ev.modifiers.shift, ev.modifiers.control);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px + root.indent;
+        padding-right: 6px;
+        spacing: 6px;
+        if root.show-slot: Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-sm;
+            background: root.o.colour;
+            border-width: 1px;
+            border-color: slot-touch.has-hover ? Theme.text : Theme.border-strong;
+            Text {
+                text: root.o.multi-part ? "+" : root.o.slot;
+                font-size: 9px;
+                font-weight: 700;
+                color: (root.o.colour.red * 0.3 + root.o.colour.green * 0.59 + root.o.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            slot-touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.slot-cycle(); }
+            }
+        }
+        Text {
+            text: root.o.name;
+            color: root.o.selected ? Theme.text : Theme.text-soft;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.o.outside: Icon {
+            commands: Icons.warning;
+            size: 13px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.warning;
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: Strings.app-title;
     // The taskbar's and the title bar's icon (packaging/windows/nudl.ico's 256 px image).
@@ -251,7 +332,9 @@ export component MainWindow inherits Window {
     // the settings panel open, all of it but the panel's grip when folded.
     property <length> phone-bar: 52px;
     property <length> phone-result-bar: 76px;
-    property <length> phone-avail: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom - root.phone-bar - root.phone-result-bar;
+    // The phone's plate strip under the top bar (once there is a model).
+    property <length> phone-strip: root.has-model && (!root.sliced-file || root.plates.length > 1) ? 48px : 0px;
+    property <length> phone-avail: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom - root.phone-bar - root.phone-strip - root.phone-result-bar;
     property <length> phone-open-vp: Math.round((root.height - root.safe-area-insets.top - root.safe-area-insets.bottom) * 0.46 / 1px) * 1px;
     property <length> phone-folded: 44px;
     in-out property <bool> phone-panel-open: true;
@@ -264,6 +347,8 @@ export component MainWindow inherits Window {
     property <length> phone-vp-height: root.phone-avail - root.phone-panel-target;
     // The selected object's sheet (place, turn, scale, copies).
     in-out property <bool> phone-object-sheet;
+    // The active plate's sheet (a tap on its chip in the strip).
+    in-out property <bool> phone-plate-sheet;
     // How far the settings panel's page is scrolled (the screenshot run sets it).
     in-out property <length> phone-page-y;
     // The selected object's copies, itself included.
@@ -303,6 +388,19 @@ export component MainWindow inherits Window {
 
     // The plate.
     in property <[ObjectRow]> objects;
+    // The plates (or the open sliced file's), the object list grouped by
+    // plate, the active plate.
+    in property <[PlateRow]> plates;
+    in property <[SceneRow]> scene-rows;
+    in property <int> active-plate;
+    in property <int> plates-stale;
+    in property <int> plates-slicing;
+    in property <int> plates-ready;
+    in property <[PlateLabel]> plate-labels;
+    // The plates' names, for the printer dialog's picker.
+    in property <[string]> plate-names-list;
+    property <PlateRow> active-row: root.active-plate < root.plates.length ? root.plates[root.active-plate] : { number: 1, label: "", status: 0 };
+    property <bool> several-plates: root.plates.length > 1;
     // AMS slots (slot 1 first), the filament profiles a slot can take and
     // the colours offered.
     in property <[SlotRow]> slots;
@@ -498,6 +596,17 @@ export component MainWindow inherits Window {
     callback printer-forget(int);
     callback send-to-printer();
     callback send-to-connect();
+    callback plate-clicked(int);
+    callback plate-add();
+    callback plate-delete(int);
+    callback plate-rename(int, string);
+    callback plate-arrange(int);
+    callback arrange-plates();
+    callback fit-view(bool);
+    callback slice-plate();
+    callback slice-all();
+    callback export-all();
+    callback send-plate-picked(int);
 
     /// Opens the "See all…" list (for the screenshot run).
     public function show-browse() {
@@ -840,6 +949,14 @@ export component MainWindow inherits Window {
                     text: Strings.opt-timelapse;
                     checked <=> root.opt-timelapse;
                 }
+                if root.plate-names-list.length > 1: Field {
+                    label: Strings.send-plate;
+                    ScComboBox {
+                        model: root.plate-names-list;
+                        current-index: root.active-plate;
+                        selected => { root.send-plate-picked(self.current-index); }
+                    }
+                }
                 if !root.bambu-printer: Text {
                     text: Strings.send-not-bambu;
                     font-size: Theme.font-sm;
@@ -963,7 +1080,11 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (event.text == "a" || event.text == "A") {
-                root.arrange();
+                if (event.modifiers.shift) {
+                    root.arrange-plates();
+                } else {
+                    root.arrange();
+                }
                 return accept;
             }
             if (event.text == "o" || event.text == "O") {
@@ -1253,66 +1374,37 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if root.objects.length > 0: ListView {
-                            height: Math.min(root.objects.length * 28px + 4px, 220px);
-                            for o[i] in root.objects: Rectangle {
-                                height: 28px;
-                                border-radius: Theme.radius-sm;
-                                background: o.selected ? Theme.hover : obj-touch.has-hover ? Theme.raised : transparent;
-                                if o.selected: Rectangle {
-                                    x: 0;
-                                    y: 6px;
-                                    width: 2px;
-                                    height: parent.height - 12px;
-                                    background: Theme.selection;
+                        if root.objects.length > 0 || (root.several-plates && !root.sliced-file): ListView {
+                            height: Math.min(root.scene-rows.length * 29px + 4px, root.several-plates ? 320px : 220px);
+                            for r[k] in root.scene-rows: Rectangle {
+                                height: r.header ? 30px : 28px;
+                                if r.header: PlateHeader {
+                                    width: parent.width;
+                                    plate: r.plate >= 0 && r.plate < root.plates.length ? root.plates[r.plate] : { number: 0, label: "", status: 0 };
+                                    outside: r.plate < 0;
+                                    can-delete: root.several-plates;
+                                    clicked => {
+                                        if (r.plate >= 0) { root.plate-clicked(r.plate); }
+                                        keys.focus();
+                                    }
+                                    rename(t) => {
+                                        root.plate-rename(r.plate, t);
+                                        keys.focus();
+                                    }
+                                    arrange => { root.plate-arrange(r.plate); }
+                                    delete => { root.plate-delete(r.plate); }
                                 }
-                                obj-touch := TouchArea {
-                                    mouse-cursor: MouseCursor.pointer;
-                                    pointer-event(ev) => {
-                                        if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left && self.has-hover) {
-                                            root.object-clicked(i, ev.modifiers.shift, ev.modifiers.control);
-                                            keys.focus();
-                                        }
+                                if !r.header: SceneObjectRow {
+                                    width: parent.width;
+                                    o: root.objects[r.object];
+                                    i: r.object;
+                                    indent: root.several-plates ? 12px : 0px;
+                                    show-slot: root.slots.length > 1;
+                                    clicked(shift, ctrl) => {
+                                        root.object-clicked(r.object, shift, ctrl);
+                                        keys.focus();
                                     }
-                                }
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 6px;
-                                    spacing: 6px;
-                                    if root.slots.length > 1: Rectangle {
-                                        width: 14px;
-                                        height: 14px;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: Theme.radius-sm;
-                                        background: o.colour;
-                                        border-width: 1px;
-                                        border-color: slot-touch.has-hover ? Theme.text : Theme.border-strong;
-                                        Text {
-                                            text: o.multi-part ? "+" : o.slot;
-                                            font-size: 9px;
-                                            font-weight: 700;
-                                            color: (o.colour.red * 0.3 + o.colour.green * 0.59 + o.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                        slot-touch := TouchArea {
-                                            mouse-cursor: MouseCursor.pointer;
-                                            clicked => { root.object-slot-cycle(i); }
-                                        }
-                                    }
-                                    Text {
-                                        text: o.name;
-                                        color: o.selected ? Theme.text : Theme.text-soft;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                    if o.outside: Icon {
-                                        commands: Icons.warning;
-                                        size: 13px;
-                                        y: (parent.height - self.height) / 2;
-                                        color: Theme.warning;
-                                    }
+                                    slot-cycle => { root.object-slot-cycle(r.object); }
                                 }
                             }
                         }
@@ -1352,6 +1444,22 @@ export component MainWindow inherits Window {
                                 icon: Icons.orient;
                                 label: Strings.orient;
                                 clicked => { root.orient(); }
+                            }
+                        }
+                        // Plates: another one, every plate arranged.
+                        if root.has-model && !root.sliced-file: VerticalLayout {
+                            spacing: 4px;
+                            ScButton {
+                                text: Strings.plate-add;
+                                icon: Icons.plus;
+                                horizontal-stretch: 1;
+                                enabled: root.plates.length < 36;
+                                clicked => { root.plate-add(); }
+                            }
+                            if root.several-plates: ScButton {
+                                text: Strings.arrange-plates;
+                                icon: Icons.arrange;
+                                clicked => { root.arrange-plates(); }
                             }
                         }
                         if root.outside-count > 0: HorizontalLayout {
@@ -1575,6 +1683,63 @@ export component MainWindow inherits Window {
                         font-weight: 700;
                         letter-spacing: 1.5px;
                         color: Theme.brand;
+                    }
+                    // Each plate's number and name at its back left corner.
+                    if root.several-plates && !root.show-paths: Rectangle {
+                        for l in root.plate-labels: Rectangle {
+                            x: l.x;
+                            y: l.y - self.height;
+                            width: label-row.preferred-width;
+                            height: 18px;
+                            label-row := HorizontalLayout {
+                                spacing: 5px;
+                                Text {
+                                    text: l.number;
+                                    font-family: Theme.mono;
+                                    font-size: Theme.font-xs;
+                                    font-weight: 700;
+                                    color: l.active ? Theme.accent : Theme.text-faint;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: l.label;
+                                    font-size: Theme.font-xs;
+                                    color: l.active ? Theme.text : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    // The plates: one chip each (the switcher of the toolpaths).
+                    if root.several-plates: PlateBar {
+                        x: (parent.width - self.width) / 2;
+                        y: 12px;
+                        plates: root.plates;
+                        can-add: !root.sliced-file && root.plates.length < 36 && !root.show-paths;
+                        picked(i) => {
+                            root.plate-clicked(i);
+                            keys.focus();
+                        }
+                        add => { root.plate-add(); }
+                    }
+                    // The camera on this plate or on all of them.
+                    if root.has-model && !root.sliced-file: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 26px;
+                        x: parent.width - self.width - (root.show-paths && root.layer-count > 0 ? 104px : 12px);
+                        y: parent.height - 38px;
+                        spacing: 4px;
+                        ScButton {
+                            text: Strings.fit-plate;
+                            icon: Icons.target;
+                            button-height: 26px;
+                            clicked => { root.fit-view(false); }
+                        }
+                        if root.several-plates: ScButton {
+                            text: Strings.fit-all;
+                            button-height: 26px;
+                            clicked => { root.fit-view(true); }
+                        }
                     }
 
                     // The top layer shown: Breadslicer's layer ruler.
@@ -1811,7 +1976,7 @@ export component MainWindow inherits Window {
                         property <length> left: root.paint-mode && !root.show-paths ? 296px
                             : root.show-paths && root.layer-count > 0 && root.slots.length > 1 ? 224px : 120px;
                         x: Math.max(self.left, (parent.width - self.width) / 2);
-                        y: 12px;
+                        y: root.several-plates ? 48px : 12px;
                         width: Math.min(parent.width - self.left - 120px, 640px);
                         height: Math.max(36px, note-text.preferred-height + 16px);
                         background: Theme.raised;
@@ -2124,7 +2289,7 @@ export component MainWindow inherits Window {
                         if !root.advanced || root.sliced-file: Rectangle { vertical-stretch: 1; }
 
                         Card {
-                            title: Strings.result-section;
+                            title: Strings.result-section + (root.several-plates ? " · " + root.active-row.label : "");
                             note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
                             if root.busy: ScProgress { indeterminate: true; }
                             HorizontalLayout {
@@ -2166,7 +2331,7 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                 }
                             }
-                            ScButton {
+                            if !root.several-plates: ScButton {
                                 text: root.bambu-printer ? Strings.export : Strings.export-gcode;
                                 icon: Icons.export;
                                 kind: ButtonKind.primary;
@@ -2174,7 +2339,49 @@ export component MainWindow inherits Window {
                                 enabled: root.can-export;
                                 clicked => { root.export-package(); }
                             }
-                            ScButton {
+                            if root.several-plates: HorizontalLayout {
+                                spacing: 6px;
+                                ScButton {
+                                    text: root.sliced-file ? Strings.export-short : Strings.export-plate;
+                                    icon: Icons.export;
+                                    kind: ButtonKind.primary;
+                                    button-height: 32px;
+                                    horizontal-stretch: 1;
+                                    enabled: root.can-export;
+                                    clicked => { root.export-package(); }
+                                }
+                                ScButton {
+                                    text: Strings.send-short;
+                                    icon: Icons.printer;
+                                    button-height: 32px;
+                                    horizontal-stretch: 1;
+                                    enabled: root.can-export && root.bambu-printer;
+                                    clicked => { root.show-printer(); }
+                                }
+                            }
+                            if root.several-plates && !root.sliced-file: HorizontalLayout {
+                                spacing: 6px;
+                                ScButton {
+                                    text: root.plates-stale > 0 ? Strings.slice-all + " (" + root.plates-stale + ")" : Strings.slice-all;
+                                    icon: Icons.slice;
+                                    horizontal-stretch: 1;
+                                    enabled: root.plates-stale > 0;
+                                    clicked => { root.slice-all(); }
+                                }
+                                ScButton {
+                                    text: Strings.export-all;
+                                    icon: Icons.export;
+                                    horizontal-stretch: 1;
+                                    enabled: root.plates-ready + root.plates-stale + root.plates-slicing > 0;
+                                    clicked => { root.export-all(); }
+                                }
+                            }
+                            if !root.busy && root.active-row.status == 5 && !root.sliced-file: ScButton {
+                                text: Strings.slice-plate;
+                                icon: Icons.slice;
+                                clicked => { root.slice-plate(); }
+                            }
+                            if !root.several-plates: ScButton {
                                 text: Strings.send;
                                 icon: Icons.printer;
                                 enabled: root.can-export && root.bambu-printer;
@@ -2332,6 +2539,29 @@ export component MainWindow inherits Window {
                         button-height: 40px;
                         clicked => { root.open-model(); }
                     }
+                }
+            }
+
+            // The plates: a chip each, the active one in amber (a tap on it
+            // opens its sheet), "+" for another.
+            if root.phone-strip > 0: Rectangle {
+                height: root.phone-strip;
+                background: Theme.chrome;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                PhonePlateStrip {
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width;
+                    plates: root.plates;
+                    can-add: !root.sliced-file && root.plates.length < 36;
+                    picked(i) => { root.plate-clicked(i); }
+                    options => {
+                        if (!root.sliced-file) { root.phone-plate-sheet = true; }
+                    }
+                    add => { root.plate-add(); }
                 }
             }
 
@@ -2848,9 +3078,10 @@ export component MainWindow inherits Window {
                         spacing: 4px;
                         horizontal-stretch: 1;
                         Text {
-                            text: root.busy ? Strings.slicing
+                            text: (root.several-plates ? root.active-row.number + " · " : "")
+                                + (root.busy ? Strings.slicing
                                 : root.time-text != "" ? root.time-text + " · " + root.weight-text
-                                : root.has-model ? Strings.not-sliced : "";
+                                : root.has-model ? Strings.not-sliced : "");
                             font-size: Theme.font-lg;
                             font-weight: 600;
                             color: Theme.text;
@@ -2889,6 +3120,54 @@ export component MainWindow inherits Window {
                         enabled: root.can-export;
                         clicked => { root.share-package(); }
                     }
+                }
+            }
+        }
+
+        // The active plate's sheet, from the bottom: its name, arrange and fit
+        // it or every plate, slice and export them all, delete it.
+        if root.phone-plate-sheet: Rectangle {
+            width: root.width;
+            height: root.height;
+            Rectangle {
+                background: Theme.ground;
+                opacity: 0.55;
+                TouchArea {
+                    clicked => { root.phone-plate-sheet = false; }
+                }
+            }
+            PhonePlateSheet {
+                x: 0;
+                y: parent.height - self.height - root.safe-area-insets.bottom;
+                width: parent.width;
+                plate: root.active-row;
+                count: root.plates.length;
+                stale: root.plates-stale;
+                can-export: root.can-export;
+                rename(t) => { root.plate-rename(root.active-plate, t); }
+                arrange => {
+                    root.phone-plate-sheet = false;
+                    root.plate-arrange(root.active-plate);
+                }
+                arrange-all => {
+                    root.phone-plate-sheet = false;
+                    root.arrange-plates();
+                }
+                fit(all) => {
+                    root.phone-plate-sheet = false;
+                    root.fit-view(all);
+                }
+                slice-all => {
+                    root.phone-plate-sheet = false;
+                    root.slice-all();
+                }
+                export-all => {
+                    root.phone-plate-sheet = false;
+                    root.export-all();
+                }
+                delete => {
+                    root.phone-plate-sheet = false;
+                    root.plate-delete(root.active-plate);
                 }
             }
         }

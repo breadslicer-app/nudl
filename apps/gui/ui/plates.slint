@@ -1,0 +1,531 @@
+// Several plates (`apps/gui/src/app/plates.rs`): the plates' chips over the
+// 3D view (desktop) and the phone's plate strip, the plates' headers of the
+// object list, the phone's plate sheet. A plate's status: 0 empty, 1 not
+// sliced or changed since, 2 slicing, 3 sliced and OK to print, 4 sliced but
+// not to print, 5 its slice failed.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { Icon, ScButton } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+// One plate of the project (or of the open sliced file).
+export struct PlateRow {
+    number: int,
+    // Its own name (empty: none).
+    name: string,
+    // What it shows: its name, or "Plate N".
+    label: string,
+    active: bool,
+    status: int,
+    objects: int,
+    // Its time and weight, once sliced.
+    detail: string,
+}
+
+// A row of the object list: a plate's header (`object` -1; `plate` -1:
+// "Outside the plates") or one of its objects.
+export struct SceneRow {
+    header: bool,
+    plate: int,
+    object: int,
+}
+
+// What a plate's status says.
+export global PlateLook {
+    pure public function tint(status: int) -> brush {
+        if (status == 3) { return Theme.success; }
+        if (status == 4 || status == 5) { return Theme.danger; }
+        if (status == 2) { return Theme.accent; }
+        return Theme.text-faint;
+    }
+    pure public function says(status: int) -> string {
+        if (status == 0) { return Strings.plate-empty; }
+        if (status == 1) { return Strings.not-sliced; }
+        if (status == 2) { return Strings.slicing; }
+        if (status == 3) { return Strings.ok-to-print; }
+        if (status == 4) { return Strings.do-not-print; }
+        return Strings.plate-failed;
+    }
+}
+
+// The status as a dot: filled once sliced, a ring before, pulsing while it
+// slices.
+export component StatusDot inherits Rectangle {
+    in property <int> status;
+    in property <length> size: 8px;
+    width: self.size;
+    height: self.size;
+    border-radius: self.size / 2;
+    background: root.status >= 3 ? PlateLook.tint(root.status) : transparent;
+    border-width: root.status >= 3 ? 0px : 1.5px;
+    border-color: PlateLook.tint(root.status);
+    property <bool> dim;
+    opacity: root.status == 0 ? 0.5 : root.status == 2 && root.dim ? 0.3 : 1.0;
+    Timer {
+        interval: 450ms;
+        running: root.status == 2;
+        triggered => { root.dim = !root.dim; }
+    }
+    animate opacity { duration: 400ms; }
+}
+
+// A name typed in place: Enter or leaving it keeps it, Escape does not.
+export component NameEdit inherits Rectangle {
+    in property <string> placeholder;
+    in property <length> font-size: Theme.font-sm;
+    in-out property <string> text <=> input.text;
+    callback done(string);
+    callback cancelled();
+    property <bool> live;
+
+    height: 24px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-radius: Theme.radius;
+    public function start(name: string) {
+        input.text = name;
+        root.live = true;
+        input.focus();
+        input.select-all();
+    }
+    if input.text == "": Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: root.font-size;
+        color: Theme.text-faint;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        font-size: root.font-size;
+        color: Theme.text;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => {
+            if (root.live) {
+                root.live = false;
+                root.done(self.text);
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.live = false;
+                root.cancelled();
+                return accept;
+            }
+            reject
+        }
+        changed has-focus => {
+            if (!self.has-focus && root.live) {
+                root.live = false;
+                root.done(self.text);
+            }
+        }
+    }
+}
+
+// A plate's chip: its number, its name, its status.
+export component PlateChip inherits Rectangle {
+    in property <PlateRow> plate;
+    in property <bool> big;
+    callback clicked();
+
+    height: root.big ? 40px : 28px;
+    width: min(chip-row.preferred-width, root.big ? 200px : 180px);
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: root.plate.active ? Theme.accent : Theme.border-strong;
+    background: root.plate.active ? Theme.raised : touch.has-hover || touch.pressed ? Theme.hover : Theme.chrome;
+    accessible-role: button;
+    accessible-label: root.plate.label;
+    chip-row := HorizontalLayout {
+        padding-left: root.big ? 10px : 8px;
+        padding-right: root.big ? 12px : 10px;
+        spacing: root.big ? 8px : 6px;
+        Text {
+            text: root.plate.number;
+            font-family: Theme.mono;
+            font-size: root.big ? Theme.font : Theme.font-xs;
+            font-weight: 700;
+            color: root.plate.active ? Theme.accent : Theme.text-muted;
+            vertical-alignment: center;
+        }
+        if root.plate.name != "": Text {
+            text: root.plate.name;
+            font-size: root.big ? Theme.font : Theme.font-sm;
+            color: root.plate.active ? Theme.text : Theme.text-soft;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: root.big ? 110px : 100px;
+        }
+        StatusDot {
+            y: (parent.height - self.height) / 2;
+            status: root.plate.status;
+            size: root.big ? 9px : 7px;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The plates over the desktop's 3D view: a chip each (the active one in
+// amber), "+" for another; the camera on this plate or all of them.
+export component PlateBar inherits Rectangle {
+    in property <[PlateRow]> plates;
+    in property <bool> can-add: true;
+    callback picked(int);
+    callback add();
+    callback fit(bool);
+
+    height: 28px;
+    width: min(bar.preferred-width, 900px);
+    bar := HorizontalLayout {
+        spacing: 4px;
+        alignment: center;
+        for p[i] in root.plates: PlateChip {
+            plate: p;
+            clicked => { root.picked(i); }
+        }
+        if root.can-add: Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: add-touch.has-hover ? Theme.hover : Theme.chrome;
+            accessible-role: button;
+            accessible-label: Strings.plate-add;
+            Icon {
+                commands: Icons.plus;
+                size: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                color: Theme.text-soft;
+            }
+            add-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.add(); }
+            }
+        }
+    }
+}
+
+// A plate's header in the object list: its status, number and name (a
+// double click renames it), how many objects; on hover its tools.
+export component PlateHeader inherits Rectangle {
+    in property <PlateRow> plate;
+    in property <bool> outside;
+    in property <bool> can-delete: true;
+    callback clicked();
+    callback rename(string);
+    callback arrange();
+    callback delete();
+    property <bool> editing;
+
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: root.plate.active && !root.outside ? Theme.raised : head-touch.has-hover ? Theme.card : transparent;
+    if root.plate.active && !root.outside: Rectangle {
+        x: 0;
+        y: 6px;
+        width: 2px;
+        height: parent.height - 12px;
+        background: Theme.accent;
+    }
+    head-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        double-clicked => {
+            if (!root.outside) {
+                root.editing = true;
+                name-edit.start(root.plate.name);
+            }
+        }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 6px;
+        if root.outside: Icon {
+            commands: Icons.warning;
+            size: 13px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.warning;
+        }
+        if !root.outside: StatusDot {
+            y: (parent.height - self.height) / 2;
+            status: root.plate.status;
+        }
+        if !root.outside && !root.editing: Text {
+            text: root.plate.number;
+            font-family: Theme.mono;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            color: root.plate.active ? Theme.accent : Theme.text-muted;
+            vertical-alignment: center;
+        }
+        name-edit := NameEdit {
+            visible: root.editing;
+            width: root.editing ? 150px : 0px;
+            horizontal-stretch: root.editing ? 1 : 0;
+            y: (parent.height - self.height) / 2;
+            placeholder: root.plate.label;
+            done(t) => {
+                root.editing = false;
+                root.rename(t);
+            }
+            cancelled => { root.editing = false; }
+        }
+        if !root.editing: Text {
+            text: root.outside ? Strings.outside-plates : root.plate.label;
+            font-size: Theme.font-sm;
+            font-weight: root.plate.active && !root.outside ? 600 : 400;
+            color: root.outside ? Theme.warning : root.plate.active ? Theme.text : Theme.text-soft;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !root.editing && !root.outside && !head-touch.has-hover: Text {
+            text: root.plate.detail != "" ? root.plate.detail : root.plate.objects > 0 ? root.plate.objects : "";
+            font-family: Theme.mono;
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            vertical-alignment: center;
+        }
+        // Its tools, on hover.
+        if !root.editing && !root.outside: Rectangle {
+            width: head-touch.has-hover ? 48px : 0px;
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius;
+                background: arrange-touch.has-hover ? Theme.hover : transparent;
+                Icon {
+                    commands: Icons.arrange;
+                    size: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    color: arrange-touch.has-hover ? Theme.text : Theme.text-muted;
+                }
+                arrange-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.arrange(); }
+                }
+            }
+            Rectangle {
+                x: 24px;
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius;
+                opacity: root.can-delete ? 1 : 0.35;
+                background: delete-touch.has-hover && root.can-delete ? Theme.hover : transparent;
+                Icon {
+                    commands: Icons.trash;
+                    size: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    color: delete-touch.has-hover && root.can-delete ? Theme.danger : Theme.text-muted;
+                }
+                delete-touch := TouchArea {
+                    enabled: root.can-delete;
+                    mouse-cursor: pointer;
+                    clicked => { root.delete(); }
+                }
+            }
+        }
+    }
+    }
+}
+
+// The phone's plates, over the top of its 3D view: a chip each (a tap picks
+// it, a tap on the active one opens its sheet), "+" for another.
+export component PhonePlateStrip inherits Rectangle {
+    in property <[PlateRow]> plates;
+    in property <bool> can-add: true;
+    callback picked(int);
+    callback options();
+    callback add();
+
+    height: 40px;
+    strip := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: max(self.width, row.preferred-width);
+        interactive: row.preferred-width > self.width;
+        row := HorizontalLayout {
+            spacing: 6px;
+            padding-left: 10px;
+            padding-right: 10px;
+            alignment: start;
+            for p[i] in root.plates: PlateChip {
+                plate: p;
+                big: true;
+                clicked => {
+                    if (p.active) {
+                        root.options();
+                    } else {
+                        root.picked(i);
+                    }
+                }
+            }
+            if root.can-add: Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: Theme.radius-lg;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                background: add-touch.pressed ? Theme.hover : Theme.chrome;
+                accessible-role: button;
+                accessible-label: Strings.plate-add;
+                Icon {
+                    commands: Icons.plus;
+                    size: 20px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    color: Theme.text;
+                }
+                add-touch := TouchArea {
+                    clicked => { root.add(); }
+                }
+            }
+        }
+    }
+}
+
+// The active plate's sheet on the phone: its name, its status, what to do
+// with it and with every plate.
+export component PhonePlateSheet inherits Rectangle {
+    in property <PlateRow> plate;
+    in property <int> count;
+    in property <int> stale;
+    in property <bool> can-export;
+    callback close();
+    callback rename(string);
+    callback arrange();
+    callback arrange-all();
+    callback fit(bool);
+    callback slice-all();
+    callback export-all();
+    callback delete();
+
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    border-radius: 12px;
+    height: sheet-col.preferred-height;
+    TouchArea { }
+    sheet-col := VerticalLayout {
+        padding: 16px;
+        padding-bottom: 20px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.plate.number;
+                font-family: Theme.mono;
+                font-size: Theme.font-lg;
+                font-weight: 700;
+                color: Theme.accent;
+                vertical-alignment: center;
+            }
+            phone-name := NameEdit {
+                height: 44px;
+                font-size: Theme.font-lg;
+                horizontal-stretch: 1;
+                text: root.plate.name;
+                placeholder: root.plate.label;
+                done(t) => { root.rename(t); }
+                TouchArea {
+                    // A tap starts typing (the field keeps the name otherwise).
+                    clicked => { phone-name.start(root.plate.name); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            StatusDot {
+                y: (parent.height - self.height) / 2;
+                status: root.plate.status;
+                size: 10px;
+            }
+            Text {
+                text: PlateLook.says(root.plate.status) + (root.plate.detail != "" ? " · " + root.plate.detail : "");
+                font-size: Theme.font;
+                color: Theme.text-soft;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: Strings.plate-arrange;
+                icon: Icons.arrange;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.plate.objects > 0;
+                clicked => { root.arrange(); }
+            }
+            ScButton {
+                text: Strings.fit-plate;
+                icon: Icons.target;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.fit(false); }
+            }
+        }
+        if root.count > 1: HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: Strings.arrange-plates;
+                icon: Icons.arrange;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.arrange-all(); }
+            }
+            ScButton {
+                text: Strings.fit-all;
+                icon: Icons.target;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.fit(true); }
+            }
+        }
+        if root.count > 1: HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: root.stale > 0 ? Strings.slice-all + " (" + root.stale + ")" : Strings.slice-all;
+                icon: Icons.slice;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.stale > 0;
+                clicked => { root.slice-all(); }
+            }
+            ScButton {
+                text: Strings.export-all;
+                icon: Icons.export;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.export-all(); }
+            }
+        }
+        ScButton {
+            text: Strings.plate-delete;
+            icon: Icons.trash;
+            button-height: 44px;
+            enabled: root.count > 1;
+            clicked => { root.delete(); }
+        }
+    }
+}

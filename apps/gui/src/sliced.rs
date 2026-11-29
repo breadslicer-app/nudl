@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use nudl_engine::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 
-/// A sliced package, read.
-pub(crate) struct SlicedFile {
-    /// The package as opened: what is exported and sent.
-    pub(crate) package: Arc<Vec<u8>>,
-    /// Its G-code as paths, per layer.
-    pub(crate) print: SlicedPrint,
+/// One plate of a sliced package.
+#[derive(Clone, Debug)]
+pub(crate) struct SlicedPlate {
+    /// 1-based: `Metadata/plate_<number>.gcode`.
+    pub(crate) number: usize,
+    /// Its name (`plater_name`), when the package gives one.
+    pub(crate) name: String,
     pub(crate) time_s: f64,
     pub(crate) grams: f64,
     pub(crate) layers: usize,
@@ -19,6 +20,28 @@ pub(crate) struct SlicedFile {
     pub(crate) ok: bool,
     /// The first error (or warning) of the check, empty when there is none.
     pub(crate) finding: String,
+}
+
+/// A plate's toolpaths, ready for the GPU.
+pub(crate) struct PlatePreview {
+    pub(crate) vertices: Vec<crate::render::Vertex>,
+    pub(crate) indices: Vec<u32>,
+    pub(crate) layer_starts: Vec<u32>,
+    pub(crate) layer_z: Vec<f64>,
+    /// The paths' bounds, mm.
+    pub(crate) bounds: ((f64, f64, f64), (f64, f64, f64)),
+}
+
+/// A sliced package, read.
+pub(crate) struct SlicedFile {
+    /// The package as opened: what is exported and sent.
+    pub(crate) package: Arc<Vec<u8>>,
+    /// Its plates, in order (most packages hold one).
+    pub(crate) plates: Vec<SlicedPlate>,
+    /// The first plate's preview.
+    pub(crate) first: Option<PlatePreview>,
+    /// How many paths the first plate has (for the log).
+    pub(crate) paths: usize,
     /// The printer model it was sliced for (`printer_model`), when it says.
     pub(crate) printer_model: Option<String>,
 }
@@ -36,50 +59,125 @@ pub(crate) fn has_plate_gcode(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK") && nudl_check::package::inspect(bytes).is_ok()
 }
 
-/// Reads a sliced package.
+/// Reads a sliced package: each plate's numbers and check, the first
+/// plate's preview (the others are built when shown, [`plate_preview`]).
 ///
 /// # Errors
 ///
 /// When it is not a package with a plate G-code (in the interface's language, for the note).
 pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
-    let (info, text, mut issues) = nudl_check::package::inspect(&bytes)
+    let (info, gcodes, mut issues) = nudl_check::package::inspect(&bytes)
         .map_err(|e| crate::i18n::fill(crate::i18n::tr("it is not a sliced file that can be printed ({})"), &[&e]))?;
-    let analysis = nudl_check::gcode::analyze(&text, info.settings.as_ref());
-    issues.extend(analysis.issues.iter().cloned());
-    issues.extend(nudl_check::package::cross_check(&info, &analysis));
-    let report = nudl_check::Report {
-        package: Some(info),
-        gcode: analysis,
-        issues,
-    };
-    let mut sorted = report.issues.clone();
-    sorted.sort_by_key(|i| std::cmp::Reverse(i.severity));
-    let finding = sorted
-        .iter()
-        .find(|i| i.severity >= nudl_check::Severity::Warning)
-        .map_or_else(String::new, |i| i.message.clone());
-    let print = toolpaths(&text);
-    let printer_model = report
-        .package
-        .as_ref()
-        .and_then(|p| p.settings.as_ref())
-        .map(|l| l.printer_model.clone())
-        .filter(|m| !m.is_empty());
-    let h = &report.gcode.header;
-    let p = report.package.as_ref();
+    let several = gcodes.len() > 1;
+    let names = plate_names(&bytes);
+    let mut plates = Vec::with_capacity(gcodes.len());
+    let mut first = None;
+    let mut paths = 0;
+    // What is wrong with the package itself counts for every plate.
+    let common: Vec<nudl_check::Issue> = std::mem::take(&mut issues);
+    for (k, (n, text)) in gcodes.iter().enumerate() {
+        let analysis = nudl_check::gcode::analyze(text, info.settings.as_ref());
+        let mut own = info.clone();
+        let entry = info.plates.iter().find(|p| p.plate == *n);
+        if let Some(p) = entry {
+            own.prediction_s = p.prediction_s;
+            own.weight_g = p.weight_g;
+        }
+        let mut found: Vec<nudl_check::Issue> = common
+            .iter()
+            .filter(|i| !several || !i.message.starts_with("plate ") || i.message.starts_with(&format!("plate {n}:")))
+            .cloned()
+            .chain(analysis.issues.iter().cloned())
+            .chain(nudl_check::package::cross_check(&own, &analysis))
+            .collect();
+        found.sort_by_key(|i| std::cmp::Reverse(i.severity));
+        let ok = !found.iter().any(|i| i.severity == nudl_check::Severity::Error);
+        let finding = found
+            .iter()
+            .find(|i| i.severity >= nudl_check::Severity::Warning)
+            .map_or_else(String::new, |i| i.message.clone());
+        let h = &analysis.header;
+        let print = (k == 0).then(|| toolpaths(text));
+        let layers = h.total_layers.unwrap_or_else(|| print.as_ref().map_or(0, |p| p.layers.len()));
+        let number = usize::try_from(*n).unwrap_or(1);
+        plates.push(SlicedPlate {
+            name: names.iter().find(|(k, _)| *k == number).map(|(_, n)| n.clone()).unwrap_or_default(),
+            number,
+            time_s: h.total_time_s.or(entry.and_then(|p| p.prediction_s)).unwrap_or(0.0),
+            grams: h.weight_g.or(entry.and_then(|p| p.weight_g)).unwrap_or(analysis.filament_weight_g),
+            layers,
+            ok,
+            finding,
+        });
+        if let Some(print) = print {
+            paths = print.layers.iter().map(|l| l.paths.len()).sum();
+            first = Some(preview_of(&print));
+        }
+    }
+    let printer_model = info.settings.as_ref().map(|l| l.printer_model.clone()).filter(|m| !m.is_empty());
     Ok(SlicedFile {
-        time_s: h.total_time_s.or(p.and_then(|p| p.prediction_s)).unwrap_or(0.0),
-        grams: h
-            .weight_g
-            .or(p.and_then(|p| p.weight_g))
-            .unwrap_or(report.gcode.filament_weight_g),
-        layers: h.total_layers.unwrap_or(print.layers.len()),
-        ok: report.passes(),
-        finding,
-        print,
-        printer_model,
         package: Arc::new(bytes),
+        plates,
+        first,
+        paths,
+        printer_model,
     })
+}
+
+fn preview_of(print: &SlicedPrint) -> PlatePreview {
+    let (vertices, indices, layer_starts) = crate::geometry::toolpath_mesh(print, None, None);
+    PlatePreview {
+        vertices,
+        indices,
+        layer_starts,
+        layer_z: print.layers.iter().map(|l| l.print_z).collect(),
+        bounds: print.bounds,
+    }
+}
+
+/// The plates' names of a package (`plater_name` of its
+/// `model_settings.config`), by number.
+fn plate_names(bytes: &[u8]) -> Vec<(usize, String)> {
+    use std::io::Read as _;
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return Vec::new() };
+    let mut text = String::new();
+    if zip.by_name("Metadata/model_settings.config").ok().and_then(|mut f| f.read_to_string(&mut text).ok()).is_none() {
+        return Vec::new();
+    }
+    nudl_model::plates::parse_plates(&text).into_iter().map(|(n, info, _)| (n, info.name)).collect()
+}
+
+/// Plate `number`'s G-code of a package.
+fn plate_gcode(bytes: &[u8], number: usize) -> Option<String> {
+    use std::io::Read as _;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut text = String::new();
+    zip.by_name(&format!("Metadata/plate_{number}.gcode")).ok()?.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Plate `number`'s toolpaths from a package's G-code (a plate not on the
+/// GPU any more, a sliced file's other plates).
+pub(crate) fn plate_preview(bytes: &[u8], number: usize) -> Option<PlatePreview> {
+    let text = plate_gcode(bytes, number)?;
+    Some(preview_of(&toolpaths(&text)))
+}
+
+/// Plate `number`'s layer heights, as its preview has its layers (`;
+/// CHANGE_LAYER` then `; Z_HEIGHT:`), read without building paths.
+pub(crate) fn plate_layers(bytes: &[u8], number: usize) -> Vec<f64> {
+    let Some(text) = plate_gcode(bytes, number) else { return Vec::new() };
+    let mut z = Vec::new();
+    for line in text.lines() {
+        let Some(c) = line.trim().strip_prefix(';') else { continue };
+        let c = c.trim();
+        if c == "CHANGE_LAYER" {
+            z.push(0.0);
+        } else if let (Some(v), Some(last)) = (c.strip_prefix("Z_HEIGHT:"), z.last_mut()) {
+            *last = v.trim().parse().unwrap_or(*last);
+        }
+    }
+    z
 }
 
 /// The role of a `; FEATURE:` name (Bambu's, as nudl writes them); `None`

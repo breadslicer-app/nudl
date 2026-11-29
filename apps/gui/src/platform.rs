@@ -88,6 +88,31 @@ pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
     })
 }
 
+/// Saves several outputs (another vendor's printer: a `.gcode` per plate)
+/// into a folder the user picks; the note to show, `None` when cancelled.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<String> {
+    let dir = rfd::FileDialog::new().pick_folder()?;
+    for (name, bytes) in files {
+        if let Err(e) = std::fs::write(dir.join(name), &**bytes) {
+            return Some(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]));
+        }
+    }
+    Some(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&dir.display()]))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<String> {
+    let mut place = String::new();
+    for (name, bytes) in files {
+        match crate::android::save_to_downloads(bytes, name) {
+            Ok(p) => place = p,
+            Err(e) => return Some(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])),
+        }
+    }
+    Some(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place]))
+}
+
 /// Hands the package to another app (Android's share sheet); the note to
 /// show if that failed. The desktop saves it instead.
 #[cfg(not(target_os = "android"))]

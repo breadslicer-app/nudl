@@ -16,7 +16,7 @@ use glam::Vec3;
 use nudl_model::{ArrangeItem, FillPlan, Object, Placed};
 use slint::SharedString;
 
-use super::{App, arrange_params, outside, with_app};
+use super::{App, arrange_params, with_app};
 use crate::gizmo::axis::Axis;
 use crate::gizmo::drag::HandleHit;
 use crate::i18n::{fill, tr};
@@ -226,7 +226,6 @@ impl App {
             return;
         }
         let (lo, hi) = self.bed_rect();
-        let top = self.max_height();
         let t = Instant::now();
         let (group, plan) = {
             let st = self.st.borrow();
@@ -234,8 +233,9 @@ impl App {
             let mine: Vec<Vec<[f64; 2]>> = group.iter().map(|&i| st.objects[i].footprint()).collect();
             // Bambu's unselected objects on the plate (those off it are
             // left out), and the prime tower.
+            let active = st.plates.active;
             let others: Vec<Vec<[f64; 2]>> = (0..st.objects.len())
-                .filter(|i| !group.contains(i) && !outside(&st.world[*i], lo, hi, top))
+                .filter(|&i| !group.contains(&i) && st.plate_of(i) == Some(active) && st.printable(i))
                 .map(|i| st.objects[i].footprint())
                 .chain(self.tower_item(&st).map(|t| t.footprint))
                 .collect();
@@ -275,12 +275,14 @@ impl App {
                     st.filling = true;
                     st.pending = Some(before);
                     let tpl = st.objects[sel].footprint();
+                    let active = st.plates.active;
+                    // Objects on other plates are no obstacle here.
                     let items: Vec<ArrangeItem> = st
                         .objects
                         .iter()
                         .enumerate()
                         .map(|(i, o)| ArrangeItem {
-                            footprint: o.footprint(),
+                            footprint: if group.contains(&i) || st.plate_of(i) == Some(active) { o.footprint() } else { Vec::new() },
                             fixed: !group.contains(&i),
                         })
                         .chain((0..k).map(|_| ArrangeItem {
@@ -321,11 +323,14 @@ impl App {
             st.filling = true;
             st.pending = Some(before);
             let tower = self.tower_item(&st);
+            let active = st.plates.active;
+            // Only the active plate's objects take room on it.
             let fixed: Vec<ArrangeItem> = st
                 .objects
                 .iter()
-                .map(|o| ArrangeItem {
-                    footprint: o.footprint(),
+                .enumerate()
+                .map(|(i, o)| ArrangeItem {
+                    footprint: if st.plate_of(i) == Some(active) { o.footprint() } else { Vec::new() },
                     fixed: true,
                 })
                 .chain(tower)
@@ -560,6 +565,32 @@ impl App {
             self.ui.set_front_y(y);
         }
         self.ui.set_gizmo_visible(self.gizmo_shown());
+        // Each plate's name at its back left corner (with several).
+        let labels: Vec<crate::PlateLabel> = {
+            let st = self.st.borrow();
+            let layout = st.layout();
+            let count = st.plates.count();
+            if count < 2 {
+                Vec::new()
+            } else {
+                let cam = self.camera.borrow();
+                (0..count)
+                    .filter_map(|p| {
+                        let (lo, hi) = layout.rect(p);
+                        let corner = Vec3::new(lo[0] as f32, hi[1] as f32 + 3.0, 0.0);
+                        let (x, y) = pick::project(&cam, corner, w, h).filter(on_screen)?;
+                        Some(crate::PlateLabel {
+                            x,
+                            y,
+                            label: super::plates::plate_label(&st.plates.list[p], p).into(),
+                            number: i32::try_from(p + 1).unwrap_or(0),
+                            active: p == st.plates.active,
+                        })
+                    })
+                    .collect()
+            }
+        };
+        self.ui.set_plate_labels(slint::ModelRc::new(slint::VecModel::from(labels)));
     }
 }
 

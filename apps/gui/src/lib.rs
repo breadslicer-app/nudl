@@ -57,7 +57,7 @@ use slint::wgpu_30::wgpu;
 mod ui {
     slint::include_modules!();
 }
-use ui::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow, Strings};
+use ui::{MainWindow, ObjectRow, OptionRow, PlateLabel, PlateRow, PrinterRow, SceneRow, SlotRow, Strings};
 
 /// A phone's window in logical pixels (`--phone` on the desktop).
 #[cfg(not(target_os = "android"))]
@@ -146,7 +146,7 @@ struct Launch {
     /// The phone layout (Android, or `--phone`).
     phone: bool,
     /// `--screenshot <dir>`, `--layer`, `--only paint`.
-    screenshot: Option<(PathBuf, Option<i32>, bool)>,
+    screenshot: Option<(PathBuf, Option<i32>, u8)>,
     /// `--export <file>`: write the first package sliced there and quit.
     export: Option<PathBuf>,
     sets: Vec<(String, String)>,
@@ -200,7 +200,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     let mut screenshot = None;
     let mut sets: Vec<(String, String)> = Vec::new();
     let mut shot_layer = None;
-    let mut only_paint = false;
+    let mut only = 0u8;
     let mut phone = false;
     let mut export = None;
     let mut pair = None;
@@ -230,10 +230,11 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
             }
             "--only" => {
                 let what = args.next().unwrap_or_default();
-                if what != "paint" {
-                    return Err(format!("--only takes paint, got {what:?}").into());
-                }
-                only_paint = true;
+                only = match what.as_str() {
+                    "paint" => 1,
+                    "plates" => 2,
+                    _ => return Err(format!("--only takes paint or plates, got {what:?}").into()),
+                };
             }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),
             other => return Err(format!("unknown option {other:?}").into()),
@@ -248,7 +249,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
         Launch {
             started,
             phone,
-            screenshot: screenshot.map(|dir| (dir, shot_layer, only_paint)),
+            screenshot: screenshot.map(|dir| (dir, shot_layer, only)),
             export,
             sets,
             pair,

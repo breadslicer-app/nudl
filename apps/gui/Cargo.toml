@@ -40,6 +40,8 @@ sha2.workspace = true
 # The updater (`src/update.rs`): GitHub's releases over HTTPS (rustls on ring, Mozilla's roots built in).
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+# A sliced package's plates (`src/sliced.rs`); already in the tree (nudl-check).
+zip.workspace = true
 # The printer's camera through the bridge (#24): its JPEG frames, decoded for Slint.
 zune-jpeg = "0.5"
 
@@ -82,7 +84,6 @@ wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "v
 
 [dev-dependencies]
 float-cmp.workspace = true
-zip.workspace = true
 
 [build-dependencies]
 slint-build = "1.18.1"

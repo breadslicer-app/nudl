@@ -13,12 +13,15 @@
 //! the painter's own `paint::History`; out of it the session is one step).
 //! Opening a model in place of the plate starts a fresh history.
 //!
-//! Multiple plates can slot in by making the snapshot hold the plates too.
+//! A snapshot holds the plates too (their names and which is active), so
+//! adding, deleting and renaming plates undo as any edit; a plate's slice
+//! comes back with it (`app/plates.rs` keeps slices by content).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nudl_model::plates::PlateInfo;
 use nudl_model::{Object, Placement, WorldMesh};
 use rayon::prelude::*;
 
@@ -33,6 +36,8 @@ const DEPTH: usize = 100;
 pub(super) struct Snapshot {
     pub(super) objects: Vec<Object>,
     pub(super) selection: Vec<usize>,
+    pub(super) plates: Vec<PlateInfo>,
+    pub(super) active: usize,
 }
 
 /// The undo and redo stacks.
@@ -119,6 +124,8 @@ impl App {
         Snapshot {
             objects: st.objects.clone(),
             selection: st.selection.clone(),
+            plates: st.plates.list.clone(),
+            active: st.plates.active,
         }
     }
 
@@ -179,6 +186,10 @@ impl App {
             let world = world_meshes(&snap.objects, &st.objects, &st.world);
             st.objects = snap.objects;
             st.world = world;
+            if !snap.plates.is_empty() {
+                st.plates.list = snap.plates;
+            }
+            st.plates.active = snap.active.min(st.plates.list.len().saturating_sub(1));
             let n = st.objects.len();
             st.selection = snap.selection.into_iter().filter(|&i| i < n).collect();
             st.anchor = st.selection.last().copied();
@@ -207,6 +218,8 @@ mod tests {
         Snapshot {
             objects: objects(xs),
             selection,
+            plates: vec![PlateInfo::default()],
+            active: 0,
         }
     }
 
