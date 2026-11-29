@@ -13,6 +13,7 @@ mod app;
 mod camera;
 mod catalog;
 mod geometry;
+mod gizmo;
 mod i18n;
 mod paint;
 #[cfg(not(target_os = "android"))]

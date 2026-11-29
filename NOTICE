@@ -9,6 +9,12 @@ This project includes or derives from:
   license headers; and Breadslicer's UI kit under apps/gui/ui/kit/ (theme,
   icons, controls; SynrgStudio, AGPL-3.0-only) with its Noto Sans font
   (apps/gui/assets/fonts/, SIL OFL 1.1).
+- SoulCrafted Slicer / Breadslicer's transform gizmo (MyMiniFactory Ltd,
+  CTRLback SCCL, SynrgStudio; AGPL-3.0-only): apps/gui/src/gizmo/ (its
+  crates/render/src/gizmo/, gizmo_geometry.rs, mesh_render/gizmo_buffers.rs,
+  gizmo_entries.rs, pipelines/gizmo.rs and shaders/gizmo.wgsl, adapted) and
+  apps/gui/src/app/box_select.rs (its viewport/box_select.rs); the files keep
+  their SPDX headers.
 - Bambu Studio (https://github.com/bambulab/BambuStudio, AGPL-3.0): the printer,
   process and filament profiles under profiles/, including the start, end and
   layer-change G-code templates of the printers: profiles/system.gz holds the

@@ -6,6 +6,8 @@ use slint::wgpu_30::wgpu;
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::OrbitCamera;
+use crate::gizmo::entries::GizmoFrame;
+use crate::gizmo::gpu::GizmoGpu;
 
 /// One vertex: position (mm) and colour. Shading is flat, from screen-space
 /// derivatives, so vertices need no normal.
@@ -43,9 +45,9 @@ pub(crate) struct CursorRing {
     pub(crate) color: [f32; 4],
 }
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
+pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const SAMPLES: u32 = 4;
 
 const SHADER: &str = r"
 struct U {
@@ -244,6 +246,10 @@ pub(crate) struct Renderer {
     cursor: Option<CursorRing>,
     /// The overhang highlight's normal Z threshold, when on.
     slope: Option<f32>,
+    /// Breadslicer's transform gizmo (`None` when its pipelines could not
+    /// be made) and what it shows this frame.
+    gizmo: Option<GizmoGpu>,
+    gizmo_frame: Option<GizmoFrame>,
     targets: Option<Targets>,
 }
 
@@ -357,6 +363,9 @@ impl Renderer {
 
         let (lo, hi) = bed_rect(bed);
         let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
+        let gizmo = GizmoGpu::new(&device, &queue)
+            .inspect_err(|e| eprintln!("[nudl-gui] no gizmo: {e}"))
+            .ok();
         Self {
             device,
             queue,
@@ -374,6 +383,8 @@ impl Renderer {
             paint: Vec::new(),
             cursor: None,
             slope: None,
+            gizmo,
+            gizmo_frame: None,
             targets: None,
         }
     }
@@ -437,6 +448,11 @@ impl Renderer {
         self.slope = None;
     }
 
+    /// The gizmo to draw over the plate (`None`: none).
+    pub(crate) fn set_gizmo(&mut self, frame: Option<GizmoFrame>) {
+        self.gizmo_frame = frame;
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Option<CursorRing>) {
         self.cursor = cursor;
     }
@@ -495,8 +511,10 @@ impl Renderer {
     /// texture holding it.
     pub(crate) fn render(&mut self, width: u32, height: u32, camera: &OrbitCamera, view: View) -> wgpu::Texture {
         let (width, height) = (width.max(1), height.max(1));
+        let view_proj = camera.view_proj(width as f32 / height as f32);
+        let gizmo = self.gizmo_frame.filter(|_| view.show_model && self.gizmo.is_some());
         let u = Uniforms {
-            view_proj: camera.view_proj(width as f32 / height as f32).to_cols_array_2d(),
+            view_proj: view_proj.to_cols_array_2d(),
             eye: camera.eye().extend(1.0).to_array(),
             bed: self.bed_rect,
             cursor: self
@@ -530,7 +548,8 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &msaa,
                     depth_slice: None,
-                    resolve_target: Some(&resolve),
+                    // With a gizmo its pass resolves, after it.
+                    resolve_target: if gizmo.is_some() { None } else { Some(&resolve) },
                     ops: wgpu::Operations {
                         // Breadslicer's `ground` #111315: the view and the
                         // panels around it are one surface.
@@ -540,7 +559,7 @@ impl Renderer {
                             b: 0.082,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Discard,
+                        store: if gizmo.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -589,6 +608,9 @@ impl Renderer {
                     draw(&mut pass, &p.mesh, p.layer_starts[lo]..p.layer_starts[hi + 1]);
                 }
             }
+        }
+        if let (Some(frame), Some(g)) = (gizmo, &self.gizmo) {
+            g.record(&mut encoder, &self.queue, &msaa, &depth, &resolve, &frame, view_proj, camera.eye());
         }
         self.queue.submit([encoder.finish()]);
         out

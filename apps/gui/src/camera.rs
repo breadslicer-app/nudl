@@ -12,7 +12,8 @@ pub(crate) struct OrbitCamera {
     pub(crate) distance: f32,
 }
 
-const FOV_Y: f32 = 35.0 * std::f32::consts::PI / 180.0;
+/// The vertical field of view, radians.
+pub(crate) const FOV_Y: f32 = 35.0 * std::f32::consts::PI / 180.0;
 const MIN_PITCH: f32 = -1.45;
 const MAX_PITCH: f32 = 1.55;
 
@@ -41,6 +42,15 @@ impl OrbitCamera {
         let near = (self.distance * 0.01).max(0.05);
         let far = self.distance * 20.0 + 2000.0;
         Mat4::perspective_rh(FOV_Y, aspect.max(0.01), near, far) * view
+    }
+
+    /// World units per screen pixel at `point` for a `fov_y` view
+    /// `viewport_height` pixels tall (what keeps the gizmo one size on
+    /// screen); `None` when `point` is not in front of the eye.
+    pub(crate) fn world_per_pixel_at(&self, point: Vec3, fov_y: f32, viewport_height: f32) -> Option<f32> {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let depth = (point - self.eye()).dot(forward);
+        (depth > 0.0).then(|| 2.0 * depth * (fov_y * 0.5).tan() / viewport_height.max(1.0))
     }
 
     /// Rotates by a drag of `dx`, `dy` physical pixels.

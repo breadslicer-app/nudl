@@ -4690,6 +4690,7 @@ name = "nudl-gui"
 version = "0.2.1"
 dependencies = [
  "bytemuck",
+ "float-cmp 0.10.0",
  "glam",
  "jni 0.22.4",
  "libc",
