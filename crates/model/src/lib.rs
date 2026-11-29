@@ -26,6 +26,7 @@ pub mod filaments;
 mod hull;
 mod object;
 mod orient;
+pub mod plates;
 mod project;
 mod repair;
 mod vec3;
@@ -37,13 +38,13 @@ mod tests;
 mod tests_repair;
 
 pub use nudl_paint;
-pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange, arrange_with};
+pub use arrange::{ArrangeItem, ArrangeParams, OnPlate, Placed, PlateItem, PlatePlan, arrange, arrange_plates, arrange_with};
 pub use fill_bed::{FillPlan, GRID_MIN_CAPACITY, plan_fill_bed};
 pub use object::{
     Object, Placement, WorldMesh, load_objects, load_objects_noted, merge, merge_by_slot, repair_notes, split_by_slot,
 };
 pub use orient::best_up;
-pub use project::{SaveError, project_scene, save_project, write_project};
+pub use project::{SaveError, project_scene, save_project, save_project_plates, write_project, write_project_plates};
 pub use repair::{Repaired, repair_for_slicing, repair_note};
 
 /// Lets the repair on opening hand broken meshes to Caliper when it is

@@ -13,9 +13,12 @@
 //! big items, closeness to the big items for small ones). At the end the
 //! pile is centred on the bed (`Alignment::CENTER`).
 //!
+//! Several plates ([`arrange_plates`]) are libnest2d's first-fit selection:
+//! one placer per plate, an item on the first plate it fits on, a new plate
+//! when it fits on none.
+//!
 //! Not ported: rotations (off by default in Bambu), sequential printing,
-//! filament compatibility between plates, extra plates (an object that does
-//! not fit is reported, not moved to a new plate).
+//! filament compatibility between plates.
 
 use nudl_geom::{Path, Paths, Point, difference_ex, scaled, unscaled};
 use rayon::prelude::*;
@@ -341,62 +344,262 @@ pub fn arrange(items: &[ArrangeItem], params: &ArrangeParams) -> Vec<Placed> {
 /// (Bambu's `do_final_align`; its fill bed turns it off).
 #[must_use]
 pub fn arrange_with(items: &[ArrangeItem], params: &ArrangeParams, final_align: bool) -> Vec<Placed> {
-    let r = (params.spacing / 2.0).max(0.0);
-    let bin = Bb {
-        min: [params.bed_min[0] + params.edge, params.bed_min[1] + params.edge],
-        max: [params.bed_max[0] - params.edge, params.bed_max[1] - params.edge],
+    let across: Vec<PlateItem> = items
+        .iter()
+        .map(|it| PlateItem {
+            footprint: it.footprint.clone(),
+            fixed: it.fixed.then_some(0),
+        })
+        .collect();
+    let plan = PlatePlan {
+        order: vec![0],
+        new_from: 1,
+        max_plates: 1,
     };
-    let bin_area = bin.area().max(1.0);
-    let norm = (2.0 * bin_area).sqrt();
-    let mut out = vec![Placed::NoRoom; items.len()];
+    arrange_plates(&across, |_| *params, &plan, final_align)
+        .into_iter()
+        .map(|p| match p {
+            OnPlate::Moved { by, .. } => Placed::Moved(by),
+            OnPlate::Fixed => Placed::Fixed,
+            OnPlate::NoRoom => Placed::NoRoom,
+        })
+        .collect()
+}
 
-    let mut placed: Vec<PlacedItem> = Vec::new();
+/// One object to arrange over several plates.
+#[derive(Clone, Debug)]
+pub struct PlateItem {
+    /// Convex hull of the footprint, in the plates' shared frame, mm.
+    pub footprint: Vec<[f64; 2]>,
+    /// Stays where it is, on this plate; the others keep clear of it.
+    pub fixed: Option<usize>,
+}
+
+/// Which plates an arrange over several plates may fill.
+#[derive(Clone, Debug)]
+pub struct PlatePlan {
+    /// The plates there are, in the order they are tried (Bambu's first
+    /// fit: an item goes on the first one it fits on).
+    pub order: Vec<usize>,
+    /// The index of the first plate to add when an item fits on none.
+    pub new_from: usize,
+    /// No plate is added at or past this index.
+    pub max_plates: usize,
+}
+
+/// Where an item of [`arrange_plates`] ended up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnPlate {
+    /// Moved by `by`, mm, onto plate `plate` (the shared frame).
+    Moved { plate: usize, by: [f64; 2] },
+    /// A fixed item: left as it is.
+    Fixed,
+    /// No room on any plate, a new one included.
+    NoRoom,
+}
+
+/// Bambu's arrange over several plates (libnest2d's `_FirstFitSelection`
+/// with one `_NofitPolyPlacer` per plate, as Bambu's "Arrange all plates"):
+/// items go biggest first, each onto the first plate of `plan.order` it
+/// fits on around what is already there, else onto a new plate; each plate's
+/// pile is then centred on it. `params(i)` is plate `i`'s bed and gap in the
+/// shared frame. One plate and no new ones is [`arrange_with`].
+#[must_use]
+pub fn arrange_plates(
+    items: &[PlateItem],
+    params: impl Fn(usize) -> ArrangeParams,
+    plan: &PlatePlan,
+    final_align: bool,
+) -> Vec<OnPlate> {
+    let mut bins: Vec<Bin> = plan.order.iter().map(|&p| Bin::new(p, &params(p))).collect();
+    let mut out = vec![OnPlate::NoRoom; items.len()];
     for (i, it) in items.iter().enumerate() {
-        if it.fixed && !it.footprint.is_empty() {
-            let shape = inflate(&it.footprint, r);
-            placed.push(PlacedItem {
-                bb: Bb::of(&shape),
-                area: polygon_area(&shape),
-                shape,
-            });
-            out[i] = Placed::Fixed;
+        let Some(p) = it.fixed else { continue };
+        if it.footprint.is_empty() {
+            continue;
+        }
+        out[i] = OnPlate::Fixed;
+        // A fixed item on a plate not tried is no obstacle to any.
+        if let Some(b) = bins.iter_mut().find(|b| b.plate == p) {
+            b.add_fixed(&it.footprint);
         }
     }
-    let any_fixed = !placed.is_empty();
-    let fixed_count = placed.len();
+    for b in &mut bins {
+        b.fixed_count = b.placed.len();
+    }
 
     // First fit: biggest first.
+    let r_of = |p: usize| (params(p).spacing / 2.0).max(0.0);
     let mut order: Vec<usize> = (0..items.len())
-        .filter(|&i| !items[i].fixed && items[i].footprint.len() >= 3)
+        .filter(|&i| items[i].fixed.is_none() && items[i].footprint.len() >= 3)
         .collect();
-    let inflated: Vec<Vec<[f64; 2]>> = items.iter().map(|it| inflate(&it.footprint, r)).collect();
+    // Inflated by the first plate's gap (every plate has the same).
+    let r0 = plan.order.first().map_or(0.0, |&p| r_of(p));
+    let inflated: Vec<Vec<[f64; 2]>> = items.iter().map(|it| inflate(&it.footprint, r0)).collect();
     order.sort_by(|&a, &b| polygon_area(&inflated[b]).total_cmp(&polygon_area(&inflated[a])));
     let count = order.len();
-
-    let mut moved: Vec<(usize, [f64; 2])> = Vec::new();
+    let mut next_new = plan.new_from;
     for (k, &i) in order.iter().enumerate() {
-        let hull = &items[i].footprint;
+        let remaining = count - k - 1;
+        let item = Candidate::new(&items[i].footprint, &inflated[i]);
+        let mut done = false;
+        for b in &mut bins {
+            if b.place(i, &item, remaining, count) {
+                done = true;
+                break;
+            }
+        }
+        // A new plate, if one may still be added and the item fits an empty
+        // one (else it fits nowhere).
+        while !done && next_new < plan.max_plates {
+            let mut b = Bin::new(next_new, &params(next_new));
+            next_new += 1;
+            let fits = b.place(i, &item, remaining, count);
+            bins.push(b);
+            if fits {
+                done = true;
+            } else {
+                break;
+            }
+        }
+    }
+    for b in bins {
+        let plate = b.plate;
+        for (i, d) in b.finish(final_align) {
+            out[i] = OnPlate::Moved { plate, by: d };
+        }
+    }
+    out
+}
+
+/// An item about to be placed: its hull and inflated hull about its own
+/// bounding box's centre.
+struct Candidate {
+    /// The reference point: the hull's bounding box centre (shared frame).
+    r0: [f64; 2],
+    rel: Bb,
+    rel_inf: Vec<[f64; 2]>,
+    rbi: Bb,
+    area: f64,
+    hull_area: f64,
+}
+
+impl Candidate {
+    fn new(hull: &[[f64; 2]], inflated: &[[f64; 2]]) -> Self {
         let r0 = Bb::of(hull).center();
         let rel: Vec<[f64; 2]> = hull.iter().map(|p| [p[0] - r0[0], p[1] - r0[1]]).collect();
-        let rel_inf: Vec<[f64; 2]> = inflated[i].iter().map(|p| [p[0] - r0[0], p[1] - r0[1]]).collect();
-        let area = polygon_area(&rel_inf);
-        let rb = Bb::of(&rel);
-        let rbi = Bb::of(&rel_inf);
+        let rel_inf: Vec<[f64; 2]> = inflated.iter().map(|p| [p[0] - r0[0], p[1] - r0[1]]).collect();
+        Self {
+            r0,
+            rel: Bb::of(&rel),
+            rbi: Bb::of(&rel_inf),
+            area: polygon_area(&rel_inf),
+            hull_area: polygon_area(hull),
+            rel_inf,
+        }
+    }
+}
+
+/// One plate being filled: libnest2d's placer for one bin.
+struct Bin {
+    plate: usize,
+    bin: Bb,
+    bin_area: f64,
+    norm: f64,
+    r: f64,
+    /// The fixed items first, then what was placed.
+    placed: Vec<PlacedItem>,
+    fixed_count: usize,
+    /// What is still free of the bed (the items' own areas): an item
+    /// bigger cannot fit.
+    free_area: f64,
+    /// Shapes that found no room since the last item was placed here: the
+    /// same shape (another copy) does not either.
+    failed: Vec<Vec<[f64; 2]>>,
+    moved: Vec<(usize, [f64; 2])>,
+}
+
+impl Bin {
+    fn new(plate: usize, params: &ArrangeParams) -> Self {
+        let bin = Bb {
+            min: [params.bed_min[0] + params.edge, params.bed_min[1] + params.edge],
+            max: [params.bed_max[0] - params.edge, params.bed_max[1] - params.edge],
+        };
+        let bin_area = bin.area().max(1.0);
+        Self {
+            plate,
+            bin,
+            bin_area,
+            norm: (2.0 * bin_area).sqrt(),
+            r: (params.spacing / 2.0).max(0.0),
+            placed: Vec::new(),
+            fixed_count: 0,
+            free_area: bin.area(),
+            failed: Vec::new(),
+            moved: Vec::new(),
+        }
+    }
+
+    fn add_fixed(&mut self, footprint: &[[f64; 2]]) {
+        let shape = inflate(footprint, self.r);
+        // Only what lies on the bed takes room from it (a fixed object may
+        // hang off it).
+        let fb = Bb::of(footprint);
+        if fb.min[0] >= self.bin.min[0] && fb.min[1] >= self.bin.min[1] && fb.max[0] <= self.bin.max[0] && fb.max[1] <= self.bin.max[1] {
+            self.free_area -= polygon_area(footprint);
+        }
+        self.placed.push(PlacedItem {
+            bb: Bb::of(&shape),
+            area: polygon_area(&shape),
+            shape,
+        });
+    }
+
+    /// Places item `i` here if it fits (`remaining` items still to place
+    /// after it, of `count`).
+    fn place(&mut self, i: usize, c: &Candidate, remaining: usize, count: usize) -> bool {
+        let bin = self.bin;
+        // Bigger than what is left of the bed: no need to look.
+        if c.hull_area > self.free_area + 1e-6 || self.failed.iter().any(|f| same_shape(f, &c.rel_inf)) {
+            return false;
+        }
+        let rb = c.rel;
         // Inner fit: where the reference may go with the item on the bed.
         let ifr = Bb {
             min: [bin.min[0] - rb.min[0], bin.min[1] - rb.min[1]],
             max: [bin.max[0] - rb.max[0], bin.max[1] - rb.max[1]],
         };
         if ifr.min[0] > ifr.max[0] + 1e-9 || ifr.min[1] > ifr.max[1] + 1e-9 {
-            continue;
+            return false;
         }
+        let Some((pos, area)) = self.best_place(c, ifr, remaining, count) else {
+            self.failed.push(c.rel_inf.clone());
+            return false;
+        };
+        let shape: Vec<[f64; 2]> = c.rel_inf.iter().map(|p| [p[0] + pos[0], p[1] + pos[1]]).collect();
+        self.placed.push(PlacedItem {
+            bb: Bb::of(&shape),
+            area,
+            shape,
+        });
+        self.free_area -= c.hull_area;
+        self.failed.clear();
+        self.moved.push((i, [pos[0] - c.r0[0], pos[1] - c.r0[1]]));
+        true
+    }
+
+    /// The best place for `c`'s reference in the inner-fit rectangle `ifr`
+    /// clear of what is placed, and its inflated area; `None` without room.
+    fn best_place(&self, c: &Candidate, ifr: Bb, remaining: usize, count: usize) -> Option<([f64; 2], f64)> {
+        let bin = self.bin;
         let rect = vec![
             [ifr.min[0], ifr.min[1]],
             [ifr.max[0], ifr.min[1]],
             [ifr.max[0], ifr.max[1]],
             [ifr.min[0], ifr.max[1]],
         ];
-        let nfps: Paths = placed.iter().map(|p| to_path(&nfp(&p.shape, &rel_inf))).collect();
+        let rel_inf = &c.rel_inf;
+        let nfps: Paths = self.placed.iter().map(|p| to_path(&nfp(&p.shape, rel_inf))).collect();
         let feasible = if ifr.width() < 1e-6 || ifr.height() < 1e-6 {
             // A degenerate fit region: one line or point; test it directly.
             Vec::new()
@@ -414,26 +617,28 @@ pub fn arrange_with(items: &[ArrangeItem], params: &ArrangeParams, final_align: 
             rings.push(Ring::new(rect.clone()));
         }
         if rings.is_empty() {
-            continue;
+            return None;
         }
 
-        let bigs = placed
+        let bigs = self
+            .placed
             .iter()
-            .filter(|p| p.area / bin_area > BIG_ITEM)
+            .filter(|p| p.area / self.bin_area > BIG_ITEM)
             .map(|p| p.bb)
             .reduce(Bb::union);
-        let pile_bb = placed.iter().map(|p| p.bb).reduce(Bb::union);
+        let pile_bb = self.placed.iter().map(|p| p.bb).reduce(Bb::union);
         let pile = Pile {
-            placed: &placed,
+            placed: &self.placed,
             pile: pile_bb,
             bigs,
             bin,
-            bin_area,
-            norm,
+            bin_area: self.bin_area,
+            norm: self.norm,
             origin: bin.max,
-            remaining: count - k - 1,
+            remaining,
             count,
         };
+        let (area, rbi) = (c.area, c.rbi);
         let eval = |pos: [f64; 2]| pile.score(area, rbi.shift(pos));
 
         let mut best: Option<([f64; 2], f64)> = None;
@@ -481,27 +686,26 @@ pub fn arrange_with(items: &[ArrangeItem], params: &ArrangeParams, final_align: 
                 consider(p, f);
             }
         }
-        let Some((pos, _)) = best else { continue };
-        let shape: Vec<[f64; 2]> = rel_inf.iter().map(|p| [p[0] + pos[0], p[1] + pos[1]]).collect();
-        placed.push(PlacedItem {
-            bb: Bb::of(&shape),
-            area,
-            shape,
-        });
-        let d = [pos[0] - r0[0], pos[1] - r0[1]];
-        moved.push((i, d));
+        best.map(|(pos, _)| (pos, area))
     }
 
-    // Final align: the pile's middle on the bed's middle (libnest2d's
-    // `finalAlign` with `Alignment::CENTER`). With fixed items in the way,
-    // the shift is cut back to the longest part of it that stays clear.
-    if !final_align {
-        for (i, d) in moved {
-            out[i] = Placed::Moved(d);
+    /// Each placed item's offset, after the final align: the pile's middle
+    /// on the bed's middle (libnest2d's `finalAlign` with
+    /// `Alignment::CENTER`). With fixed items in the way, the shift is cut
+    /// back to the longest part of it that stays clear.
+    fn finish(self, final_align: bool) -> Vec<(usize, [f64; 2])> {
+        let Self {
+            bin,
+            r,
+            placed,
+            fixed_count,
+            moved,
+            ..
+        } = self;
+        if !final_align || moved.is_empty() {
+            return moved;
         }
-        return out;
-    }
-    if !moved.is_empty() {
+        let any_fixed = fixed_count > 0;
         let movable = &placed[fixed_count..];
         let bb = movable.iter().map(|p| p.bb).reduce(Bb::union).unwrap_or(bin);
         let target = bin.center();
@@ -547,11 +751,13 @@ pub fn arrange_with(items: &[ArrangeItem], params: &ArrangeParams, final_align: 
             }
             lo
         };
-        for (i, d) in moved {
-            out[i] = Placed::Moved([d[0] + full[0] * s, d[1] + full[1] * s]);
-        }
+        moved.into_iter().map(|(i, d)| (i, [d[0] + full[0] * s, d[1] + full[1] * s])).collect()
     }
-    out
+}
+
+/// Whether two shapes are the same, corner by corner.
+fn same_shape(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 1e-7 && (p[1] - q[1]).abs() < 1e-7)
 }
 
 #[cfg(test)]
@@ -680,6 +886,93 @@ mod tests {
             let sq = square([rnd() * 100.0, rnd() * 100.0], 10.0);
             assert_eq!(nfp(&a, &sq), nfp_all(&a, &sq), "square {case}");
         }
+    }
+
+    /// Plate `i` of a row of A1 beds 296 mm apart (nudl's layout).
+    fn row(i: usize) -> ArrangeParams {
+        let x = i as f64 * 296.0;
+        ArrangeParams { bed_min: [x, 0.0], bed_max: [x + 256.0, 256.0], ..a1() }
+    }
+
+    #[test]
+    fn what_does_not_fit_goes_onto_new_plates() {
+        let items: Vec<PlateItem> =
+            (0..30).map(|_| PlateItem { footprint: square([128.0, 128.0], 30.0), fixed: None }).collect();
+        let plan = PlatePlan { order: vec![0], new_from: 1, max_plates: 8 };
+        let res = arrange_plates(&items, row, &plan, true);
+        assert!(res.iter().all(|p| matches!(p, OnPlate::Moved { .. })), "{res:?}");
+        let mut per = [0usize; 8];
+        for p in &res {
+            if let OnPlate::Moved { plate, .. } = p {
+                per[*plate] += 1;
+            }
+        }
+        // The first plate is as full as one plate alone gets.
+        let alone = arrange(&items.iter().map(|i| ArrangeItem { footprint: i.footprint.clone(), fixed: false }).collect::<Vec<_>>(), &a1())
+            .iter()
+            .filter(|p| matches!(p, Placed::Moved(_)))
+            .count();
+        assert_eq!(per[0], alone);
+        assert!(per[1] > 0 && per.iter().sum::<usize>() == 30, "{per:?}");
+        // Every item lies on its plate, clear of the others there.
+        for k in 0..8 {
+            let on: Vec<Vec<[f64; 2]>> = items
+                .iter()
+                .zip(&res)
+                .filter_map(|(it, p)| match p {
+                    OnPlate::Moved { plate, by } if *plate == k => Some(it.footprint.iter().map(|q| [q[0] + by[0], q[1] + by[1]]).collect()),
+                    _ => None,
+                })
+                .collect();
+            let bed = row(k);
+            for (i, a) in on.iter().enumerate() {
+                let b = Bb::of(a);
+                assert!(b.min[0] >= bed.bed_min[0] - 1e-6 && b.max[0] <= bed.bed_max[0] + 1e-6 && b.min[1] >= -1e-6 && b.max[1] <= 256.0 + 1e-6);
+                for c in &on[i + 1..] {
+                    assert!(gap(a, c) >= 6.0 - 0.05);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plates_are_tried_in_the_order_given_around_their_fixed_items() {
+        // Plate 1 has a big fixed block; plate 2 is empty and tried first.
+        let mut items = vec![PlateItem { footprint: square([296.0 + 128.0, 128.0], 60.0), fixed: Some(1) }];
+        items.extend((0..4).map(|_| PlateItem { footprint: square([50.0, 50.0], 20.0), fixed: None }));
+        let plan = PlatePlan { order: vec![1, 0], new_from: 2, max_plates: 4 };
+        let res = arrange_plates(&items, row, &plan, true);
+        assert_eq!(res[0], OnPlate::Fixed);
+        for (it, p) in items.iter().zip(&res).skip(1) {
+            let OnPlate::Moved { plate: 1, by } = p else { panic!("{p:?}") };
+            let moved: Vec<[f64; 2]> = it.footprint.iter().map(|q| [q[0] + by[0], q[1] + by[1]]).collect();
+            assert!(gap(&items[0].footprint, &moved) >= 6.0 - 0.05);
+        }
+        // Too big for any plate: no room, and no plate added for it.
+        let huge = [PlateItem { footprint: square([128.0, 128.0], 200.0), fixed: None }];
+        assert_eq!(arrange_plates(&huge, row, &plan, true), vec![OnPlate::NoRoom]);
+    }
+
+    #[test]
+    fn two_hundred_objects_over_plates_stay_interactive() {
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let items: Vec<PlateItem> = (0..200)
+            .map(|k| {
+                let half = if k % 10 == 0 { 25.0 } else { 6.0 + rnd() * 10.0 };
+                PlateItem { footprint: square([128.0, 128.0], half), fixed: None }
+            })
+            .collect();
+        let plan = PlatePlan { order: vec![0], new_from: 1, max_plates: 36 };
+        let t = std::time::Instant::now();
+        let res = arrange_plates(&items, row, &plan, true);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let plates = res.iter().filter_map(|p| if let OnPlate::Moved { plate, .. } = p { Some(*plate) } else { None }).max();
+        eprintln!("200 objects over {} plates in {ms:.0} ms", plates.map_or(0, |p| p + 1));
+        assert!(res.iter().all(|p| matches!(p, OnPlate::Moved { .. })));
     }
 
     #[test]

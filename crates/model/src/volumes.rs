@@ -83,6 +83,8 @@ pub struct PartSettings {
 /// object: its own settings, its parts in file order and its layer ranges.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ObjectSettings {
+    /// The object's name as Bambu Studio lists it.
+    pub name: Option<String>,
     pub settings: Settings,
     pub parts: Vec<PartSettings>,
     pub layer_ranges: Vec<LayerRange>,
@@ -209,7 +211,9 @@ pub(crate) fn parse_settings(text: &str) -> HashMap<String, ObjectSettings> {
                         }
                     }
                     _ => {
-                        if !NOT_OPTIONS.contains(&key.as_str()) {
+                        if key == "name" {
+                            o.name = Some(value).filter(|n| !n.trim().is_empty());
+                        } else if !NOT_OPTIONS.contains(&key.as_str()) {
                             o.settings.push((key, value));
                         }
                     }

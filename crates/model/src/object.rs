@@ -439,10 +439,13 @@ pub fn load_objects_noted(path: &Path, center: [f64; 2]) -> Result<(Vec<Object>,
     if crate::bread::is_bread_file(path) {
         return crate::bread::load_bread(path, center).map(|l| (l.objects, l.notes));
     }
-    load_mesh_objects(path, center).map(|objects| (objects, Vec::new()))
+    load_mesh_objects(path, Some(center)).map(|(objects, _)| (objects, Vec::new()))
 }
 
-fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadError> {
+/// The objects of a mesh file, each with the index of its file object (a
+/// 3MF's build item); centred together on `center`, or where the file has
+/// them when `None`.
+pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result<(Vec<Object>, Vec<usize>), LoadError> {
     let err = |e: &dyn std::fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
     let graph = &loaded.graph;
@@ -463,6 +466,7 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
 
     let many = groups.len() > 1;
     let mut objects = Vec::new();
+    let mut items = Vec::new();
     for (i, (name, ids)) in groups.into_iter().enumerate() {
         let settings = file_settings.as_ref().and_then(|f| f.get(i));
         let kinds = crate::volumes::part_kinds(settings, ids.len());
@@ -501,7 +505,11 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
         if mesh.vertices().is_empty() {
             continue;
         }
-        let name = name.unwrap_or_else(|| if many { format!("{stem} {}", i + 1) } else { stem.clone() });
+        // The name Bambu Studio lists the object by, else the node's.
+        let name = settings
+            .and_then(|s| s.name.clone())
+            .or(name)
+            .unwrap_or_else(|| if many { format!("{stem} {}", i + 1) } else { stem.clone() });
         // Keep the file's own layout (a 3MF of several objects): the object
         // starts where it was, relative to the group; the caller recentres
         // or arranges.
@@ -536,12 +544,15 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
             object.layer_ranges = Arc::new(s.layer_ranges.clone());
         }
         objects.push(object);
+        items.push(i);
     }
     if objects.is_empty() {
         return Err(err(&"no triangles"));
     }
-    centre_group(&mut objects, center);
-    Ok(objects)
+    if let Some(center) = center {
+        centre_group(&mut objects, center);
+    }
+    Ok((objects, items))
 }
 
 /// What to tell about the objects whose mesh was repaired on opening

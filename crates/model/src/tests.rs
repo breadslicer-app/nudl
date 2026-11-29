@@ -440,3 +440,76 @@ fn a_saved_project_keeps_bambus_volumes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_saved_project_keeps_its_plates_names_and_places() {
+    use crate::plates::{PlateInfo, PlateLayout, SavePlates, load_project};
+    let layout = PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+    // Two cubes on plate 1, one on plate 2, one on plate 3 (next row's
+    // first is plate 5: three plates fill the first row).
+    let at = |plate: usize, d: [f64; 2]| {
+        let c = layout.centre(plate);
+        [c[0] + d[0], c[1] + d[1]]
+    };
+    let mut objects = vec![
+        Object::new("a".into(), cuboid([20.0, 20.0, 10.0]), at(0, [-40.0, 10.0])),
+        Object::new("b".into(), cuboid([10.0, 30.0, 5.0]), at(0, [50.0, -20.0])),
+        Object::new("c".into(), cuboid([15.0, 15.0, 15.0]), at(1, [3.5, -60.25])),
+        Object::new("d".into(), cuboid([25.0, 12.0, 8.0]), at(2, [0.0, 0.0])),
+    ];
+    objects[2].placement.rotate(&rotation_from_euler_deg([0.0, 0.0, 30.0]));
+    let plates = vec![
+        PlateInfo { name: "Base & feet".into(), ..PlateInfo::default() },
+        PlateInfo { name: String::new(), locked: false, settings: vec![("curr_bed_type".into(), "Cool Plate".into())] },
+        PlateInfo { name: "Lid".into(), ..PlateInfo::default() },
+    ];
+    let plate_of: Vec<Option<usize>> =
+        objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); layout.plate_of(3, lo, hi) }).collect();
+    assert_eq!(plate_of, vec![Some(0), Some(0), Some(1), Some(2)]);
+    let path = std::env::temp_dir().join(format!("nudl-plates-{}.3mf", std::process::id()));
+    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of };
+    save_project_plates(&objects, Some(&save), &path).expect("save");
+    // On Bambu's grid in the file: 3 plates are 2 columns, plate 3 in row 2
+    // (towards -Y), a fifth of the bed between plates.
+    let fp = plates::read_plates(&path).expect("plate list");
+    assert_eq!(fp.plates, plates);
+    assert_eq!(fp.listed, vec![Some(0), Some(0), Some(1), Some(2)]);
+    let raw = load_objects(&path, [128.0, 128.0]).expect("raw");
+    assert_eq!(raw.len(), 4);
+    let back = load_project(&path, &layout).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    assert!(back.placed);
+    assert_eq!(back.plates, plates);
+    assert_eq!(back.objects.len(), 4);
+    for (a, b) in objects.iter().zip(&back.objects) {
+        assert_eq!(a.name, b.name);
+        let (alo, ahi) = a.world_bounds();
+        let (blo, bhi) = b.world_bounds();
+        for k in 0..3 {
+            assert!((alo[k] - blo[k]).abs() < 1e-3 && (ahi[k] - bhi[k]).abs() < 1e-3, "{}: {alo:?} {ahi:?} / {blo:?} {bhi:?}", a.name);
+        }
+    }
+    // Opened on another printer's plates (the A1 mini's 180 mm bed): each
+    // object on the same plate, kept from the plate's centre.
+    save_project_plates(&objects, Some(&save), &path).expect("save");
+    let mini = PlateLayout::new([0.0, 0.0], [180.0, 180.0]);
+    let back = load_project(&path, &mini).expect("reload on a mini");
+    let _ = std::fs::remove_file(&path);
+    let on: Vec<Option<usize>> = back.objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); mini.plate_of(3, lo, hi) }).collect();
+    assert_eq!(on, plate_of);
+}
+
+#[test]
+fn a_one_plate_project_opens_as_before() {
+    use crate::plates::{PlateLayout, load_project};
+    let layout = PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+    let objects = vec![Object::new("a".into(), cuboid([20.0, 20.0, 10.0]), [30.0, 40.0])];
+    let path = std::env::temp_dir().join(format!("nudl-one-plate-{}.3mf", std::process::id()));
+    save_project(&objects, &path).expect("save");
+    let p = load_project(&path, &layout).expect("load");
+    let before = load_objects(&path, [128.0, 128.0]).expect("load");
+    let _ = std::fs::remove_file(&path);
+    assert!(!p.placed);
+    assert_eq!(p.plates.len(), 1);
+    assert_eq!(p.objects[0].placement, before[0].placement);
+}
