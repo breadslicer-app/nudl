@@ -575,7 +575,7 @@ impl App {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| match loaded {
-                    Ok(Opened::Model(objects)) => app.objects_loaded(&path, objects, replace, ms),
+                    Ok(Opened::Model(objects, notes)) => app.objects_loaded(&path, objects, &notes, replace, ms),
                     Ok(Opened::Sliced(file)) => app.sliced_loaded(&path, *file, ms),
                     Err(e) => {
                         app.st.borrow_mut().opened_at = None;
@@ -679,7 +679,7 @@ impl App {
         }
     }
 
-    fn objects_loaded(self: &Rc<Self>, path: &Path, objects: Vec<Object>, replace: bool, load_ms: f64) {
+    fn objects_loaded(self: &Rc<Self>, path: &Path, objects: Vec<Object>, notes: &[String], replace: bool, load_ms: f64) {
         eprintln!(
             "[nudl-gui] loaded {} ({} object(s)) in {load_ms:.0} ms",
             path.display(),
@@ -761,6 +761,15 @@ impl App {
             self.set_note(note);
         } else if replace {
             self.st.borrow_mut().height_changes.clear();
+        }
+        // What the loader left out (a .bread file's resin supports, for one).
+        if !notes.is_empty() {
+            let mut note = notes.join(" ");
+            if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
+                note.push(' ');
+                note.push_str(&self.ui.global::<crate::Strings>().get_paint_supports_loaded());
+            }
+            self.set_note(note);
         }
         self.ui.set_show_paths(false);
         self.plate_changed();
@@ -2852,7 +2861,8 @@ impl App {
 
 /// What a file opened as.
 enum Opened {
-    Model(Vec<Object>),
+    /// A model's objects, and what the loader tells about them.
+    Model(Vec<Object>, Vec<String>),
     /// A sliced package (`.gcode.3mf`), opened as it is.
     Sliced(Box<crate::sliced::SlicedFile>),
 }
@@ -2866,8 +2876,8 @@ fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         return sliced(bytes);
     }
-    match nudl_model::load_objects(path, center) {
-        Ok(objects) => Ok(Opened::Model(objects)),
+    match nudl_model::load_objects_noted(path, center) {
+        Ok((objects, notes)) => Ok(Opened::Model(objects, notes)),
         Err(e) => {
             if nudl_model::is_project_file(path)
                 && let Ok(bytes) = std::fs::read(path)

@@ -259,7 +259,8 @@ public class NudlActivity extends NativeActivity {
         String lower = name.toLowerCase(java.util.Locale.ROOT);
         boolean preset = lower.endsWith(".json") || lower.endsWith(".bbscfg") || lower.endsWith(".bbsflmt")
             || lower.endsWith(".zip");
-        if (!preset && !lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
+        if (!preset && !lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")
+            && !lower.endsWith(".bread")) {
             String type = getContentResolver().getType(uri);
             if (type != null && type.contains("json")) {
                 name += ".json";

@@ -53,7 +53,7 @@ pub(crate) fn pick_profiles() -> Vec<PathBuf> {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn pick_models() -> Vec<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Modelos 3D", &["stl", "obj", "3mf"])
+        .add_filter("Modelos 3D", &["stl", "obj", "3mf", "bread"])
         .pick_files()
         .unwrap_or_default()
 }

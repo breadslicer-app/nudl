@@ -7,6 +7,9 @@
 //! - [`Object::auto_orient`]: Bambu's auto-orient (`Orient.cpp`).
 //! - [`plan_fill_bed`]: Bambu's "Fill bed with copies" (`FillBedJob.cpp`).
 //!
+//! A `.bread` file (Breadslicer's format) opens without what is only for
+//! resin: its supports, rafts and settings ([`bread`]).
+//!
 //! A 3MF from MakerWorld or Bambu Studio carries its author's printer,
 //! filament and process settings; nudl ignores them on purpose, so opening a
 //! project never changes the user's setup. What belongs to the model is
@@ -15,6 +18,7 @@
 //! support volumes, objects' settings and layer ranges).
 
 mod arrange;
+pub mod bread;
 mod fill_bed;
 pub mod filaments;
 mod hull;
@@ -30,7 +34,7 @@ mod tests;
 pub use nudl_paint;
 pub use arrange::{ArrangeItem, ArrangeParams, Placed, arrange, arrange_with};
 pub use fill_bed::{FillPlan, GRID_MIN_CAPACITY, plan_fill_bed};
-pub use object::{Object, Placement, WorldMesh, load_objects, merge, merge_by_slot, split_by_slot};
+pub use object::{Object, Placement, WorldMesh, load_objects, load_objects_noted, merge, merge_by_slot, split_by_slot};
 pub use orient::best_up;
 pub use project::{SaveError, project_scene, save_project, write_project};
 pub use vec3::{M3, euler_deg, rotation_between, rotation_from_euler_deg};
@@ -89,7 +93,7 @@ pub fn bounds(mesh: &IndexedMesh) -> ([f32; 3], [f32; 3]) {
     (lo, hi)
 }
 
-/// Loads `path` (STL, OBJ or 3MF), bakes every part to world space, merges
+/// Loads `path` (STL, OBJ, 3MF or `.bread`), bakes every part to world space, merges
 /// them into one mesh and moves it so its footprint is centred on `center`
 /// and it rests on Z = 0.
 ///
@@ -158,6 +162,9 @@ pub struct BedModel {
     /// applies: `(object name, keys)` (see
     /// [`volumes::object_only_settings`]).
     pub object_only: Vec<(String, Vec<String>)>,
+    /// What to tell the user about what was left out (English; a `.bread`
+    /// file's resin supports, for one).
+    pub notes: Vec<String>,
 }
 
 /// [`load_on_bed_painted`], also giving a 3MF's non-printing volumes and
@@ -168,6 +175,10 @@ pub struct BedModel {
 ///
 /// When the file cannot be read or parsed, or holds no triangles.
 pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, LoadError> {
+    if bread::is_bread_file(path) {
+        let loaded = bread::load_bread(path, [center.0, center.1])?;
+        return Ok(objects_on_bed(&loaded.objects, loaded.notes));
+    }
     let err = |e: &dyn fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
     let all_leaves = sc_sl1cer::sliceable_leaves(&loaded.graph).map_err(|e| err(&e))?;
@@ -282,7 +293,28 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         paint,
         volumes: bed_volumes,
         object_only,
+        notes: Vec::new(),
     })
+}
+
+/// Objects already placed, merged into a [`BedModel`] in their order: each
+/// object one part, its support paint on its faces.
+fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
+    let worlds: Vec<WorldMesh> = objects.iter().map(Object::world_mesh).collect();
+    let mut paint = PaintData::default();
+    let mut offset = 0u32;
+    for (o, w) in objects.iter().zip(&worlds) {
+        paint.append(&o.support_paint, offset);
+        offset = offset.saturating_add(u32::try_from(w.mesh.faces().len()).unwrap_or(u32::MAX));
+    }
+    BedModel {
+        mesh: merge(worlds.iter().map(|w| &w.mesh)),
+        parts: worlds.iter().map(|w| footprint_of(&w.mesh)).collect(),
+        paint,
+        volumes: Vec::new(),
+        object_only: Vec::new(),
+        notes,
+    }
 }
 
 /// The painted supports of `leaves` merged in that order (the faces of each

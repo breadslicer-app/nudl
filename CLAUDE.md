@@ -281,6 +281,13 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   applies Bambu's rules. Enforcers with supports off are told (`support_paint_note`), never silent. Test projects:
   `scripts/make_paint_models.py` (paint-* oracles in `oracle_suite.sh`); check a real project's strings with
   `cargo run --profile quick-release -p nudl-model --example paint_roundtrip -- <file.3mf>`.
+- `.bread` (Breadslicer's format; crates.io `bread-format` 0.5 = spec v2) opens through `nudl_model::bread`, which
+  `load_objects_noted` and `load_on_bed_volumes` pick by extension: one object per model leaf; resin supports and rafts
+  (`SUPP`, `ROLE`, or Breadslicer's legacy mesh names when there is no `ROLE`), `SPRV` and `PROJ` are dropped and told;
+  `HOLW` prints the solid original; `SURF` kinds 1/2 become whole-triangle enforcer/blocker paint (value >= 128).
+  Spec v3 (`SURF` kind 3, `VOLM`, nudl's private chunk) slots in where the module doc says. See what nudl takes:
+  `cargo run --profile quick-release -p nudl-model --example bread -- <file.bread>`. Breadslicer's sample files are the
+  user's: test with them, never commit them; fixtures come from the crate's writer (`crates/model/src/tests_bread.rs`).
 - Bambu's modifier parts, negative volumes and support enforcer/blocker volumes: `nudl_model::volumes` reads part
   types and settings from `model_settings.config` (+ `layer_config_ranges.xml`); only printed parts go into the mesh
   (`load_on_bed_volumes`, `Object::volumes` / `bed_volumes`). The engine's `slice_plate_volumes` (`volumes.rs`) ports

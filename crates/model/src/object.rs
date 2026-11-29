@@ -417,6 +417,24 @@ pub fn merge<'a>(meshes: impl IntoIterator<Item = &'a IndexedMesh>) -> IndexedMe
 ///
 /// When the file cannot be read or parsed, or holds no triangles.
 pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadError> {
+    load_objects_noted(path, center).map(|(objects, _)| objects)
+}
+
+/// [`load_objects`], also giving what to tell the user about what was left
+/// out or changed (English; so far only a `.bread` file has any, see
+/// [`crate::bread`]).
+///
+/// # Errors
+///
+/// As [`load_objects`].
+pub fn load_objects_noted(path: &Path, center: [f64; 2]) -> Result<(Vec<Object>, Vec<String>), LoadError> {
+    if crate::bread::is_bread_file(path) {
+        return crate::bread::load_bread(path, center).map(|l| (l.objects, l.notes));
+    }
+    load_mesh_objects(path, center).map(|objects| (objects, Vec::new()))
+}
+
+fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadError> {
     let err = |e: &dyn std::fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let loaded = sc_mesh_formats::load_mesh_from_path(path, None, None).map_err(|e| err(&e))?;
     let graph = &loaded.graph;
@@ -503,9 +521,14 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
     if objects.is_empty() {
         return Err(err(&"no triangles"));
     }
-    // Move the group so its footprint is centred on `center`.
+    centre_group(&mut objects, center);
+    Ok(objects)
+}
+
+/// Moves `objects` together so their footprint is centred on `center`.
+pub(crate) fn centre_group(objects: &mut [Object], center: [f64; 2]) {
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for o in &objects {
+    for o in objects.iter() {
         let (a, b) = o.world_bounds();
         for k in 0..2 {
             lo[k] = lo[k].min(a[k]);
@@ -513,11 +536,10 @@ pub fn load_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadEr
         }
     }
     let shift = [center[0] - (lo[0] + hi[0]) / 2.0, center[1] - (lo[1] + hi[1]) / 2.0];
-    for o in &mut objects {
+    for o in objects {
         o.placement.position[0] += shift[0];
         o.placement.position[1] += shift[1];
     }
-    Ok(objects)
 }
 
 /// The leaves grouped by object: by the top-level node they hang from (a

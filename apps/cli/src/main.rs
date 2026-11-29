@@ -38,7 +38,7 @@ const USAGE: &str = "\
 nudl: a fast FDM slicer for Bambu Lab printers
 
 USAGE:
-  nudl slice <model.stl|.obj|.3mf> [options]
+  nudl slice <model.stl|.obj|.3mf|.bread> [options]
   nudl bench <model> [--runs N] [options]
   nudl profiles import <Bambu vendor dir|bundled> <out dir> [machine] [process] [filament]
   nudl profiles list [machine|process|filament] [--for <machine>]
@@ -325,6 +325,9 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let paint = nudl_model::mesh_support_facets(&mesh, &model.paint);
     let volumes = volumes::engine_volumes(model.volumes.iter(), &raw, a.bed, true);
     let t_load = t.elapsed();
+    for note in &model.notes {
+        eprintln!("note: {note}");
+    }
     colour_notes(&a.model, 1);
     support_paint_notes(&cfg, &paint);
     volume_notes(&cfg, &volumes, &model.object_only);
@@ -456,7 +459,10 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     let cfg = PrintConfig::from_raw(&raw, a.bed)?;
     warn_substitutions(&mut raw, &cfg);
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
-    let mut objects = nudl_model::load_objects(&a.model, [center.0, center.1])?;
+    let (mut objects, notes) = nudl_model::load_objects_noted(&a.model, [center.0, center.1])?;
+    for note in &notes {
+        eprintln!("note: {note}");
+    }
     for (o, &f) in objects.iter_mut().zip(&a.object_filaments) {
         o.set_filament(f.max(1) - 1);
     }
