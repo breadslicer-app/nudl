@@ -94,8 +94,8 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   release brings `.bread`, portfolioweb's `ecosystem-nudl` page) go out together. Notes in English, no mention of AI,
   with `## What's new` / `## Improvements` / `## Fixes` (`--notes`). Publishing announces it in #nudl-news (a test
   build between versions is `X.Y.Z-dev.N`, published as a pre-release: announced in violet as a dev build)
-  (`.github/workflows/discord.yml`, shared script from Breadslicer's `dev`; secrets `DISCORD_WEBHOOK_RELEASES`/
-  `_ISSUES`, loaded by Damian); opening/closing/reopening a GitHub issue posts in #nudl-issues. Preview:
+  (`.github/workflows/discord.yml`, shared script from Breadslicer's `dev`; secrets `NUDLNEWS`/
+  `NUDLISSUES`, loaded by Damian); opening/closing/reopening a GitHub issue posts in #nudl-issues. Preview:
   `python .github/scripts/discord_notify.py --print release <event.json>`.
 - Updater (`apps/gui/src/update.rs`, Breadslicer's; UI `ui/update.slint`): asks `breadslicer-app/nudl`'s releases 4 s
   after start (switch in `%APPDATA%\nudl\update.json`), downloads the asset ending `-windows-x64-setup.exe` /
