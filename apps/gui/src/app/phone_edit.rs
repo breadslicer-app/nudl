@@ -220,6 +220,10 @@ impl App {
         if self.st.borrow().filling || self.st.borrow().arranging {
             return;
         }
+        let active = self.st.borrow().plates.active;
+        if self.refuse_locked(active) {
+            return;
+        }
         let models = {
             let st = self.st.borrow();
             models_of(&st.objects, &st.selection)

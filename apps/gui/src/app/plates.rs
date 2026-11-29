@@ -39,7 +39,7 @@ use super::{App, State};
 use crate::camera::OrbitCamera;
 use crate::i18n::{fill, tr};
 use crate::slicer::Exported;
-use crate::{PlateRow, SceneRow};
+use crate::{PlateAction, PlateRow, SceneRow};
 
 /// A plate's content key (`None`: the plate prints nothing).
 pub(super) type PlateKey = Option<u64>;
@@ -187,6 +187,87 @@ pub(super) fn plate_package(
         })
         .collect();
     nudl_gcode::export::merge_packages(&plates).map_err(|e| e.to_string())
+}
+
+/// `name` as part of a file name: what Windows, Android or a printer's SD
+/// card refuse (`/ \ : * ? " < > |`, control characters) becomes `_`, no
+/// dots or spaces at the ends, at most 80 characters; empty: "plate".
+pub(super) fn file_safe(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .take(80)
+        .collect();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if s.is_empty() { "plate".to_owned() } else { s.to_owned() }
+}
+
+/// Each plate's label in file names: made safe ([`file_safe`]), and plates
+/// whose labels match numbered on (`Lid`, `Lid (2)`), as the files would
+/// otherwise overwrite each other.
+pub(super) fn file_labels(list: &[PlateInfo]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for (i, p) in list.iter().enumerate() {
+        let base = file_safe(&plate_label(p, i));
+        let taken = |s: &str, out: &[String]| out.iter().any(|o| o.eq_ignore_ascii_case(s));
+        let mut name = base.clone();
+        let mut n = 1;
+        while taken(&name, &out) {
+            n += 1;
+            name = format!("{base} ({n})");
+        }
+        out.push(name);
+    }
+    out
+}
+
+/// The open sliced file's plates as the switcher and the lists show them.
+pub(super) fn sliced_rows(st: &State) -> Vec<PlateRow> {
+    st.sliced_plates
+        .iter()
+        .enumerate()
+        .map(|(i, p)| PlateRow {
+            number: i32::try_from(p.number).unwrap_or(0),
+            name: p.name.clone().into(),
+            label: if p.name.trim().is_empty() { fill(tr("Plate {}"), &[&p.number]).into() } else { p.name.clone().into() },
+            active: i == st.sliced_active,
+            status: if p.ok { Status::Ready as i32 } else { Status::NotOk as i32 },
+            objects: 1,
+            detail: format!("{} · {:.1} g", super::hms(p.time_s), p.grams).into(),
+            locked: false,
+            short: SharedString::new(),
+        })
+        .map(|mut r| {
+            r.short = short_label(&r.label).into();
+            r
+        })
+        .collect()
+}
+
+/// A plate's label for a title: at most 28 characters, the rest "…".
+pub(super) fn short_label(label: &str) -> String {
+    const MAX: usize = 28;
+    if label.chars().count() <= MAX {
+        return label.to_owned();
+    }
+    let mut s: String = label.chars().take(MAX - 1).collect();
+    s.truncate(s.trim_end().len());
+    s.push('…');
+    s
+}
+
+/// Where the plates go when plate `from` moves to slot `to`: each plate's
+/// new index (the ones between shift one slot).
+pub(super) fn moved_order(count: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    let p = order.remove(from);
+    order.insert(to, p);
+    // `order[k]` is the plate now at k; invert it.
+    let mut new_of = vec![0; count];
+    for (k, &p) in order.iter().enumerate() {
+        new_of[p] = k;
+    }
+    new_of
 }
 
 /// The shown name of plate `i`: its own, else "Plate N".
@@ -571,6 +652,163 @@ impl App {
         self.plate_changed();
     }
 
+    /// A plate's action from its menu, the list's tools or the phone's sheet.
+    pub(super) fn plate_act(self: &Rc<Self>, p: usize, action: PlateAction) {
+        if p >= self.st.borrow().plates.count() || self.st.borrow().sliced.is_some() {
+            return;
+        }
+        match action {
+            PlateAction::Rename => {}
+            PlateAction::Lock => self.toggle_lock(p),
+            PlateAction::Arrange => {
+                self.set_active_plate(p);
+                self.select(None);
+                self.arrange_all();
+            }
+            PlateAction::Orient => self.orient_plate(p),
+            PlateAction::MoveLeft => self.move_plate(p, p.wrapping_sub(1)),
+            PlateAction::MoveRight => self.move_plate(p, p + 1),
+            PlateAction::Delete => self.delete_plate(p),
+        }
+    }
+
+    /// Locks or unlocks plate `p` (Bambu's lock: arrange and orient leave a
+    /// locked plate alone). One undo step.
+    pub(super) fn toggle_lock(self: &Rc<Self>, p: usize) {
+        self.checkpoint();
+        let locked = {
+            let mut st = self.st.borrow_mut();
+            let Some(info) = st.plates.list.get_mut(p) else { return };
+            info.locked = !info.locked;
+            info.locked
+        };
+        let text = if locked { tr("Plate {} locked: arrange and orient leave it alone") } else { tr("Plate {} unlocked") };
+        self.ui.set_hint(fill(text, &[&(p + 1)]).into());
+        self.clear_hint_later();
+        self.refresh_scene();
+    }
+
+    /// Whether plate `p` is locked; says so when it is (an arrange or an
+    /// orient of it does nothing).
+    pub(super) fn refuse_locked(&self, p: usize) -> bool {
+        let locked = self.st.borrow().plates.list.get(p).is_some_and(|i| i.locked);
+        if locked {
+            self.set_note(fill(tr("Plate {} is locked: unlock it to arrange or orient it."), &[&(p + 1)]));
+        }
+        locked
+    }
+
+    /// Moves plate `from` to slot `to` with its objects (Bambu's move
+    /// plate); the plates between shift one slot. Their slices stay (a
+    /// plate's key does not depend on its slot). One undo step.
+    pub(super) fn move_plate(self: &Rc<Self>, from: usize, to: usize) {
+        let count = self.st.borrow().plates.count();
+        if from >= count || to >= count || from == to {
+            return;
+        }
+        self.checkpoint();
+        self.paint_leave();
+        {
+            let mut guard = self.st.borrow_mut();
+            let st = &mut *guard;
+            let layout = st.layout();
+            let new_of = moved_order(count, from, to);
+            let members = st.members();
+            for (i, m) in members.into_iter().enumerate() {
+                let Some(q) = m else { continue };
+                if new_of[q] == q {
+                    continue;
+                }
+                let (a, b) = (layout.offset(q), layout.offset(new_of[q]));
+                let o = &mut st.objects[i];
+                o.placement.position[0] += b[0] - a[0];
+                o.placement.position[1] += b[1] - a[1];
+                st.world[i] = Arc::new(st.objects[i].world_mesh());
+            }
+            let info = st.plates.list.remove(from);
+            st.plates.list.insert(to, info);
+            st.plates.active = new_of[st.plates.active];
+        }
+        self.ui.set_hint(fill(tr("Plate {} is now plate {}"), &[&(from + 1), &(to + 1)]).into());
+        self.clear_hint_later();
+        self.plate_changed();
+    }
+
+    /// "Orient this plate": every object of plate `p` turned so its best
+    /// side is down (Bambu's auto-orient of the current plate), on a thread;
+    /// one undo step.
+    pub(super) fn orient_plate(self: &Rc<Self>, p: usize) {
+        if self.refuse_locked(p) || self.st.borrow().arranging || self.st.borrow().filling {
+            return;
+        }
+        let on = self.st.borrow().objects_on(p);
+        if on.is_empty() {
+            return;
+        }
+        self.set_active_plate(p);
+        let angle = self.effective().f64_or("support_threshold_angle", 30.0);
+        let before = self.snapshot();
+        let (objects, generation) = {
+            let mut st = self.st.borrow_mut();
+            st.arranging = true;
+            st.arrange_run += 1;
+            let objects: Vec<(usize, Object)> = on.iter().map(|&i| (i, st.objects[i].clone())).collect();
+            (objects, (st.plate_gen, st.arrange_run, st.objects.len()))
+        };
+        self.ui.set_busy(true);
+        let t = Instant::now();
+        std::thread::spawn(move || {
+            use rayon::prelude::*;
+            let turned: Vec<(usize, nudl_model::Placement, Arc<nudl_model::WorldMesh>)> = objects
+                .into_par_iter()
+                .filter_map(|(i, mut o)| o.auto_orient(angle).then(|| (i, o.placement, Arc::new(o.world_mesh()))))
+                .collect();
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_app(|app| app.orient_plate_done(generation, before, &turned, t));
+            });
+        });
+    }
+
+    fn orient_plate_done(
+        self: &Rc<Self>,
+        generation: (u64, u64, usize),
+        before: super::history::Snapshot,
+        turned: &[(usize, nudl_model::Placement, Arc<nudl_model::WorldMesh>)],
+        t: Instant,
+    ) {
+        {
+            let mut st = self.st.borrow_mut();
+            if st.arrange_run != generation.1 {
+                return;
+            }
+            st.arranging = false;
+        }
+        let same = {
+            let st = self.st.borrow();
+            st.plate_gen == generation.0 && st.objects.len() == generation.2
+        };
+        eprintln!("[nudl-gui] orient plate: {} turned in {:.0} ms (background)", turned.len(), t.elapsed().as_secs_f64() * 1000.0);
+        if !same {
+            self.show_busy();
+            self.set_note(tr("Not oriented: the plate changed meanwhile.").into());
+            return;
+        }
+        if turned.is_empty() {
+            self.show_busy();
+            self.set_note(tr("It was already in the best orientation.").into());
+            return;
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            for (i, placement, world) in turned {
+                st.objects[*i].placement = *placement;
+                st.world[*i] = world.clone();
+            }
+        }
+        self.record_step(before);
+        self.plate_changed();
+    }
+
     /// Renames plate `p` (empty: "Plate N" again).
     pub(super) fn rename_plate(self: &Rc<Self>, p: usize, name: &str) {
         let name = name.trim();
@@ -677,10 +915,13 @@ impl App {
             .map(|(i, info)| {
                 let status = statuses.get(i).copied().unwrap_or(Status::Empty);
                 let result = keys.get(i).copied().flatten().and_then(|k| st.plates.results.get(&k));
+                let label = plate_label(info, i);
                 PlateRow {
                     number: i32::try_from(i + 1).unwrap_or(0),
                     name: info.name.clone().into(),
-                    label: plate_label(info, i).into(),
+                    short: short_label(&label).into(),
+                    label: label.into(),
+                    locked: info.locked,
                     active: i == st.plates.active,
                     status: status as i32,
                     objects: i32::try_from(st.objects_on(i).len()).unwrap_or(0),
@@ -724,13 +965,7 @@ impl App {
             self.ui.set_plates_stale(0);
             self.ui.set_plates_slicing(0);
             self.ui.set_plates_ready(0);
-            let names: Vec<SharedString> = self
-                .st
-                .borrow()
-                .sliced_plates
-                .iter()
-                .map(|p| if p.name.is_empty() { fill(tr("Plate {}"), &[&p.number]).into() } else { p.name.clone().into() })
-                .collect();
+            let names: Vec<SharedString> = sliced_rows(&self.st.borrow()).into_iter().map(|r| r.label).collect();
             self.ui.set_plate_names_list(ModelRc::new(VecModel::from(names)));
             return;
         }
@@ -891,6 +1126,30 @@ mod tests {
         assert!(ms.contains(r#"<metadata key="plater_id" value="2"/>
     <metadata key="plater_name" value="New"/>"#), "{ms}");
         assert_eq!(read(&two, "Metadata/plate_2.gcode"), "G28\n");
+    }
+
+    #[test]
+    fn plate_names_make_safe_and_distinct_file_names() {
+        let named = |n: &str| PlateInfo { name: n.into(), ..PlateInfo::default() };
+        assert_eq!(file_safe("Lid / top: v2?"), "Lid _ top_ v2_");
+        assert_eq!(file_safe(" ..A<b>.. "), "A_b_");
+        assert_eq!(file_safe("..."), "plate");
+        assert_eq!(file_safe(&"x".repeat(300)).len(), 80);
+        let list = [named("Lid"), named("lid"), named("Lid (2)"), PlateInfo::default(), named("a|b"), named("a:b")];
+        assert_eq!(file_labels(&list), ["Lid", "lid (2)", "Lid (2) (2)", "Plate 4", "a_b", "a_b (2)"]);
+    }
+
+    #[test]
+    fn a_moved_plate_takes_its_slot_and_the_others_shift() {
+        // Plate 1 to slot 3: plates 2 and 3 move back one.
+        assert_eq!(moved_order(4, 0, 2), vec![2, 0, 1, 3]);
+        // Plate 4 to slot 2.
+        assert_eq!(moved_order(4, 3, 1), vec![0, 2, 3, 1]);
+        assert_eq!(moved_order(3, 1, 1), vec![0, 1, 2]);
+        assert_eq!(short_label("Lid"), "Lid");
+        let long = short_label("Plate with a rather long descriptive name number 16");
+        assert_eq!(long.chars().count(), 28);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

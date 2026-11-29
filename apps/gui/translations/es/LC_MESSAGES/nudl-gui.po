@@ -726,6 +726,38 @@ msgid "Arrange this plate"
 msgstr "Acomodar esta placa"
 
 #: apps/gui/ui/strings.slint
+msgid "Orient this plate"
+msgstr "Orientar esta placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Rename plate"
+msgstr "Renombrar placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Lock plate"
+msgstr "Bloquear placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Unlock plate"
+msgstr "Desbloquear placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Move plate left"
+msgstr "Mover placa a la izquierda"
+
+#: apps/gui/ui/strings.slint
+msgid "Move plate right"
+msgstr "Mover placa a la derecha"
+
+#: apps/gui/ui/strings.slint
+msgid "Earlier plates"
+msgstr "Placas anteriores"
+
+#: apps/gui/ui/strings.slint
+msgid "Later plates"
+msgstr "Placas siguientes"
+
+#: apps/gui/ui/strings.slint
 msgid "Arrange all plates"
 msgstr "Acomodar todas las placas"
 
@@ -800,6 +832,10 @@ msgstr "Borrar todo"
 #: apps/gui/ui/strings.slint
 msgid "Delete every object on the plate?"
 msgstr "¿Borrar todos los objetos de la placa?"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete every object on {}? The other plates stay."
+msgstr "¿Borrar todos los objetos de {}? Las demás placas quedan."
 
 #: apps/gui/ui/strings.slint
 msgid "Cancel"
@@ -1393,6 +1429,30 @@ msgstr "Placa {} borrada con sus {} objeto(s) (Ctrl+Z la recupera)"
 msgid "Plate {} deleted"
 msgstr "Placa {} borrada"
 
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} locked: arrange and orient leave it alone"
+msgstr "Placa {} bloqueada: acomodar y orientar no la tocan"
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} unlocked"
+msgstr "Placa {} desbloqueada"
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} is locked: unlock it to arrange or orient it."
+msgstr "La placa {} está bloqueada: desbloqueala para acomodarla u orientarla."
+
+#: apps/gui/src/app/plates.rs
+msgid "Plate {} is now plate {}"
+msgstr "La placa {} ahora es la placa {}"
+
+#: apps/gui/src/app/plates.rs
+msgid "Not oriented: the plate changed meanwhile."
+msgstr "No se orientó: la placa cambió mientras tanto."
+
+#: apps/gui/src/app/plates.rs
+msgid "It was already in the best orientation."
+msgstr "Ya estaba en la mejor orientación."
+
 #: apps/gui/src/app.rs
 msgid "Could not open it: {}"
 msgstr "No se pudo abrir: {}"
@@ -1448,10 +1508,6 @@ msgstr "{} objeto(s) acomodados en {} placa(s)"
 #: apps/gui/src/app.rs
 msgid " ({} new plate(s))"
 msgstr " ({} placa(s) nueva(s))"
-
-#: apps/gui/src/app.rs
-msgid "It was already in the best orientation."
-msgstr "Ya estaba en la mejor orientación."
 
 #: apps/gui/src/app.rs
 msgid "Processes"

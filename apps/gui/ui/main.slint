@@ -14,10 +14,10 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
-import { NameEdit, PhonePlateSheet, PhonePlateStrip, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
+import { NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Language, PcPair, PairedDevice, PlateRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -397,6 +397,8 @@ export component MainWindow inherits Window {
     in property <int> plates-slicing;
     in property <int> plates-ready;
     in property <[PlateLabel]> plate-labels;
+    // The most plates a project has (`nudl_model::plates::MAX_PLATES`).
+    in property <int> max-plates: 36;
     // The plates' names, for the printer dialog's picker.
     in property <[string]> plate-names-list;
     property <PlateRow> active-row: root.active-plate < root.plates.length ? root.plates[root.active-plate] : { number: 1, label: "", status: 0 };
@@ -601,6 +603,8 @@ export component MainWindow inherits Window {
     callback plate-delete(int);
     callback plate-rename(int, string);
     callback plate-arrange(int);
+    // Lock, orient, move (rename and delete have their own).
+    callback plate-act(int, PlateAction);
     callback arrange-plates();
     callback fit-view(bool);
     callback slice-plate();
@@ -1383,6 +1387,8 @@ export component MainWindow inherits Window {
                                     plate: r.plate >= 0 && r.plate < root.plates.length ? root.plates[r.plate] : { number: 0, label: "", status: 0 };
                                     outside: r.plate < 0;
                                     can-delete: root.several-plates;
+                                    count: root.plates.length;
+                                    act(a) => { root.plate-act(r.plate, a); }
                                     clicked => {
                                         if (r.plate >= 0) { root.plate-clicked(r.plate); }
                                         keys.focus();
@@ -1453,7 +1459,7 @@ export component MainWindow inherits Window {
                                 text: Strings.plate-add;
                                 icon: Icons.plus;
                                 horizontal-stretch: 1;
-                                enabled: root.plates.length < 36;
+                                enabled: root.plates.length < root.max-plates;
                                 clicked => { root.plate-add(); }
                             }
                             if root.several-plates: ScButton {
@@ -1706,6 +1712,8 @@ export component MainWindow inherits Window {
                                     font-size: Theme.font-xs;
                                     color: l.active ? Theme.text : Theme.text-muted;
                                     vertical-alignment: center;
+                                    overflow: elide;
+                                    max-width: 160px;
                                 }
                             }
                         }
@@ -1714,13 +1722,24 @@ export component MainWindow inherits Window {
                     if root.several-plates: PlateBar {
                         x: (parent.width - self.width) / 2;
                         y: 12px;
+                        // Clear of the layer ruler on the right, centred.
+                        limit: parent.width - 2 * (root.show-paths && root.layer-count > 0 ? 112px : 12px);
+                        editable: !root.sliced-file;
                         plates: root.plates;
-                        can-add: !root.sliced-file && root.plates.length < 36 && !root.show-paths;
+                        can-add: !root.sliced-file && root.plates.length < root.max-plates && !root.show-paths;
                         picked(i) => {
                             root.plate-clicked(i);
                             keys.focus();
                         }
                         add => { root.plate-add(); }
+                        act(i, a) => {
+                            root.plate-act(i, a);
+                            keys.focus();
+                        }
+                        rename(i, t) => {
+                            root.plate-rename(i, t);
+                            keys.focus();
+                        }
                     }
                     // The camera on this plate or on all of them.
                     if root.has-model && !root.sliced-file: HorizontalLayout {
@@ -2021,371 +2040,393 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         x: 1px;
                         width: parent.width - 1px;
-                        padding: 12px;
-                        spacing: 4px;
-
-                        // A .gcode.3mf opened as it is: nothing to set.
-                        if root.sliced-file: Card {
-                            title: Strings.sliced-section;
-                            Text {
-                                text: Strings.sliced-note;
-                                font-size: Theme.font;
-                                color: Theme.text-soft;
-                                wrap: word-wrap;
-                            }
-                        }
-                        if !root.sliced-file: Card {
-                            title: Strings.print-section;
-                            Field {
-                                label: Strings.printer;
-                                ScComboBox {
-                                    model: root.machine-names;
-                                    current-index <=> root.machine-index;
-                                    selected => { root.combo-picked(0, self.current-index, root.machine-names.length); }
-                                }
-                            }
-                            Field {
-                                label: Strings.process;
-                                ScComboBox {
-                                    model: root.process-names;
-                                    current-index <=> root.process-index;
-                                    selected => { root.combo-picked(1, self.current-index, root.process-names.length); }
-                                }
-                            }
-                            Field {
-                                label: Strings.filament;
-                                ScComboBox {
-                                    model: root.filament-names;
-                                    current-index <=> root.filament-index;
-                                    selected => { root.combo-picked(2, self.current-index, root.filament-names.length); }
-                                }
-                            }
-                            Field {
-                                label: Strings.plate;
-                                ScComboBox {
-                                    model: root.plate-names;
-                                    current-index <=> root.plate-index;
-                                    selected => { root.plate-picked(self.current-index); }
-                                }
-                            }
-                            import-touch := TouchArea {
-                                height: 24px;
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => { root.import-profiles(); }
-                                Text {
-                                    x: 0;
-                                    text: Strings.import-profiles;
-                                    font-size: Theme.font-sm;
-                                    color: import-touch.has-hover ? Theme.text : Theme.text-muted;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-
-                        if !root.sliced-file: Card {
-                            title: Strings.filaments-section;
-                            note: root.slots.length > 1 ? "AMS" : "";
-                            for sl[k] in root.slots: HorizontalLayout {
-                                spacing: 8px;
-                                height: 26px;
-                                Rectangle {
-                                    width: 20px;
-                                    height: 20px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: Theme.radius-sm;
-                                    background: sl.colour;
-                                    border-width: 1px;
-                                    border-color: swatch-touch.has-hover ? Theme.text : Theme.border-strong;
+                        // The settings scroll; the result and its buttons stay
+                        // at the bottom, whatever the panel's height.
+                        inspector-flick := Flickable {
+                            vertical-stretch: 1;
+                            content-width: self.width;
+                            content-height: inspector-col.height;
+                            inspector-col := VerticalLayout {
+                                width: inspector-flick.width;
+                                height: max(inspector-flick.height, self.preferred-height);
+                                padding: 12px;
+                                padding-bottom: 4px;
+                                spacing: 4px;
+                                // A .gcode.3mf opened as it is: nothing to set.
+                                if root.sliced-file: Card {
+                                    title: Strings.sliced-section;
                                     Text {
-                                        text: k + 1;
-                                        font-size: Theme.font-xs;
-                                        font-weight: 700;
-                                        color: (sl.colour.red * 0.3 + sl.colour.green * 0.59 + sl.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                        text: Strings.sliced-note;
+                                        font-size: Theme.font;
+                                        color: Theme.text-soft;
+                                        wrap: word-wrap;
                                     }
-                                    swatch-touch := TouchArea {
+                                }
+                                if !root.sliced-file: Card {
+                                    title: Strings.print-section;
+                                    Field {
+                                        label: Strings.printer;
+                                        ScComboBox {
+                                            model: root.machine-names;
+                                            current-index <=> root.machine-index;
+                                            selected => { root.combo-picked(0, self.current-index, root.machine-names.length); }
+                                        }
+                                    }
+                                    Field {
+                                        label: Strings.process;
+                                        ScComboBox {
+                                            model: root.process-names;
+                                            current-index <=> root.process-index;
+                                            selected => { root.combo-picked(1, self.current-index, root.process-names.length); }
+                                        }
+                                    }
+                                    Field {
+                                        label: Strings.filament;
+                                        ScComboBox {
+                                            model: root.filament-names;
+                                            current-index <=> root.filament-index;
+                                            selected => { root.combo-picked(2, self.current-index, root.filament-names.length); }
+                                        }
+                                    }
+                                    Field {
+                                        label: Strings.plate;
+                                        ScComboBox {
+                                            model: root.plate-names;
+                                            current-index <=> root.plate-index;
+                                            selected => { root.plate-picked(self.current-index); }
+                                        }
+                                    }
+                                    import-touch := TouchArea {
+                                        height: 24px;
                                         mouse-cursor: MouseCursor.pointer;
-                                        clicked => {
-                                            root.palette-slot = k;
-                                            palette-popup.show();
+                                        clicked => { root.import-profiles(); }
+                                        Text {
+                                            x: 0;
+                                            text: Strings.import-profiles;
+                                            font-size: Theme.font-sm;
+                                            color: import-touch.has-hover ? Theme.text : Theme.text-muted;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
-                                if k == 0: Text {
-                                    text: sl.name;
-                                    color: Theme.text-soft;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                if k > 0: ScComboBox {
-                                    model: root.slot-profiles;
-                                    current-index: Math.max(0, sl.profile-index);
-                                    selected => { root.slot-profile(k, self.current-index); }
-                                }
-                                if k > 0: IconButton {
-                                    icon: Icons.close;
-                                    label: Strings.remove-filament;
-                                    y: (parent.height - self.height) / 2;
-                                    clicked => { root.slot-remove(k); }
-                                }
-                            }
-                            if root.slots.length < 4 && root.bambu-printer: ScButton {
-                                text: Strings.add-filament;
-                                icon: Icons.plus;
-                                kind: ButtonKind.ghost;
-                                clicked => { root.slot-add(); }
-                            }
-                        }
 
-                        if !root.sliced-file: Card {
-                            title: Strings.settings-section;
-                            Segmented {
-                                options: Strings.modes;
-                                current: root.advanced ? 1 : 0;
-                                picked(i) => {
-                                    if ((i == 1) != root.advanced) {
-                                        root.advanced = i == 1;
-                                        root.mode-changed();
+                                if !root.sliced-file: Card {
+                                    title: Strings.filaments-section;
+                                    note: root.slots.length > 1 ? "AMS" : "";
+                                    for sl[k] in root.slots: HorizontalLayout {
+                                        spacing: 8px;
+                                        height: 26px;
+                                        Rectangle {
+                                            width: 20px;
+                                            height: 20px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: Theme.radius-sm;
+                                            background: sl.colour;
+                                            border-width: 1px;
+                                            border-color: swatch-touch.has-hover ? Theme.text : Theme.border-strong;
+                                            Text {
+                                                text: k + 1;
+                                                font-size: Theme.font-xs;
+                                                font-weight: 700;
+                                                color: (sl.colour.red * 0.3 + sl.colour.green * 0.59 + sl.colour.blue * 0.11) > 150 ? #15181a : #ffffff;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            swatch-touch := TouchArea {
+                                                mouse-cursor: MouseCursor.pointer;
+                                                clicked => {
+                                                    root.palette-slot = k;
+                                                    palette-popup.show();
+                                                }
+                                            }
+                                        }
+                                        if k == 0: Text {
+                                            text: sl.name;
+                                            color: Theme.text-soft;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if k > 0: ScComboBox {
+                                            model: root.slot-profiles;
+                                            current-index: Math.max(0, sl.profile-index);
+                                            selected => { root.slot-profile(k, self.current-index); }
+                                        }
+                                        if k > 0: IconButton {
+                                            icon: Icons.close;
+                                            label: Strings.remove-filament;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.slot-remove(k); }
+                                        }
+                                    }
+                                    if root.slots.length < 4 && root.bambu-printer: ScButton {
+                                        text: Strings.add-filament;
+                                        icon: Icons.plus;
+                                        kind: ButtonKind.ghost;
+                                        clicked => { root.slot-add(); }
+                                    }
+                                }
+
+                                if !root.sliced-file: Card {
+                                    title: Strings.settings-section;
+                                    Segmented {
+                                        options: Strings.modes;
+                                        current: root.advanced ? 1 : 0;
+                                        picked(i) => {
+                                            if ((i == 1) != root.advanced) {
+                                                root.advanced = i == 1;
+                                                root.mode-changed();
+                                            }
+                                        }
+                                    }
+                                    if !root.advanced: HorizontalLayout {
+                                        spacing: 6px;
+                                        ChangedDot { on: root.supports-changed; }
+                                        ScCheckBox {
+                                            text: Strings.supports;
+                                            checked <=> root.supports;
+                                            toggled => { root.supports-toggled(self.checked); }
+                                        }
+                                    }
+                                    if !root.advanced: HorizontalLayout {
+                                        spacing: 6px;
+                                        ChangedDot { on: root.brim-changed; }
+                                        Text {
+                                            text: Strings.brim;
+                                            color: Theme.text-soft;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        ScComboBox {
+                                            width: 140px;
+                                            horizontal-stretch: 0;
+                                            model: Strings.brims;
+                                            current-index <=> root.brim-index;
+                                            selected => { root.brim-picked(self.current-index); }
+                                        }
+                                    }
+                                    if !root.advanced: LiteRow {
+                                        label: Strings.infill;
+                                        unit: "%";
+                                        minimum: 0;
+                                        maximum: 100;
+                                        value: root.infill;
+                                        changed: root.infill-changed;
+                                        edited(v) => {
+                                            root.infill = v;
+                                            root.lite-edited("infill", v);
+                                        }
+                                    }
+                                    if !root.advanced: LiteRow {
+                                        label: Strings.walls;
+                                        minimum: 1;
+                                        maximum: 20;
+                                        value: root.walls;
+                                        changed: root.walls-changed;
+                                        edited(v) => {
+                                            root.walls = v;
+                                            root.lite-edited("walls", v);
+                                        }
+                                    }
+                                    if !root.advanced: LiteRow {
+                                        label: Strings.top-layers;
+                                        minimum: 0;
+                                        maximum: 30;
+                                        value: root.top-layers;
+                                        changed: root.top-changed;
+                                        edited(v) => {
+                                            root.top-layers = v;
+                                            root.lite-edited("top", v);
+                                        }
+                                    }
+                                    if !root.advanced: LiteRow {
+                                        label: Strings.bottom-layers;
+                                        minimum: 0;
+                                        maximum: 30;
+                                        value: root.bottom-layers;
+                                        changed: root.bottom-changed;
+                                        edited(v) => {
+                                            root.bottom-layers = v;
+                                            root.lite-edited("bottom", v);
+                                        }
+                                    }
+                                    if !root.advanced && root.hidden-changed > 0: hidden-link := TouchArea {
+                                        height: 22px;
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => {
+                                            root.advanced = true;
+                                            root.mode-changed();
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ChangedDot { on: true; }
+                                            Text {
+                                                text: root.hidden-changed + Strings.hidden-changed + " →";
+                                                font-size: Theme.font-sm;
+                                                color: hidden-link.has-hover ? Theme.text : Theme.text-soft;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    if root.advanced: ScLineEdit {
+                                        placeholder-text: Strings.search-options;
+                                        edited(t) => { root.search-options(t); }
+                                    }
+                                }
+
+                                // Every option, when Avanzado: the list takes what is left.
+                                if root.advanced && !root.sliced-file: ListView {
+                                    vertical-stretch: 1;
+                                    min-height: 240px;
+                                    for row in root.options: HorizontalLayout {
+                                        height: 30px;
+                                        spacing: 6px;
+                                        padding-right: 10px;
+                                        ChangedDot { on: row.changed; }
+                                        Text {
+                                            text: row.label;
+                                            font-size: Theme.font-sm;
+                                            color: row.changed ? Theme.text : Theme.text-soft;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if row.choice >= 0: ScComboBox {
+                                            width: 150px;
+                                            horizontal-stretch: 0;
+                                            y: (parent.height - self.height) / 2;
+                                            model: Strings.infill-patterns;
+                                            current-index: row.choice;
+                                            selected(v) => { root.option-picked(row.key, self.current-index); }
+                                        }
+                                        if row.choice < 0: ScLineEdit {
+                                            width: 96px;
+                                            horizontal-stretch: 0;
+                                            y: (parent.height - self.height) / 2;
+                                            text: row.value;
+                                            accepted(t) => { root.option-edited(row.key, t); }
+                                        }
+                                        IconButton {
+                                            y: (parent.height - self.height) / 2;
+                                            icon: Icons.undo;
+                                            label: Strings.reset;
+                                            enabled: row.changed;
+                                            clicked => { root.option-reset(row.key); }
+                                        }
                                     }
                                 }
                             }
-                            if !root.advanced: HorizontalLayout {
-                                spacing: 6px;
-                                ChangedDot { on: root.supports-changed; }
-                                ScCheckBox {
-                                    text: Strings.supports;
-                                    checked <=> root.supports;
-                                    toggled => { root.supports-toggled(self.checked); }
-                                }
-                            }
-                            if !root.advanced: HorizontalLayout {
-                                spacing: 6px;
-                                ChangedDot { on: root.brim-changed; }
-                                Text {
-                                    text: Strings.brim;
-                                    color: Theme.text-soft;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                                ScComboBox {
-                                    width: 140px;
-                                    horizontal-stretch: 0;
-                                    model: Strings.brims;
-                                    current-index <=> root.brim-index;
-                                    selected => { root.brim-picked(self.current-index); }
-                                }
-                            }
-                            if !root.advanced: LiteRow {
-                                label: Strings.infill;
-                                unit: "%";
-                                minimum: 0;
-                                maximum: 100;
-                                value: root.infill;
-                                changed: root.infill-changed;
-                                edited(v) => {
-                                    root.infill = v;
-                                    root.lite-edited("infill", v);
-                                }
-                            }
-                            if !root.advanced: LiteRow {
-                                label: Strings.walls;
-                                minimum: 1;
-                                maximum: 20;
-                                value: root.walls;
-                                changed: root.walls-changed;
-                                edited(v) => {
-                                    root.walls = v;
-                                    root.lite-edited("walls", v);
-                                }
-                            }
-                            if !root.advanced: LiteRow {
-                                label: Strings.top-layers;
-                                minimum: 0;
-                                maximum: 30;
-                                value: root.top-layers;
-                                changed: root.top-changed;
-                                edited(v) => {
-                                    root.top-layers = v;
-                                    root.lite-edited("top", v);
-                                }
-                            }
-                            if !root.advanced: LiteRow {
-                                label: Strings.bottom-layers;
-                                minimum: 0;
-                                maximum: 30;
-                                value: root.bottom-layers;
-                                changed: root.bottom-changed;
-                                edited(v) => {
-                                    root.bottom-layers = v;
-                                    root.lite-edited("bottom", v);
-                                }
-                            }
-                            if !root.advanced && root.hidden-changed > 0: hidden-link := TouchArea {
-                                height: 22px;
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => {
-                                    root.advanced = true;
-                                    root.mode-changed();
-                                }
+                        }
+                        Rectangle {
+                            height: 1px;
+                            background: inspector-flick.content-height > inspector-flick.height ? Theme.border : transparent;
+                        }
+                        VerticalLayout {
+                            padding: 12px;
+                            padding-top: 8px;
+                            Card {
+                                title: Strings.result-section + (root.several-plates ? " · " + root.active-row.short : "");
+                                note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
+                                if root.busy: ScProgress { indeterminate: true; }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    ChangedDot { on: true; }
-                                    Text {
-                                        text: root.hidden-changed + Strings.hidden-changed + " →";
-                                        font-size: Theme.font-sm;
-                                        color: hidden-link.has-hover ? Theme.text : Theme.text-soft;
-                                        vertical-alignment: center;
+                                    StatTile {
+                                        value: root.time-text != "" ? root.time-text : "—";
+                                        caption: Strings.time;
+                                    }
+                                    StatTile {
+                                        value: root.weight-text != "" ? root.weight-text : "—";
+                                        caption: Strings.weight;
+                                    }
+                                    StatTile {
+                                        value: root.layers-text != "" ? root.layers-text : "—";
+                                        caption: Strings.layer-count;
                                     }
                                 }
-                            }
-                            if root.advanced: ScLineEdit {
-                                placeholder-text: Strings.search-options;
-                                edited(t) => { root.search-options(t); }
-                            }
-                        }
-
-                        // Every option, when Avanzado: the list takes what is left.
-                        if root.advanced && !root.sliced-file: ListView {
-                            vertical-stretch: 1;
-                            for row in root.options: HorizontalLayout {
-                                height: 30px;
-                                spacing: 6px;
-                                padding-right: 10px;
-                                ChangedDot { on: row.changed; }
-                                Text {
-                                    text: row.label;
+                                if root.changes-text != "": Text {
+                                    text: root.changes-text;
                                     font-size: Theme.font-sm;
-                                    color: row.changed ? Theme.text : Theme.text-soft;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
                                 }
-                                if row.choice >= 0: ScComboBox {
-                                    width: 150px;
-                                    horizontal-stretch: 0;
-                                    y: (parent.height - self.height) / 2;
-                                    model: Strings.infill-patterns;
-                                    current-index: row.choice;
-                                    selected(v) => { root.option-picked(row.key, self.current-index); }
+                                if root.has-verdict: HorizontalLayout {
+                                    spacing: 8px;
+                                    min-height: 22px;
+                                    Dot {
+                                        tint: root.verdict-ok ? Theme.success : Theme.danger;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    Text {
+                                        text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                            + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
+                                        font-size: Theme.font;
+                                        font-weight: 600;
+                                        color: root.verdict-ok ? Theme.success : Theme.danger;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
                                 }
-                                if row.choice < 0: ScLineEdit {
-                                    width: 96px;
-                                    horizontal-stretch: 0;
-                                    y: (parent.height - self.height) / 2;
-                                    text: row.value;
-                                    accepted(t) => { root.option-edited(row.key, t); }
-                                }
-                                IconButton {
-                                    y: (parent.height - self.height) / 2;
-                                    icon: Icons.undo;
-                                    label: Strings.reset;
-                                    enabled: row.changed;
-                                    clicked => { root.option-reset(row.key); }
-                                }
-                            }
-                        }
-                        if !root.advanced || root.sliced-file: Rectangle { vertical-stretch: 1; }
-
-                        Card {
-                            title: Strings.result-section + (root.several-plates ? " · " + root.active-row.label : "");
-                            note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
-                            if root.busy: ScProgress { indeterminate: true; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                StatTile {
-                                    value: root.time-text != "" ? root.time-text : "—";
-                                    caption: Strings.time;
-                                }
-                                StatTile {
-                                    value: root.weight-text != "" ? root.weight-text : "—";
-                                    caption: Strings.weight;
-                                }
-                                StatTile {
-                                    value: root.layers-text != "" ? root.layers-text : "—";
-                                    caption: Strings.layer-count;
-                                }
-                            }
-                            if root.changes-text != "": Text {
-                                text: root.changes-text;
-                                font-size: Theme.font-sm;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
-                            }
-                            if root.has-verdict: HorizontalLayout {
-                                spacing: 8px;
-                                min-height: 22px;
-                                Dot {
-                                    tint: root.verdict-ok ? Theme.success : Theme.danger;
-                                    y: (parent.height - self.height) / 2;
-                                }
-                                Text {
-                                    text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
-                                        + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
-                                    font-size: Theme.font;
-                                    font-weight: 600;
-                                    color: root.verdict-ok ? Theme.success : Theme.danger;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                            if !root.several-plates: ScButton {
-                                text: root.bambu-printer ? Strings.export : Strings.export-gcode;
-                                icon: Icons.export;
-                                kind: ButtonKind.primary;
-                                button-height: 32px;
-                                enabled: root.can-export;
-                                clicked => { root.export-package(); }
-                            }
-                            if root.several-plates: HorizontalLayout {
-                                spacing: 6px;
-                                ScButton {
-                                    text: root.sliced-file ? Strings.export-short : Strings.export-plate;
+                                if !root.several-plates: ScButton {
+                                    text: root.bambu-printer ? Strings.export : Strings.export-gcode;
                                     icon: Icons.export;
                                     kind: ButtonKind.primary;
                                     button-height: 32px;
-                                    horizontal-stretch: 1;
                                     enabled: root.can-export;
                                     clicked => { root.export-package(); }
                                 }
-                                ScButton {
-                                    text: Strings.send-short;
+                                if root.several-plates: HorizontalLayout {
+                                    spacing: 6px;
+                                    ScButton {
+                                        text: root.sliced-file ? Strings.export-short : Strings.export-plate;
+                                        icon: Icons.export;
+                                        kind: ButtonKind.primary;
+                                        button-height: 32px;
+                                        horizontal-stretch: 1;
+                                        enabled: root.can-export;
+                                        clicked => { root.export-package(); }
+                                    }
+                                    ScButton {
+                                        text: Strings.send-short;
+                                        icon: Icons.printer;
+                                        button-height: 32px;
+                                        horizontal-stretch: 1;
+                                        enabled: root.can-export && root.bambu-printer;
+                                        clicked => { root.show-printer(); }
+                                    }
+                                }
+                                if root.several-plates && !root.sliced-file: HorizontalLayout {
+                                    spacing: 6px;
+                                    ScButton {
+                                        text: root.plates-stale > 0 ? Strings.slice-all + " (" + root.plates-stale + ")" : Strings.slice-all;
+                                        icon: Icons.slice;
+                                        button-height: 32px;
+                                        horizontal-stretch: 1;
+                                        enabled: root.plates-stale > 0;
+                                        clicked => { root.slice-all(); }
+                                    }
+                                    ScButton {
+                                        text: Strings.export-all;
+                                        icon: Icons.export;
+                                        button-height: 32px;
+                                        horizontal-stretch: 1;
+                                        enabled: root.plates-ready + root.plates-stale + root.plates-slicing > 0;
+                                        clicked => { root.export-all(); }
+                                    }
+                                }
+                                if !root.busy && root.active-row.status == 5 && !root.sliced-file: ScButton {
+                                    text: Strings.slice-plate;
+                                    icon: Icons.slice;
+                                    button-height: 32px;
+                                    clicked => { root.slice-plate(); }
+                                }
+                                if !root.several-plates: ScButton {
+                                    text: Strings.send;
                                     icon: Icons.printer;
                                     button-height: 32px;
-                                    horizontal-stretch: 1;
                                     enabled: root.can-export && root.bambu-printer;
                                     clicked => { root.show-printer(); }
                                 }
-                            }
-                            if root.several-plates && !root.sliced-file: HorizontalLayout {
-                                spacing: 6px;
-                                ScButton {
-                                    text: root.plates-stale > 0 ? Strings.slice-all + " (" + root.plates-stale + ")" : Strings.slice-all;
-                                    icon: Icons.slice;
-                                    horizontal-stretch: 1;
-                                    enabled: root.plates-stale > 0;
-                                    clicked => { root.slice-all(); }
-                                }
-                                ScButton {
-                                    text: Strings.export-all;
-                                    icon: Icons.export;
-                                    horizontal-stretch: 1;
-                                    enabled: root.plates-ready + root.plates-stale + root.plates-slicing > 0;
-                                    clicked => { root.export-all(); }
-                                }
-                            }
-                            if !root.busy && root.active-row.status == 5 && !root.sliced-file: ScButton {
-                                text: Strings.slice-plate;
-                                icon: Icons.slice;
-                                clicked => { root.slice-plate(); }
-                            }
-                            if !root.several-plates: ScButton {
-                                text: Strings.send;
-                                icon: Icons.printer;
-                                enabled: root.can-export && root.bambu-printer;
-                                clicked => { root.show-printer(); }
                             }
                         }
                     }
@@ -2556,7 +2597,7 @@ export component MainWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     width: parent.width;
                     plates: root.plates;
-                    can-add: !root.sliced-file && root.plates.length < 36;
+                    can-add: !root.sliced-file && root.plates.length < root.max-plates;
                     picked(i) => { root.plate-clicked(i); }
                     options => {
                         if (!root.sliced-file) { root.phone-plate-sheet = true; }
@@ -2719,6 +2760,35 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                }
+
+                // Each plate's number and name at its back left corner.
+                if root.several-plates && !root.show-paths: Rectangle {
+                    for l in root.plate-labels: Rectangle {
+                        x: l.x;
+                        y: l.y - self.height;
+                        width: phone-label-row.preferred-width;
+                        height: 20px;
+                        phone-label-row := HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: l.number;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-sm;
+                                font-weight: 700;
+                                color: l.active ? Theme.accent : Theme.text-faint;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: l.label;
+                                font-size: Theme.font-sm;
+                                color: l.active ? Theme.text : Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                max-width: 120px;
+                            }
+                        }
                     }
                 }
 
@@ -3169,6 +3239,11 @@ export component MainWindow inherits Window {
                     root.phone-plate-sheet = false;
                     root.plate-delete(root.active-plate);
                 }
+                act(a) => {
+                    // The lock stays in view; the others change the plate.
+                    if (a != PlateAction.lock) { root.phone-plate-sheet = false; }
+                    root.plate-act(root.active-plate, a);
+                }
             }
         }
 
@@ -3384,7 +3459,7 @@ export component MainWindow inherits Window {
                     padding: 16px;
                     spacing: 16px;
                     Text {
-                        text: Strings.delete-all-ask;
+                        text: root.several-plates ? Strings.delete-plate-ask(root.active-row.short) : Strings.delete-all-ask;
                         font-size: Theme.font-lg;
                         color: Theme.text;
                         wrap: word-wrap;

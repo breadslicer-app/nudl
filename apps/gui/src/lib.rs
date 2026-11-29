@@ -57,7 +57,7 @@ use slint::wgpu_30::wgpu;
 mod ui {
     slint::include_modules!();
 }
-use ui::{MainWindow, ObjectRow, OptionRow, PlateLabel, PlateRow, PrinterRow, SceneRow, SlotRow, Strings};
+use ui::{MainWindow, ObjectRow, OptionRow, PlateAction, PlateLabel, PlateRow, PrinterRow, SceneRow, SlotRow, Strings};
 
 /// A phone's window in logical pixels (`--phone` on the desktop).
 #[cfg(not(target_os = "android"))]

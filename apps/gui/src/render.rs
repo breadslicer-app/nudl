@@ -46,8 +46,10 @@ struct Uniforms {
     /// highlighted, `.y` 1 when on.
     slope: [f32; 4],
     /// The plates: from one to the next along X and Y, how many, the active
-    /// one (`nudl_model::plates::PlateLayout`, rows of 4).
+    /// one (`nudl_model::plates::PlateLayout`).
     plates: [f32; 4],
+    /// How many plates a row holds (`.x`).
+    plate_rows: [f32; 4],
     /// Where the toolpaths shown lie: their plate's offset from plate 1
     /// (they are sliced on plate 1).
     paths_shift: [f32; 4],
@@ -79,6 +81,8 @@ pub(crate) struct PlateGrid {
     pub(crate) pitch: [f32; 2],
     pub(crate) count: u32,
     pub(crate) active: u32,
+    /// How many plates a row holds (`nudl_model::plates::PLATES_PER_ROW`).
+    pub(crate) per_row: u32,
 }
 
 /// The brush's ring under the mouse, in world millimetres.
@@ -100,7 +104,7 @@ const SHADER: &str = r"
 struct U {
     view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32>,
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
-    plates: vec4<f32>, paths_shift: vec4<f32>,
+    plates: vec4<f32>, plate_rows: vec4<f32>, paths_shift: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -150,7 +154,8 @@ fn vs_object(@location(0) pos: vec3<f32>, @location(1) r0: vec4<f32>, @location(
 
 // Plate `i` from plate 1: rows of 4 (`nudl_model::plates`).
 fn plate_offset(i: u32) -> vec2<f32> {
-    return vec2<f32>(f32(i % 4u) * u.plates.x, f32(i / 4u) * u.plates.y);
+    let per_row = max(u32(u.plate_rows.x), 1u);
+    return vec2<f32>(f32(i % per_row) * u.plates.x, f32(i / per_row) * u.plates.y);
 }
 
 // The bed quad, once per plate.
@@ -585,7 +590,7 @@ impl Renderer {
             bind_group,
             bed,
             bed_rect: [lo.0, lo.1, hi.0, hi.1],
-            grid: PlateGrid { pitch: [0.0; 2], count: 1, active: 0 },
+            grid: PlateGrid { pitch: [0.0; 2], count: 1, active: 0, per_row: 1 },
             meshes: HashMap::new(),
             instances: None,
             instance_capacity: 0,
@@ -855,6 +860,7 @@ impl Renderer {
                 _ => [0.0; 4],
             },
             plates: [self.grid.pitch[0], self.grid.pitch[1], self.grid.count as f32, self.grid.active as f32],
+            plate_rows: [self.grid.per_row as f32, 0.0, 0.0, 0.0],
             paths_shift: [self.paths_shift[0], self.paths_shift[1], 0.0, 0.0],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));

@@ -54,6 +54,13 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     });
 }
 
+/// The project's name for its files: the file it was opened from, else its
+/// objects', made safe for a file name.
+fn project_stem(st: &State) -> String {
+    let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
+    plates::file_safe(Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("model"))
+}
+
 /// The file name of an output: `<stem>.gcode.3mf` for a package, `<stem>.gcode`
 /// for plain G-code (another vendor's printer).
 fn output_name(bytes: &[u8], stem: &str) -> String {
@@ -239,6 +246,9 @@ struct State {
     project: Option<String>,
     /// "Export all" waits for the plates to slice.
     export_all_pending: bool,
+    /// The note the shown plate's slice brought (`show_told`), so the next
+    /// plate shown can take it away.
+    plate_note: String,
     /// Where "Export all" writes, without asking (`--screenshot`).
     export_all_path: Option<PathBuf>,
 }
@@ -391,6 +401,7 @@ impl App {
                 sliced_model: None,
                 project: None,
                 export_all_pending: false,
+                plate_note: String::new(),
                 export_all_path: None,
             }),
             catalog: RefCell::new(catalog),
@@ -426,6 +437,7 @@ impl App {
             app.ui.set_advanced(st.saved.advanced);
         }
         app.ui.set_send_available(printer::AVAILABLE);
+        app.ui.set_max_plates(i32::try_from(MAX_PLATES).unwrap_or(36));
         app.ui.set_has_sample(crate::platform::sample_model().is_some());
         app.wire();
         app.restore_slots();
@@ -521,6 +533,11 @@ impl App {
             }
         });
         cb!(on_arrange_plates, |app| app.arrange_plates());
+        cb!(on_plate_act, |app, index: i32, action: crate::PlateAction| {
+            if let Ok(p) = usize::try_from(index) {
+                app.plate_act(p, action);
+            }
+        });
         cb!(on_fit_view, |app, all: bool| app.frame_plates(all));
         cb!(on_slice_plate, |app| app.slice_active());
         cb!(on_slice_all, |app| app.slice_all());
@@ -1164,7 +1181,11 @@ impl App {
         if from >= n {
             return;
         }
-        let order: Vec<usize> = (active..count).chain(0..active).collect();
+        // Not onto a locked plate (Bambu's arrange leaves it alone).
+        let order: Vec<usize> = {
+            let st = self.st.borrow();
+            (active..count).chain(0..active).filter(|&p| !st.plates.list.get(p).is_some_and(|i| i.locked)).collect()
+        };
         let plan = PlatePlan { order, new_from: count, max_plates: MAX_PLATES };
         self.arrange_in_background(&|i| i >= from, plan, ArrangeScope::New);
     }
@@ -1177,12 +1198,15 @@ impl App {
     /// plate it started from; the objects slide to their places, one undo
     /// step.
     fn arrange_all(self: &Rc<Self>) {
+        let active = self.st.borrow().plates.active;
+        if self.refuse_locked(active) {
+            return;
+        }
         let (active, chosen) = {
             let st = self.st.borrow();
             if st.objects.is_empty() || st.arranging || st.filling {
                 return;
             }
-            let active = st.plates.active;
             let chosen: Vec<usize> = if st.selection.is_empty() { st.objects_on(active) } else { st.selection.clone() };
             (active, chosen)
         };
@@ -1370,7 +1394,10 @@ impl App {
         let turned = {
             let mut st = self.st.borrow_mut();
             let which: Vec<usize> = if st.selection.is_empty() {
-                (0..st.objects.len()).collect()
+                // Every object, but a locked plate's (Bambu's orient all).
+                (0..st.objects.len())
+                    .filter(|&i| !st.plate_of(i).and_then(|p| st.plates.list.get(p)).is_some_and(|p| p.locked))
+                    .collect()
             } else {
                 st.selection.clone()
             };
@@ -1632,23 +1659,9 @@ impl App {
             None => st.project.clone().filter(|_| st.plates.count() > 1).unwrap_or_else(|| plate_name(&st.objects)).into(),
         });
         // The open sliced file's plates, for the switcher.
-        let sliced_rows: Vec<crate::PlateRow> = st
-            .sliced_plates
-            .iter()
-            .enumerate()
-            .map(|(i, p)| crate::PlateRow {
-                number: i32::try_from(p.number).unwrap_or(0),
-                name: p.name.clone().into(),
-                label: if p.name.is_empty() { fill(tr("Plate {}"), &[&p.number]).into() } else { p.name.clone().into() },
-                active: i == st.sliced_active,
-                status: if p.ok { 3 } else { 4 },
-                objects: 1,
-                detail: format!("{} · {:.1} g", hms(p.time_s), p.grams).into(),
-            })
-            .collect();
         if st.sliced.is_some() {
             self.ui.set_active_plate(i32::try_from(st.sliced_active).unwrap_or(0));
-            self.ui.set_plates(ModelRc::new(VecModel::from(sliced_rows)));
+            self.ui.set_plates(ModelRc::new(VecModel::from(plates::sliced_rows(&st))));
         }
         self.ui
             .set_selected_index(st.selected().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
@@ -1703,6 +1716,7 @@ impl App {
             pitch: [pitch[0] as f32, pitch[1] as f32],
             count: u32::try_from(st.plates.count()).unwrap_or(1),
             active: u32::try_from(st.plates.active).unwrap_or(0),
+            per_row: u32::try_from(nudl_model::plates::PLATES_PER_ROW).unwrap_or(4),
         });
         if st.world.is_empty() && st.tower.is_none() {
             self.renderer.borrow_mut().clear_model();
@@ -2434,6 +2448,10 @@ impl App {
                 (o.time_s, o.grams, o.changes, o.slot_grams.clone(), o.layers, o.ok, o.finding.clone(), o.layer_z.clone(), o.tower, o.package.clone(), o.plate)
             })
         });
+        // Its notes come with it (a kept slice's too); a plate with none to
+        // show yet takes the last plate's away.
+        let told = key.and_then(|k| self.st.borrow().plates.results.get(&k).map(|r| r.out.told.clone()));
+        self.show_told(&told.unwrap_or_default());
         let Some((time_s, grams, changes, slot_grams, layers, ok, finding, layer_z, tower, package, number)) = shown else {
             self.renderer.borrow_mut().clear_paths();
             self.ui.set_layer_count(0);
@@ -2509,6 +2527,7 @@ impl App {
                         eprintln!("[nudl-gui] preview of plate {} rebuilt from its G-code in {ms:.0} ms", number + 1);
                         app.renderer.borrow_mut().set_paths(key, &p.vertices, &p.indices, &p.layer_starts);
                         app.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                        app.update_layer_label();
                         app.request_render();
                     });
                 });
@@ -2530,8 +2549,9 @@ impl App {
         self.ui.set_layer_count(count);
     }
 
-    /// The notes a plate's slice brings (settings not applied, Bambu's
-    /// warnings, painted supports with supports off...).
+    /// The notes the shown plate's slice brings (settings not applied,
+    /// Bambu's warnings, painted supports with supports off...): they
+    /// follow the plate shown, so another plate's notes go when it has none.
     fn show_told(&self, told: &slicer::Told) {
         let mut notes = told.notes.clone();
         if told.paint_supports_off {
@@ -2548,8 +2568,12 @@ impl App {
             self.st.borrow_mut().note.clear();
             self.ui.set_note(SharedString::new());
         }
-        if !notes.is_empty() {
-            self.set_note(notes.join(" "));
+        let text = notes.join(" ");
+        let previous = std::mem::replace(&mut self.st.borrow_mut().plate_note, text.clone());
+        if !text.is_empty() {
+            self.set_note(text);
+        } else if !previous.is_empty() && self.st.borrow().note == previous {
+            self.set_note(String::new());
         }
     }
 
@@ -2724,13 +2748,6 @@ impl App {
         self.current_output().filter(|(b, _)| b.starts_with(b"PK"))
     }
 
-    /// The project's name for its files: the file it was opened from, else
-    /// its objects'.
-    fn project_stem(&self) -> String {
-        let st = self.st.borrow();
-        let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
-        Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned()
-    }
 
     /// The active plate's output, a `.gcode.3mf` (laid out as Bambu exports
     /// one plate of a project: its files numbered as the plate, every plate
@@ -2751,12 +2768,12 @@ impl App {
         let active = st.plates.active;
         let on: Vec<Object> = st.objects_on(active).into_iter().map(|i| st.objects[i].clone()).collect();
         let several = st.plates.count() > 1;
-        let base = if several { self.project_stem_of(&st) } else { String::new() };
+        let base = if several { project_stem(&st) } else { String::new() };
         let objects_stem = Path::new(&plate_name(&on)).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned();
         let stem = if several {
-            format!("{base} - {}", plates::plate_label(&st.plates.list[active], active))
+            format!("{base} - {}", plates::file_labels(&st.plates.list)[active])
         } else {
-            objects_stem
+            plates::file_safe(&objects_stem)
         };
         if !bytes.starts_with(b"PK") {
             return Some((bytes, stem));
@@ -2775,10 +2792,6 @@ impl App {
         }
     }
 
-    fn project_stem_of(&self, st: &State) -> String {
-        let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
-        Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned()
-    }
 
     fn export(&self) {
         let Some((bytes, stem)) = self.current_output() else { return };
@@ -2841,7 +2854,7 @@ impl App {
             self.set_note(tr("Nothing to export: no plate has anything to print.").into());
             return;
         }
-        let stem = self.project_stem();
+        let stem = project_stem(&self.st.borrow());
         let bambu = parts.iter().filter_map(|p| p.2.as_ref()).all(|(b, _)| b.starts_with(b"PK"));
         let t = Instant::now();
         let note = if bambu {
@@ -2873,12 +2886,10 @@ impl App {
                 Err(e) => Some(fill(tr("Could not save: {}"), &[&e])),
             }
         } else {
+            let labels = plates::file_labels(&self.st.borrow().plates.list);
             let files: Vec<(String, Arc<Vec<u8>>)> = parts
                 .iter()
-                .filter_map(|(i, name, sliced)| {
-                    let label = plates::plate_label(&PlateInfo { name: name.clone(), ..PlateInfo::default() }, *i);
-                    sliced.as_ref().map(|(b, _)| (format!("{stem} - {label}.gcode"), b.clone()))
-                })
+                .filter_map(|(i, _, sliced)| sliced.as_ref().map(|(b, _)| (format!("{stem} - {}.gcode", labels[*i]), b.clone())))
                 .collect();
             crate::platform::save_files(&files)
         };
@@ -3122,6 +3133,7 @@ impl App {
         let st = self.st.borrow();
         let n = st.layer_z.len();
         if n == 0 {
+            self.ui.set_layer_label(SharedString::new());
             return;
         }
         let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0).min(n - 1);
@@ -3764,6 +3776,12 @@ impl App {
                 wait = None;
             }
             1 => {
+                // A locked plate shows its lock (the phone: the active one,
+                // for its sheet).
+                let p = if phone { self.st.borrow().plates.active } else { 1 };
+                if self.st.borrow().plates.count() > p {
+                    self.toggle_lock(p);
+                }
                 self.frame_plates(true);
                 self.request_render();
             }
@@ -3772,13 +3790,24 @@ impl App {
                 if phone {
                     self.ui.set_phone_plate_sheet(true);
                 } else {
-                    self.shot_move_across();
+                    // Four filaments: the inspector scrolls, the result and
+                    // its buttons stay.
+                    for _ in 0..3 {
+                        self.slot_add();
+                    }
                 }
             }
             3 => {
                 if phone {
                     save("phone-plate-sheet.png");
                     self.ui.set_phone_plate_sheet(false);
+                } else {
+                    save("plates-panel.png");
+                    for _ in 0..3 {
+                        let last = self.st.borrow().extra_slots.len();
+                        self.slot_remove(last);
+                    }
+                    self.shot_move_across();
                 }
                 // The toolpaths of the active plate, with the switcher.
                 self.ui.set_show_paths(true);
@@ -3808,15 +3837,21 @@ impl App {
                     self.st.borrow().plates.results.len(),
                     packages as f64 / 1e6
                 );
+                // The last plate shown: its chip scrolled into view.
+                let last = self.st.borrow().plates.count() - 1;
+                self.ui.set_show_paths(false);
+                self.set_active_plate(last);
+                if !phone {
+                    self.shot_export_all(&dir.join("plates.gcode.3mf"));
+                    self.shot_save_plates(dir.join("plates.3mf"));
+                }
+            }
+            6 => {
+                save(if phone { "phone-plates-last.png" } else { "plates-last.png" });
                 if phone {
                     let _ = slint::quit_event_loop();
                     return;
                 }
-                self.ui.set_show_paths(false);
-                self.shot_export_all(&dir.join("plates.gcode.3mf"));
-                self.shot_save_plates(dir.join("plates.3mf"));
-            }
-            6 => {
                 // Frame time from 1 to 32 plates of 10 objects.
                 self.shot_bench_view(1, 10);
                 self.shot_bench_view(32, 10);

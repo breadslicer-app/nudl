@@ -175,6 +175,14 @@ export global Strings {
     out property <string> plate-add: @tr("Add plate");
     out property <string> plate-delete: @tr("Delete plate");
     out property <string> plate-arrange: @tr("Arrange this plate");
+    out property <string> plate-orient: @tr("Orient this plate");
+    out property <string> plate-rename: @tr("Rename plate");
+    out property <string> plate-lock: @tr("Lock plate");
+    out property <string> plate-unlock: @tr("Unlock plate");
+    out property <string> plate-move-left: @tr("Move plate left");
+    out property <string> plate-move-right: @tr("Move plate right");
+    out property <string> plates-before: @tr("Earlier plates");
+    out property <string> plates-after: @tr("Later plates");
     out property <string> arrange-plates: @tr("Arrange all plates");
     out property <string> fit-plate: @tr("Fit this plate");
     out property <string> fit-all: @tr("Fit all plates");
@@ -194,6 +202,10 @@ export global Strings {
     out property <string> rot-z: @tr("Rotation Z");
     out property <string> delete-all: @tr("Delete all");
     out property <string> delete-all-ask: @tr("Delete every object on the plate?");
+    // With several plates "Delete all" takes the plate shown's objects.
+    pure public function delete-plate-ask(plate: string) -> string {
+        return @tr("Delete every object on {}? The other plates stay.", plate);
+    }
     out property <string> cancel: @tr("Cancel");
     out property <string> lay-face-tap: @tr("Tap the face that goes against the bed");
     out property <string> phone-panel: @tr("Settings · Profiles · Printers");

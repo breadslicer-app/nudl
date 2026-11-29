@@ -21,6 +21,69 @@ export struct PlateRow {
     objects: int,
     // Its time and weight, once sliced.
     detail: string,
+    // Arrange and orient leave it alone (Bambu's lock).
+    locked: bool,
+    // Its label, cut short for a title.
+    short: string,
+}
+
+// The plates' own marks, drawn as the kit's icons (24 x 24 strokes).
+export global PlateMark {
+    out property <string> lock: "M6 11 L18 11 L18 21 L6 21 Z M8.5 11 L8.5 7.5 C8.5 3.5 15.5 3.5 15.5 7.5 L15.5 11";
+    out property <string> unlock: "M6 11 L18 11 L18 21 L6 21 Z M8.5 11 L8.5 7.5 C8.5 3.5 15 3.2 15.8 6.5";
+    out property <string> left: "M15 5 L8 12 L15 19";
+    out property <string> right: "M9 5 L16 12 L9 19";
+    out property <string> rename: "M4 20 L4 16 L15 5 L19 9 L8 20 Z M13 7 L17 11";
+}
+
+// What can be done with a plate, from its context menu (desktop).
+export enum PlateAction { rename, lock, arrange, orient, move-left, move-right, delete }
+
+// A plate's context menu: rename, lock, arrange, orient, move, delete.
+component PlateMenu inherits ContextMenuArea {
+    in property <PlateRow> plate;
+    in property <int> count;
+    callback act(PlateAction);
+    Menu {
+        MenuItem {
+            title: Strings.plate-rename;
+            enabled: root.enabled;
+            activated => { root.act(PlateAction.rename); }
+        }
+        MenuItem {
+            title: root.plate.locked ? Strings.plate-unlock : Strings.plate-lock;
+            enabled: root.enabled;
+            activated => { root.act(PlateAction.lock); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: Strings.plate-arrange;
+            enabled: root.enabled && !root.plate.locked && root.plate.objects > 0;
+            activated => { root.act(PlateAction.arrange); }
+        }
+        MenuItem {
+            title: Strings.plate-orient;
+            enabled: root.enabled && !root.plate.locked && root.plate.objects > 0;
+            activated => { root.act(PlateAction.orient); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: Strings.plate-move-left;
+            enabled: root.enabled && root.plate.number > 1;
+            activated => { root.act(PlateAction.move-left); }
+        }
+        MenuItem {
+            title: Strings.plate-move-right;
+            enabled: root.enabled && root.plate.number < root.count;
+            activated => { root.act(PlateAction.move-right); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: Strings.plate-delete;
+            enabled: root.enabled && root.count > 1;
+            activated => { root.act(PlateAction.delete); }
+        }
+    }
 }
 
 // A row of the object list: a plate's header (`object` -1; `plate` -1:
@@ -130,20 +193,50 @@ export component NameEdit inherits Rectangle {
     }
 }
 
-// A plate's chip: its number, its name, its status.
+// A plate's chip: its number, its name, its status (and a lock when
+// locked). On the desktop a double click renames it in place and a right
+// click opens its menu.
 export component PlateChip inherits Rectangle {
     in property <PlateRow> plate;
     in property <bool> big;
+    in property <bool> menu;
+    in property <int> count;
     callback clicked();
+    callback act(PlateAction);
+    callback rename(string);
+    property <bool> editing;
+
+    public function start-rename() {
+        root.editing = true;
+        chip-name.start(root.plate.name);
+    }
 
     height: root.big ? 40px : 28px;
-    width: min(chip-row.preferred-width, root.big ? 200px : 180px);
+    width: min(chip-row.preferred-width, root.editing ? 260px : root.big ? 200px : 180px);
     border-radius: Theme.radius-lg;
     border-width: 1px;
     border-color: root.plate.active ? Theme.accent : Theme.border-strong;
     background: root.plate.active ? Theme.raised : touch.has-hover || touch.pressed ? Theme.hover : Theme.chrome;
     accessible-role: button;
     accessible-label: root.plate.label;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        double-clicked => {
+            if (root.menu) { root.start-rename(); }
+        }
+    }
+    if root.menu: PlateMenu {
+        plate: root.plate;
+        count: root.count;
+        act(a) => {
+            if (a == PlateAction.rename) {
+                root.start-rename();
+            } else {
+                root.act(a);
+            }
+        }
+    }
     chip-row := HorizontalLayout {
         padding-left: root.big ? 10px : 8px;
         padding-right: root.big ? 12px : 10px;
@@ -156,7 +249,18 @@ export component PlateChip inherits Rectangle {
             color: root.plate.active ? Theme.accent : Theme.text-muted;
             vertical-alignment: center;
         }
-        if root.plate.name != "": Text {
+        chip-name := NameEdit {
+            visible: root.editing;
+            width: root.editing ? 150px : 0px;
+            y: (parent.height - self.height) / 2;
+            placeholder: root.plate.label;
+            done(t) => {
+                root.editing = false;
+                root.rename(t);
+            }
+            cancelled => { root.editing = false; }
+        }
+        if root.plate.name != "" && !root.editing: Text {
             text: root.plate.name;
             font-size: root.big ? Theme.font : Theme.font-sm;
             color: root.plate.active ? Theme.text : Theme.text-soft;
@@ -164,35 +268,115 @@ export component PlateChip inherits Rectangle {
             overflow: elide;
             max-width: root.big ? 110px : 100px;
         }
+        if root.plate.locked: Icon {
+            commands: PlateMark.lock;
+            size: root.big ? 14px : 11px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.text-muted;
+        }
         StatusDot {
             y: (parent.height - self.height) / 2;
             status: root.plate.status;
             size: root.big ? 9px : 7px;
         }
     }
-    touch := TouchArea {
+}
+
+// A small square button with a mark.
+component MarkButton inherits Rectangle {
+    in property <string> mark;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 22px;
+    height: 28px;
+    border-radius: Theme.radius;
+    opacity: root.enabled ? 1 : 0.35;
+    background: mark-touch.has-hover && root.enabled ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon {
+        commands: root.mark;
+        size: 13px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: mark-touch.has-hover && root.enabled ? Theme.text : Theme.text-muted;
+    }
+    mark-touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
 
 // The plates over the desktop's 3D view: a chip each (the active one in
-// amber), "+" for another; the camera on this plate or all of them.
+// amber, always scrolled into view), "+" for another. Wider than
+// `limit`, the chips scroll (the arrows, a drag) and "+" stays.
 export component PlateBar inherits Rectangle {
     in property <[PlateRow]> plates;
     in property <bool> can-add: true;
+    in property <length> limit: 900px;
+    // The project's plates (not an open sliced file's): renamed, locked,
+    // moved from their menus.
+    in property <bool> editable: true;
     callback picked(int);
     callback add();
-    callback fit(bool);
+    callback act(int, PlateAction);
+    callback rename(int, string);
 
+    property <length> add-width: root.can-add ? 32px : 0px;
+    property <bool> overflow: row.preferred-width > root.limit - root.add-width;
     height: 28px;
-    width: min(bar.preferred-width, 900px);
-    bar := HorizontalLayout {
+    width: min(row.preferred-width + root.add-width + (root.overflow ? 52px : 0px), root.limit);
+
+    // Brings the chip at `x` (`w` wide) into view.
+    function reveal(x: length, w: length) {
+        if (x + flick.content-x < 0px) {
+            flick.content-x = -x;
+        } else if (x + w + flick.content-x > flick.width) {
+            flick.content-x = flick.width - x - w;
+        }
+    }
+    function page(by: float) {
+        flick.content-x = Math.max(Math.min(0px, flick.content-x + flick.width * by), flick.width - row.preferred-width);
+    }
+
+    HorizontalLayout {
         spacing: 4px;
-        alignment: center;
-        for p[i] in root.plates: PlateChip {
-            plate: p;
-            clicked => { root.picked(i); }
+        if root.overflow: MarkButton {
+            mark: PlateMark.left;
+            label: Strings.plates-before;
+            enabled: flick.content-x < 0px;
+            clicked => { root.page(0.8); }
+        }
+        flick := Flickable {
+            horizontal-stretch: 1;
+            content-width: row.preferred-width;
+            content-height: self.height;
+            row := HorizontalLayout {
+                spacing: 4px;
+                for p[i] in root.plates: PlateChip {
+                    plate: p;
+                    menu: root.editable;
+                    count: root.plates.length;
+                    property <bool> shown: p.active;
+                    changed shown => {
+                        if (self.shown) { root.reveal(self.x, self.width); }
+                    }
+                    changed width => {
+                        if (self.shown) { root.reveal(self.x, self.width); }
+                    }
+                    clicked => { root.picked(i); }
+                    act(a) => { root.act(i, a); }
+                    rename(t) => { root.rename(i, t); }
+                }
+            }
+        }
+        if root.overflow: MarkButton {
+            mark: PlateMark.right;
+            label: Strings.plates-after;
+            enabled: flick.content-x + row.preferred-width > flick.width + 0.5px;
+            clicked => { root.page(-0.8); }
         }
         if root.can-add: Rectangle {
             width: 28px;
@@ -224,10 +408,12 @@ export component PlateHeader inherits Rectangle {
     in property <PlateRow> plate;
     in property <bool> outside;
     in property <bool> can-delete: true;
+    in property <int> count;
     callback clicked();
     callback rename(string);
     callback arrange();
     callback delete();
+    callback act(PlateAction);
     property <bool> editing;
 
     height: 30px;
@@ -239,6 +425,18 @@ export component PlateHeader inherits Rectangle {
         width: 2px;
         height: parent.height - 12px;
         background: Theme.accent;
+    }
+    if !root.outside: PlateMenu {
+        plate: root.plate;
+        count: root.count;
+        act(a) => {
+            if (a == PlateAction.rename) {
+                root.editing = true;
+                name-edit.start(root.plate.name);
+            } else {
+                root.act(a);
+            }
+        }
     }
     head-touch := TouchArea {
         mouse-cursor: pointer;
@@ -292,6 +490,12 @@ export component PlateHeader inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
         }
+        if !root.editing && !root.outside && root.plate.locked && !head-touch.has-hover: Icon {
+            commands: PlateMark.lock;
+            size: 12px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.text-muted;
+        }
         if !root.editing && !root.outside && !head-touch.has-hover: Text {
             text: root.plate.detail != "" ? root.plate.detail : root.plate.objects > 0 ? root.plate.objects : "";
             font-family: Theme.mono;
@@ -301,10 +505,31 @@ export component PlateHeader inherits Rectangle {
         }
         // Its tools, on hover.
         if !root.editing && !root.outside: Rectangle {
-            width: head-touch.has-hover ? 48px : 0px;
+            width: head-touch.has-hover ? 72px : 0px;
             clip: true;
             Rectangle {
                 x: 0;
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius;
+                background: lock-touch.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: root.plate.locked ? Strings.plate-unlock : Strings.plate-lock;
+                Icon {
+                    commands: root.plate.locked ? PlateMark.lock : PlateMark.unlock;
+                    size: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    color: root.plate.locked ? Theme.accent : lock-touch.has-hover ? Theme.text : Theme.text-muted;
+                }
+                lock-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act(PlateAction.lock); }
+                }
+            }
+            Rectangle {
+                x: 24px;
                 width: 22px;
                 height: 22px;
                 y: (parent.height - self.height) / 2;
@@ -318,12 +543,13 @@ export component PlateHeader inherits Rectangle {
                     color: arrange-touch.has-hover ? Theme.text : Theme.text-muted;
                 }
                 arrange-touch := TouchArea {
+                    enabled: !root.plate.locked;
                     mouse-cursor: pointer;
                     clicked => { root.arrange(); }
                 }
             }
             Rectangle {
-                x: 24px;
+                x: 48px;
                 width: 22px;
                 height: 22px;
                 y: (parent.height - self.height) / 2;
@@ -358,6 +584,13 @@ export component PhonePlateStrip inherits Rectangle {
     callback add();
 
     height: 40px;
+    function reveal(x: length, w: length) {
+        if (x + strip.content-x < 0px) {
+            strip.content-x = -x + 10px;
+        } else if (x + w + strip.content-x > strip.width) {
+            strip.content-x = strip.width - x - w - 10px;
+        }
+    }
     strip := Flickable {
         width: parent.width;
         height: parent.height;
@@ -371,6 +604,15 @@ export component PhonePlateStrip inherits Rectangle {
             for p[i] in root.plates: PlateChip {
                 plate: p;
                 big: true;
+                // The active chip is always in view (a refresh makes the
+                // chips anew: their width changes when they are laid out).
+                property <bool> shown: p.active;
+                changed shown => {
+                    if (self.shown) { root.reveal(self.x, self.width); }
+                }
+                changed width => {
+                    if (self.shown) { root.reveal(self.x, self.width); }
+                }
                 clicked => {
                     if (p.active) {
                         root.options();
@@ -418,6 +660,7 @@ export component PhonePlateSheet inherits Rectangle {
     callback slice-all();
     callback export-all();
     callback delete();
+    callback act(PlateAction);
 
     background: Theme.raised;
     border-width: 1px;
@@ -474,8 +717,26 @@ export component PhonePlateSheet inherits Rectangle {
                 icon: Icons.arrange;
                 button-height: 44px;
                 horizontal-stretch: 1;
-                enabled: root.plate.objects > 0;
+                enabled: root.plate.objects > 0 && !root.plate.locked;
                 clicked => { root.arrange(); }
+            }
+            ScButton {
+                text: Strings.plate-orient;
+                icon: Icons.orient;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.plate.objects > 0 && !root.plate.locked;
+                clicked => { root.act(PlateAction.orient); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: root.plate.locked ? Strings.plate-unlock : Strings.plate-lock;
+                icon: root.plate.locked ? PlateMark.lock : PlateMark.unlock;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.act(PlateAction.lock); }
             }
             ScButton {
                 text: Strings.fit-plate;
@@ -483,6 +744,25 @@ export component PhonePlateSheet inherits Rectangle {
                 button-height: 44px;
                 horizontal-stretch: 1;
                 clicked => { root.fit(false); }
+            }
+        }
+        if root.count > 1: HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: Strings.plate-move-left;
+                icon: PlateMark.left;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.plate.number > 1;
+                clicked => { root.act(PlateAction.move-left); }
+            }
+            ScButton {
+                text: Strings.plate-move-right;
+                icon: PlateMark.right;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.plate.number < root.count;
+                clicked => { root.act(PlateAction.move-right); }
             }
         }
         if root.count > 1: HorizontalLayout {
