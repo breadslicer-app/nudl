@@ -2,8 +2,16 @@
 //! plate's G-code, its MD5, thumbnails and the metadata Bambu Studio writes.
 //!
 //! The layout mirrors Bambu Studio's (`bbs_3mf.cpp`, `_add_gcode_file_to_archive`
-//! and friends): plate `n`'s files are `Metadata/plate_<n>.*` and each plate has
-//! its `<plate>` block in `model_settings.config` and `slice_info.config`.
+//! and friends): plate `n`'s files are `Metadata/plate_<n>.*` (its G-code, MD5,
+//! `.json`, the lit 512 px thumbnail, the unlit one, the 128 px one) plus
+//! `top_<n>.png` and `pick_<n>.png` (the bed from above; each object in the
+//! colour of its `identify_id`, what the printer's object skipping reads),
+//! and each plate has its `<plate>` block in `model_settings.config` (its
+//! files, `filament_volume_maps`, a `<model_instance>` per object) and
+//! `slice_info.config` (an `<object identify_id>` per object, the layers'
+//! filaments). Objects are numbered from 101 across the package, as Bambu
+//! numbers them (`label_object_enabled` stays false: nudl's G-code has no
+//! object labels, `M624`/`M625`, so the printer cannot skip one).
 //! [`write_gcode_3mf`] writes one plate (Bambu's "export plate n"),
 //! [`merge_packages`] several (Bambu's "export all"), copying each plate's
 //! entries as they are compressed. One difference: Bambu also stores the full
@@ -79,7 +87,25 @@ pub struct SliceInfo {
     /// Multi-filament prints: the slots of each run of layers, `(slots,
     /// first layer, last layer)`, as Bambu's `layer_filament_lists`.
     pub layer_filaments: Vec<(Vec<usize>, usize, usize)>,
+    /// How many layers the plate prints (one filament: its one run of
+    /// `layer_filament_lists`).
+    pub layer_count: usize,
+    /// The plate's objects, in order (their `identify_id` follows it).
+    pub objects: Vec<ObjectInfo>,
 }
+
+/// One object of the plate, as the package lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectInfo {
+    pub name: String,
+    /// Its footprint's bounds on the bed, mm: `[min x, min y, max x, max y]`.
+    pub bbox: [f64; 4],
+    /// Its footprint's area, mm².
+    pub area: f64,
+}
+
+/// The first object's `identify_id` in a package; the next ones follow.
+pub const FIRST_IDENTIFY_ID: u32 = 101;
 
 /// What one filament slot takes.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,8 +136,14 @@ pub struct PackageInput<'a> {
     pub gcode: &'a [u8],
     /// 512x512 PNG.
     pub thumbnail_png: &'a [u8],
+    /// 512x512 PNG, unlit (`plate_no_light_<n>.png`); empty: the lit one.
+    pub thumbnail_no_light_png: &'a [u8],
     /// 128x128 PNG.
     pub thumbnail_small_png: &'a [u8],
+    /// 512x512 PNGs of the bed from above (`top_<n>.png`) and of its
+    /// objects in their pick colours (`pick_<n>.png`); empty: none.
+    pub top_png: &'a [u8],
+    pub pick_png: &'a [u8],
     /// The merged print configuration, stored as `project_settings.config`.
     pub config: &'a RawConfig,
     pub info: &'a SliceInfo,
@@ -210,13 +242,39 @@ fn model_xml() -> String {
     )
 }
 
-/// `model_settings.config`: a `<plate>` block per plate of the project,
-/// `(number, name, its slice when the package holds it)`. A plate the
-/// package does not hold is listed with no G-code, as Bambu lists it.
-fn model_settings_xml(plates: &[(usize, &str, Option<&SliceInfo>)]) -> String {
+/// One plate of the project for `model_settings.config`.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    n: usize,
+    name: &'a str,
+    /// Its slice, when the package holds it, and whether its top and pick
+    /// pictures are there.
+    sliced: Option<(&'a SliceInfo, bool)>,
+}
+
+/// The `identify_id` of the first object of each plate in `infos` (in
+/// package order), numbered on from [`FIRST_IDENTIFY_ID`] across them.
+fn id_bases<'a>(infos: impl Iterator<Item = &'a SliceInfo>) -> Vec<u32> {
+    let mut next = FIRST_IDENTIFY_ID;
+    infos
+        .map(|i| {
+            let base = next;
+            next += u32::try_from(i.objects.len()).unwrap_or(0);
+            base
+        })
+        .collect()
+}
+
+/// `model_settings.config`: a `<plate>` block per plate of the project. A
+/// plate the package does not hold is listed with no G-code, as Bambu lists
+/// it.
+fn model_settings_xml(plates: &[Listed<'_>]) -> String {
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
-    for &(n, name, info) in plates {
-        let name = xml_escape(name);
+    let bases = id_bases(plates.iter().filter_map(|p| p.sliced.map(|s| s.0)));
+    let mut base = bases.iter();
+    for p in plates {
+        let (n, info) = (p.n, p.sliced);
+        let name = xml_escape(p.name);
         let _ = write!(
             s,
             r#"  <plate>
@@ -227,16 +285,42 @@ fn model_settings_xml(plates: &[(usize, &str, Option<&SliceInfo>)]) -> String {
 "#
         );
         match info {
-            Some(info) => {
+            Some((info, pictures)) => {
                 let maps = filament_maps(info);
+                let volumes = vec!["0"; maps.split(' ').count()].join(" ");
                 let _ = write!(
                     s,
                     r#"    <metadata key="filament_maps" value="{maps}"/>
+    <metadata key="filament_volume_maps" value="{volumes}"/>
     <metadata key="gcode_file" value="Metadata/plate_{n}.gcode"/>
     <metadata key="thumbnail_file" value="Metadata/plate_{n}.png"/>
     <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_{n}.png"/>
 "#
                 );
+                if pictures {
+                    let _ = write!(
+                        s,
+                        r#"    <metadata key="top_file" value="Metadata/top_{n}.png"/>
+    <metadata key="pick_file" value="Metadata/pick_{n}.png"/>
+"#
+                    );
+                }
+                // No object is in the package's model (only the slice is):
+                // Bambu Studio skips the instances it does not find.
+                let first = base.next().copied().unwrap_or(FIRST_IDENTIFY_ID);
+                for k in 0..info.objects.len() {
+                    let id = first + u32::try_from(k).unwrap_or(0);
+                    let _ = write!(
+                        s,
+                        r#"    <model_instance>
+      <metadata key="object_id" value="{}"/>
+      <metadata key="instance_id" value="0"/>
+      <metadata key="identify_id" value="{id}"/>
+    </model_instance>
+"#,
+                        id + 1 - FIRST_IDENTIFY_ID
+                    );
+                }
             }
             None => s.push_str("    <metadata key=\"gcode_file\" value=\"\"/>\n"),
         }
@@ -253,8 +337,8 @@ fn filament_maps(info: &SliceInfo) -> String {
 }
 
 /// `slice_info.config`: a `<plate>` block per plate the package holds,
-/// `(number, its slice)`.
-fn slice_info_xml(config: &RawConfig, plates: &[(usize, &SliceInfo)]) -> String {
+/// `(number, its slice)`; its objects numbered from `first_id`.
+fn slice_info_xml(config: &RawConfig, plates: &[(usize, &SliceInfo)], first_id: u32) -> String {
     let mut s = String::with_capacity(2048 * plates.len().max(1));
     let _ = write!(
         s,
@@ -266,15 +350,18 @@ fn slice_info_xml(config: &RawConfig, plates: &[(usize, &SliceInfo)]) -> String 
   </header>
 "#
     );
+    let mut id = first_id;
     for &(n, info) in plates {
-        slice_info_plate(&mut s, config, n, info);
+        slice_info_plate(&mut s, config, n, info, id);
+        id += u32::try_from(info.objects.len()).unwrap_or(0);
     }
     s.push_str("</config>\n");
     s
 }
 
-/// One plate's `<plate>` block of `slice_info.config`.
-fn slice_info_plate(s: &mut String, config: &RawConfig, plate: usize, info: &SliceInfo) {
+/// One plate's `<plate>` block of `slice_info.config`, its objects
+/// numbered from `first_id`.
+fn slice_info_plate(s: &mut String, config: &RawConfig, plate: usize, info: &SliceInfo, first_id: u32) {
     let nozzle = config.f64_or("nozzle_diameter", 0.4);
     let ftype = config.str("filament_type").unwrap_or("PLA");
     let fid = config.str("filament_id").or_else(|| config.str("filament_ids")).unwrap_or("");
@@ -310,11 +397,31 @@ fn slice_info_plate(s: &mut String, config: &RawConfig, plate: usize, info: &Sli
             })
             .collect()
     };
-    let layer_lists = if info.layer_filaments.is_empty() {
+    let objects: String = info
+        .objects
+        .iter()
+        .enumerate()
+        .map(|(k, o)| {
+            format!(
+                "    <object identify_id=\"{}\" name=\"{}\" skipped=\"false\" />\n",
+                first_id + u32::try_from(k).unwrap_or(0),
+                xml_escape(&o.name)
+            )
+        })
+        .collect();
+    // One filament: all the layers are one run of its slot (Bambu writes it).
+    let one_run;
+    let runs: &[(Vec<usize>, usize, usize)] = if info.layer_filaments.is_empty() && info.layer_count > 0 {
+        one_run = [(vec![info.filaments.first().map_or(0, |f| f.slot)], 0, info.layer_count - 1)];
+        &one_run
+    } else {
+        &info.layer_filaments
+    };
+    let layer_lists = if runs.is_empty() {
         String::new()
     } else {
         let mut l = String::from("    <layer_filament_lists>\n");
-        for (slots, a, b) in &info.layer_filaments {
+        for (slots, a, b) in runs {
             let ids: Vec<String> = slots.iter().map(ToString::to_string).collect();
             let _ = writeln!(
                 l,
@@ -344,7 +451,7 @@ fn slice_info_plate(s: &mut String, config: &RawConfig, plate: usize, info: &Sli
     <metadata key="has_filament_switcher" value="false"/>
     <metadata key="filament_maps" value="{maps}"/>
     <metadata key="limit_filament_maps" value="{limits}"/>
-{filament_lines}    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle}" volume_type="Standard"/>
+{objects}{filament_lines}    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle}" volume_type="Standard"/>
 {layer_lists}  </plate>
 "#,
         prediction = info.prediction_s.round() as i64,
@@ -367,15 +474,33 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
             .unzip()
     };
     let b = info.first_layer_bbox;
-    let v = serde_json::json!({
-        "bbox_all": b,
-        "bbox_objects": [{
+    // Each object's box (one object, or none listed: the first layer's).
+    let objects: Vec<serde_json::Value> = if info.objects.len() > 1 {
+        info.objects
+            .iter()
+            .enumerate()
+            .map(|(k, o)| {
+                serde_json::json!({
+                    "area": o.area,
+                    "bbox": o.bbox,
+                    "id": FIRST_IDENTIFY_ID + u32::try_from(k).unwrap_or(0),
+                    "layer_height": info.layer_height,
+                    "name": o.name,
+                })
+            })
+            .collect()
+    } else {
+        vec![serde_json::json!({
             "area": info.first_layer_area,
             "bbox": b,
-            "id": 1,
+            "id": FIRST_IDENTIFY_ID,
             "layer_height": info.layer_height,
             "name": info.object_name,
-        }],
+        })]
+    };
+    let v = serde_json::json!({
+        "bbox_all": b,
+        "bbox_objects": objects,
         "bed_type": bed_type_short(&info.curr_bed_type),
         "filament_colors": colors,
         "filament_ids": ids,
@@ -487,8 +612,14 @@ pub fn write_gcode_3mf<W: Write + Seek>(w: W, input: &PackageInput<'_>) -> Resul
     put("3D/3dmodel.model", model_xml().as_bytes(), deflate)?;
     // PNGs are already compressed.
     put(&format!("Metadata/plate_{n}.png"), input.thumbnail_png, stored)?;
-    put(&format!("Metadata/plate_no_light_{n}.png"), input.thumbnail_png, stored)?;
+    let no_light = if input.thumbnail_no_light_png.is_empty() { input.thumbnail_png } else { input.thumbnail_no_light_png };
+    put(&format!("Metadata/plate_no_light_{n}.png"), no_light, stored)?;
     put(&format!("Metadata/plate_{n}_small.png"), input.thumbnail_small_png, stored)?;
+    let pictures = !input.top_png.is_empty() && !input.pick_png.is_empty();
+    if pictures {
+        put(&format!("Metadata/top_{n}.png"), input.top_png, stored)?;
+        put(&format!("Metadata/pick_{n}.png"), input.pick_png, stored)?;
+    }
     put(&format!("Metadata/plate_{n}.json"), plate_json(input.config, input.info).as_bytes(), deflate)?;
     put(
         "Metadata/project_settings.config",
@@ -497,13 +628,13 @@ pub fn write_gcode_3mf<W: Write + Seek>(w: W, input: &PackageInput<'_>) -> Resul
     )?;
     put(
         "Metadata/model_settings.config",
-        model_settings_xml(&[(n, input.plate_name, Some(input.info))]).as_bytes(),
+        model_settings_xml(&[Listed { n, name: input.plate_name, sliced: Some((input.info, pictures)) }]).as_bytes(),
         deflate,
     )?;
     put("Metadata/_rels/model_settings.config.rels", model_settings_rels(&[n]).as_bytes(), deflate)?;
     put(
         "Metadata/slice_info.config",
-        slice_info_xml(input.config, &[(n, input.info)]).as_bytes(),
+        slice_info_xml(input.config, &[(n, input.info)], FIRST_IDENTIFY_ID).as_bytes(),
         deflate,
     )?;
     put(&format!("Metadata/plate_{n}.gcode.md5"), md5_upper_hex(input.gcode).as_bytes(), deflate)?;
@@ -544,9 +675,11 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
             .file_names()
             .find_map(|n| n.strip_prefix("Metadata/plate_")?.strip_suffix(".gcode")?.parse::<usize>().ok())
             .ok_or_else(|| bad(format!("plate {}: no plate G-code in its package", p.plate)))?;
-        sources.push((p.plate, own, zip, info));
+        let pictures = zip.index_for_name(&format!("Metadata/top_{own}.png")).is_some()
+            && zip.index_for_name(&format!("Metadata/pick_{own}.png")).is_some();
+        sources.push((p.plate, own, zip, info, pictures));
     }
-    let Some(&(first, _, _, _)) = sources.first() else {
+    let Some(&(first, _, _, _, _)) = sources.first() else {
         return Err(bad("no sliced plate to export".into()));
     };
     let total: usize = plates.iter().filter_map(|p| p.sliced.map(|s| s.0.len())).sum();
@@ -565,34 +698,49 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
     put(&mut out, "[Content_Types].xml", CONTENT_TYPES.as_bytes())?;
     put(&mut out, "_rels/.rels", rels(first).as_bytes())?;
     put(&mut out, "3D/3dmodel.model", model_xml().as_bytes())?;
-    for (n, own, src, _) in &mut sources {
-        for (from, to) in [
+    for (n, own, src, _, pictures) in &mut sources {
+        let mut files = vec![
             (format!("Metadata/plate_{own}.png"), format!("Metadata/plate_{n}.png")),
             (format!("Metadata/plate_no_light_{own}.png"), format!("Metadata/plate_no_light_{n}.png")),
             (format!("Metadata/plate_{own}_small.png"), format!("Metadata/plate_{n}_small.png")),
-            (format!("Metadata/plate_{own}.json"), format!("Metadata/plate_{n}.json")),
-        ] {
+        ];
+        if *pictures {
+            files.push((format!("Metadata/top_{own}.png"), format!("Metadata/top_{n}.png")));
+            files.push((format!("Metadata/pick_{own}.png"), format!("Metadata/pick_{n}.png")));
+        }
+        files.push((format!("Metadata/plate_{own}.json"), format!("Metadata/plate_{n}.json")));
+        for (from, to) in files {
             copy(&mut out, src, &from, &to)?;
         }
     }
-    if let Some((_, _, src, _)) = sources.first_mut() {
+    if let Some((_, _, src, _, _)) = sources.first_mut() {
         copy(&mut out, src, "Metadata/project_settings.config", "Metadata/project_settings.config")?;
     }
-    let listed: Vec<(usize, &str, Option<&SliceInfo>)> = plates.iter().map(|p| (p.plate, p.name, p.sliced.map(|s| s.1))).collect();
+    let listed: Vec<Listed<'_>> = plates
+        .iter()
+        .map(|p| Listed {
+            n: p.plate,
+            name: p.name,
+            sliced: p.sliced.map(|s| (s.1, sources.iter().find(|x| x.0 == p.plate).is_some_and(|x| x.4))),
+        })
+        .collect();
     put(&mut out, "Metadata/model_settings.config", model_settings_xml(&listed).as_bytes())?;
     let numbers: Vec<usize> = sources.iter().map(|s| s.0).collect();
     put(&mut out, "Metadata/_rels/model_settings.config.rels", model_settings_rels(&numbers).as_bytes())?;
-    // Each plate's block, from its own settings (its filaments' colours).
+    // Each plate's block, from its own settings (its filaments' colours),
+    // its objects numbered on across the package.
+    let bases = id_bases(sources.iter().map(|s| s.3));
     let mut info = String::new();
-    for (n, own, src, _) in &mut sources {
+    for ((n, own, src, _, _), base) in sources.iter_mut().zip(bases) {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut src.by_name("Metadata/slice_info.config")?, &mut text)?;
         let block = plate_block(&text).ok_or_else(|| bad(format!("plate {n}: no <plate> in its slice_info.config")))?;
-        info.push_str(&block.replacen(
+        let block = block.replacen(
             &format!(r#"<metadata key="index" value="{own}"/>"#),
             &format!(r#"<metadata key="index" value="{n}"/>"#),
             1,
-        ));
+        );
+        info.push_str(&renumber_ids(&block, base));
     }
     let header = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -604,7 +752,7 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
 "#
     );
     put(&mut out, "Metadata/slice_info.config", format!("{header}{info}</config>\n").as_bytes())?;
-    for (n, own, src, _) in &mut sources {
+    for (n, own, src, _, _) in &mut sources {
         for (from, to) in [
             (format!("Metadata/plate_{own}.gcode.md5"), format!("Metadata/plate_{n}.gcode.md5")),
             (format!("Metadata/plate_{own}.gcode"), format!("Metadata/plate_{n}.gcode")),
@@ -613,6 +761,26 @@ pub fn merge_packages(plates: &[MergePlate<'_>]) -> Result<Vec<u8>, PackageError
         }
     }
     Ok(out.finish()?.into_inner())
+}
+
+/// A plate's `slice_info.config` block with its objects numbered from
+/// `first` (its own package numbers them from [`FIRST_IDENTIFY_ID`]).
+fn renumber_ids(block: &str, first: u32) -> String {
+    const KEY: &str = "identify_id=\"";
+    let mut out = String::with_capacity(block.len());
+    let mut rest = block;
+    while let Some(at) = rest.find(KEY) {
+        let start = at + KEY.len();
+        out.push_str(&rest[..start]);
+        let len = rest[start..].find('"').unwrap_or(0);
+        match rest[start..start + len].parse::<u32>() {
+            Ok(id) => out.push_str(&(id - FIRST_IDENTIFY_ID.min(id) + first).to_string()),
+            Err(_) => out.push_str(&rest[start..start + len]),
+        }
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The `  <plate>` ... `  </plate>` block of a one-plate `slice_info.config`,
@@ -659,6 +827,8 @@ mod tests {
             curr_bed_type: "Textured PEI Plate".into(),
             filaments: Vec::new(),
             layer_filaments: Vec::new(),
+            layer_count: 0,
+            objects: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_slice(&project_settings(&config, &info)).unwrap();
         assert!(v["filament_settings_id"].is_array());
@@ -693,6 +863,8 @@ mod tests {
             curr_bed_type: "Textured PEI Plate".into(),
             filaments: Vec::new(),
             layer_filaments: Vec::new(),
+            layer_count: 0,
+            objects: Vec::new(),
         };
         let png = [0x89, b'P', b'N', b'G'];
         let bytes = gcode_3mf_bytes(&PackageInput {
@@ -700,7 +872,10 @@ mod tests {
             plate_name: "",
             gcode: &gcode,
             thumbnail_png: &png,
+            thumbnail_no_light_png: &[],
             thumbnail_small_png: &png,
+            top_png: &[],
+            pick_png: &[],
             config: &config,
             info: &info,
         })
@@ -751,13 +926,18 @@ mod tests {
             curr_bed_type: "Textured PEI Plate".into(),
             filaments: Vec::new(),
             layer_filaments: Vec::new(),
+            layer_count: 10,
+            objects: vec![ObjectInfo { name: "o".into(), bbox: [1.0, 2.0, 3.0, 4.0], area: 4.0 }],
         }
     }
 
-    /// What the one-plate writer wrote before plates: plate 1 must stay
-    /// byte for byte.
+    /// Plate 1 of a one-plate package: its relationships as before plates,
+    /// its `<plate>` blocks as Bambu Studio's (checked against its CLI's
+    /// 3-plate export: `filament_volume_maps`, the top and pick pictures, a
+    /// `<model_instance>` and an `<object>` per object, numbered from 101,
+    /// the layers' filament).
     #[test]
-    fn plate_one_is_written_as_before() {
+    fn plate_one_is_written_as_bambus() {
         assert_eq!(
             rels(1),
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -776,7 +956,7 @@ mod tests {
 </Relationships>"#
         );
         assert_eq!(
-            model_settings_xml(&[(1, "", Some(&info(1.0)))]),
+            model_settings_xml(&[Listed { n: 1, name: "", sliced: Some((&info(1.0), true)) }]),
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <config>
   <plate>
@@ -785,9 +965,17 @@ mod tests {
     <metadata key="locked" value="false"/>
     <metadata key="filament_map_mode" value="Auto For Flush"/>
     <metadata key="filament_maps" value="1"/>
+    <metadata key="filament_volume_maps" value="0"/>
     <metadata key="gcode_file" value="Metadata/plate_1.gcode"/>
     <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>
     <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_1.png"/>
+    <metadata key="top_file" value="Metadata/top_1.png"/>
+    <metadata key="pick_file" value="Metadata/pick_1.png"/>
+    <model_instance>
+      <metadata key="object_id" value="1"/>
+      <metadata key="instance_id" value="0"/>
+      <metadata key="identify_id" value="101"/>
+    </model_instance>
   </plate>
   <assemble>
   </assemble>
@@ -795,8 +983,10 @@ mod tests {
 "#
         );
         let config = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
-        let si = slice_info_xml(&config, &[(1, &info(60.0))]);
+        let si = slice_info_xml(&config, &[(1, &info(60.0))], FIRST_IDENTIFY_ID);
         assert!(si.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n  <header>"), "{si}");
+        assert!(si.contains("<metadata key=\"limit_filament_maps\" value=\"0\"/>\n    <object identify_id=\"101\" name=\"o\" skipped=\"false\" />\n    <filament id=\"1\""), "{si}");
+        assert!(si.contains("    <layer_filament_lists>\n      <layer_filament_list filament_list=\"0\" layer_ranges=\"0 9\" />\n    </layer_filament_lists>\n"), "{si}");
         assert!(si.contains("  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>"), "{si}");
         assert!(si.ends_with("  </plate>\n</config>\n"), "{si}");
     }
@@ -824,7 +1014,10 @@ mod tests {
                     plate_name: "x",
                     gcode: &gcodes[k],
                     thumbnail_png: &png,
+                    thumbnail_no_light_png: &png,
                     thumbnail_small_png: &png,
+                    top_png: &png,
+                    pick_png: &png,
                     config: &config,
                     info: &infos[k],
                 })
@@ -842,7 +1035,14 @@ mod tests {
         for (n, k) in [(1, 0), (3, 1), (4, 2)] {
             assert_eq!(read(&bytes, &format!("Metadata/plate_{n}.gcode")), gcodes[k]);
             assert_eq!(String::from_utf8(read(&bytes, &format!("Metadata/plate_{n}.gcode.md5"))).unwrap(), md5_upper_hex(&gcodes[k]));
-            for f in [format!("plate_{n}.png"), format!("plate_no_light_{n}.png"), format!("plate_{n}_small.png"), format!("plate_{n}.json")] {
+            for f in [
+                format!("plate_{n}.png"),
+                format!("plate_no_light_{n}.png"),
+                format!("plate_{n}_small.png"),
+                format!("top_{n}.png"),
+                format!("pick_{n}.png"),
+                format!("plate_{n}.json"),
+            ] {
                 read(&bytes, &format!("Metadata/{f}"));
             }
         }
@@ -863,6 +1063,12 @@ mod tests {
             assert!(si.contains(&format!("<metadata key=\"index\" value=\"{n}\"/>\n    <metadata key=\"extruder_type\"")), "{si}");
             assert!(si.contains(&format!("<metadata key=\"prediction\" value=\"{t}\"/>")));
         }
+        // Objects numbered on across the plates, in both files.
+        for id in [101, 102, 103] {
+            assert!(si.contains(&format!("<object identify_id=\"{id}\" name=\"o\"")), "{si}");
+            assert!(ms.contains(&format!("<metadata key=\"identify_id\" value=\"{id}\"/>")), "{ms}");
+        }
+        assert!(ms.contains(r#"<metadata key="pick_file" value="Metadata/pick_4.png"/>"#));
         let rels = String::from_utf8(read(&bytes, "Metadata/_rels/model_settings.config.rels")).unwrap();
         assert!(rels.contains("/Metadata/plate_1.gcode") && rels.contains("/Metadata/plate_3.gcode") && rels.contains("/Metadata/plate_4.gcode"));
         let cover = String::from_utf8(read(&bytes, "_rels/.rels")).unwrap();

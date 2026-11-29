@@ -130,25 +130,28 @@ pub fn check_file(path: &Path) -> Result<Report, CheckError> {
 /// See [`check_file`].
 pub fn check_bytes(bytes: &[u8]) -> Result<Report, CheckError> {
     if bytes.starts_with(b"PK") {
-        let (info, gcodes, mut issues) = package::inspect(bytes)?;
-        let several = gcodes.len() > 1;
-        let mut plates = Vec::with_capacity(gcodes.len());
-        for (n, text) in &gcodes {
+        // One plate's G-code in memory at a time.
+        let mut plates = Vec::new();
+        let mut found = Vec::new();
+        let (info, mut issues) = package::inspect_each(bytes, |info, entry, text| {
             let analysis = gcode::analyze(text, info.settings.as_ref());
             // The cross-check of plate `n` reads its own slice_info block.
-            let mut own = info.clone();
-            if let Some(p) = info.plates.iter().find(|p| p.plate == *n) {
-                own.prediction_s = p.prediction_s;
-                own.weight_g = p.weight_g;
-            }
-            let found = analysis.issues.iter().cloned().chain(package::cross_check(&own, &analysis));
-            issues.extend(found.map(|mut i| {
+            let own = package::PackageInfo {
+                prediction_s: entry.prediction_s,
+                weight_g: entry.weight_g,
+                ..package::PackageInfo::default()
+            };
+            found.push((entry.plate, analysis.issues.iter().cloned().chain(package::cross_check(&own, &analysis)).collect::<Vec<_>>()));
+            plates.push((entry.plate, analysis));
+        })?;
+        let several = plates.len() > 1;
+        for (n, list) in found {
+            issues.extend(list.into_iter().map(|mut i| {
                 if several {
                     i.message = format!("plate {n}: {}", i.message);
                 }
                 i
             }));
-            plates.push((*n, analysis));
         }
         let gcode = plates.first().map(|p| p.1.clone()).unwrap_or_default();
         if !several {

@@ -1,13 +1,13 @@
 //! From toolpaths to the `.gcode.3mf` file in one call: G-code, thumbnails,
 //! metadata, package.
 
-use nudl_bambu::package::{FilamentUse, PackageError, PackageInput, gcode_3mf_bytes};
-pub use nudl_bambu::package::{MergePlate, SliceInfo, merge_packages};
+use nudl_bambu::package::{FIRST_IDENTIFY_ID, FilamentUse, ObjectInfo, PackageError};
+pub use nudl_bambu::package::{MergePlate, PackageInput, SliceInfo, gcode_3mf_bytes, merge_packages};
 use nudl_engine::SlicedPrint;
 use nudl_profile::{PrintConfig, RawConfig};
 
 use crate::thumbnail;
-use crate::writer::{GcodeError, GcodeOutput, MultiFilament, WriterOptions, write_gcode, write_gcode_multi};
+use crate::writer::{GcodeError, GcodeOutput, MultiFilament, ObjectLabel, WriterOptions, write_gcode, write_gcode_multi};
 
 /// Why the export failed.
 #[derive(Debug)]
@@ -58,17 +58,42 @@ pub fn export_gcode_3mf(
 
 /// Which plate of a project a package holds: its files are
 /// `Metadata/plate_<number>.*` (Bambu's export of one plate).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plate<'a> {
     /// 1-based.
     pub number: usize,
     /// `plater_name`; empty: "Plate n".
     pub name: &'a str,
+    /// Its objects, named, with their footprints (bed mm): what the package
+    /// lists (`identify_id`s, the pick picture). Empty: the package lists
+    /// one object, the plate's name for it.
+    pub objects: &'a [ObjectLabel],
 }
 
-impl Plate<'_> {
+impl<'a> Plate<'a> {
     /// Plate 1, unnamed: what a one-plate project exports.
-    pub const FIRST: Plate<'static> = Plate { number: 1, name: "" };
+    pub const FIRST: Plate<'static> = Plate { number: 1, name: "", objects: &[] };
+
+    /// Plate `number` (1-based), named `name`.
+    #[must_use]
+    pub const fn new(number: usize, name: &'a str) -> Self {
+        Self { number, name, objects: &[] }
+    }
+}
+
+/// A footprint's bounds `[min x, min y, max x, max y]` and area.
+fn footprint_box(hull: &[[f64; 2]]) -> ([f64; 4], f64) {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut twice = 0.0;
+    for (k, p) in hull.iter().enumerate() {
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+        let q = hull[(k + 1) % hull.len()];
+        twice += p[0] * q[1] - q[0] * p[1];
+    }
+    if hull.is_empty() {
+        b = [0.0; 4];
+    }
+    (b, twice.abs() / 2.0)
 }
 
 /// [`export_gcode_3mf`] or [`export_gcode_3mf_multi`] (with `multi`) as
@@ -123,24 +148,45 @@ fn export_inner(
         clock = std::time::Instant::now();
     };
 
-    let gcode = match multi {
-        Some(m) => write_gcode_multi(print, cfg, raw, opts, m),
-        None => write_gcode(print, cfg, raw, opts),
-    }
-    .map_err(ExportError::Gcode)?;
-    lap("gcode", &mut timings);
-
     let color = thumbnail::parse_color(
         raw.str("filament_colour")
             .or_else(|| raw.str("default_filament_colour"))
             .filter(|c| !c.is_empty())
             .unwrap_or("#00AE42"),
     );
-    let (big, small) = rayon_free_join(
-        || thumbnail::encode_png(&thumbnail::render(print, 512, color)),
-        || thumbnail::encode_png(&thumbnail::render(print, 128, color)),
-    );
-    lap("thumbnails", &mut timings);
+    // The bed from above, as Bambu frames `top_<n>.png` and `pick_<n>.png`.
+    let area = raw.points("printable_area");
+    let bed = if area.len() >= 3 {
+        area.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), &(x, y)| ([lo[0].min(x), lo[1].min(y)], [hi[0].max(x), hi[1].max(y)]))
+    } else {
+        ([0.0, 0.0], [256.0, 256.0])
+    };
+    let view = thumbnail::TopView::new(bed, 512);
+    let picks: Vec<(u32, &[[f64; 2]])> =
+        plate.objects.iter().enumerate().map(|(k, o)| (FIRST_IDENTIFY_ID + u32::try_from(k).unwrap_or(0), o.hull.as_slice())).collect();
+    // The pictures need only the paths: drawn on threads of their own
+    // while the G-code is written (the writer takes longer than all of
+    // them together).
+    let (gcode, pictures) = std::thread::scope(|scope| {
+        let lit = scope.spawn(|| thumbnail::encode_png(&thumbnail::render(print, 512, color)));
+        let flat = scope.spawn(|| thumbnail::encode_png(&thumbnail::render_flat(print, 512, color)));
+        let rest = scope.spawn(|| {
+            let small = thumbnail::encode_png(&thumbnail::render(print, 128, color));
+            let above = (!picks.is_empty()).then(|| {
+                (thumbnail::encode_png(&thumbnail::render_top(print, view, color)), thumbnail::encode_png(&thumbnail::render_pick(&picks, view)))
+            });
+            (small, above)
+        });
+        let gcode = match multi {
+            Some(m) => write_gcode_multi(print, cfg, raw, opts, m),
+            None => write_gcode(print, cfg, raw, opts),
+        };
+        (gcode, (joined(lit), joined(flat), joined(rest)))
+    });
+    let gcode = gcode.map_err(ExportError::Gcode)?;
+    let (big, no_light, (small, above)) = pictures;
+    let (top, pick) = above.unzip();
+    lap("gcode and thumbnails", &mut timings);
 
     let ((fx0, fy0), (fx1, fy1)) = print.first_layer_bounds;
     let first_layer_area: f64 = print
@@ -159,8 +205,20 @@ fn export_inner(
         curr_bed_type: cfg.bed_type.bambu_name().to_owned(),
         filaments: Vec::new(),
         layer_filaments: Vec::new(),
+        layer_count: print.layers.len(),
+        objects: plate
+            .objects
+            .iter()
+            .map(|o| {
+                let (bbox, area) = footprint_box(&o.hull);
+                ObjectInfo { name: o.name.clone(), bbox, area }
+            })
+            .collect(),
     };
     let mut info = info;
+    if info.objects.is_empty() {
+        info.objects.push(ObjectInfo { name: object_name.to_owned(), bbox: info.first_layer_bbox, area: first_layer_area });
+    }
     if let Some(m) = multi {
         for slot in m.plan.used() {
             let len = s.filament_lengths_mm.get(slot).copied().unwrap_or(0.0);
@@ -186,7 +244,10 @@ fn export_inner(
         plate_name: plate.name,
         gcode: &gcode.gcode,
         thumbnail_png: &big,
+        thumbnail_no_light_png: &no_light,
         thumbnail_small_png: &small,
+        top_png: top.as_deref().unwrap_or_default(),
+        pick_png: pick.as_deref().unwrap_or_default(),
         config: raw,
         info: &info,
     })
@@ -200,11 +261,7 @@ fn export_inner(
     })
 }
 
-/// Runs 2 closures on 2 threads.
-fn rayon_free_join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
-    std::thread::scope(|s| {
-        let hb = s.spawn(b);
-        let ra = a();
-        (ra, hb.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-    })
+/// A scoped thread's result (its panic goes on).
+fn joined<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
 }

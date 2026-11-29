@@ -449,10 +449,7 @@ fn run(job: Job, wanted: &dyn Fn() -> bool, post: &dyn Fn(Outcome)) {
         return;
     }
     let t = Instant::now();
-    let plate = nudl_gcode::Plate {
-        number: job.plate + 1,
-        name: &job.plate_name,
-    };
+    let plate = nudl_gcode::Plate::new(job.plate + 1, &job.plate_name);
     let exported = match plate_job::export(&input, &sliced, &WRITER_OPTIONS, &job.name, plate) {
         Ok(e) => e,
         Err(message) => {

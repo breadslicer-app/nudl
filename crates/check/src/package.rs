@@ -66,18 +66,31 @@ pub struct PackageInfo {
     pub settings: Option<Limits>,
 }
 
-/// What [`inspect`] finds: the package, each plate's G-code as text
-/// (`(plate, text)` in plate order), the findings.
-pub type Inspected = (PackageInfo, Vec<(u32, String)>, Vec<Issue>);
+/// Whether `bytes` are a zip holding a plate G-code (a sliced package),
+/// from its directory alone.
+#[must_use]
+pub fn has_plate_gcode(bytes: &[u8]) -> bool {
+    zip::ZipArchive::new(Cursor::new(bytes)).is_ok_and(|z| z.file_names().any(|n| plate_gcode_number(n).is_some()))
+}
 
-/// Opens the package and checks its structure. Returns what it found, each
-/// plate's G-code as text (in plate order), and the findings; with several
-/// plates a finding about one says which.
+fn plate_gcode_number(name: &str) -> Option<u32> {
+    name.strip_prefix("Metadata/plate_")?.strip_suffix(".gcode")?.parse().ok()
+}
+
+/// Opens the package and checks its structure, handing each plate's G-code
+/// as text to `each` (with what the package says so far, its settings
+/// included, and the plate's entry), one plate at a time in plate order: a
+/// package of many plates never holds more than one G-code in memory.
+/// Returns what it found and the findings; with several plates a finding
+/// about one says which.
 ///
 /// # Errors
 ///
 /// When the bytes are not a zip or hold no plate G-code.
-pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
+pub fn inspect_each(
+    bytes: &[u8],
+    mut each: impl FnMut(&PackageInfo, &PlateEntry, &str),
+) -> Result<(PackageInfo, Vec<Issue>), CheckError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| CheckError::NotAPackage(e.to_string()))?;
     let mut info = PackageInfo {
@@ -85,7 +98,9 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
         ..PackageInfo::default()
     };
     let mut issues = Vec::new();
+    // Everything but the plates' G-code, read; those are read in turn below.
     let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(zip.len());
+    let mut gcode_entries: Vec<(u32, usize)> = Vec::new();
     for i in 0..zip.len() {
         let mut f = match zip.by_index(i) {
             Ok(f) => f,
@@ -99,6 +114,11 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
             }
         };
         let name = f.name().to_owned();
+        if let Some(n) = plate_gcode_number(&name) {
+            info.entries.push((name, f.size()));
+            gcode_entries.push((n, i));
+            continue;
+        }
         let mut data = Vec::with_capacity(usize::try_from(f.size()).unwrap_or(0));
         if let Err(e) = f.read_to_end(&mut data) {
             issues.push(Issue::new(
@@ -127,19 +147,22 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
             ));
         }
     }
-    let mut numbers: Vec<u32> = files
-        .iter()
-        .filter_map(|(n, _)| n.strip_prefix("Metadata/plate_")?.strip_suffix(".gcode")?.parse::<u32>().ok())
-        .collect();
-    numbers.sort_unstable();
-    if numbers.is_empty() {
+    gcode_entries.sort_unstable();
+    if gcode_entries.is_empty() {
         return Err(CheckError::NotAPackage(format!("no {GCODE_ENTRY} (no plate G-code)")));
     }
-    let several = numbers.len() > 1;
+    if let Some(text) = get("Metadata/slice_info.config") {
+        info.client_version = xml_attr_value(&String::from_utf8_lossy(text), "X-BBL-Client-Version");
+    }
+    if let Some(ps) = get("Metadata/project_settings.config")
+        && let Ok(v) = serde_json::from_slice::<Value>(ps)
+    {
+        info.settings = Some(Limits::from_settings(&v));
+    }
+    let several = gcode_entries.len() > 1;
     let on = |n: u32, m: String| if several { format!("plate {n}: {m}") } else { m };
     let slice_info = get("Metadata/slice_info.config").map(|d| String::from_utf8_lossy(d).into_owned());
-    let mut gcodes = Vec::with_capacity(numbers.len());
-    for &n in &numbers {
+    for &(n, index) in &gcode_entries {
         for name in [format!("Metadata/plate_{n}.gcode.md5"), format!("Metadata/plate_{n}.json")] {
             if get(&name).is_none() {
                 issues.push(Issue::new(Severity::Error, "missing-entry", format!("{name} is missing")));
@@ -154,7 +177,18 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
                 ));
             }
         }
-        let gcode = get(&format!("Metadata/plate_{n}.gcode")).unwrap_or_default().to_vec();
+        let name = format!("Metadata/plate_{n}.gcode");
+        let mut gcode = Vec::new();
+        match zip.by_index(index) {
+            Ok(mut f) => {
+                gcode.reserve(usize::try_from(f.size()).unwrap_or(0));
+                if let Err(e) = f.read_to_end(&mut gcode) {
+                    issues.push(Issue::new(Severity::Error, "zip-entry-corrupt", format!("{name}: {e} (CRC or deflate error)")));
+                    gcode.clear();
+                }
+            }
+            Err(e) => issues.push(Issue::new(Severity::Error, "zip-entry-unreadable", format!("{name} cannot be read: {e}"))),
+        }
         let mut entry = PlateEntry {
             plate: n,
             gcode_size: gcode.len() as u64,
@@ -199,16 +233,16 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
                 String::from_utf8_lossy(e.as_bytes()).into_owned()
             }
         };
-        gcodes.push((n, text));
+        if info.plates.is_empty() {
+            info.gcode_size = entry.gcode_size;
+            info.md5_declared.clone_from(&entry.md5_declared);
+            info.md5_ok = entry.md5_ok;
+            info.prediction_s = entry.prediction_s;
+            info.weight_g = entry.weight_g;
+            info.bed_type.clone_from(&entry.bed_type);
+        }
+        each(&info, &entry, &text);
         info.plates.push(entry);
-    }
-    if let Some(first) = info.plates.first() {
-        info.gcode_size = first.gcode_size;
-        info.md5_declared.clone_from(&first.md5_declared);
-        info.md5_ok = first.md5_ok;
-        info.prediction_s = first.prediction_s;
-        info.weight_g = first.weight_g;
-        info.bed_type.clone_from(&first.bed_type);
     }
 
     for (name, data) in &files {
@@ -242,16 +276,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, CheckError> {
         }
     }
 
-    if let Some(text) = &slice_info {
-        info.client_version = xml_attr_value(text, "X-BBL-Client-Version");
-    }
-    if let Some(ps) = get("Metadata/project_settings.config")
-        && let Ok(v) = serde_json::from_slice::<Value>(ps)
-    {
-        info.settings = Some(Limits::from_settings(&v));
-    }
-
-    Ok((info, gcodes, issues))
+    Ok((info, issues))
 }
 
 /// Plate `n`'s `<plate>` block of `slice_info.config` (its `index`); the

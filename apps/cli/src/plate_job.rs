@@ -261,13 +261,17 @@ pub(crate) fn export(
     name: &str,
     plate: nudl_gcode::Plate<'_>,
 ) -> Result<nudl_gcode::export::Exported, String> {
+    // Every object, named, with its footprint: what the package lists.
+    let objects: Vec<nudl_gcode::ObjectLabel> = input
+        .objects
+        .par_iter()
+        .zip(input.meshes)
+        .map(|(o, w)| nudl_gcode::ObjectLabel { name: o.name.clone(), hull: nudl_model::footprint_of(&w.mesh).hull })
+        .collect();
     let options = WriterOptions {
         // Klipper's object label for a plate of one object (one filament).
-        objects: match (input.objects, input.meshes, input.multi) {
-            ([o], [w], None) => vec![nudl_gcode::ObjectLabel {
-                name: o.name.clone(),
-                hull: nudl_model::footprint_of(&w.mesh).hull,
-            }],
+        objects: match (objects.as_slice(), input.multi) {
+            ([one], None) => vec![one.clone()],
             _ => Vec::new(),
         },
         not_applied: sliced.substitutions.clone(),
@@ -281,6 +285,7 @@ pub(crate) fn export(
         }),
         _ => None,
     };
+    let plate = nudl_gcode::Plate { objects: &objects, ..plate };
     nudl_gcode::export_plate(&sliced.print, &sliced.cfg, &sliced.raw, &options, name, multi.as_ref(), plate).map_err(|e| e.to_string())
 }
 

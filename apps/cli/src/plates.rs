@@ -141,7 +141,7 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
                 .collect();
             let name = plate_job::plate_name(&objects);
             let plate_name = project.plates.get(p).map(|i| i.name.as_str()).unwrap_or("");
-            let exported = plate_job::export(&input, &sliced, &writer, &name, nudl_gcode::Plate { number: p + 1, name: plate_name })
+            let exported = plate_job::export(&input, &sliced, &writer, &name, nudl_gcode::Plate::new(p + 1, plate_name))
                 .map_err(|e| anyhow::anyhow!("plate {}: {e}", p + 1))?;
             Ok(Some(Done {
                 plate: p,

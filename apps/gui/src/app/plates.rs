@@ -841,6 +841,58 @@ mod tests {
         assert_eq!(active_after_delete(0, 0, 1), 0);
     }
 
+    /// A plate's slice written as "Old", plate 3: exported after it was
+    /// renamed (and moved to slot 2, a plate before it deleted), the package
+    /// says what the project says now, its one plate or several.
+    #[test]
+    fn an_export_says_the_plates_names_now() {
+        use std::io::Read as _;
+        let config = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+        let info = nudl_gcode::export::SliceInfo {
+            prediction_s: 60.0,
+            weight_g: 1.0,
+            filament_used_m: 0.3,
+            object_name: "cube".into(),
+            first_layer_bbox: [0.0; 4],
+            first_layer_area: 1.0,
+            layer_height: 0.2,
+            curr_bed_type: "Textured PEI Plate".into(),
+            filaments: Vec::new(),
+            layer_filaments: Vec::new(),
+            layer_count: 1,
+            objects: Vec::new(),
+        };
+        let png = [0x89, b'P', b'N', b'G'];
+        let sliced = nudl_gcode::export::gcode_3mf_bytes(&nudl_gcode::export::PackageInput {
+            plate: 3,
+            plate_name: "Old",
+            gcode: b"G28\n",
+            thumbnail_png: &png,
+            thumbnail_no_light_png: &png,
+            thumbnail_small_png: &png,
+            top_png: &[],
+            pick_png: &[],
+            config: &config,
+            info: &info,
+        })
+        .unwrap();
+        let read = |bytes: &[u8], name: &str| {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut s = String::new();
+            z.by_name(name).unwrap_or_else(|e| panic!("{name}: {e}")).read_to_string(&mut s).unwrap();
+            s
+        };
+        let one = plate_package(&sliced, &info, &["New".to_owned()], 0).unwrap();
+        let ms = read(&one, "Metadata/model_settings.config");
+        assert!(ms.contains(r#"<metadata key="plater_name" value="New"/>"#) && !ms.contains("Old"), "{ms}");
+        assert_eq!(read(&one, "Metadata/plate_1.gcode"), "G28\n");
+        let two = plate_package(&sliced, &info, &["A".to_owned(), "New".to_owned()], 1).unwrap();
+        let ms = read(&two, "Metadata/model_settings.config");
+        assert!(ms.contains(r#"<metadata key="plater_id" value="2"/>
+    <metadata key="plater_name" value="New"/>"#), "{ms}");
+        assert_eq!(read(&two, "Metadata/plate_2.gcode"), "G28\n");
+    }
+
     #[test]
     fn plates_are_named_or_numbered() {
         assert_eq!(plate_label(&PlateInfo::default(), 2), "Plate 3");

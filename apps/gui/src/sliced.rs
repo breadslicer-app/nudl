@@ -16,6 +16,9 @@ pub(crate) struct SlicedPlate {
     pub(crate) time_s: f64,
     pub(crate) grams: f64,
     pub(crate) layers: usize,
+    /// Its layers' heights, as its preview has its layers (switching to a
+    /// plate whose preview is on the GPU reads no G-code).
+    pub(crate) layer_z: Arc<Vec<f64>>,
     /// It passes the printer-safety check.
     pub(crate) ok: bool,
     /// The first error (or warning) of the check, empty when there is none.
@@ -54,66 +57,89 @@ pub(crate) fn is_sliced_name(path: &std::path::Path) -> bool {
 }
 
 /// Whether `bytes` are a package holding a plate G-code (a sliced file,
-/// whatever its name).
+/// whatever its name), from its directory alone.
 pub(crate) fn has_plate_gcode(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PK") && nudl_check::package::inspect(bytes).is_ok()
+    bytes.starts_with(b"PK") && nudl_check::package::has_plate_gcode(bytes)
 }
 
-/// Reads a sliced package: each plate's numbers and check, the first
-/// plate's preview (the others are built when shown, [`plate_preview`]).
+/// Reads a sliced package: each plate's numbers, layer heights and check,
+/// the first plate's preview (the others are built when shown,
+/// [`plate_preview`]); one plate's G-code in memory at a time.
 ///
 /// # Errors
 ///
 /// When it is not a package with a plate G-code (in the interface's language, for the note).
 pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
-    let (info, gcodes, mut issues) = nudl_check::package::inspect(&bytes)
-        .map_err(|e| crate::i18n::fill(crate::i18n::tr("it is not a sliced file that can be printed ({})"), &[&e]))?;
-    let several = gcodes.len() > 1;
     let names = plate_names(&bytes);
-    let mut plates = Vec::with_capacity(gcodes.len());
+    // Per plate, as its G-code goes by: its findings, its numbers.
+    struct Seen {
+        number: usize,
+        found: Vec<nudl_check::Issue>,
+        header: nudl_check::gcode::Header,
+        weight_g: f64,
+        layer_z: Vec<f64>,
+        prediction_s: Option<f64>,
+        entry_weight_g: Option<f64>,
+    }
+    let mut seen: Vec<Seen> = Vec::new();
     let mut first = None;
     let mut paths = 0;
-    // What is wrong with the package itself counts for every plate.
-    let common: Vec<nudl_check::Issue> = std::mem::take(&mut issues);
-    for (k, (n, text)) in gcodes.iter().enumerate() {
+    let (info, common) = nudl_check::package::inspect_each(&bytes, |info, entry, text| {
         let analysis = nudl_check::gcode::analyze(text, info.settings.as_ref());
-        let mut own = info.clone();
-        let entry = info.plates.iter().find(|p| p.plate == *n);
-        if let Some(p) = entry {
-            own.prediction_s = p.prediction_s;
-            own.weight_g = p.weight_g;
-        }
-        let mut found: Vec<nudl_check::Issue> = common
-            .iter()
-            .filter(|i| !several || !i.message.starts_with("plate ") || i.message.starts_with(&format!("plate {n}:")))
-            .cloned()
-            .chain(analysis.issues.iter().cloned())
-            .chain(nudl_check::package::cross_check(&own, &analysis))
-            .collect();
-        found.sort_by_key(|i| std::cmp::Reverse(i.severity));
-        let ok = !found.iter().any(|i| i.severity == nudl_check::Severity::Error);
-        let finding = found
-            .iter()
-            .find(|i| i.severity >= nudl_check::Severity::Warning)
-            .map_or_else(String::new, |i| i.message.clone());
-        let h = &analysis.header;
-        let print = (k == 0).then(|| toolpaths(text));
-        let layers = h.total_layers.unwrap_or_else(|| print.as_ref().map_or(0, |p| p.layers.len()));
-        let number = usize::try_from(*n).unwrap_or(1);
-        plates.push(SlicedPlate {
-            name: names.iter().find(|(k, _)| *k == number).map(|(_, n)| n.clone()).unwrap_or_default(),
-            number,
-            time_s: h.total_time_s.or(entry.and_then(|p| p.prediction_s)).unwrap_or(0.0),
-            grams: h.weight_g.or(entry.and_then(|p| p.weight_g)).unwrap_or(analysis.filament_weight_g),
-            layers,
-            ok,
-            finding,
-        });
-        if let Some(print) = print {
+        let own = nudl_check::package::PackageInfo {
+            prediction_s: entry.prediction_s,
+            weight_g: entry.weight_g,
+            ..nudl_check::package::PackageInfo::default()
+        };
+        let found: Vec<nudl_check::Issue> =
+            analysis.issues.iter().cloned().chain(nudl_check::package::cross_check(&own, &analysis)).collect();
+        if seen.is_empty() {
+            let print = toolpaths(text);
             paths = print.layers.iter().map(|l| l.paths.len()).sum();
             first = Some(preview_of(&print));
         }
-    }
+        seen.push(Seen {
+            number: usize::try_from(entry.plate).unwrap_or(1),
+            found,
+            weight_g: analysis.filament_weight_g,
+            header: analysis.header,
+            layer_z: layer_heights(text),
+            prediction_s: entry.prediction_s,
+            entry_weight_g: entry.weight_g,
+        });
+    })
+    .map_err(|e| crate::i18n::fill(crate::i18n::tr("it is not a sliced file that can be printed ({})"), &[&e]))?;
+    let several = seen.len() > 1;
+    let plates = seen
+        .into_iter()
+        .map(|p| {
+            let n = p.number;
+            // What is wrong with the package itself counts for every plate
+            // (a finding about another plate's files, only for it).
+            let mut found: Vec<nudl_check::Issue> = common
+                .iter()
+                .filter(|i| !several || !i.message.starts_with("plate ") || i.message.starts_with(&format!("plate {n}:")))
+                .cloned()
+                .chain(p.found)
+                .collect();
+            found.sort_by_key(|i| std::cmp::Reverse(i.severity));
+            let ok = !found.iter().any(|i| i.severity == nudl_check::Severity::Error);
+            let finding = found
+                .iter()
+                .find(|i| i.severity >= nudl_check::Severity::Warning)
+                .map_or_else(String::new, |i| i.message.clone());
+            SlicedPlate {
+                name: names.iter().find(|(k, _)| *k == n).map(|(_, name)| name.clone()).unwrap_or_default(),
+                number: n,
+                time_s: p.header.total_time_s.or(p.prediction_s).unwrap_or(0.0),
+                grams: p.header.weight_g.or(p.entry_weight_g).unwrap_or(p.weight_g),
+                layers: p.header.total_layers.unwrap_or(p.layer_z.len()),
+                layer_z: Arc::new(p.layer_z),
+                ok,
+                finding,
+            }
+        })
+        .collect();
     let printer_model = info.settings.as_ref().map(|l| l.printer_model.clone()).filter(|m| !m.is_empty());
     Ok(SlicedFile {
         package: Arc::new(bytes),
@@ -163,10 +189,9 @@ pub(crate) fn plate_preview(bytes: &[u8], number: usize) -> Option<PlatePreview>
     Some(preview_of(&toolpaths(&text)))
 }
 
-/// Plate `number`'s layer heights, as its preview has its layers (`;
+/// A plate G-code's layer heights, as its preview has its layers (`;
 /// CHANGE_LAYER` then `; Z_HEIGHT:`), read without building paths.
-pub(crate) fn plate_layers(bytes: &[u8], number: usize) -> Vec<f64> {
-    let Some(text) = plate_gcode(bytes, number) else { return Vec::new() };
+fn layer_heights(text: &str) -> Vec<f64> {
     let mut z = Vec::new();
     for line in text.lines() {
         let Some(c) = line.trim().strip_prefix(';') else { continue };

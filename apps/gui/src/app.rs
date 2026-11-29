@@ -860,7 +860,7 @@ impl App {
             (bytes, p.number)
         };
         if self.renderer.borrow_mut().show_paths(SLICED_KEY + i as u64) {
-            let layer_z = crate::sliced::plate_layers(&bytes, number);
+            let layer_z = self.st.borrow().sliced_plates[i].layer_z.to_vec();
             {
                 let mut st = self.st.borrow_mut();
                 st.sliced_active = i;
