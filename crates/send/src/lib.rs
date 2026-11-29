@@ -16,7 +16,7 @@
 //! source (printer config `ftp_folder: "sdcard/"`, bed type names, HMS code
 //! format, `pushall`), the community references OpenBambuAPI and
 //! ha-bambulab (payloads, the `file:///sdcard/` URL for A1/P1/X1), and
-//! captured SSDP packets. See the crate's README section in CLAUDE.md.
+//! captured SSDP packets.
 //!
 //! **The printer must allow it.** Since the January 2025 firmware, starting
 //! a print from third-party software needs the printer in *LAN Only* mode

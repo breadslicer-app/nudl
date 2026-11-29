@@ -11,7 +11,7 @@ las versiones de `breadslicer-app/nudl` en GitHub; hasta que haya una, no ofrece
 1. Poner la versión en `Cargo.toml` (`[workspace.package] version`, `X.Y.Z`; una de desarrollo es `X.Y.Z-dev.N` y
    solo la ven las copias de desarrollo), hacer commit y push de `main`.
 2. `scripts/release.sh`: arma `nudl-X.Y.Z-windows-x64-setup.exe` (Inno Setup 6) y
-   `nudl-X.Y.Z-android-arm64.apk` (firmado con la clave de release, ver CLAUDE.md) y muestra sus SHA-256.
+   `nudl-X.Y.Z-android-arm64.apk` (firmado con la clave de release, ver `scripts/build_android.sh`) y muestra sus SHA-256.
 3. Probar el instalador una vez a mano (instalar, abrir un modelo, `nudl bridge status`, desinstalar).
 4. `scripts/release.sh --publish` (o `gh release create vX.Y.Z <los dos archivos> --repo breadslicer-app/nudl`).
    GitHub guarda el SHA-256 de cada archivo (`digest`), que es lo que el actualizador compara.

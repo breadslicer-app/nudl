@@ -148,7 +148,7 @@ if [ "$release" = 1 ]; then
     # nudl's release key: never the debug one, and no fallback to it.
     ks=${NUDL_RELEASE_KEYSTORE:-${APPDATA:-$HOME/.config}/nudl/release/nudl-release.jks}
     key=${NUDL_RELEASE_KEY_ALIAS:-nudl}
-    [ -f "$ks" ] || { echo "no release keystore at $ks (set NUDL_RELEASE_KEYSTORE; see CLAUDE.md)" >&2; exit 1; }
+    [ -f "$ks" ] || { echo "no release keystore at $ks (set NUDL_RELEASE_KEYSTORE)" >&2; exit 1; }
     # A PKCS12 key's password is the store's: apksigner tries it for the key when --key-pass is not given (one
     # file named twice would be read one line per use).
     if [ -n "${NUDL_RELEASE_KEYSTORE_PASS:-}" ]; then
