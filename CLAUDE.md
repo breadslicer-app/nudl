@@ -92,7 +92,8 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   set to a temp dir (the bridge it starts reads no printers), then `<tmp>\unins000.exe /VERYSILENT`.
 - Before publishing a release, tell the T3 thread PORTFOLIO first, so the Discord post, nudl.synrgs.tech (and, when the
   release brings `.bread`, portfolioweb's `ecosystem-nudl` page) go out together. Notes in English, no mention of AI,
-  with `## What's new` / `## Improvements` / `## Fixes` (`--notes`). Publishing announces it in #nudl-news
+  with `## What's new` / `## Improvements` / `## Fixes` (`--notes`). Publishing announces it in #nudl-news (a test
+  build between versions is `X.Y.Z-dev.N`, published as a pre-release: announced in violet as a dev build)
   (`.github/workflows/discord.yml`, shared script from Breadslicer's `dev`; secrets `DISCORD_WEBHOOK_RELEASES`/
   `_ISSUES`, loaded by Damian); opening/closing/reopening a GitHub issue posts in #nudl-issues. Preview:
   `python .github/scripts/discord_notify.py --print release <event.json>`.
