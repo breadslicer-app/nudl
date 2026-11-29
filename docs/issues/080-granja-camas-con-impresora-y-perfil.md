@@ -54,7 +54,6 @@ los modos evita confundir (y no comparten datos: ver la decisión 6):
 4. **Se pueden mezclar marcas** (Bambu + Klipper...) en una misma granja.
 5. **El celular avisa:** la granja es para la PC. Si el celular abre un proyecto de granja, muestra un aviso
    (y lo abre en solo lectura: decisión 7).
-
 6. **Los dos modos no se mezclan:** Preparar y Granja son dos espacios de trabajo separados, cada uno con su propio
    proyecto, sus camas y su estado (y su deshacer). Cambiar de modo cambia de espacio: no convierte nada ni pisa lo
    del otro modo. Cada modo guarda y abre solo lo suyo, y al volver está todo como se dejó. Un proyecto de Granja se
