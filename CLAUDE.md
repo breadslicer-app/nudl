@@ -90,6 +90,12 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   `packaging/windows/nudl.ico` (every size; the tray picks 16 px × scale).
   Try an installer without touching yours: `setup.exe /VERYSILENT /DIR=<tmp> /MERGETASKS="!openwith"` with `APPDATA`
   set to a temp dir (the bridge it starts reads no printers), then `<tmp>\unins000.exe /VERYSILENT`.
+- Before publishing a release, tell the T3 thread PORTFOLIO first, so the Discord post, nudl.synrgs.tech (and, when the
+  release brings `.bread`, portfolioweb's `ecosystem-nudl` page) go out together. Notes in English, no mention of AI,
+  with `## What's new` / `## Improvements` / `## Fixes` (`--notes`). Publishing announces it in #nudl-news
+  (`.github/workflows/discord.yml`, shared script from Breadslicer's `dev`; secrets `DISCORD_WEBHOOK_RELEASES`/
+  `_ISSUES`, loaded by Damian); opening/closing/reopening a GitHub issue posts in #nudl-issues. Preview:
+  `python .github/scripts/discord_notify.py --print release <event.json>`.
 - Updater (`apps/gui/src/update.rs`, Breadslicer's; UI `ui/update.slint`): asks `breadslicer-app/nudl`'s releases 4 s
   after start (switch in `%APPDATA%\nudl\update.json`), downloads the asset ending `-windows-x64-setup.exe` /
   `-android-arm64.apk`, checks its size and GitHub's `digest` SHA-256. `NUDL_RELEASES_REPO=owner/repo` at build time

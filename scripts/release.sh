@@ -3,7 +3,11 @@
 # workspace version ([workspace.package] in Cargo.toml: X.Y.Z, or X.Y.Z-dev.N for a dev build), and prints their
 # SHA-256. With --publish it uploads them as GitHub release vX.Y.Z (a dev build as a pre-release) with `gh`.
 #
-#   scripts/release.sh [--out <dir>] [--skip-windows] [--skip-android] [--publish] [--repo owner/repo]
+#   scripts/release.sh [--out <dir>] [--skip-windows] [--skip-android] [--publish --notes <file.md>] [--repo owner/repo]
+#
+# --notes: the release notes, in English, with one or more of `## What's new`, `## Improvements`, `## Fixes`
+# (the Discord announcement shows those sections; .github/workflows/discord.yml). A `## Downloads` section with
+# both files is appended. Required to publish X.Y.Z; a dev build without it gets a one-line note.
 #
 # Out: <dir>/nudl-<version>-windows-x64-setup.exe and <dir>/nudl-<version>-android-arm64.apk (default dir:
 # <target dir>/dist). Windows: `cargo build --release --locked -p nudl-gui`, then the same for `-p nudl-cli` (apart:
@@ -20,6 +24,7 @@ out=
 windows=1
 android=1
 publish=0
+notes=
 repo=breadslicer-app/nudl
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -27,6 +32,7 @@ while [ $# -gt 0 ]; do
         --skip-windows) windows=0; shift ;;
         --skip-android) android=0; shift ;;
         --publish) publish=1; shift ;;
+        --notes) notes=$2; shift 2 ;;
         --repo) repo=$2; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
@@ -37,6 +43,17 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ro
 if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]]; then
     echo "the workspace version \"$version\" is not X.Y.Z or X.Y.Z-dev.N" >&2
     exit 1
+fi
+# Checked before building, so a missing note doesn't cost a full build.
+if [ "$publish" = 1 ]; then
+    if [ -n "$notes" ]; then
+        [ -f "$notes" ] || { echo "--notes: no file $notes" >&2; exit 2; }
+        grep -qE "^## (What's new|Improvements|Fixes)[[:space:]]*$" "$notes" || {
+            echo "--notes: $notes has none of the sections ## What's new, ## Improvements, ## Fixes" >&2; exit 2; }
+    elif [[ "$version" != *-dev.* ]]; then
+        echo "--publish of $version needs --notes <file.md> (## What's new / ## Improvements / ## Fixes, in English)" >&2
+        exit 2
+    fi
 fi
 numbers=${version%%-*}.0
 echo "== nudl $version"
@@ -103,8 +120,15 @@ if [ "$publish" = 1 ]; then
     fi
     pre=()
     [[ "$version" == *-dev.* ]] && pre=(--prerelease)
+    body=$out/nudl-$version-notes.md
+    {
+        if [ -n "$notes" ]; then cat "$notes"; echo; else echo "nudl $version (dev build)."; echo; fi
+        echo "## Downloads"
+        echo
+        echo "- Windows: nudl-$version-windows-x64-setup.exe"
+        echo "- Android: nudl-$version-android-arm64.apk"
+    } > "$body"
     echo "== publishing $tag on $repo"
     gh release create "$tag" "${files[@]}" --repo "$repo" --target "$(git -C "$root" rev-parse HEAD)" \
-        --title "nudl $version" "${pre[@]}" \
-        --notes "nudl $version. Windows: nudl-$version-windows-x64-setup.exe. Android: nudl-$version-android-arm64.apk."
+        --title "nudl $version" "${pre[@]}" --notes-file "$body"
 fi

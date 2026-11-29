@@ -1,0 +1,37 @@
+# Announces published releases and public issue updates on SynrgStudio's Discord (#nudl-news, #nudl-issues).
+# Copied from breadslicer-app/breadslicer (dev, PR #773); the script is shared with Caliper and Breadslicer.
+# Secrets: DISCORD_WEBHOOK_RELEASES and DISCORD_WEBHOOK_ISSUES (without the latter, issues go to the releases
+# webhook). Without them the job skips, never fails. Drafts and dev pre-releases are not announced (PRERELEASES).
+# Manual run: re-announce the latest release or pre-release, or post a connection test to the issues channel.
+name: Discord
+on:
+  release:
+    types: [published]
+  issues:
+    types: [opened, closed, reopened]
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to post
+        type: choice
+        options: [latest-release, latest-prerelease, test-issues]
+        default: latest-release
+permissions:
+  contents: read
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+      - name: Post to Discord
+        env:
+          DISCORD_WEBHOOK_RELEASES: ${{ secrets.DISCORD_WEBHOOK_RELEASES }}
+          DISCORD_WEBHOOK_ISSUES: ${{ secrets.DISCORD_WEBHOOK_ISSUES }}
+          GITHUB_TOKEN: ${{ github.token }}
+          WHAT: ${{ inputs.what }}
+          PRODUCT: nudl
+          PRERELEASES: '0'
+        run: python3 .github/scripts/discord_notify.py
