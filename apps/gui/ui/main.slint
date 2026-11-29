@@ -61,6 +61,10 @@ global Mark {
     out property <string> lay-face: "M5 14 L12 8 L19 14 L12 20 Z M3 22 L21 22 M12 2 L12 6";
     // Two boxes, one behind the other: duplicate.
     out property <string> duplicate: "M8 8 L20 8 L20 20 L8 20 Z M4 16 L4 4 L16 4";
+    // Two halves either side of a line: mirror.
+    // Four boxes in a grid: fill the bed with copies.
+    out property <string> fill: "M3 3 L10 3 L10 10 L3 10 Z M14 3 L21 3 L21 10 L14 10 Z M3 14 L10 14 L10 21 L3 21 Z M14 14 L21 14 L21 21 L14 21 Z";
+    out property <string> mirror: "M12 3 L12 21 M9 7 L3 17 L9 17 Z M15 7 L21 17 L15 17 Z";
 }
 
 // A setting that differs from its profile: the amber dot Breadslicer puts
@@ -74,6 +78,52 @@ component ChangedDot inherits Rectangle {
         height: 6px;
         border-radius: 3px;
         background: Theme.brand;
+    }
+}
+
+// The value of a gizmo drag (mm, °, %), next to the handle.
+component GizmoChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> big;
+    width: chip-text.preferred-width + 16px;
+    height: root.big ? 30px : 22px;
+    border-radius: Theme.radius;
+    background: Theme.chrome;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    chip-text := Text {
+        text: root.text;
+        font-family: Theme.mono;
+        font-size: root.big ? Theme.font : Theme.font-xs;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The phone's gizmo tool: a square chip, lit when picked.
+component ToolChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border-strong;
+    background: root.active ? Theme.accent : touch.pressed ? Theme.hover : Theme.chrome;
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon {
+        commands: root.icon;
+        size: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: root.active ? Theme.on-accent : Theme.text;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -218,14 +268,23 @@ export component MainWindow inherits Window {
     in-out property <length> phone-page-y;
     // The selected object's copies, itself included.
     in property <int> copies: 1;
-    // Where the turning handle and the bed's "FRENTE" show in the 3D view.
-    in property <bool> handle-visible;
-    in property <length> handle-x;
-    in property <length> handle-y;
-    // The phone's move handle (drag it: the selection moves on the bed).
-    in property <bool> move-handle-visible;
-    in property <length> move-handle-x;
-    in property <length> move-handle-y;
+    // The gizmo shows (drawn in the 3D view), the phone's gizmo tool
+    // (0 move, 1 rotate, 2 scale) and the value next to a dragged handle.
+    in property <bool> gizmo-visible;
+    in-out property <int> gizmo-tool;
+    in property <string> gizmo-label;
+    in property <length> gizmo-label-x;
+    in property <length> gizmo-label-y;
+    // The selection box being drawn (Shift + drag).
+    in property <bool> box-visible;
+    in property <length> box-x;
+    in property <length> box-y;
+    in property <length> box-w;
+    in property <length> box-h;
+    // Scene undo and redo.
+    in property <bool> scene-can-undo;
+    in property <bool> scene-can-redo;
+    // Where the bed's "FRENTE" shows in the 3D view.
     in property <bool> front-visible;
     in property <length> front-x;
     in property <length> front-y;
@@ -280,6 +339,12 @@ export component MainWindow inherits Window {
     in property <float> size-y;
     in property <float> size-z;
     in property <float> scale-pct;
+    // Scale along each world axis, % (the object's axis that lies on it).
+    in property <float> scale-x;
+    in property <float> scale-y;
+    in property <float> scale-z;
+    // Sizes and scales change together (Bambu's scale lock).
+    in-out property <bool> scale-lock: true;
 
     // Profiles.
     in property <[string]> machine-names;
@@ -368,10 +433,14 @@ export component MainWindow inherits Window {
     callback pinch(float, float, length, length);
     callback twist-started(length, length);
     callback twist-ended();
-    // The phone's turning handle: 0 down, 1 up, 2 moved, in the view.
-    callback rotate-handle(int, length, length);
-    // The phone's move handle: 0 down, 1 up, 2 moved, in the view.
-    callback move-handle(int, length, length);
+    // The phone's gizmo tool chips.
+    callback gizmo-tool-picked(int);
+    // Mirror the selection along world X (0), Y (1) or Z (2).
+    callback mirror(int);
+    callback scene-undo();
+    callback scene-redo();
+    callback paint-undo();
+    callback paint-redo();
     // Every object selected (phone "Todos", Ctrl+A).
     callback select-all();
     callback set-copies(int);
@@ -396,7 +465,7 @@ export component MainWindow inherits Window {
     callback layers-changed();
     callback viewport-changed();
     // kind (0 down, 1 up, 2 moved pressed, 3 hover), button, x, y, shift.
-    callback pointer(int, int, length, length, bool);
+    callback pointer(int, int, length, length, bool, bool);
     // The wheel; true with Alt or Ctrl (the brush's size while painting).
     callback scroll(length, bool);
     callback paint-toggle();
@@ -406,7 +475,7 @@ export component MainWindow inherits Window {
     callback redo();
     callback save-project();
     callback dismiss-note();
-    callback object-clicked(int);
+    callback object-clicked(int, bool, bool);
     callback slot-add();
     callback slot-remove(int);
     callback slot-colour(int, int);
@@ -1045,6 +1114,20 @@ export component MainWindow inherits Window {
                             shortcut: "^I";
                             clicked => { root.add-model(); }
                         }
+                        ToolButton {
+                            icon: Icons.undo;
+                            label: Strings.scene-undo;
+                            shortcut: "^Z";
+                            enabled: root.scene-can-undo && !root.paint-mode;
+                            clicked => { root.scene-undo(); }
+                        }
+                        ToolButton {
+                            icon: Icons.redo;
+                            label: Strings.scene-redo;
+                            shortcut: "^Y";
+                            enabled: root.scene-can-redo && !root.paint-mode;
+                            clicked => { root.scene-redo(); }
+                        }
                         Rectangle {
                             height: 9px;
                             Rectangle {
@@ -1185,9 +1268,11 @@ export component MainWindow inherits Window {
                                 }
                                 obj-touch := TouchArea {
                                     mouse-cursor: MouseCursor.pointer;
-                                    clicked => {
-                                        root.object-clicked(i);
-                                        keys.focus();
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left && self.has-hover) {
+                                            root.object-clicked(i, ev.modifiers.shift, ev.modifiers.control);
+                                            keys.focus();
+                                        }
                                     }
                                 }
                                 HorizontalLayout {
@@ -1254,8 +1339,14 @@ export component MainWindow inherits Window {
                             Rectangle { width: 8px; }
                             IconButton {
                                 icon: Icons.arrange;
-                                label: Strings.arrange;
+                                label: root.has-selection ? Strings.arrange-selected : Strings.arrange;
                                 clicked => { root.arrange(); }
+                            }
+                            IconButton {
+                                icon: Mark.fill;
+                                label: Strings.fill-bed;
+                                enabled: root.has-selection;
+                                clicked => { root.fill-bed(); }
                             }
                             IconButton {
                                 icon: Icons.orient;
@@ -1356,6 +1447,56 @@ export component MainWindow inherits Window {
                                 value: root.scale-pct;
                                 committed(v) => { root.transform-edited("scale", v); }
                             }
+                            TransformRow {
+                                label: Strings.scale + " X";
+                                unit: "%";
+                                decimals: 1;
+                                value: root.scale-x;
+                                committed(v) => { root.transform-edited("px", v); }
+                            }
+                            TransformRow {
+                                label: Strings.scale + " Y";
+                                unit: "%";
+                                decimals: 1;
+                                value: root.scale-y;
+                                committed(v) => { root.transform-edited("py", v); }
+                            }
+                            TransformRow {
+                                label: Strings.scale + " Z";
+                                unit: "%";
+                                decimals: 1;
+                                value: root.scale-z;
+                                committed(v) => { root.transform-edited("pz", v); }
+                            }
+                            ScCheckBox {
+                                text: Strings.scale-lock;
+                                checked <=> root.scale-lock;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: Strings.mirror;
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ScButton {
+                                    text: "X";
+                                    icon: Mark.mirror;
+                                    clicked => { root.mirror(0); }
+                                }
+                                ScButton {
+                                    text: "Y";
+                                    icon: Mark.mirror;
+                                    clicked => { root.mirror(1); }
+                                }
+                                ScButton {
+                                    text: "Z";
+                                    icon: Mark.mirror;
+                                    clicked => { root.mirror(2); }
+                                }
+                            }
                         }
                         Rectangle { vertical-stretch: 1; }
                     }
@@ -1385,14 +1526,20 @@ export component MainWindow inherits Window {
                                     ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.middle ? 1 : 2,
                                     self.mouse-x,
                                     self.mouse-y,
-                                    ev.modifiers.shift);
+                                    ev.modifiers.shift,
+                                    ev.modifiers.control);
                             }
-                            // The brush's ring follows the mouse with no button too.
-                            if (ev.kind == PointerEventKind.move && root.paint-mode && !root.show-paths && !self.pressed) {
-                                root.pointer(3, 0, self.mouse-x, self.mouse-y, ev.modifiers.shift);
+                            // A drag (Shift slows it, Ctrl snaps); with no button
+                            // the brush's ring and the gizmo's hover follow the mouse.
+                            if (ev.kind == PointerEventKind.move && !root.show-paths) {
+                                root.pointer(self.pressed ? 2 : 3, 0, self.mouse-x, self.mouse-y, ev.modifiers.shift, ev.modifiers.control);
                             }
                         }
-                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y, false); }
+                        moved => {
+                            if (root.show-paths) {
+                                root.pointer(2, 0, self.mouse-x, self.mouse-y, false, false);
+                            }
+                        }
                         scroll-event(ev) => {
                             root.scroll(ev.delta-y, ev.modifiers.alt || ev.modifiers.control);
                             accept
@@ -1403,6 +1550,22 @@ export component MainWindow inherits Window {
                         color: Theme.text-muted;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                    // The selection box (Shift + drag): what it touches joins.
+                    if root.box-visible: Rectangle {
+                        x: root.box-x;
+                        y: root.box-y;
+                        width: root.box-w;
+                        height: root.box-h;
+                        background: Theme.selection.with-alpha(0.10);
+                        border-width: 1px;
+                        border-color: Theme.selection;
+                    }
+                    // The value of a gizmo drag, next to the handle.
+                    if root.gizmo-label != "": GizmoChip {
+                        x: Math.max(4px, Math.min(parent.width - self.width - 4px, root.gizmo-label-x));
+                        y: Math.max(4px, Math.min(parent.height - self.height - 4px, root.gizmo-label-y));
+                        text: root.gizmo-label;
                     }
                     if root.front-visible: Text {
                         x: root.front-x - self.width / 2;
@@ -1532,13 +1695,13 @@ export component MainWindow inherits Window {
                                     icon: Icons.undo;
                                     label: Strings.undo;
                                     enabled: root.can-undo;
-                                    clicked => { root.undo(); }
+                                    clicked => { root.paint-undo(); }
                                 }
                                 IconButton {
                                     icon: Icons.redo;
                                     label: Strings.redo;
                                     enabled: root.can-redo;
-                                    clicked => { root.redo(); }
+                                    clicked => { root.paint-redo(); }
                                 }
                                 IconButton {
                                     icon: Icons.close;
@@ -2214,10 +2377,10 @@ export component MainWindow inherits Window {
                         height: parent.height;
                         pointer-event(ev) => {
                             if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
-                                root.pointer(ev.kind == PointerEventKind.down ? 0 : 1, 0, self.mouse-x, self.mouse-y, false);
+                                root.pointer(ev.kind == PointerEventKind.down ? 0 : 1, 0, self.mouse-x, self.mouse-y, false, false);
                             }
                         }
-                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y, false); }
+                        moved => { root.pointer(2, 0, self.mouse-x, self.mouse-y, false, false); }
                     }
                 }
                 if !root.has-model: VerticalLayout {
@@ -2340,64 +2503,55 @@ export component MainWindow inherits Window {
                     color: Theme.brand;
                 }
 
-                // The selected object's turning handle: drag it around.
-                if root.handle-visible && root.selected-index >= 0 && !root.show-paths: Rectangle {
-                    x: root.handle-x - 24px;
-                    y: root.handle-y - 24px;
-                    width: 48px;
-                    height: 48px;
-                    border-radius: 24px;
-                    background: handle-touch.pressed ? Theme.accent-hover : Theme.accent;
-                    border-width: 2px;
-                    border-color: Theme.ground;
-                    accessible-role: button;
-                    accessible-label: Strings.rot-z;
-                    Icon {
-                        commands: Icons.rotate;
-                        size: 24px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        color: Theme.on-accent;
-                        stroke-width: 2.2px;
+                // Undo and redo, and the gizmo's tool: one finger drags its
+                // arrows and square (Move), rings (Rotate) or cubes and ball
+                // (Scale); two fingers still twist the selection.
+                if root.has-model && !root.show-paths && !root.sliced-file: VerticalLayout {
+                    x: 10px;
+                    y: 54px;
+                    width: 44px;
+                    spacing: 6px;
+                    alignment: start;
+                    TapButton {
+                        icon: Icons.undo;
+                        label: Strings.scene-undo;
+                        enabled: root.scene-can-undo;
+                        width: 44px;
+                        clicked => { root.scene-undo(); }
                     }
-                    handle-touch := TouchArea {
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
-                                root.rotate-handle(ev.kind == PointerEventKind.down ? 0 : 1, parent.x + self.mouse-x, parent.y + self.mouse-y);
-                            }
-                        }
-                        moved => { root.rotate-handle(2, parent.x + self.mouse-x, parent.y + self.mouse-y); }
+                    TapButton {
+                        icon: Icons.redo;
+                        label: Strings.scene-redo;
+                        enabled: root.scene-can-redo;
+                        width: 44px;
+                        clicked => { root.scene-redo(); }
+                    }
+                    if root.gizmo-visible: Rectangle { height: 6px; }
+                    if root.gizmo-visible: ToolChip {
+                        icon: Icons.move;
+                        label: Strings.move-handle;
+                        active: root.gizmo-tool == 0;
+                        clicked => { root.gizmo-tool-picked(0); }
+                    }
+                    if root.gizmo-visible: ToolChip {
+                        icon: Icons.rotate;
+                        label: Strings.rotate-tool;
+                        active: root.gizmo-tool == 1;
+                        clicked => { root.gizmo-tool-picked(1); }
+                    }
+                    if root.gizmo-visible: ToolChip {
+                        icon: Icons.scale;
+                        label: Strings.scale;
+                        active: root.gizmo-tool == 2;
+                        clicked => { root.gizmo-tool-picked(2); }
                     }
                 }
-
-                // The move handle: drag it, the selection moves on the bed.
-                if root.move-handle-visible && root.selected-index >= 0 && !root.show-paths: Rectangle {
-                    x: root.move-handle-x - 24px;
-                    y: root.move-handle-y - 24px;
-                    width: 48px;
-                    height: 48px;
-                    border-radius: 24px;
-                    background: move-touch.pressed ? Theme.accent-hover : Theme.accent;
-                    border-width: 2px;
-                    border-color: Theme.ground;
-                    accessible-role: button;
-                    accessible-label: Strings.move-handle;
-                    Icon {
-                        commands: Icons.move;
-                        size: 26px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        color: Theme.on-accent;
-                        stroke-width: 2.2px;
-                    }
-                    move-touch := TouchArea {
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
-                                root.move-handle(ev.kind == PointerEventKind.down ? 0 : 1, parent.x + self.mouse-x, parent.y + self.mouse-y);
-                            }
-                        }
-                        moved => { root.move-handle(2, parent.x + self.mouse-x, parent.y + self.mouse-y); }
-                    }
+                // The value of a gizmo drag, above the finger.
+                if root.gizmo-label != "": GizmoChip {
+                    x: Math.max(4px, Math.min(parent.width - self.width - 4px, root.gizmo-label-x - self.width / 2));
+                    y: Math.max(4px, Math.min(parent.height - self.height - 4px, root.gizmo-label-y));
+                    text: root.gizmo-label;
+                    big: true;
                 }
 
                 // What the finger is doing (moving, turning, laying on a face,
@@ -2444,8 +2598,7 @@ export component MainWindow inherits Window {
                             label: Strings.duplicate;
                             clicked => { root.duplicate-object(); }
                         }
-                        // Copies of one object; several: centred as a group.
-                        if root.selected-count <= 1: ActionChip {
+                        ActionChip {
                             icon: Icons.arrange;
                             label: Strings.phone-fill-short;
                             clicked => { root.fill-bed(); }
@@ -2852,6 +3005,34 @@ export component MainWindow inherits Window {
                                 icon: Icons.auto;
                                 button-height: 44px;
                                 clicked => { root.orient(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: Strings.mirror;
+                                font-size: Theme.font;
+                                color: Theme.text-soft;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            ScButton {
+                                text: "X";
+                                icon: Mark.mirror;
+                                button-height: 44px;
+                                clicked => { root.mirror(0); }
+                            }
+                            ScButton {
+                                text: "Y";
+                                icon: Mark.mirror;
+                                button-height: 44px;
+                                clicked => { root.mirror(1); }
+                            }
+                            ScButton {
+                                text: "Z";
+                                icon: Mark.mirror;
+                                button-height: 44px;
+                                clicked => { root.mirror(2); }
                             }
                         }
                         HorizontalLayout {

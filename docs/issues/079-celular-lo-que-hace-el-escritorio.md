@@ -21,7 +21,6 @@ depends: []
 - Pincel de soporte táctil (forzar/bloquear/borrar sin botones del mouse, girar con dos dedos, sin hover).
 - Guardar el proyecto donde el usuario lo encuentre (hoy va a la carpeta privada de la app).
 - Agregar un modelo sin reemplazar el plato (el inbox abre siempre con `replace = true`, `android.rs`).
-- Deshacer (con #68).
 - Impresoras LAN directas sin la PC (`printer_off.rs`: sin `nudl-send` en Android).
 
 ## Criterio de aceptación

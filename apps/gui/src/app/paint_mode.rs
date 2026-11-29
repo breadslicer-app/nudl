@@ -101,6 +101,7 @@ impl App {
     /// Starts painting the selected object, or every object when none is.
     pub(super) fn paint_enter(self: &Rc<Self>) {
         let t = Instant::now();
+        self.st.borrow_mut().paint_logged = false;
         let (which, missing, threshold) = {
             let mut st = self.st.borrow_mut();
             let n = st.objects.len();
@@ -475,6 +476,9 @@ impl App {
     /// step) and the plate slices again.
     pub(super) fn paint_up(self: &Rc<Self>) -> bool {
         let t = Instant::now();
+        // The session's first stroke: the plate before it is one scene
+        // undo step (the strokes themselves undo in `paint_history`).
+        let before = (!self.st.borrow().paint_logged).then(|| self.snapshot());
         let (changed, stroke) = {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
@@ -510,6 +514,10 @@ impl App {
             if changed { "" } else { " (nothing changed)" },
         );
         if changed {
+            if let Some(before) = before {
+                self.st.borrow_mut().paint_logged = true;
+                self.record_step(before);
+            }
             self.st.borrow_mut().paint_changed_at = Some(Instant::now());
             self.refresh_brush();
             self.schedule_slice();
@@ -543,6 +551,7 @@ impl App {
 
     /// Erases the painting of the objects being painted (one undo step each).
     pub(super) fn paint_clear(self: &Rc<Self>) {
+        let before = (!self.st.borrow().paint_logged).then(|| self.snapshot());
         let changed = {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
@@ -565,6 +574,10 @@ impl App {
         self.paint_upload();
         self.refresh_brush();
         if changed {
+            if let Some(before) = before {
+                self.st.borrow_mut().paint_logged = true;
+                self.record_step(before);
+            }
             self.schedule_slice();
         }
         self.request_render();
@@ -734,6 +747,7 @@ impl App {
             pts[first..=last].to_vec()
         };
         let stroke = |button: i32, shift: bool, pts: &[(f32, f32)]| {
+            let shift = super::gizmo_input::Keys { shift, ctrl: false };
             let Some(&(x0, y0)) = pts.first() else { return };
             self.pointer(0, button, x0, y0, shift);
             for &(x, y) in &pts[1..] {
@@ -751,7 +765,7 @@ impl App {
             stroke(0, true, &enforce[mid - 2..mid + 2]);
         }
         if let Some(p) = self.screen_of(at(0.5, 0.75)) {
-            self.pointer(3, 0, p.0, p.1, false);
+            self.pointer(3, 0, p.0, p.1, super::gizmo_input::Keys::default());
         }
     }
 }

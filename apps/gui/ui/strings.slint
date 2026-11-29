@@ -110,6 +110,13 @@ export global Strings {
     out property <string> paint-clear: @tr("Erase all");
     out property <string> undo: @tr("Undo (Ctrl+Z)");
     out property <string> redo: @tr("Redo (Ctrl+Y)");
+    // Scene undo and redo (the toolbar, the phone's buttons).
+    out property <string> scene-undo: @tr("Undo");
+    out property <string> scene-redo: @tr("Redo");
+    out property <string> mirror: @tr("Mirror");
+    out property <string> scale-lock: @tr("Uniform scale");
+    out property <string> rotate-tool: @tr("Rotate");
+    out property <string> arrange-selected: @tr("Arrange the selection around the rest");
     out property <string> paint-help: @tr("Left: enforce · Right: block · Shift + drag: erase · Alt + wheel: size · C, S, F: circle, sphere, fill.");
     out property <string> paint-hint: @tr("Support painting · Left: enforce · Right: block · Shift: erase · Alt+wheel: size · Ctrl+Z / Ctrl+Y · Esc: exit");
     out property <string> save-project: @tr("Save project (.3mf)");
@@ -147,7 +154,7 @@ export global Strings {
     out property <string> not-sliced: @tr("Not sliced");
     out property <string> empty: @tr("Open or drop a 3D model here (STL, OBJ or 3MF)");
     out property <string> status-empty: @tr("Open a model to start.");
-    out property <string> hint: @tr("Drag an object to move it · Left: rotate the view · Middle/right: pan · Wheel: zoom · Del: delete · Ctrl+D: duplicate · Ctrl+A: all");
+    out property <string> hint: @tr("Drag an object or a gizmo handle (Ctrl snaps, Shift is fine) · Shift/Ctrl+click: add · Shift+drag: box · Left: rotate the view · Middle/right: pan · Ctrl+Z/Y: undo/redo · Ctrl+A: all");
     out property <string> paths-hint: @tr("Drag the layer slider (or use the wheel over it) to check the slice.");
     // The phone layout (Android).
     out property <string> phone-open: @tr("Open");

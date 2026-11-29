@@ -1,5 +1,5 @@
 //! Picking in the 3D view: the ray under the cursor, which object it hits
-//! and where, and where it meets a horizontal plane (for dragging).
+//! and where.
 
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
@@ -28,15 +28,6 @@ pub(crate) fn ray(camera: &OrbitCamera, x: f32, y: f32, w: f32, h: f32) -> Ray {
         origin: near,
         dir: (far - near).normalize_or_zero(),
     }
-}
-
-/// Where `ray` meets the plane `Z = z`, if ahead.
-pub(crate) fn on_plane(ray: Ray, z: f32) -> Option<Vec3> {
-    if ray.dir.z.abs() < 1e-6 {
-        return None;
-    }
-    let t = (z - ray.origin.z) / ray.dir.z;
-    (t > 0.0).then(|| ray.origin + ray.dir * t)
 }
 
 /// A hit on a mesh: distance along the ray and the face's normal.

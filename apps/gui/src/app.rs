@@ -1,8 +1,12 @@
 //! The window's state and every UI callback.
 
+mod box_select;
+mod gizmo_input;
+mod history;
 mod paint_mode;
 mod phone_edit;
 mod selection;
+mod transform;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -93,15 +97,28 @@ enum Drag {
     /// pointer went somewhere. `tap`: on the phone, what a tap that never
     /// moved selects (the object under it, or nothing).
     View { button: i32, x: f32, y: f32, moved: bool, tap: Option<Option<usize>> },
-    /// Moving the selection (object `index` was grabbed) on the plane
-    /// `Z = z`, from `(sx, sy)` on screen; the finger is at `at`. `grip`:
-    /// by the phone's move handle, not on the object.
-    Object { index: usize, z: f32, last: Vec3, moved: bool, sx: f32, sy: f32, at: (f32, f32), grip: bool },
-    /// Turning the selection about Z with the phone's handle: the world
-    /// angle (radians) of the handle around `center` at the last event, and
-    /// where the finger is (viewport pixels).
-    Turn { center: [f64; 2], angle: f64, at: (f32, f32), moved: bool },
+    /// A press on object `index`'s body at `(sx, sy)`: a tap, or once it
+    /// moved, the gizmo's body drag of the selection (`State::gizmo`).
+    Object { index: usize, moved: bool, sx: f32, sy: f32 },
+    /// A gizmo handle being dragged (`State::gizmo`), pressed at `at` with
+    /// `keys`: a Shift or Ctrl click that never drags goes through to the
+    /// object under it.
+    Gizmo { at: (f32, f32), keys: gizmo_input::Keys },
+    /// Shift or Ctrl held at the press (desktop): a click adds or takes
+    /// `toggle`, a drag draws a selection box from `(x0, y0)` to `(x, y)`.
+    Box { x0: f32, y0: f32, x: f32, y: f32, toggle: Option<usize>, moved: bool },
 }
+
+/// Objects sliding to where an arrange or a fill put them: each object's
+/// offset from its new place at the start (mm), eased to zero.
+#[derive(Debug)]
+struct Anim {
+    started: Instant,
+    offsets: Vec<(usize, [f32; 2])>,
+}
+
+/// How long arranged objects take to slide to their places.
+const ANIM: Duration = Duration::from_millis(360);
 
 struct State {
     objects: Vec<Object>,
@@ -113,6 +130,23 @@ struct State {
     /// The phone's multi-select mode (a double tap on an object starts it):
     /// a tap on an object adds or takes it, a tap off them ends the mode.
     multi: bool,
+    /// Where a Shift+click in the object list ranges from (a file
+    /// explorer's anchor).
+    anchor: Option<usize>,
+    /// Scene undo and redo (`app/history.rs`).
+    history: history::SceneHistory,
+    /// The plate when a gesture that may change it began (a twist): an undo
+    /// step if it does.
+    pending: Option<history::Snapshot>,
+    /// A painting session already took its undo step.
+    paint_logged: bool,
+    /// A gizmo drag in flight, the handle under the mouse and the phone's
+    /// gizmo tool (`app/gizmo_input.rs`).
+    gizmo: Option<gizmo_input::GizmoDrag>,
+    gizmo_hover: Option<crate::gizmo::entries::GizmoHover>,
+    gizmo_tool: crate::gizmo::look::GizmoTool,
+    /// Arranged objects sliding into place.
+    anim: Option<Anim>,
     /// The phone's last tap, on what and when (a double tap is a second
     /// tap on the same object soon after).
     last_tap: Option<(Option<usize>, Instant)>,
@@ -191,6 +225,8 @@ struct Shots {
     only_paint: bool,
     /// The next step waits for the slice in flight to be exported.
     wait_slice: bool,
+    /// A part of the step (a step that renders between its shots).
+    sub: u32,
 }
 
 /// The first step of the paint shots.
@@ -207,6 +243,10 @@ pub(crate) struct App {
     debounce: slint::Timer,
     shot_timer: slint::Timer,
     status_timer: slint::Timer,
+    /// Clears a short hint ("Undone").
+    hint_timer: slint::Timer,
+    /// Drives `Anim`.
+    anim_timer: slint::Timer,
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
@@ -252,6 +292,14 @@ impl App {
                 world: Vec::new(),
                 selection: Vec::new(),
                 multi: false,
+                anchor: None,
+                history: history::SceneHistory::default(),
+                pending: None,
+                paint_logged: false,
+                gizmo: None,
+                gizmo_hover: None,
+                gizmo_tool: crate::gizmo::look::GizmoTool::Move,
+                anim: None,
                 last_tap: None,
                 arranging: false,
                 lay_mode: false,
@@ -295,6 +343,8 @@ impl App {
             debounce: slint::Timer::default(),
             shot_timer: slint::Timer::default(),
             status_timer: slint::Timer::default(),
+            hint_timer: slint::Timer::default(),
+            anim_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only_paint)| Shots {
@@ -303,6 +353,7 @@ impl App {
                 layer,
                 only_paint,
                 wait_slice: false,
+                sub: 0,
             })),
             export_to: RefCell::new(export),
         });
@@ -360,8 +411,10 @@ impl App {
         cb!(on_pinch, |app, factor: f32, degrees: f32, dx: f32, dy: f32| app.pinch(factor, degrees, dx, dy));
         cb!(on_twist_started, |app, x: f32, y: f32| app.twist_started(x, y));
         cb!(on_twist_ended, |app| app.twist_ended());
-        cb!(on_rotate_handle, |app, kind: i32, x: f32, y: f32| app.rotate_handle(kind, x, y));
-        cb!(on_move_handle, |app, kind: i32, x: f32, y: f32| app.move_handle(kind, x, y));
+        cb!(on_gizmo_tool_picked, |app, tool: i32| app.set_gizmo_tool(tool));
+        cb!(on_mirror, |app, axis: i32| app.mirror_selection(usize::try_from(axis).unwrap_or(0)));
+        cb!(on_scene_undo, |app| app.scene_undo(false));
+        cb!(on_scene_redo, |app| app.scene_undo(true));
         cb!(on_select_all, |app| app.select_all());
         cb!(on_set_copies, |app, n: i32| app.set_copies(usize::try_from(n).unwrap_or(1)));
         cb!(on_fill_bed, |app| app.fill_bed());
@@ -423,7 +476,9 @@ impl App {
             app.request_render();
         });
         cb!(on_viewport_changed, |app| app.request_render());
-        cb!(on_pointer, |app, kind: i32, button: i32, x: f32, y: f32, shift: bool| app.pointer(kind, button, x, y, shift));
+        cb!(on_pointer, |app, kind: i32, button: i32, x: f32, y: f32, shift: bool, ctrl: bool| {
+            app.pointer(kind, button, x, y, gizmo_input::Keys { shift, ctrl });
+        });
         cb!(on_scroll, |app, dy: f32, sized: bool| {
             if sized && app.painting() {
                 app.paint_wheel(dy);
@@ -435,8 +490,10 @@ impl App {
         cb!(on_paint_toggle, |app| app.paint_toggle());
         cb!(on_paint_changed, |app| app.paint_settings_changed());
         cb!(on_paint_clear, |app| app.paint_clear());
-        cb!(on_undo, |app| app.paint_undo(false));
-        cb!(on_redo, |app| app.paint_undo(true));
+        cb!(on_undo, |app| app.undo_redo(false));
+        cb!(on_redo, |app| app.undo_redo(true));
+        cb!(on_paint_undo, |app| app.paint_undo(false));
+        cb!(on_paint_redo, |app| app.paint_undo(true));
         cb!(on_save_project, |app| app.save_project());
         cb!(on_dismiss_note, |app| {
             app.st.borrow_mut().note.clear();
@@ -450,14 +507,19 @@ impl App {
         cb!(on_slot_profile, |app, i: i32, p: i32| {
             app.slot_profile(usize::try_from(i).unwrap_or(0), usize::try_from(p).unwrap_or(0));
         });
-        cb!(on_object_slot_cycle, |app, i: i32| app.object_slot_cycle(usize::try_from(i).unwrap_or(0)));
+        cb!(on_object_slot_cycle, |app, i: i32| {
+            app.checkpoint();
+            app.object_slot_cycle(usize::try_from(i).unwrap_or(0));
+        });
         cb!(on_colour_mode_changed, |app| {
             let by = app.ui.get_colour_by_filament();
             app.st.borrow_mut().by_filament = by;
             app.schedule_slice();
         });
-        cb!(on_object_clicked, |app, index: i32| {
-            app.select(usize::try_from(index).ok());
+        cb!(on_object_clicked, |app, index: i32, shift: bool, ctrl: bool| {
+            if let Ok(i) = usize::try_from(index) {
+                app.list_click(i, shift, ctrl);
+            }
         });
         cb!(on_delete_object, |app| app.delete_selected());
         cb!(on_duplicate_object, |app| app.duplicate_selected());
@@ -478,7 +540,9 @@ impl App {
             app.st.borrow_mut().lay_mode = on;
         });
         cb!(on_escape, |app| {
-            if app.painting() {
+            if app.gizmo_abort() {
+                app.ui.set_hint(SharedString::new());
+            } else if app.painting() {
                 app.paint_leave();
             } else if app.st.borrow().lay_mode {
                 app.st.borrow_mut().lay_mode = false;
@@ -609,6 +673,7 @@ impl App {
         );
         self.paint_leave();
         self.paint_forget_history();
+        self.forget_scene_history();
         self.debounce.stop();
         // Whatever slice is in flight no longer applies.
         let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
@@ -626,6 +691,7 @@ impl App {
             st.multi = false;
             st.lay_mode = false;
             st.drag = None;
+            st.gizmo = None;
             st.twist = None;
             st.tower = None;
             st.height_changes.clear();
@@ -701,6 +767,11 @@ impl App {
         self.paint_forget_history();
         // A model ends the sliced file: it starts a fresh plate.
         let replace = replace || self.st.borrow().sliced.is_some();
+        if replace {
+            self.forget_scene_history();
+        } else {
+            self.checkpoint();
+        }
         self.leave_sliced();
         let first_new;
         {
@@ -896,9 +967,12 @@ impl App {
         placed
     }
 
-    /// "Acomodar": arranges every object. The NFP arrange takes seconds on
-    /// a phone with many objects (Android kills an app blocked ~5 s), so it
-    /// runs on a thread and applies only to the plate it started from.
+    /// "Acomodar": arranges the selected objects around the others, which
+    /// stay where they are, or every object when none is selected. The NFP
+    /// arrange takes seconds on a phone with many objects (Android kills an
+    /// app blocked ~5 s), so it runs on a thread and applies only to the
+    /// plate it started from; the objects slide to their places, one undo
+    /// step.
     fn arrange_all(self: &Rc<Self>) {
         {
             let st = self.st.borrow();
@@ -907,11 +981,18 @@ impl App {
             }
         }
         let (lo, hi) = self.bed_rect();
+        let before = self.snapshot();
+        let chosen: Vec<usize> = {
+            let st = self.st.borrow();
+            if st.selection.is_empty() { (0..st.objects.len()).collect() } else { st.selection.clone() }
+        };
+        let fixed = |i: usize| !chosen.contains(&i);
+        let starts: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
         // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
         if self.st.borrow().profiles[0].str("printer_structure") == Some("i3") {
             let mut st = self.st.borrow_mut();
             for i in 0..st.objects.len() {
-                if st.objects[i].align_to_y_axis() {
+                if !fixed(i) && st.objects[i].align_to_y_axis() {
                     st.world[i] = Arc::new(st.objects[i].world_mesh());
                 }
             }
@@ -922,27 +1003,41 @@ impl App {
             let items: Vec<ArrangeItem> = st
                 .objects
                 .iter()
-                .map(|o| ArrangeItem {
+                .enumerate()
+                .map(|(i, o)| ArrangeItem {
                     footprint: o.footprint(),
-                    fixed: false,
+                    fixed: fixed(i),
                 })
                 .chain(self.tower_item(&st))
                 .collect();
             (items, st.objects.len(), st.plate_gen)
         };
+        let some = chosen.len() < count;
+        self.st.borrow_mut().pending = Some(before);
         self.ui.set_busy(true);
         let params = arrange_params(lo, hi);
         let t = Instant::now();
         std::thread::spawn(move || {
             let placed = nudl_model::arrange_with(&items, &params, true);
             let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| app.arrange_all_done(generation, count, &placed, t));
+                with_app(|app| app.arrange_all_done(generation, count, &placed, &starts, some, t));
             });
         });
     }
 
-    /// "Acomodar" is back: the objects move, unless the plate changed.
-    fn arrange_all_done(self: &Rc<Self>, generation: u64, count: usize, placed: &[Placed], t: Instant) {
+    /// "Acomodar" is back: the objects move (sliding from where they were,
+    /// `starts`), unless the plate changed. `some`: only the selected ones
+    /// were arranged.
+    fn arrange_all_done(
+        self: &Rc<Self>,
+        generation: u64,
+        count: usize,
+        placed: &[Placed],
+        starts: &[[f64; 2]],
+        some: bool,
+        t: Instant,
+    ) {
+        let before = self.st.borrow_mut().pending.take();
         let no_room = {
             let mut st = self.st.borrow_mut();
             st.arranging = false;
@@ -965,11 +1060,28 @@ impl App {
             no_room
         };
         eprintln!(
-            "[nudl-gui] arrange all {count} object(s) in {:.0} ms (background)",
+            "[nudl-gui] arrange {} of {count} object(s) in {:.0} ms (background)",
+            if some { "the selected" } else { "all" },
             t.elapsed().as_secs_f64() * 1000.0
         );
+        if let Some(before) = before {
+            self.record_step(before);
+        }
         if no_room > 0 {
             self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&no_room]));
+        }
+        let moved = self.slide_from(starts, None);
+        if moved > 0 {
+            let n = self.st.borrow().selection.len();
+            self.ui.set_hint(
+                if some {
+                    fill(tr("Arranged {} selected object(s) around the others"), &[&n])
+                } else {
+                    fill(tr("Arranged {} object(s)"), &[&count])
+                }
+                .into(),
+            );
+            self.clear_hint_later();
         }
         self.plate_changed();
     }
@@ -978,6 +1090,7 @@ impl App {
     fn orient(self: &Rc<Self>) {
         let angle = self.effective().f64_or("support_threshold_angle", 30.0);
         let t = Instant::now();
+        let before = self.snapshot();
         let turned = {
             let mut st = self.st.borrow_mut();
             let which: Vec<usize> = if st.selection.is_empty() {
@@ -999,6 +1112,7 @@ impl App {
             t.elapsed().as_secs_f64() * 1000.0
         );
         if turned > 0 {
+            self.record_step(before);
             self.plate_changed();
         } else {
             self.set_note(tr("It was already in the best orientation.").into());
@@ -1007,7 +1121,11 @@ impl App {
 
     /// Selects object `index` alone (or nothing), ending multi-select.
     fn select(self: &Rc<Self>, index: Option<usize>) {
-        self.st.borrow_mut().multi = false;
+        {
+            let mut st = self.st.borrow_mut();
+            st.multi = false;
+            st.anchor = index;
+        }
         self.set_selection(index.into_iter().collect());
     }
 
@@ -1038,6 +1156,10 @@ impl App {
 
     /// Deletes the selected objects.
     fn delete_selected(self: &Rc<Self>) {
+        if self.st.borrow().selection.is_empty() {
+            return;
+        }
+        self.checkpoint();
         let removed = {
             let mut st = self.st.borrow_mut();
             let mut which = std::mem::take(&mut st.selection);
@@ -1058,11 +1180,12 @@ impl App {
     /// Duplicates the selected objects: the copies go where there is room
     /// and become the selection.
     fn duplicate_selected(self: &Rc<Self>) {
+        if self.st.borrow().selection.is_empty() {
+            return;
+        }
+        self.checkpoint();
         let (first_new, n) = {
             let mut st = self.st.borrow_mut();
-            if st.selection.is_empty() {
-                return;
-            }
             let first_new = st.objects.len();
             for i in st.selection.clone() {
                 let copy = st.objects[i].clone();
@@ -1080,11 +1203,12 @@ impl App {
 
     /// Applies `f` to each selected object and updates the plate.
     fn edit_selected(self: &Rc<Self>, f: impl Fn(&mut Object)) {
+        if self.st.borrow().selection.is_empty() {
+            return;
+        }
+        self.checkpoint();
         {
             let mut st = self.st.borrow_mut();
-            if st.selection.is_empty() {
-                return;
-            }
             for i in st.selection.clone() {
                 f(&mut st.objects[i]);
                 st.world[i] = Arc::new(st.objects[i].world_mesh());
@@ -1095,6 +1219,10 @@ impl App {
 
     /// Applies `f` to the main selected object and updates the plate.
     fn edit_main(self: &Rc<Self>, f: impl FnOnce(&mut Object)) {
+        if self.st.borrow().selected().is_none() {
+            return;
+        }
+        self.checkpoint();
         {
             let mut st = self.st.borrow_mut();
             let Some(i) = st.selected() else { return };
@@ -1105,6 +1233,7 @@ impl App {
     }
 
     fn transform_edited(self: &Rc<Self>, field: &str, value: f64) {
+        let lock = self.ui.get_scale_lock();
         self.edit_main(|o| {
             let p = &mut o.placement;
             match field {
@@ -1125,7 +1254,8 @@ impl App {
                     p.scale = [s; 3];
                 }
                 "sx" | "sy" | "sz" => {
-                    // Uniform: the other sizes follow (Bambu's scale lock).
+                    // Locked: the other sizes follow (Bambu's scale lock);
+                    // unlocked only this one.
                     let k = match field {
                         "sx" => 0,
                         "sy" => 1,
@@ -1134,7 +1264,30 @@ impl App {
                     let now = o.size()[k];
                     if now > 1e-6 && value > 0.0 {
                         let f = value / now;
-                        o.placement.scale = o.placement.scale.map(|s| (s * f).max(0.001));
+                        if lock {
+                            o.placement.scale = o.placement.scale.map(|s| (s * f).max(0.001));
+                        } else {
+                            let j = crate::gizmo::drag::local_axis_along(&o.placement.rotation, k);
+                            o.placement.scale[j] = (o.placement.scale[j] * f).max(0.001);
+                        }
+                    }
+                }
+                "px" | "py" | "pz" => {
+                    // Scale along a world axis, %; locked: all three.
+                    let k = match field {
+                        "px" => 0,
+                        "py" => 1,
+                        _ => 2,
+                    };
+                    let now = transform::world_scale_pct(&o.placement, k);
+                    if now > 1e-9 && value > 0.0 {
+                        let f = value / now;
+                        if lock {
+                            o.placement.scale = o.placement.scale.map(|s| (s * f).max(0.001));
+                        } else {
+                            let j = crate::gizmo::drag::local_axis_along(&o.placement.rotation, k);
+                            o.placement.scale[j] = (o.placement.scale[j] * f).max(0.001);
+                        }
                     }
                 }
                 _ => {}
@@ -1228,6 +1381,9 @@ impl App {
             self.ui.set_size_y(size[1] as f32);
             self.ui.set_size_z(size[2] as f32);
             self.ui.set_scale_pct(scale as f32);
+            self.ui.set_scale_x(transform::world_scale_pct(&o.placement, 0) as f32);
+            self.ui.set_scale_y(transform::world_scale_pct(&o.placement, 1) as f32);
+            self.ui.set_scale_z(transform::world_scale_pct(&o.placement, 2) as f32);
             self.ui.set_copies(i32::try_from(phone_edit::group_of(&st.objects, i).len()).unwrap_or(1));
         }
     }
@@ -1243,7 +1399,18 @@ impl App {
         }
         // Painting shows the paint, not the selection's wash.
         let painting = st.paint.is_some();
-        let parts: Vec<(&sc_mesh_core::IndexedMesh, u8)> = st
+        let ease = st.anim.as_ref().map(|a| {
+            let t = (a.started.elapsed().as_secs_f32() / ANIM.as_secs_f32()).min(1.0);
+            1.0 - (1.0 - t).powi(3)
+        });
+        let offset = |i: usize| -> [f32; 3] {
+            let (Some(e), Some(a)) = (ease, st.anim.as_ref()) else { return [0.0; 3] };
+            a.offsets
+                .iter()
+                .find(|(j, _)| *j == i)
+                .map_or([0.0; 3], |(_, d)| [d[0] * (1.0 - e), d[1] * (1.0 - e), 0.0])
+        };
+        let parts: Vec<(&sc_mesh_core::IndexedMesh, u8, [f32; 3])> = st
             .world
             .iter()
             .enumerate()
@@ -1255,9 +1422,9 @@ impl App {
                 if outside(w, lo, hi, top) {
                     flags |= FLAG_OUTSIDE;
                 }
-                (&w.mesh, flags)
+                (&w.mesh, flags, offset(i))
             })
-            .chain(st.tower.iter().map(|t| (t, 0)))
+            .chain(st.tower.iter().map(|t| (t, 0, [0.0; 3])))
             .collect();
         let (vertices, indices) = crate::geometry::plate_mesh(&parts);
         self.renderer.borrow_mut().set_model(&vertices, &indices);
@@ -2279,28 +2446,38 @@ impl App {
     }
 
     /// `kind`: 0 down, 1 up, 2 moved while pressed, 3 moved with no button.
-    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32, shift: bool) {
+    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32, keys: gizmo_input::Keys) {
         match kind {
-            0 => self.pointer_down(button, x, y, shift),
+            0 => self.pointer_down(button, x, y, keys),
             1 => self.pointer_up(),
-            2 => self.pointer_move(x, y),
+            2 => self.pointer_move(x, y, keys),
             _ => {
-                if self.painting() && self.st.borrow().drag.is_none() {
-                    self.paint_hover(x, y, shift);
+                if self.st.borrow().drag.is_some() {
+                    return;
+                }
+                if self.painting() {
+                    self.paint_hover(x, y, keys.shift);
+                } else if !self.ui.get_phone() {
+                    self.gizmo_hover(x, y);
                 }
             }
         }
     }
 
-    fn pointer_down(self: &Rc<Self>, button: i32, x: f32, y: f32, shift: bool) {
+    fn pointer_down(self: &Rc<Self>, button: i32, x: f32, y: f32, keys: gizmo_input::Keys) {
         let paths = self.ui.get_show_paths();
-        if self.painting() && !paths && self.paint_down(button, x, y, shift) {
+        if self.painting() && !paths && self.paint_down(button, x, y, keys.shift) {
             return;
         }
         // On the phone a finger moves only the selected object; elsewhere it
         // turns the view, and a tap selects.
         let phone = self.ui.get_phone();
         if button == 0 && !paths && !self.painting() {
+            // A gizmo handle takes the press first.
+            if self.gizmo_press(x, y, keys) {
+                self.request_render();
+                return;
+            }
             let lay = self.st.borrow().lay_mode;
             let hit = self.pick(x, y);
             if lay {
@@ -2317,26 +2494,30 @@ impl App {
                 }
                 return;
             }
+            // Shift or Ctrl: a click adds or takes the object, a drag draws a
+            // selection box.
+            if !phone && (keys.shift || keys.ctrl) {
+                self.st.borrow_mut().drag = Some(Drag::Box {
+                    x0: x,
+                    y0: y,
+                    x,
+                    y,
+                    toggle: hit.map(|h| h.0),
+                    moved: false,
+                });
+                return;
+            }
             // A press on a selected object moves the whole selection; on
             // the desktop a press on another object selects it alone first.
             let on_selection = hit.is_some_and(|(i, _, _)| self.st.borrow().selection.contains(&i));
             if let Some((i, h, ray)) = hit
                 && (!phone || on_selection)
             {
-                let p = ray.origin + ray.dir * h.t;
-                self.st.borrow_mut().drag = Some(Drag::Object {
-                    index: i,
-                    z: p.z,
-                    last: p,
-                    moved: false,
-                    sx: x,
-                    sy: y,
-                    at: (x, y),
-                    grip: false,
-                });
                 if !on_selection {
                     self.select(Some(i));
                 }
+                self.gizmo_body_press(ray.origin + ray.dir * h.t, x, y, keys);
+                self.st.borrow_mut().drag = Some(Drag::Object { index: i, moved: false, sx: x, sy: y });
                 return;
             }
             if phone {
@@ -2359,17 +2540,40 @@ impl App {
         }
         let drag = self.st.borrow_mut().drag.take();
         match drag {
-            Some(Drag::Object { moved: true, .. } | Drag::Turn { moved: true, .. }) => {
-                self.ui.set_hint(SharedString::new());
-                self.plate_changed();
+            Some(Drag::Gizmo { at, keys }) => {
+                let dragged = self.st.borrow().gizmo.as_ref().is_some_and(|g| g.edit.is_some());
+                self.gizmo_release();
+                // A tap on a handle that never dragged: on the phone a tap on
+                // what is under it (double taps, multi-select), on the
+                // desktop a Shift/Ctrl click adds or takes that object.
+                if !dragged {
+                    let hit = self.pick(at.0, at.1).map(|h| h.0);
+                    if self.ui.get_phone() {
+                        self.phone_tap(hit);
+                    } else if let (true, Some(i)) = (keys.shift || keys.ctrl, hit) {
+                        self.toggle_selected(i);
+                    }
+                }
+            }
+            Some(Drag::Object { moved: true, .. }) => {
+                self.gizmo_release();
             }
             // A tap on a selected object: on the phone a tap (double taps,
             // multi-select); on the desktop a click picks it alone.
-            Some(Drag::Object { moved: false, index, grip: false, .. }) => {
+            Some(Drag::Object { moved: false, index, .. }) => {
+                self.st.borrow_mut().gizmo = None;
                 if self.ui.get_phone() {
                     self.phone_tap(Some(index));
                 } else if self.st.borrow().selection.len() > 1 {
                     self.select(Some(index));
+                }
+            }
+            Some(Drag::Box { x0, y0, x, y, toggle, moved }) => {
+                self.ui.set_box_visible(false);
+                if moved {
+                    self.box_select(box_select::ScreenRect::spanning([x0, y0], [x, y]));
+                } else if let Some(i) = toggle {
+                    self.toggle_selected(i);
                 }
             }
             // The phone: a tap selects what is under it, or nothing.
@@ -2384,7 +2588,7 @@ impl App {
         }
     }
 
-    fn pointer_move(self: &Rc<Self>, x: f32, y: f32) {
+    fn pointer_move(self: &Rc<Self>, x: f32, y: f32, keys: gizmo_input::Keys) {
         if self.st.borrow().paint.as_ref().is_some_and(paint_mode::PaintMode::stroking) {
             self.paint_drag(x, y);
             return;
@@ -2404,26 +2608,27 @@ impl App {
                 drop(cam);
                 self.request_render();
             }
-            Drag::Turn { .. } => self.turn_drag(x, y),
-            Drag::Object { index, z, last, moved, sx, sy, grip, .. } => {
+            Drag::Gizmo { .. } => self.gizmo_move(x, y, keys),
+            Drag::Object { index, moved, sx, sy } => {
                 // A finger shakes: on the phone a tap on the selection must
                 // not move it.
-                if !moved && self.ui.get_phone() && (x - sx).abs() + (y - sy).abs() < 8.0 {
+                let slack = if self.ui.get_phone() { 8.0 } else { 3.0 };
+                if !moved && (x - sx).abs() + (y - sy).abs() < slack {
                     return;
                 }
-                let Some(p) = crate::pick::on_plane(self.view_ray(x, y), z) else { return };
-                let d = p - last;
-                self.st.borrow_mut().drag = Some(Drag::Object {
-                    index,
-                    z,
-                    last: p,
-                    moved: true,
-                    sx,
-                    sy,
-                    at: (x, y),
-                    grip,
-                });
-                self.move_selection(index, d.x, d.y);
+                self.st.borrow_mut().drag = Some(Drag::Object { index, moved: true, sx, sy });
+                self.gizmo_move(x, y, keys);
+            }
+            Drag::Box { x0, y0, toggle, moved, .. } => {
+                let moved = moved || (x - x0).abs() + (y - y0).abs() > 4.0;
+                self.st.borrow_mut().drag = Some(Drag::Box { x0, y0, x, y, toggle, moved });
+                if moved {
+                    self.ui.set_box_visible(true);
+                    self.ui.set_box_x(x0.min(x));
+                    self.ui.set_box_y(y0.min(y));
+                    self.ui.set_box_w((x - x0).abs());
+                    self.ui.set_box_h((y - y0).abs());
+                }
             }
         }
     }
@@ -2469,6 +2674,8 @@ impl App {
                 usize::try_from(self.ui.get_layer_hi()).unwrap_or(0),
             ),
         };
+        let gizmo = self.gizmo_frame();
+        self.renderer.borrow_mut().set_gizmo(gizmo);
         let texture = self
             .renderer
             .borrow_mut()
@@ -2514,6 +2721,14 @@ impl App {
         }
     }
 
+    /// The same step again after `after`, its next part.
+    fn next_sub_shot(self: &Rc<Self>, after: Duration) {
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.sub += 1;
+        }
+        self.next_shot(after);
+    }
+
     fn next_shot(self: &Rc<Self>, after: Duration) {
         let weak = Rc::downgrade(self);
         self.shot_timer.start(slint::TimerMode::SingleShot, after, move || {
@@ -2524,8 +2739,8 @@ impl App {
     }
 
     fn shot_step(self: &Rc<Self>) {
-        let Some((dir, step, shot_layer, only_paint)) =
-            self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.layer, s.only_paint))
+        let Some((dir, step, sub, shot_layer, only_paint)) =
+            self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.sub, s.layer, s.only_paint))
         else {
             return;
         };
@@ -2595,14 +2810,32 @@ impl App {
                 self.select(Some(0));
                 self.duplicate_selected();
                 self.transform_edited("rz", 45.0);
+                self.select(None);
                 self.arrange_all();
-                self.select(Some(1));
                 self.frame_plate();
                 self.request_render();
                 wait = Duration::from_millis(2500);
             }
-            5 => {
+            5 if sub == 0 => {
+                // Two of the three selected by mouse, the gizmo on them.
+                self.shot_desktop_selection();
+                self.request_render();
+                self.next_sub_shot(wait);
+                return;
+            }
+            5 if sub == 1 => {
                 save("plate.png");
+                // A rotate drag in progress: the Z ring 40° round, held.
+                let held = self.ring_turn_keep(crate::gizmo::axis::Axis::Z, 40.0, true);
+                eprintln!("[nudl-gui] gizmo: rotate held {held}, label {:?}", self.ui.get_gizmo_label());
+                self.request_render();
+                self.next_sub_shot(wait);
+                return;
+            }
+            5 => {
+                save("plate-rotate.png");
+                self.gizmo_abort();
+                self.st.borrow_mut().drag = None;
                 self.ui.set_show_paths(true);
                 self.update_layer_label();
                 self.request_render();
@@ -2670,7 +2903,7 @@ impl App {
                 self.ui.set_paint_tool(2);
                 self.paint_settings_changed();
                 let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
-                self.pointer(3, 0, w * 0.5, h * 0.45, false);
+                self.pointer(3, 0, w * 0.5, h * 0.45, gizmo_input::Keys::default());
                 wait = Duration::from_millis(600);
             }
             12 => {
@@ -2711,6 +2944,7 @@ impl App {
         }
         if let Some(s) = self.shots.borrow_mut().as_mut() {
             s.step += 1;
+            s.sub = 0;
             // Zero: wait for the slice in flight instead.
             s.wait_slice = wait.is_zero();
         }

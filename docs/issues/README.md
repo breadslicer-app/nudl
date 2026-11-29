@@ -73,10 +73,8 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M6 · La app a la par de Bambu Studio
 
-- [#65](065-gizmos-de-rotar-y-escalar-y-espejo.md) Gizmos de rotar y escalar, escala por eje y espejo
 - [#66](066-herramienta-de-corte.md) Herramienta de corte (plano, conectores, a partes) (depende de #44)
 - [#67](067-lista-de-objetos-partes-y-modificadores.md) Lista de objetos con partes y modificadores, dividir y unir (depende de #60)
-- [#68](068-deshacer-y-rehacer-en-la-escena.md) Deshacer y rehacer en la escena
 - [#69](069-texto-y-svg.md) Texto en relieve y SVG (depende de #67)
 - [#70](070-medir-y-ensamblar.md) Medir y vista de ensamblaje
 - [#71](071-simplificar-y-booleanas.md) Simplificar malla y operaciones booleanas (depende de #44)

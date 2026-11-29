@@ -426,6 +426,30 @@ msgid "Redo (Ctrl+Y)"
 msgstr "Rehacer (Ctrl+Y)"
 
 #: apps/gui/ui/strings.slint
+msgid "Undo"
+msgstr "Deshacer"
+
+#: apps/gui/ui/strings.slint
+msgid "Redo"
+msgstr "Rehacer"
+
+#: apps/gui/ui/strings.slint
+msgid "Mirror"
+msgstr "Espejo"
+
+#: apps/gui/ui/strings.slint
+msgid "Uniform scale"
+msgstr "Escala uniforme"
+
+#: apps/gui/ui/strings.slint
+msgid "Rotate"
+msgstr "Rotar"
+
+#: apps/gui/ui/strings.slint
+msgid "Arrange the selection around the rest"
+msgstr "Acomodar la selección alrededor del resto"
+
+#: apps/gui/ui/strings.slint
 msgid "Left: enforce · Right: block · Shift + drag: erase · Alt + wheel: size · C, S, F: circle, sphere, fill."
 msgstr "Izquierdo: forzar · Derecho: bloquear · Shift + arrastrar: borrar · Alt + rueda: tamaño · C, S, F: círculo, esfera, relleno."
 
@@ -618,8 +642,8 @@ msgid "Open a model to start."
 msgstr "Abrí un modelo para empezar."
 
 #: apps/gui/ui/strings.slint
-msgid "Drag an object to move it · Left: rotate the view · Middle/right: pan · Wheel: zoom · Del: delete · Ctrl+D: duplicate · Ctrl+A: all"
-msgstr "Arrastrá un objeto para moverlo · Izquierdo: girar la vista · Medio/derecho: desplazar · Rueda: zoom · Supr: borrar · Ctrl+D: duplicar · Ctrl+A: todos"
+msgid "Drag an object or a gizmo handle (Ctrl snaps, Shift is fine) · Shift/Ctrl+click: add · Shift+drag: box · Left: rotate the view · Middle/right: pan · Ctrl+Z/Y: undo/redo · Ctrl+A: all"
+msgstr "Arrastrá un objeto o un mango del gizmo (Ctrl en pasos, Shift fino) · Shift/Ctrl+clic: sumar · Shift+arrastrar: recuadro · Izquierdo: girar la vista · Medio/derecho: desplazar · Ctrl+Z/Y: deshacer/rehacer · Ctrl+A: todos"
 
 #: apps/gui/ui/strings.slint
 msgid "Drag the layer slider (or use the wheel over it) to check the slice."
@@ -1253,6 +1277,14 @@ msgstr "Esta copia de nudl no busca actualizaciones"
 msgid "Language"
 msgstr "Idioma"
 
+#: apps/gui/src/app/history.rs
+msgid "Redone"
+msgstr "Rehecho"
+
+#: apps/gui/src/app/history.rs
+msgid "Undone"
+msgstr "Deshecho"
+
 #: apps/gui/src/app/phone_edit.rs
 msgid "{} objects · Rotation Z {}°"
 msgstr "{} objetos · Rotación Z {}°"
@@ -1276,10 +1308,6 @@ msgstr "No entra ninguna copia más en la cama."
 #: apps/gui/src/app/phone_edit.rs
 msgid "Added {} copies to fill the bed."
 msgstr "Se agregaron {} copias para llenar la cama."
-
-#: apps/gui/src/app/selection.rs
-msgid "{} objects · X {} mm · Y {} mm"
-msgstr "{} objetos · X {} mm · Y {} mm"
 
 #: apps/gui/src/app.rs
 msgid "Could not open it: {}"
@@ -1316,6 +1344,14 @@ msgstr "{} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo).
 #: apps/gui/src/app.rs
 msgid "Not arranged: the plate changed while arranging."
 msgstr "No se acomodó: la placa cambió mientras se acomodaba."
+
+#: apps/gui/src/app.rs
+msgid "Arranged {} selected object(s) around the others"
+msgstr "Se acomodaron {} objeto(s) seleccionado(s) alrededor de los demás"
+
+#: apps/gui/src/app.rs
+msgid "Arranged {} object(s)"
+msgstr "Se acomodaron {} objeto(s)"
 
 #: apps/gui/src/app.rs
 msgid "It was already in the best orientation."

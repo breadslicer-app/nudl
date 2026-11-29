@@ -1,8 +1,9 @@
-//! Editing the plate by touch (the phone layout): turning the selected
-//! object with its handle or a two-finger twist, its number of copies,
+//! Editing the plate by touch (the phone layout) and the plate's copy tools:
+//! turning the selection with a two-finger twist, the number of copies,
 //! filling the bed with copies (Bambu's `FillBedJob`, planned by
 //! `nudl_model::plan_fill_bed`), clearing the plate, and the marks drawn over
-//! the 3D view (the handle, the bed's front).
+//! the 3D view (the bed's front). One finger drags the gizmo's handles
+//! (`gizmo_input.rs`), on the phone as on the desktop.
 //!
 //! Copies are objects that share the selected one's mesh (`Arc::ptr_eq`):
 //! what duplicating makes, Bambu's instances of one object.
@@ -15,7 +16,9 @@ use glam::Vec3;
 use nudl_model::{ArrangeItem, FillPlan, Object, Placed};
 use slint::SharedString;
 
-use super::{App, Drag, arrange_params, outside, with_app};
+use super::{App, arrange_params, outside, with_app};
+use crate::gizmo::axis::Axis;
+use crate::gizmo::drag::HandleHit;
 use crate::i18n::{fill, tr};
 use crate::pick;
 
@@ -31,51 +34,43 @@ pub(super) fn group_of(objects: &[Object], i: usize) -> Vec<usize> {
         .collect()
 }
 
-/// A handle's centre in the view, pixels.
-type Spot = (f32, f32);
-
-/// Half a handle's reach from the view's sides (the handles are 48 px).
-const HANDLE_MARGIN: f32 = 30.0;
-/// What the top controls (Modelo/Recorridos, Todos, Acomodar) take.
-const HANDLE_TOP: f32 = 50.0;
-/// What the action bar takes at the bottom.
-const HANDLE_BOTTOM: f32 = 68.0;
-/// The least distance between the two handles' centres.
-const HANDLE_GAP: f32 = 60.0;
-
-/// A handle's spot kept in the view: off the sides, under the top
-/// controls, above the action bar.
-fn clamp_spot(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
-    let m = HANDLE_MARGIN;
-    let top = m + HANDLE_TOP - 6.0;
-    (x.clamp(m, (w - m).max(m)), y.clamp(top, (h - m - HANDLE_BOTTOM).max(top)))
-}
-
-/// The move handle's spot `g`, pushed off the turning handle's `t` when
-/// the view's edges brought them together: beside it, on whichever side
-/// has room, else above or below it.
-fn apart(t: (f32, f32), g: (f32, f32), w: f32, h: f32) -> (f32, f32) {
-    if (t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP {
-        return g;
+/// The distinct models among `selection` (one object per mesh, the first
+/// picked of each), in the order they were picked.
+pub(super) fn models_of(objects: &[Object], selection: &[usize]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for &i in selection {
+        if !out.iter().any(|&j| Arc::ptr_eq(&objects[j].mesh, &objects[i].mesh)) {
+            out.push(i);
+        }
     }
-    let candidates = [
-        (t.0 - HANDLE_GAP, t.1),
-        (t.0 + HANDLE_GAP, t.1),
-        (t.0, t.1 + HANDLE_GAP),
-        (t.0, t.1 - HANDLE_GAP),
-    ];
-    candidates
-        .into_iter()
-        .map(|(x, y)| clamp_spot(x, y, w, h))
-        .find(|c| (t.0 - c.0).hypot(t.1 - c.1) >= HANDLE_GAP - 0.5)
-        .unwrap_or(g)
+    out
 }
 
-/// The angle `a` brought into (−π, π].
-fn wrap(a: f64) -> f64 {
-    let t = std::f64::consts::TAU;
-    let r = a.rem_euclid(t);
-    if r > std::f64::consts::PI { r - t } else { r }
+/// How many copies of `templates` (footprint areas, mm²) an even mix
+/// tries to add to a bed of `bed_area` mm² where `taken` mm² are covered:
+/// Bambu's estimate for one template (`FillBedJob`'s `needed_items`), the
+/// templates grown by half the `gap` and taken in turn.
+pub(super) fn mix_count(templates: &[f64], taken: f64, bed_area: f64, gap: f64) -> usize {
+    if templates.is_empty() {
+        return 0;
+    }
+    let grown = templates.iter().map(|a| (a.max(0.0).sqrt() + gap).powi(2)).sum::<f64>() / templates.len() as f64;
+    if grown <= 0.0 {
+        return 0;
+    }
+    (((bed_area - taken) / grown).max(0.0) as usize).min(MAX_COPIES)
+}
+
+fn area(poly: &[[f64; 2]]) -> f64 {
+    let n = poly.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
 }
 
 impl App {
@@ -122,72 +117,24 @@ impl App {
         Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0])
     }
 
-    /// The bed-space angle of the point under `(x, y)` around `center`.
-    fn angle_at(&self, x: f32, y: f32, center: [f64; 2]) -> Option<f64> {
-        let p = pick::on_plane(self.view_ray(x, y), 0.0)?;
-        Some((f64::from(p.y) - center[1]).atan2(f64::from(p.x) - center[0]))
-    }
-
-    /// The handle's angle when it is not being dragged: to the right of the
-    /// object as seen.
-    fn handle_rest_angle(&self) -> f64 {
-        let yaw = f64::from(self.camera.borrow().yaw);
-        yaw.cos().atan2(-yaw.sin())
-    }
-
-    /// The turning handle: `kind` 0 down, 1 up, 2 moved (viewport pixels).
-    pub(super) fn rotate_handle(self: &Rc<Self>, kind: i32, x: f32, y: f32) {
-        match kind {
-            0 => {
-                let Some(center) = self.turn_center() else { return };
-                let angle = self.angle_at(x, y, center).unwrap_or_else(|| self.handle_rest_angle());
-                self.st.borrow_mut().drag = Some(Drag::Turn {
-                    center,
-                    angle,
-                    at: (x, y),
-                    moved: false,
-                });
-            }
-            1 => {
-                let drag = self.st.borrow_mut().drag.take();
-                self.ui.set_hint(SharedString::new());
-                if matches!(drag, Some(Drag::Turn { moved: true, .. })) {
-                    self.plate_changed();
-                } else {
-                    self.request_render();
-                }
-            }
-            _ => self.turn_drag(x, y),
-        }
-    }
-
-    /// The handle moved to `(x, y)`: the selection turns by the angle it
-    /// swept.
-    pub(super) fn turn_drag(&self, x: f32, y: f32) {
-        let Some(Drag::Turn { center, angle, .. }) = self.st.borrow().drag else { return };
-        let Some(a) = self.angle_at(x, y, center) else { return };
-        self.st.borrow_mut().drag = Some(Drag::Turn {
-            center,
-            angle: a,
-            at: (x, y),
-            moved: true,
-        });
-        self.turn_selection(wrap(a - angle), center);
-    }
-
     /// Two fingers came down at `(x, y)` (their centre): they end what one
     /// finger started, and turn the selection when they are on a selected
     /// object.
     pub(super) fn twist_started(self: &Rc<Self>, x: f32, y: f32) {
         let drag = self.st.borrow_mut().drag.take();
-        if matches!(drag, Some(Drag::Object { moved: true, .. } | Drag::Turn { moved: true, .. })) {
-            self.ui.set_hint(SharedString::new());
-            self.plate_changed();
+        if matches!(drag, Some(super::Drag::Object { moved: false, .. })) {
+            self.st.borrow_mut().gizmo = None;
+        } else {
+            self.gizmo_release();
         }
         let on = !self.ui.get_show_paths()
             && !self.painting()
             && self.pick(x, y).is_some_and(|(i, _, _)| self.st.borrow().selection.contains(&i));
         let center = self.turn_center().filter(|_| on);
+        if center.is_some() {
+            let before = self.snapshot();
+            self.st.borrow_mut().pending = Some(before);
+        }
         self.st.borrow_mut().twist = center.map(|c| (c, false));
     }
 
@@ -205,9 +152,14 @@ impl App {
         true
     }
 
+    /// The fingers came up: a twist that turned is one undo step.
     pub(super) fn twist_ended(self: &Rc<Self>) {
         let twist = self.st.borrow_mut().twist.take();
+        let before = self.st.borrow_mut().pending.take();
         if matches!(twist, Some((_, true))) {
+            if let Some(before) = before {
+                self.record_step(before);
+            }
             self.ui.set_hint(SharedString::new());
             self.plate_changed();
         }
@@ -223,6 +175,7 @@ impl App {
         if n == group.len() {
             return;
         }
+        self.checkpoint();
         self.paint_leave();
         self.paint_forget_history();
         if n > group.len() {
@@ -252,12 +205,24 @@ impl App {
     }
 
     /// "Llenar la cama": as many copies of the selected object as fit,
-    /// Bambu's "Fill bed with copies" (`nudl_model::plan_fill_bed`). The
-    /// selected object stays selected. Its arrange path runs on a thread
-    /// (seconds on a phone), the grid path at once.
+    /// Bambu's "Fill bed with copies" (`nudl_model::plan_fill_bed`); with
+    /// several models selected, an even mix of them in the free space. The
+    /// rest of the plate stays; the selection stays selected. The arrange
+    /// path runs on a thread (seconds on a phone), the grid path at once;
+    /// either is one undo step and the copies slide out of their model.
     pub(super) fn fill_bed(self: &Rc<Self>) {
         let Some(sel) = self.st.borrow().selected() else { return };
         if self.st.borrow().filling || self.st.borrow().arranging {
+            return;
+        }
+        let models = {
+            let st = self.st.borrow();
+            models_of(&st.objects, &st.selection)
+        };
+        let before = self.snapshot();
+        let starts: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
+        if models.len() > 1 {
+            self.fill_bed_mix(models, before, starts);
             return;
         }
         let (lo, hi) = self.bed_rect();
@@ -278,6 +243,7 @@ impl App {
         };
         self.paint_leave();
         self.paint_forget_history();
+        let from = self.st.borrow().objects[sel].placement.position;
         match plan {
             FillPlan::Grid(cells) => {
                 let added = cells.len();
@@ -291,7 +257,7 @@ impl App {
                         st.objects.push(copy);
                     }
                 }
-                self.fill_bed_finish(sel, added, "grid", t);
+                self.fill_bed_finish(sel, added, "grid", t, Some(before), &starts, from);
             }
             FillPlan::Nest(k) => {
                 // As the arrange: on a bed slinger the instances turn along Y
@@ -307,6 +273,7 @@ impl App {
                 let (items, count, origin, generation) = {
                     let mut st = self.st.borrow_mut();
                     st.filling = true;
+                    st.pending = Some(before);
                     let tpl = st.objects[sel].footprint();
                     let items: Vec<ArrangeItem> = st
                         .objects
@@ -331,16 +298,86 @@ impl App {
                     // Bambu turns the final centring off here.
                     let placed = nudl_model::arrange_with(&items, &params, false);
                     let _ = slint::invoke_from_event_loop(move || {
-                        with_app(|app| app.fill_bed_arranged(sel, generation, count, origin, &placed, t));
+                        with_app(|app| {
+                            app.fill_bed_arranged(sel, generation, count, &[(sel, origin)], &placed, &starts, t);
+                        });
                     });
                 });
             }
         }
     }
 
+    /// Fill bed with several models selected: everything on the plate
+    /// stays, copies of each model in turn fill the free space (the
+    /// arrange, no final centring), those without room are dropped.
+    fn fill_bed_mix(self: &Rc<Self>, models: Vec<usize>, before: super::history::Snapshot, starts: Vec<[f64; 2]>) {
+        let (lo, hi) = self.bed_rect();
+        let Some(&sel) = models.last() else { return };
+        let t = Instant::now();
+        self.paint_leave();
+        self.paint_forget_history();
+        let (items, count, templates, generation) = {
+            let mut st = self.st.borrow_mut();
+            st.filling = true;
+            st.pending = Some(before);
+            let tower = self.tower_item(&st);
+            let fixed: Vec<ArrangeItem> = st
+                .objects
+                .iter()
+                .map(|o| ArrangeItem {
+                    footprint: o.footprint(),
+                    fixed: true,
+                })
+                .chain(tower)
+                .collect();
+            let shapes: Vec<Vec<[f64; 2]>> = models.iter().map(|&m| st.objects[m].footprint()).collect();
+            let taken: f64 = fixed.iter().map(|f| area(&f.footprint)).sum();
+            let bed = ((hi[0] - lo[0]) * (hi[1] - lo[1])).max(0.0);
+            let areas: Vec<f64> = shapes.iter().map(|s| area(s)).collect();
+            let k = mix_count(&areas, taken, bed, super::ARRANGE_GAP);
+            let templates: Vec<(usize, [f64; 2])> =
+                (0..k).map(|j| models[j % models.len()]).map(|m| (m, st.objects[m].placement.position)).collect();
+            let copies = (0..k).map(|j| ArrangeItem {
+                footprint: shapes[j % shapes.len()].clone(),
+                fixed: false,
+            });
+            // The copies first in the list would be placed by the arrange
+            // before the fixed objects are known: fixed ones lead.
+            let items: Vec<ArrangeItem> = fixed.into_iter().chain(copies).collect();
+            (items, st.objects.len(), templates, st.plate_gen)
+        };
+        let fixed_count = items.len() - templates.len();
+        self.set_note(tr("Filling the bed…").into());
+        self.ui.set_busy(true);
+        let params = arrange_params(lo, hi);
+        std::thread::spawn(move || {
+            let mut placed = nudl_model::arrange_with(&items, &params, false);
+            // Back to the plate's order: the objects, then the copies (the
+            // tower, fixed, dropped).
+            let copies = placed.split_off(fixed_count);
+            placed.truncate(count);
+            placed.extend(copies);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| app.fill_bed_arranged(sel, generation, count, &templates, &placed, &starts, t));
+            });
+        });
+    }
+
     /// The fill-bed arrange is back: the instances move, the copies that
-    /// found room come, unless the plate changed meanwhile.
-    fn fill_bed_arranged(self: &Rc<Self>, sel: usize, generation: u64, count: usize, origin: [f64; 2], placed: &[Placed], t: Instant) {
+    /// found room come (copy `j` of `templates[j]`, which was at the given
+    /// place), unless the plate changed meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_bed_arranged(
+        self: &Rc<Self>,
+        sel: usize,
+        generation: u64,
+        count: usize,
+        templates: &[(usize, [f64; 2])],
+        placed: &[Placed],
+        starts: &[[f64; 2]],
+        t: Instant,
+    ) {
+        let before = self.st.borrow_mut().pending.take();
         let added = {
             let mut st = self.st.borrow_mut();
             st.filling = false;
@@ -350,7 +387,7 @@ impl App {
                 self.set_note(tr("The bed was not filled: the plate changed while arranging.").into());
                 return;
             }
-            let template = st.objects[sel].clone();
+            let models: Vec<(Object, [f64; 2])> = templates.iter().map(|&(m, at)| (st.objects[m].clone(), at)).collect();
             for (i, p) in placed.iter().enumerate().take(count) {
                 if let Placed::Moved(d) = p {
                     st.objects[i].placement.position[0] += d[0];
@@ -359,10 +396,10 @@ impl App {
                 }
             }
             let mut added = 0;
-            for p in placed.iter().skip(count) {
+            for (j, p) in placed.iter().skip(count).enumerate() {
                 // The prime tower comes last, fixed.
-                if let Placed::Moved(d) = p {
-                    let mut copy = template.clone();
+                if let (Placed::Moved(d), Some((model, origin))) = (p, models.get(j % models.len().max(1))) {
+                    let mut copy = model.clone();
                     copy.placement.position = [origin[0] + d[0], origin[1] + d[1]];
                     st.world.push(Arc::new(copy.world_mesh()));
                     st.objects.push(copy);
@@ -371,18 +408,36 @@ impl App {
             }
             added
         };
-        self.fill_bed_finish(sel, added, "arrange", t);
+        let from = templates.first().map_or([0.0; 2], |t| t.1);
+        self.fill_bed_finish(sel, added, "arrange", t, before, starts, from);
     }
 
-    fn fill_bed_finish(self: &Rc<Self>, sel: usize, added: usize, path: &str, t: Instant) {
+    #[allow(clippy::too_many_arguments)]
+    fn fill_bed_finish(
+        self: &Rc<Self>,
+        sel: usize,
+        added: usize,
+        path: &str,
+        t: Instant,
+        before: Option<super::history::Snapshot>,
+        starts: &[[f64; 2]],
+        from: [f64; 2],
+    ) {
         eprintln!(
             "[nudl-gui] fill bed ({path}): {added} copies in {:.0} ms",
             t.elapsed().as_secs_f64() * 1000.0
         );
         {
             let mut st = self.st.borrow_mut();
-            st.selection = vec![sel];
             st.multi = false;
+            if st.selection.is_empty() {
+                st.selection = vec![sel];
+            }
+        }
+        if let Some(before) = before
+            && added > 0
+        {
+            self.record_step(before);
         }
         if added == 0 {
             self.set_note(tr("No more copies fit on the bed.").into());
@@ -390,11 +445,15 @@ impl App {
             self.set_note(fill(tr("Added {} copies to fill the bed."), &[&added]));
         }
         self.frame_plate();
+        self.slide_from(starts, Some(from));
         self.plate_changed();
     }
 
     /// "Borrar todo": an empty plate.
     pub(super) fn clear_plate(self: &Rc<Self>) {
+        if !self.st.borrow().objects.is_empty() {
+            self.checkpoint();
+        }
         self.paint_leave();
         self.paint_forget_history();
         {
@@ -407,6 +466,7 @@ impl App {
             st.height_changes.clear();
             st.tower = None;
             st.drag = None;
+            st.gizmo = None;
             st.twist = None;
         }
         self.ui.set_lay_mode(false);
@@ -415,11 +475,13 @@ impl App {
     }
 
     /// `--screenshot` on the phone: drives the selected object as fingers
-    /// would (a tap off it and back on it, a drag, the handle a quarter turn
-    /// counter-clockwise, a 30° clockwise twist) and logs what came of it.
+    /// would (a tap off it and back on it, a drag on it, the gizmo's Rotate
+    /// tool a quarter turn of the Z ring, its Scale tool's ball, a 30°
+    /// clockwise twist, an undo) and logs what came of it.
     pub(super) fn shot_touch_checks(self: &Rc<Self>) {
         let Some(i) = self.st.borrow().selected() else { return };
         let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
+        let keys = super::gizmo_input::Keys::default();
         let rot_z = |app: &Self| nudl_model::euler_deg(&app.st.borrow().objects[i].placement.rotation)[2];
         let pos = |app: &Self| app.st.borrow().objects[i].placement.position;
         let center = |app: &Self| {
@@ -434,40 +496,41 @@ impl App {
         let screen = |app: &Self, p: Vec3| pick::project(&app.camera.borrow(), p, w, h);
         let Some((cx, cy)) = screen(self, center(self)) else { return };
         // A tap on the empty bed's corner, then on the object.
-        self.pointer(0, 0, 4.0, 4.0, false);
-        self.pointer(1, 0, 4.0, 4.0, false);
+        self.pointer(0, 0, 4.0, 4.0, keys);
+        self.pointer(1, 0, 4.0, 4.0, keys);
         let off = self.st.borrow().selected();
-        self.pointer(0, 0, cx, cy, false);
-        self.pointer(1, 0, cx, cy, false);
+        self.pointer(0, 0, cx, cy, keys);
+        self.pointer(1, 0, cx, cy, keys);
         let on = self.st.borrow().selected();
-        // A drag on it: 40 px right.
+        // A drag on it, off the gizmo's centre: 40 px right.
         let p0 = pos(self);
-        self.pointer(0, 0, cx, cy, false);
+        let (sx, sy) = (cx - 6.0, cy + 10.0);
+        self.pointer(0, 0, sx, sy, keys);
         for k in 1..=8 {
-            self.pointer(2, 0, cx + 5.0 * k as f32, cy, false);
+            self.pointer(2, 0, sx + 5.0 * k as f32, sy, keys);
         }
-        self.pointer(1, 0, cx + 40.0, cy, false);
+        self.pointer(1, 0, sx + 40.0, sy, keys);
         let p1 = pos(self);
-        // The handle, a quarter turn.
-        self.update_overlays();
+        // The Rotate tool: the Z ring a quarter turn.
         let z0 = rot_z(self);
-        let (hx, hy) = (self.ui.get_handle_x(), self.ui.get_handle_y());
-        self.rotate_handle(0, hx, hy);
-        let turn = self.st.borrow().drag;
-        if let Some(Drag::Turn { center: c, angle, .. }) = turn
-            && let Some(at) = pick::on_plane(self.view_ray(hx, hy), 0.0)
-        {
-            let r = (f64::from(at.x) - c[0]).hypot(f64::from(at.y) - c[1]);
-            for k in 1..=9 {
-                let a = angle + f64::from(k) * 10f64.to_radians();
-                let q = Vec3::new((c[0] + r * a.cos()) as f32, (c[1] + r * a.sin()) as f32, 0.0);
-                if let Some((x, y)) = screen(self, q) {
-                    self.rotate_handle(2, x, y);
-                }
-            }
-        }
-        self.rotate_handle(1, 0.0, 0.0);
+        self.set_gizmo_tool(1);
+        let turned = self.ring_turn(Axis::Z, 90.0);
         let z1 = rot_z(self);
+        // The Scale tool: the centre ball, a shaft length right (2x).
+        self.set_gizmo_tool(2);
+        let s0 = self.st.borrow().objects[i].placement.scale[0];
+        let ball = self.handle_spot(HandleHit::ScaleUniform);
+        if let Some((bx, by)) = ball {
+            self.pointer(0, 0, bx, by, keys);
+            for k in 1..=6 {
+                self.pointer(2, 0, bx + 10.0 * k as f32, by, keys);
+            }
+            self.pointer(1, 0, bx + 60.0, by, keys);
+        }
+        let s1 = self.st.borrow().objects[i].placement.scale[0];
+        self.scene_undo(false);
+        let s2 = self.st.borrow().objects[i].placement.scale[0];
+        self.set_gizmo_tool(0);
         // Two fingers on it, a twist of 30° clockwise.
         let (tx, ty) = screen(self, center(self)).unwrap_or((cx, cy));
         self.twist_started(tx, ty);
@@ -476,15 +539,15 @@ impl App {
         self.twist_ended();
         let z2 = rot_z(self);
         eprintln!(
-            "[nudl-gui] touch: tap off → {off:?}, tap on → {on:?}; drag 40 px → X {:.1} → {:.1} mm, Y {:.1} → {:.1}; handle \
-             quarter turn → Z {z0:.0}° → {z1:.0}°; twist 30° clockwise → {z2:.0}°",
+            "[nudl-gui] touch: tap off → {off:?}, tap on → {on:?}; drag 40 px → X {:.1} → {:.1} mm, Y {:.1} → {:.1}; Z ring \
+             {turned} quarter turn → Z {z0:.0}° → {z1:.0}°; ball {ball:?} 60 px → scale {s0:.2} → {s1:.2}, undo → {s2:.2}; \
+             twist 30° clockwise → {z2:.0}°",
             p0[0], p1[0], p0[1], p1[1]
         );
     }
 
     /// Where the marks over the 3D view go: the "FRENTE" label under the
-    /// bed's front edge (−Y: where one stands at the A1) and, on the phone,
-    /// the selected object's turning handle.
+    /// bed's front edge (−Y: where one stands at the A1).
     pub(super) fn update_overlays(&self) {
         let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
         let on_screen = |p: &(f32, f32)| p.0 >= 0.0 && p.0 <= w && p.1 >= 0.0 && p.1 <= h;
@@ -496,64 +559,13 @@ impl App {
             self.ui.set_front_x(x);
             self.ui.set_front_y(y);
         }
-
-        let (turn, grip) = self.handle_spots(w, h);
-        self.ui.set_handle_visible(turn.is_some());
-        if let Some((x, y)) = turn {
-            self.ui.set_handle_x(x);
-            self.ui.set_handle_y(y);
-        }
-        self.ui.set_move_handle_visible(grip.is_some());
-        if let Some((x, y)) = grip {
-            self.ui.set_move_handle_x(x);
-            self.ui.set_move_handle_y(y);
-        }
-    }
-
-    /// Where the phone's two handles go (viewport pixels): the turning one
-    /// to the right of the selection as seen, the move one to its left,
-    /// both out of a circle that holds the selection however it turns (so
-    /// they stay put as it turns), kept in the view under the top controls
-    /// and above the action bar, and apart. The one a finger drags sits
-    /// under it, and the other hides meanwhile.
-    fn handle_spots(&self, w: f32, h: f32) -> (Option<Spot>, Option<Spot>) {
-        let st = self.st.borrow();
-        let shown = self.ui.get_phone() && !self.ui.get_show_paths() && st.paint.is_none() && !st.lay_mode;
-        if !shown || st.selection.is_empty() {
-            return (None, None);
-        }
-        match st.drag {
-            Some(Drag::Turn { at, .. }) => return (Some(at), None),
-            Some(Drag::Object { at, grip: true, .. }) => return (None, Some(at)),
-            _ => {}
-        }
-        let Some((center, reach)) = super::selection::reach(&st) else { return (None, None) };
-        drop(st);
-        let r = reach + 8.0;
-        let angle = self.handle_rest_angle();
-        let cam = self.camera.borrow();
-        let spot = |a: f64| {
-            let p = Vec3::new((center[0] + r * a.cos()) as f32, (center[1] + r * a.sin()) as f32, 0.0);
-            pick::project(&cam, p, w, h).map(|(x, y)| clamp_spot(x, y, w, h))
-        };
-        let turn = spot(angle);
-        let grip = spot(angle + std::f64::consts::PI);
-        match (turn, grip) {
-            (Some(t), Some(g)) => (Some(t), Some(apart(t, g, w, h))),
-            other => other,
-        }
+        self.ui.set_gizmo_visible(self.gizmo_shown());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wraps_angles() {
-        assert!((wrap(3.5 * std::f64::consts::PI) + 0.5 * std::f64::consts::PI).abs() < 1e-9);
-        assert!((wrap(-0.25) + 0.25).abs() < 1e-12);
-    }
 
     #[test]
     fn copies_share_the_mesh() {
@@ -564,22 +576,19 @@ mod tests {
         let objects = vec![a, c, b];
         assert_eq!(group_of(&objects, 2), vec![2, 0]);
         assert_eq!(group_of(&objects, 1), vec![1]);
+        // A copy and its model selected count once.
+        assert_eq!(models_of(&objects, &[2, 1, 0]), vec![2, 1]);
     }
 
     #[test]
-    fn handles_keep_apart_at_the_edges() {
-        let (w, h) = (412.0, 400.0);
-        // Both pushed to the right edge, at the same height.
-        let t = clamp_spot(500.0, 200.0, w, h);
-        let g = apart(t, clamp_spot(480.0, 205.0, w, h), w, h);
-        assert!((t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP - 0.5, "{t:?} {g:?}");
-        assert!(g.0 >= HANDLE_MARGIN && g.0 <= w - HANDLE_MARGIN);
-        // In a corner: still apart and in the view.
-        let t = clamp_spot(-50.0, 900.0, w, h);
-        let g = apart(t, clamp_spot(-40.0, 950.0, w, h), w, h);
-        assert!((t.0 - g.0).hypot(t.1 - g.1) >= HANDLE_GAP - 0.5, "{t:?} {g:?}");
-        assert!(g.1 <= h - HANDLE_MARGIN - HANDLE_BOTTOM);
-        // Far apart already: left as they are.
-        assert_eq!(apart((100.0, 200.0), (300.0, 200.0), w, h), (300.0, 200.0));
+    fn a_mix_fills_what_is_free_with_the_models_in_turn() {
+        // A 100 x 100 bed, half taken, two 10 x 10 models, no gap: 50.
+        assert_eq!(mix_count(&[100.0, 100.0], 5000.0, 10_000.0, 0.0), 50);
+        // With a 6 mm gap each counts as 16 x 16.
+        assert_eq!(mix_count(&[100.0], 0.0, 10_000.0, 6.0), 39);
+        // Full: none; nothing to copy: none.
+        assert_eq!(mix_count(&[100.0], 20_000.0, 10_000.0, 0.0), 0);
+        assert_eq!(mix_count(&[], 0.0, 10_000.0, 0.0), 0);
+        assert!((area(&[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]]) - 50.0).abs() < 1e-9);
     }
 }

@@ -42,19 +42,20 @@ pub(crate) const FLAG_SELECTED: u8 = 64;
 /// Flag of an object off the printable area.
 pub(crate) const FLAG_OUTSIDE: u8 = 128;
 
-/// The plate's objects as one triangle list, each with its flags.
+/// The plate's objects as one triangle list, each with its flags and an
+/// offset (mm; an arranged object sliding into place).
 #[must_use]
-pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8)]) -> (Vec<Vertex>, Vec<u32>) {
-    let nv: usize = objects.iter().map(|(m, _)| m.vertices().len()).sum();
-    let nf: usize = objects.iter().map(|(m, _)| m.faces().len()).sum();
+pub(crate) fn plate_mesh(objects: &[(&IndexedMesh, u8, [f32; 3])]) -> (Vec<Vertex>, Vec<u32>) {
+    let nv: usize = objects.iter().map(|(m, _, _)| m.vertices().len()).sum();
+    let nf: usize = objects.iter().map(|(m, _, _)| m.faces().len()).sum();
     let mut vertices = Vec::with_capacity(nv);
     let mut indices = Vec::with_capacity(nf * 3);
-    for (mesh, flags) in objects {
+    for &(mesh, flags, d) in objects {
         let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
         let mut color = MODEL_COLOR;
         color[3] = 255 - flags;
         vertices.par_extend(mesh.vertices().par_iter().map(|v| Vertex {
-            pos: [v[0], v[1], v[2]],
+            pos: [v[0] + d[0], v[1] + d[1], v[2] + d[2]],
             color,
         }));
         indices.par_extend(

@@ -25,7 +25,8 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   triangle-range parts of `capped-cube.3mf`: no oracle for per-part filaments yet).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...
-  [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, the settings menu, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
+  [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, the settings menu, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`: two picked by mouse, the
+  gizmo on them, `select:` log line; `plate-rotate.png`: a Z-ring drag held, `gizmo:` line; `plate-paths.png`) and
   the printer dialog, then support painting (`paint.png`, `paint-fill.png`, `paint-supports.png`, `painted.3mf` read
   back), logs open/change→preview and paint stroke timings, and quits (look at them after UI changes). `--only paint`
   takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
@@ -42,14 +43,26 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   run). Slint's generated code sits in `mod ui` with lint allows.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
   object selected, its sheet, 4 copies, several selected (`phone-multi`, `phone-all`, `phone-all-sheet`), the bed
-  filled, the panel folded, the Impresoras tab with made-up states; the `touch:` log line drives tap, drag, the turning
-  handle and a two-finger twist as fingers would, `touch multi:` double tap, taps, the move handle, a group twist and
-  "Centrar"). Use a small model (`.local/models/wedge.stl`): a Benchy bed reopened as `.gcode.3mf` hits #42. adb can't
+  filled, the panel folded, the Impresoras tab with made-up states; the `touch:` log line drives tap, drag, the gizmo's Z
+  ring and ball, an undo and a two-finger twist as fingers would, `touch multi:` double tap, taps, the XY square, the Z
+  ring, a group twist, "Centrar" and an undo). Use a small model (`.local/models/wedge.stl`): a Benchy bed reopened as `.gcode.3mf` hits #42. adb can't
   multi-touch: test twists on the phone by hand.
-- Selection (`apps/gui/src/app/selection.rs`): `State::selection` (last = main object, what the inspector/sheet show);
-  the phone's double tap starts multi-select (`State::multi`); delete, duplicate, move, turn (rigid, about the
-  selection's box centre), orient and "Centrar" (box to the bed centre) take every selected object. "Acomodar" (arrange
-  all) runs on a thread, as fill bed.
+- Selection (`apps/gui/src/app/selection.rs`): `State::selection` (indices into `State::objects`, last = main object,
+  what the inspector/sheet show); desktop Shift/Ctrl+click toggles, Shift+drag is a box (`app/box_select.rs`, touching is
+  enough), the list is `explorer_click` (anchor `State::anchor`); the phone's double tap starts multi-select
+  (`State::multi`). Highlight: `FLAG_SELECTED` in the vertex alpha, `fs_lit`'s amber. Arrange with a selection moves
+  only it (the rest `fixed` in nudl's Bambu arrange), fill bed with several models adds an even mix; both on a thread,
+  then the objects slide in (`State::anim`, offsets in `geometry::plate_mesh`).
+- Gizmo: Breadslicer's, copied into `apps/gui/src/gizmo/` (keep its SPDX headers; resync by hand from
+  SoulCrafted-Slicer `crates/render/src/gizmo/` + `mesh_render/gizmo_*`); drawn by `render.rs` as a second MSAA pass.
+  `gizmo/drag.rs` turns a drag into an `Edit` applied to each object's press `Placement` about the selection's box
+  centre (`placed`); objects rest on the bed, so no Z arrow / XZ-YZ squares (`lock_z`). App side `app/gizmo_input.rs`
+  (desktop outline style, phone focused style + Move/Rotate/Scale chips, larger, wider grabs). Mirror is baked into
+  the mesh (`app/transform.rs`), scale along a world axis is the object axis lying on it.
+- Scene undo (`app/history.rs`): a step is a `Snapshot` (objects + selection, `Arc`-cheap) taken by `App::checkpoint`
+  before every plate edit, or at a gesture's press and pushed with `record_step` on release (one step per drag,
+  twist, arrange, fill); restore rebuilds only changed world meshes. Ctrl+Z in paint mode is the painter's own
+  `paint::History`; a painting session is one scene step. Any new plate edit must call `checkpoint`.
 - Android APK: `CARGO_TARGET_DIR=C:/nudl-build/android scripts/build_android.sh [--abi arm64|x86_64|all] [--release]
   [--install]` → `$CARGO_TARGET_DIR/apk/nudl-<abi>.apk` (debug key and debuggable; `--release`: release
   profile, not debuggable, signed with the release key below). Toolchain in `D:\android` (SDK with NDK 29, build-tools
