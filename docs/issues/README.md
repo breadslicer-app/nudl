@@ -20,6 +20,27 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#41](041-app-y-cli-la-misma-malla-al-abrir.md) App y CLI: la misma malla al abrir (G-code idéntico)
 - [#42](042-abrir-un-gcode-3mf-grande-cierra-la-app.md) Abrir un .gcode.3mf grande cierra la app (buffer de recorridos > 256 MB)
 - [#43](043-impresoras-que-no-pasan-la-paridad.md) Impresoras que todavía no pasan la paridad con Bambu Studio
+- [#44](044-reparar-mallas-al-abrir.md) Reparar mallas al abrir (agujeros, caras invertidas) como Bambu
+- [#45](045-avisar-ajustes-que-nudl-no-aplica.md) Avisar los ajustes que nudl no aplica y validar como `Print::validate`
+- [#46](046-vaso-espiral.md) Vaso espiral (`spiral_mode`) (depende de #45)
+- [#47](047-impresion-por-objeto.md) Impresión por objeto (`print_sequence = by object`) con chequeo de choques (depende de #45)
+- [#48](048-pausa-cambio-de-color-y-gcode-en-una-capa.md) Pausa, cambio de color y G-code propio en una capa
+- [#49](049-costura-bufanda.md) Costura bufanda (scarf seam)
+- [#50](050-paredes-opciones-que-faltan.md) Paredes: opciones de `PerimeterGenerator` que faltan
+- [#51](051-compensacion-dimensional-agujeros-y-contracci.md) Compensación dimensional: agujeros, contornos, círculos y contracción
+- [#52](052-relleno-zonas-bloqueadas-crosszag-lockedzag.md) Relleno: zonas bloqueadas, crosszag/lockedzag y opciones de `Fill.cpp` (depende de #9)
+- [#53](053-ventilador-enfriamiento-y-flujo.md) Ventilador, enfriamiento y flujo: opciones que faltan
+- [#54](054-evitar-cruzar-paredes.md) Evitar cruzar paredes en los viajes (`reduce_crossing_wall`)
+- [#55](055-gcode-de-otras-marcas.md) G-code de otras marcas: antes de capa, avance de presión, E absoluto, post-proceso (depende de #43)
+- [#56](056-orejas-de-borde-y-escudo.md) Orejas de borde (automáticas y pintadas) y escudo contra corrientes (depende de #45)
+- [#57](057-soporte-snug-filamento-de-soporte-y-opciones.md) Soporte: estilo snug, filamento de soporte y opciones sueltas
+- [#58](058-fuzzy-skin-ruidos-modos-y-pincel.md) Fuzzy skin: tipos de ruido, modos y pincel
+- [#59](059-altura-de-capa-variable.md) Altura de capa variable: perfil del 3MF y herramienta (depende de #60)
+- [#60](060-ajustes-por-objeto-que-no-son-de-region.md) Ajustes por objeto que no son de región (altura de capa, soporte, borde...)
+- [#61](061-torre-de-purga-como-la-de-bambu.md) Torre de purga como la de Bambu (costillas, chaflán, saltos)
+- [#62](062-multimaterial-purga-en-objetos-y-filamento-p.md) Multi-material: purgar en relleno u objetos, filamento por función e interlocking (depende de #11, #61)
+- [#63](063-timelapse-suave.md) Timelapse suave (`timelapse_type = 1`) (depende de #61)
+- [#64](064-menu-de-calibracion.md) Menú Calibración: flujo, avance de presión, temperatura, retracción, VFA (depende de #48)
 
 ## M2 · Rellenos propios de nudl
 
@@ -33,6 +54,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#22](022-relevo-propio-iroh-relay-en-un-vps.md) Relevo propio (iroh-relay en un VPS)
 - [#25](025-android-abrir-modelos-desde-compartir-archivos-y-m.md) Android: abrir modelos desde "Compartir", archivos y MakerWorld
 - [#26](026-notificaciones-en-el-celular.md) Notificaciones en el celular
+- [#79](079-celular-lo-que-hace-el-escritorio.md) Celular: lo que el escritorio hace y el celular no
 
 ## M4 · Limpieza de cama y cola de impresión
 
@@ -50,6 +72,23 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#36](036-beta-cerrada-con-5-10-usuarios.md) Beta cerrada con 5–10 usuarios (depende de #27, #30)
 - [#37](037-sitio-web-y-guia-de-uso.md) Sitio web y guía de uso (depende de #32)
 - [#40](040-publicar-la-primera-version.md) Publicar la primera versión (instalador de Windows y APK) y estrenar el actualizador
+
+## M6 · La app a la par de Bambu Studio
+
+- [#65](065-gizmos-de-rotar-y-escalar-y-espejo.md) Gizmos de rotar y escalar, escala por eje y espejo
+- [#66](066-herramienta-de-corte.md) Herramienta de corte (plano, conectores, a partes) (depende de #44)
+- [#67](067-lista-de-objetos-partes-y-modificadores.md) Lista de objetos con partes y modificadores, dividir y unir (depende de #60)
+- [#68](068-deshacer-y-rehacer-en-la-escena.md) Deshacer y rehacer en la escena
+- [#69](069-texto-y-svg.md) Texto en relieve y SVG (depende de #67)
+- [#70](070-medir-y-ensamblar.md) Medir y vista de ensamblaje
+- [#71](071-simplificar-y-booleanas.md) Simplificar malla y operaciones booleanas (depende de #44)
+- [#72](072-vista-previa-leyenda-esquemas-y-estadisticas.md) Vista previa: leyenda, esquemas de color, estadísticas y G-code suelto
+- [#73](073-proyecto-3mf-completo-y-exportar-stl.md) Proyecto 3MF completo (perfiles y filamentos) y exportar STL/OBJ
+- [#74](074-ajustes-de-placa.md) Ajustes de placa: tipo de cama, secuencia, orden de filamentos, nombre (depende de #46, #47, #62)
+- [#75](075-opciones-de-acomodar.md) Opciones de acomodar (distancia, rotación, alinear a Y)
+- [#76](076-pestana-dispositivo-y-opciones-de-envio.md) Pestaña Dispositivo en el escritorio y opciones de envío (AMS) (depende de #18)
+- [#77](077-importar-step-amf-colores-de-obj-y-svg.md) Importar STEP, AMF, colores de OBJ y SVG (depende de #69)
+- [#78](078-ajustes-descripciones-y-presets-propios.md) Ajustes: nombres y descripciones, comparar y guardar presets
 
 ## Probar `nudl send` en Solo LAN
 
