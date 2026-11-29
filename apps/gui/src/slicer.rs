@@ -249,7 +249,9 @@ fn run(rx: &Receiver<Job>, latest: &AtomicU64, post: &dyn Fn(Outcome)) {
             from_paint: job.from_paint,
             notes: substitutions
                 .iter()
-                .map(|s| format!("{} = {}: nudl todavía no lo tiene, se imprime con {}.", s.key, s.requested, s.used))
+                .map(|s| {
+                    crate::i18n::fill(crate::i18n::tr("{} = {}: nudl does not have it yet, it prints with {}."), &[&s.key, &s.requested, &s.used])
+                })
                 .collect(),
             paint_supports_off,
             volume_supports_off,

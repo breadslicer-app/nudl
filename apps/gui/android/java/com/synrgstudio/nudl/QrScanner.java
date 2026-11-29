@@ -148,7 +148,7 @@ final class QrScanner {
                     device.close();
                     if (ours) {
                         doClose();
-                        state(FAILED, "otra app tomó la cámara");
+                        state(FAILED, "another app took the camera");
                     }
                 }
 
@@ -203,7 +203,7 @@ final class QrScanner {
                         @Override
                         public void onConfigureFailed(CameraCaptureSession s) {
                             doClose();
-                            state(FAILED, "no se pudo configurar");
+                            state(FAILED, "could not set it up");
                         }
                     });
             device.createCaptureSession(config);

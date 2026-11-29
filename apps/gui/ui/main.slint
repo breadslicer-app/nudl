@@ -9,14 +9,14 @@ import {
     ButtonKind, Card, Dot, Icon, LayerRuler, NumberField, ScButton, ScCheckBox, ScComboBox,
     ScLineEdit, ScProgress, ScSlider, Segmented, StatTile, ToolButton, ToolTip, WorkflowTab,
 } from "kit/controls.slint";
-import { Strings } from "strings.slint";
+import { Language, Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton, ViewChip } from "phone.slint";
 import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Scan, Strings, Updater }
+export { Language, PcPair, PairedDevice, Remote, RemoteFile, RemotePrinter, Scan, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -430,13 +430,19 @@ export component MainWindow inherits Window {
     callback send-to-printer();
     callback send-to-connect();
 
-    /// Opens the "Ver todos…" list (for the screenshot run).
+    /// Opens the "See all…" list (for the screenshot run).
     public function show-browse() {
         browse-popup.show();
     }
 
+    /// Opens the top bar's settings menu (for the screenshot run).
+    public function show-settings() {
+        settings-menu.show-menu();
+    }
+
     /// Closes the popups (for the screenshot run).
     public function close-popups() {
+        settings-menu.close-menu();
         browse-popup.close();
         printer-popup.close();
         pair-popup.close();
@@ -1003,7 +1009,7 @@ export component MainWindow inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                         }
-                        UpdateMenu {
+                        settings-menu := UpdateMenu {
                             y: (parent.height - self.height) / 2;
                         }
                     }

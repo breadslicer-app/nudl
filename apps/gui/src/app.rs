@@ -20,6 +20,7 @@ use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
 use crate::geometry::{FLAG_OUTSIDE, FLAG_SELECTED};
+use crate::i18n::{fill, tr};
 use crate::paint::{Brush, Geometry, History};
 use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
@@ -320,6 +321,17 @@ impl App {
         app.refresh_bed();
         app.refresh_scene();
         app.start_status_polling();
+        // A new language: redo the texts Rust put in the window (a note
+        // already shown stays as it was).
+        crate::i18n::on_change(|| {
+            with_app(|app| {
+                app.refresh_profiles();
+                app.refresh_settings();
+                app.refresh_printers();
+                app.refresh_scene();
+                app.update_layer_label();
+            });
+        });
         app
     }
 
@@ -579,7 +591,7 @@ impl App {
                     Ok(Opened::Sliced(file)) => app.sliced_loaded(&path, *file, ms),
                     Err(e) => {
                         app.st.borrow_mut().opened_at = None;
-                        app.set_note(format!("No se pudo abrir: {e}"));
+                        app.set_note(fill(tr("Could not open it: {}"), &[&e]));
                     }
                 });
             });
@@ -600,11 +612,11 @@ impl App {
         self.debounce.stop();
         // Whatever slice is in flight no longer applies.
         let generation = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("archivo.gcode.3mf").to_owned();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.gcode.3mf").to_owned();
         let stem = name
             .get(..name.len().saturating_sub(".gcode.3mf".len()))
             .filter(|s| !s.is_empty())
-            .unwrap_or("archivo")
+            .unwrap_or("file")
             .to_owned();
         {
             let mut st = self.st.borrow_mut();
@@ -716,9 +728,9 @@ impl App {
         }
         if nudl_model::is_project_file(path) {
             let colours = nudl_model::filaments::read_3mf_colours(path);
-            let mut note = String::from("Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron.");
+            let mut note = String::from(tr("Only the 3MF's geometry was opened: your printer, filament and process did not change."));
             if colours.painted {
-                note.push_str(" Tiene colores pintados: nudl todavía no imprime el pintado; cada objeto sale con su filamento.");
+                note.push_str(tr(" It has painted colors: nudl does not print color painting yet; each object prints with its filament."));
             }
             if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
                 note.push(' ');
@@ -735,24 +747,23 @@ impl App {
                 )
             };
             for (name, keys) in &object_only {
-                note.push_str(&format!(
-                    " {name}: sus ajustes propios ({}) no se aplican (nudl corta la cama con un solo juego; los de región sí).",
-                    keys.join(", ")
+                note.push_str(&fill(
+                    tr(" {}: its own settings ({}) do not apply (nudl slices the plate with one set; region settings do)."),
+                    &[name, &keys.join(", ")],
                 ));
             }
             if !colours.tool_changes.is_empty() {
                 if colours.multi_as_single {
-                    note.push_str(&format!(
-                        " Cambia de filamento en {} alturas: se usan tus filamentos 1 a {} de FILAMENTOS (con uno solo sale de un color).",
-                        colours.tool_changes.len(),
-                        colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)
+                    note.push_str(&fill(
+                        tr(" It changes filament at {} heights: your filaments 1 to {} of FILAMENTS are used (with one, it prints in one color)."),
+                        &[&colours.tool_changes.len(), &colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)],
                     ));
                 } else {
-                    note.push_str(" Sus cambios de filamento por altura no se aplican con varios filamentos por objeto.");
+                    note.push_str(tr(" Its filament changes by height do not apply with several filaments per object."));
                 }
             }
             if colours.other > 0 {
-                note.push_str(&format!(" {} cambios de color, pausas o G-code por altura no se imprimen.", colours.other));
+                note.push_str(&fill(tr(" {} color changes, pauses or G-code by height are not printed."), &[&colours.other]));
             }
             if replace {
                 self.st.borrow_mut().height_changes =
@@ -818,9 +829,7 @@ impl App {
         let placed = self.arrange_where(|i| i < from, true);
         let no_room = placed.iter().filter(|p| **p == Placed::NoRoom).count();
         if no_room > 0 {
-            self.set_note(format!(
-                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
-            ));
+            self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&no_room]));
         }
         no_room
     }
@@ -925,7 +934,7 @@ impl App {
             if st.plate_gen != generation || st.objects.len() != count {
                 drop(st);
                 self.ui.set_busy(false);
-                self.set_note("No se acomodó: la placa cambió mientras se acomodaba.".into());
+                self.set_note(tr("Not arranged: the plate changed while arranging.").into());
                 return;
             }
             let mut no_room = 0;
@@ -945,9 +954,7 @@ impl App {
             t.elapsed().as_secs_f64() * 1000.0
         );
         if no_room > 0 {
-            self.set_note(format!(
-                "{no_room} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
-            ));
+            self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&no_room]));
         }
         self.plate_changed();
     }
@@ -979,7 +986,7 @@ impl App {
         if turned > 0 {
             self.plate_changed();
         } else {
-            self.set_note("Ya estaba en la mejor orientación.".into());
+            self.set_note(tr("It was already in the best orientation.").into());
         }
     }
 
@@ -1278,7 +1285,7 @@ impl App {
         self.refresh_slots();
         let cat = self.catalog.borrow();
         let st = self.st.borrow();
-        let see_all = SharedString::from("Ver todos…");
+        let see_all = self.ui.global::<crate::Strings>().get_see_all();
         let names = |i: usize| {
             let mut v: Vec<SharedString> = cat.used[i].iter().map(SharedString::from).collect();
             v.push(see_all.clone());
@@ -1410,8 +1417,8 @@ impl App {
             self.browse_machines(query);
             return;
         }
-        let title = ["Impresoras", "Procesos", "Filamentos"][k];
-        self.ui.set_browse_title(format!("{title}: todos los compatibles").into());
+        let title = [tr("Printers"), tr("Processes"), tr("Filaments")][k];
+        self.ui.set_browse_title(fill(tr("{}: all compatible"), &[&title]).into());
         let machine = self.st.borrow().names[0].clone();
         let cat = self.catalog.borrow();
         let found = cat.browse(KINDS[k], &machine, query);
@@ -1429,7 +1436,7 @@ impl App {
         let path = self.st.borrow().browse_path.clone();
         let q = query.trim().to_lowercase();
         let mut rows: Vec<(String, BrowseRow)> = Vec::new();
-        let mut title = String::from("Impresoras");
+        let mut title = String::from(tr("Printers"));
         if !q.is_empty() {
             for e in entries.iter().filter(|e| e.name.to_lowercase().contains(&q) || e.vendor.to_lowercase().contains(&q)) {
                 rows.push((e.name.clone(), BrowseRow::Pick(e.name.clone())));
@@ -1449,8 +1456,8 @@ impl App {
                     }
                 }
                 [vendor] => {
-                    title = format!("Impresoras › {vendor}");
-                    rows.push(("‹ Atrás".to_owned(), BrowseRow::Back));
+                    title = format!("{} › {vendor}", tr("Printers"));
+                    rows.push((format!("‹ {}", tr("Back")), BrowseRow::Back));
                     let mut models: Vec<String> = Vec::new();
                     for e in entries.iter().filter(|e| e.vendor == *vendor) {
                         if models.last() != Some(&e.model) {
@@ -1462,8 +1469,8 @@ impl App {
                     }
                 }
                 [vendor, model, ..] => {
-                    title = format!("{model}: boquilla");
-                    rows.push(("‹ Atrás".to_owned(), BrowseRow::Back));
+                    title = fill(tr("{}: nozzle"), &[model]);
+                    rows.push((format!("‹ {}", tr("Back")), BrowseRow::Back));
                     for e in entries.iter().filter(|e| e.vendor == *vendor && e.model == *model) {
                         rows.push((e.nozzle.clone(), BrowseRow::Pick(e.name.clone())));
                     }
@@ -1496,7 +1503,7 @@ impl App {
         let result = self.catalog.borrow_mut().import(path);
         let note = match result {
             Ok(report) => self.import_note(&report),
-            Err(e) => format!("No se pudo importar {}: {e}", path.display()),
+            Err(e) => fill(tr("Could not import {}: {}"), &[&path.display(), &e]),
         };
         eprintln!("[nudl-gui] import {}: {note}", path.display());
         self.refresh_profiles();
@@ -1550,7 +1557,7 @@ impl App {
     fn delete_imported(self: &Rc<Self>, name: &str) {
         let k = self.st.borrow().browse_kind;
         if let Err(e) = self.catalog.borrow_mut().delete_imported(KINDS[k], name) {
-            self.set_note(format!("No se pudo borrar {name}: {e}"));
+            self.set_note(fill(tr("Could not delete {}: {}"), &[&name, &e]));
             return;
         }
         if self.st.borrow().names[k] == name {
@@ -1588,7 +1595,7 @@ impl App {
         let k = kind.unwrap_or_else(|| self.st.borrow().browse_kind);
         let old_center = self.bed_center();
         if let Err(e) = self.load_profile(k, name) {
-            self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
+            self.set_note(fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
             self.refresh_profiles();
             return;
         }
@@ -1611,7 +1618,7 @@ impl App {
                 }
             }
             if !switched.is_empty() {
-                self.set_note(format!("Para {name}: {}.", switched.join(" y ")));
+                self.set_note(fill(tr("For {}: {}."), &[&name, &switched.join(tr(" and "))]));
             }
             // A bed of another size (A1 <-> A1 mini): the objects keep their
             // place from the bed's centre.
@@ -1879,7 +1886,7 @@ impl App {
                 self.ui.set_weight_text(format!("{:.1} g", e.grams).into());
                 self.ui.set_changes_text(if e.changes > 0 {
                     let per: Vec<String> = e.slot_grams.iter().map(|(s, g)| format!("{}: {g:.1} g", s + 1)).collect();
-                    format!("{} cambios de filamento · {}", e.changes, per.join(" · ")).into()
+                    fill(tr("{} filament changes · {}"), &[&e.changes, &per.join(" · ")]).into()
                 } else {
                     SharedString::new()
                 });
@@ -1969,7 +1976,8 @@ impl App {
             let text = self.ui.global::<crate::Strings>().get_printer_profile().to_string();
             let note = text.replacen("{}", p.model, 1).replacen("{}", &name, 1);
             let more = self.st.borrow().note.clone();
-            self.set_note(if more.starts_with("Para ") { format!("{note} {more}") } else { note });
+            let for_printer = tr("For {}: {}.").split("{}").next().unwrap_or_default();
+            self.set_note(if more.starts_with(for_printer) { format!("{note} {more}") } else { note });
         }
     }
 
@@ -1993,7 +2001,7 @@ impl App {
         let stem = Path::new(&plate_name(&st.objects))
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("modelo")
+            .unwrap_or("model")
             .to_owned();
         Some((bytes, stem))
     }
@@ -2028,7 +2036,7 @@ impl App {
             .collect();
         rows.extend(st.found.iter().map(|p| PrinterRow {
             name: label(p).into(),
-            detail: format!("{} · en la red, falta el código de acceso", p.ip).into(),
+            detail: fill(tr("{} · on the network, the access code is missing"), &[&p.ip]).into(),
         }));
         self.ui.set_printers(ModelRc::new(VecModel::from(rows)));
         self.ui
@@ -2110,9 +2118,9 @@ impl App {
                             };
                             app.ui.set_send_status(
                                 if seen == 0 {
-                                    "No se encontró ninguna impresora en la red.".to_owned()
+                                    tr("No printer found on the network.").to_owned()
                                 } else {
-                                    format!("{seen} en la red, {new} sin guardar: elegila y poné su código de acceso.")
+                                    fill(tr("{} on the network, {} not saved: pick it and enter its access code."), &[&seen, &new])
                                 }
                                 .into(),
                             );
@@ -2142,7 +2150,7 @@ impl App {
         };
         self.ui.set_send_busy(true);
         self.ui.set_send_progress(0.0);
-        self.ui.set_send_status(format!("Enviando a {}…", p.ip).into());
+        self.ui.set_send_status(fill(tr("Sending to {}…"), &[&p.ip]).into());
         std::thread::spawn(move || {
             let progress = |f: f32| {
                 let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_progress(f)));
@@ -2165,9 +2173,9 @@ impl App {
                                 *q = updated;
                                 printer::store(&st.printers);
                             }
-                            format!("Enviado en {secs:.0} s: la impresión empezó.")
+                            fill(tr("Sent in {} s: the print started."), &[&format!("{secs:.0}")])
                         }
-                        Err(e) => format!("No se pudo enviar: {e}"),
+                        Err(e) => fill(tr("Could not send: {}"), &[&e]),
                     };
                     app.ui.set_send_status(text.into());
                     app.poll_status();
@@ -2180,7 +2188,7 @@ impl App {
     /// a printer that is not in Developer Mode): one click there prints it.
     fn send_connect(&self) {
         let Some((bytes, stem)) = self.current_package() else { return };
-        self.ui.set_send_status("Abriendo Bambu Connect…".into());
+        self.ui.set_send_status(tr("Opening Bambu Connect…").into());
         std::thread::spawn(move || {
             let text = printer::open_in_connect(&bytes, &stem);
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.ui.set_send_status(text.into())));
@@ -2229,7 +2237,7 @@ impl App {
         let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0).min(n - 1);
         let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n - 1);
         self.ui.set_layer_label(
-            format!("Capas {lo}–{hi} de 0–{} · Z {:.2} mm", n - 1, st.layer_z[hi]).into(),
+            fill(tr("Layers {}–{} of 0–{} · Z {} mm"), &[&lo, &hi, &(n - 1), &format!("{:.2}", st.layer_z[hi])]).into(),
         );
     }
 
@@ -2532,8 +2540,11 @@ impl App {
                 save("lite.png");
                 self.ui.set_advanced(true);
                 self.refresh_settings();
+                self.ui.invoke_show_settings();
             }
             1 => {
+                save("settings.png");
+                self.ui.invoke_close_popups();
                 save("advanced.png");
                 self.ui.set_advanced(false);
                 self.refresh_settings();
@@ -2588,7 +2599,7 @@ impl App {
                 // The dialog at its tallest: progress bar and status line.
                 self.ui.set_send_busy(true);
                 self.ui.set_send_progress(0.6);
-                self.ui.set_send_status("Enviando a 192.168.1.10…".into());
+                self.ui.set_send_status(fill(tr("Sending to {}…"), &[&"192.168.1.10"]).into());
                 self.ui.invoke_show_printer();
             }
             7 => {
@@ -2887,7 +2898,7 @@ fn open_file(path: &Path, center: [f64; 2]) -> Result<Opened, String> {
             }
             let text = e.to_string();
             if text.contains("no mesh leaves") || text.ends_with("no triangles") {
-                return Err(format!("{}: no tiene ninguna pieza para cortar.", path.display()));
+                return Err(fill(tr("{}: it has no part to slice."), &[&path.display()]));
             }
             Err(text)
         }
@@ -3112,7 +3123,7 @@ impl App {
         let raw = match self.catalog.borrow().profile(KINDS[2], &name) {
             Ok(r) => r,
             Err(e) => {
-                self.set_note(format!("No se pudo cargar el perfil {name}: {e}"));
+                self.set_note(fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
                 return;
             }
         };

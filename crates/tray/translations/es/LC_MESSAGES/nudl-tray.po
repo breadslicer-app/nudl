@@ -1,0 +1,226 @@
+msgid ""
+msgstr "Language: es\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: crates/tray/ui/strings.slint
+msgid "nudl · bridge running · {{}} · {{}}"
+msgstr "nudl · puente activo · {{}} · {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "1 printer"
+msgstr "1 impresora"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} printers"
+msgstr "{{}} impresoras"
+
+#: crates/tray/ui/strings.slint
+msgid "1 device"
+msgstr "1 dispositivo"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} devices"
+msgstr "{{}} dispositivos"
+
+#: crates/tray/ui/strings.slint
+msgid "Open panel"
+msgstr "Abrir panel"
+
+#: crates/tray/ui/strings.slint
+msgid "Open nudl"
+msgstr "Abrir nudl"
+
+#: crates/tray/ui/strings.slint
+msgid "Start with Windows"
+msgstr "Iniciar con Windows"
+
+#: crates/tray/ui/strings.slint
+msgid "Quit"
+msgstr "Salir"
+
+#: crates/tray/ui/strings.slint
+msgid "Printer bridge"
+msgstr "Puente de impresoras"
+
+#: crates/tray/ui/strings.slint
+msgid "Running"
+msgstr "Activo"
+
+#: crates/tray/ui/strings.slint
+msgid "Close"
+msgstr "Cerrar"
+
+#: crates/tray/ui/strings.slint
+msgid "Pair phone"
+msgstr "Vincular celular"
+
+#: crates/tray/ui/strings.slint
+msgid "Scan with nudl on the phone (Printers → Scan QR) or with the camera"
+msgstr "Escaneá con nudl en el celular (Impresoras → Leer QR) o con la cámara"
+
+#: crates/tray/ui/strings.slint
+msgid "Asking for a code…"
+msgstr "Pidiendo un código…"
+
+#: crates/tray/ui/strings.slint
+msgid "Expires in {{}}"
+msgstr "Vence en {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "Works once"
+msgstr "Sirve una vez"
+
+#: crates/tray/ui/strings.slint
+msgid "Paired: {{}}"
+msgstr "Vinculado: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "Remote access is off: {{}}"
+msgstr "El acceso remoto está apagado: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "Could not ask for a code: {{}}"
+msgstr "No se pudo pedir un código: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "New code"
+msgstr "Código nuevo"
+
+#: crates/tray/ui/strings.slint
+msgid "Printers"
+msgstr "Impresoras"
+
+#: crates/tray/ui/strings.slint
+msgid "None saved (nudl printers add)"
+msgstr "Ninguna guardada (nudl printers add)"
+
+#: crates/tray/ui/strings.slint
+msgid "Remote access"
+msgstr "Acceso remoto"
+
+#: crates/tray/ui/strings.slint
+msgid "Reachable from outside"
+msgstr "Alcanzable desde afuera"
+
+#: crates/tray/ui/strings.slint
+msgid "Not reachable from outside"
+msgstr "No alcanzable desde afuera"
+
+#: crates/tray/ui/strings.slint
+msgid "The relay is not connected: only direct connections on this network"
+msgstr "El relay no está conectado: solo conexiones directas en esta red"
+
+#: crates/tray/ui/strings.slint
+msgid "No relay: only direct connections on this network"
+msgstr "Sin relay: solo conexiones directas en esta red"
+
+#: crates/tray/ui/strings.slint
+msgid "Off"
+msgstr "Apagado"
+
+#: crates/tray/ui/strings.slint
+msgid "Connected now"
+msgstr "Conectados ahora"
+
+#: crates/tray/ui/strings.slint
+msgid "Nobody"
+msgstr "Nadie"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} (this PC)"
+msgstr "{{}} (esta PC)"
+
+#: crates/tray/ui/strings.slint
+msgid "direct"
+msgstr "directo"
+
+#: crates/tray/ui/strings.slint
+msgid "through the relay"
+msgstr "por el relay"
+
+#: crates/tray/ui/strings.slint
+msgid "just now"
+msgstr "recién"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} min ago"
+msgstr "hace {{}} min"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} h ago"
+msgstr "hace {{}} h"
+
+#: crates/tray/ui/strings.slint
+msgid "Paired devices"
+msgstr "Dispositivos vinculados"
+
+#: crates/tray/ui/strings.slint
+msgid "None yet"
+msgstr "Ninguno todavía"
+
+#: crates/tray/ui/strings.slint
+msgid "Paired on {{}}"
+msgstr "Vinculado el {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid " · connected"
+msgstr " · conectado"
+
+#: crates/tray/ui/strings.slint
+msgid "Revoke"
+msgstr "Revocar"
+
+#: crates/tray/ui/strings.slint
+msgid "Revoke {{}}? It can no longer connect."
+msgstr "¿Revocar {{}}? Deja de poder conectarse."
+
+#: crates/tray/ui/strings.slint
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: crates/tray/ui/strings.slint
+msgid "Revoked: {{}}"
+msgstr "Revocado: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "Could not revoke: {{}}"
+msgstr "No se pudo revocar: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "connecting"
+msgstr "conectando"
+
+#: crates/tray/ui/strings.slint
+msgid "offline: {{}}"
+msgstr "sin conexión: {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "ready"
+msgstr "lista"
+
+#: crates/tray/ui/strings.slint
+msgid "preparing"
+msgstr "preparando"
+
+#: crates/tray/ui/strings.slint
+msgid "printing"
+msgstr "imprimiendo"
+
+#: crates/tray/ui/strings.slint
+msgid "paused"
+msgstr "en pausa"
+
+#: crates/tray/ui/strings.slint
+msgid "print failed"
+msgstr "falló la impresión"
+
+#: crates/tray/ui/strings.slint
+msgid "connected"
+msgstr "conectada"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} left"
+msgstr "faltan {{}}"
+
+#: crates/tray/ui/strings.slint
+msgid "{{}} warnings"
+msgstr "{{}} avisos"

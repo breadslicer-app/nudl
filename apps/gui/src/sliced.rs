@@ -40,10 +40,10 @@ pub(crate) fn has_plate_gcode(bytes: &[u8]) -> bool {
 ///
 /// # Errors
 ///
-/// When it is not a package with a plate G-code (in Spanish, for the note).
+/// When it is not a package with a plate G-code (in the interface's language, for the note).
 pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
     let (info, text, mut issues) = nudl_check::package::inspect(&bytes)
-        .map_err(|e| format!("no es un archivo cortado que se pueda imprimir ({e})"))?;
+        .map_err(|e| crate::i18n::fill(crate::i18n::tr("it is not a sliced file that can be printed ({})"), &[&e]))?;
     let analysis = nudl_check::gcode::analyze(&text, info.settings.as_ref());
     issues.extend(analysis.issues.iter().cloned());
     issues.extend(nudl_check::package::cross_check(&info, &analysis));

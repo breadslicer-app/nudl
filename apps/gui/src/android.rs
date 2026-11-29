@@ -81,6 +81,7 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
             export: None,
             sets: Vec::new(),
             pair: None,
+            lang: None,
         },
     )?;
 

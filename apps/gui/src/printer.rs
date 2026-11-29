@@ -13,6 +13,8 @@ use nudl_bridge::protocol::{ErrorCode, Link, PrintOptions, PrintStage, PrinterSt
 use nudl_bridge::{ClientError, LocalClient};
 use nudl_send::{GcodeState, JobOptions, PrinterStore, store};
 
+use crate::i18n::{fill, tr};
+
 /// What the printer does before printing (the send dialog's switches).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Before {
@@ -131,8 +133,8 @@ fn send_via_bridge(
         Err(ClientError::Refused(f)) if f.code == ErrorCode::CheckFailed => {
             let first = f.check.as_ref().and_then(|c| c.issues.iter().find(|i| i.severity == "ERROR"));
             Some(Err(match first {
-                Some(i) => format!("no pasa el chequeo de seguridad ({}): {}", i.code, i.message),
-                None => format!("no pasa el chequeo de seguridad: {}", f.message),
+                Some(i) => fill(tr("it fails the safety check ({}): {}"), &[&i.code, &i.message]),
+                None => fill(tr("it fails the safety check: {}"), &[&f.message]),
             }))
         }
         Err(e) => Some(Err(e.to_string())),
@@ -146,21 +148,21 @@ fn status_via_bridge(printer: &SavedPrinter) -> Option<Result<String, String>> {
     let info = client.printers().ok()?.into_iter().find(|p| p.id == printer.serial)?;
     Some(match (&info.link, &info.state) {
         (Link::Offline { error, .. }, _) => Err(error.clone()),
-        (_, None) => Ok("conectando".to_owned()),
+        (_, None) => Ok(tr("connecting").to_owned()),
         (_, Some(s)) => Ok(bridge_line(s)),
     })
 }
 
 fn bridge_line(s: &PrinterState) -> String {
     let state = match s.gcode_state.to_ascii_uppercase().as_str() {
-        "IDLE" | "FINISH" | "INIT" => "lista",
-        "PREPARE" => "preparando",
-        "RUNNING" => "imprimiendo",
-        "PAUSE" => "en pausa",
-        "FAILED" => "falló la impresión",
-        "SLICING" => "cortando",
-        "OFFLINE" => "desconectada",
-        _ => "conectada",
+        "IDLE" | "FINISH" | "INIT" => tr("ready"),
+        "PREPARE" => tr("preparing"),
+        "RUNNING" => tr("printing"),
+        "PAUSE" => tr("paused"),
+        "FAILED" => tr("print failed"),
+        "SLICING" => tr("slicing"),
+        "OFFLINE" => tr("offline"),
+        _ => tr("connected"),
     };
     line(state, s.is_active(), s.percent, s.remaining_minutes, s.hms.len())
 }
@@ -172,11 +174,11 @@ fn line(state: &str, active: bool, percent: Option<u32>, remaining: Option<u32>,
             line += &format!(" {p}%");
         }
         if let Some(m) = remaining {
-            line += &format!(" · faltan {}h {:02}m", m / 60, m % 60);
+            line += &fill(tr(" · {} left"), &[&format!("{}h {:02}m", m / 60, m % 60)]);
         }
     }
     if warnings > 0 {
-        line += &format!(" · {warnings} aviso(s)");
+        line += &fill(tr(" · {} warning(s)"), &[&warnings]);
     }
     line
 }
@@ -186,11 +188,11 @@ fn line(state: &str, active: bool, percent: Option<u32>, remaining: Option<u32>,
 pub(crate) fn open_in_connect(bytes: &[u8], stem: &str) -> String {
     use nudl_send::connect;
     if !connect::is_installed() {
-        return format!("Bambu Connect no está instalado. Bajalo de {}", connect::DOWNLOAD_URL);
+        return fill(tr("Bambu Connect is not installed. Download it from {}"), &[&connect::DOWNLOAD_URL]);
     }
     match connect::stage(bytes, &format!("{stem}.gcode.3mf")).and_then(|p| connect::open(&p, stem)) {
-        Ok(()) => "Abierto en Bambu Connect: elegí la impresora y tocá Imprimir ahí.".to_owned(),
-        Err(e) => format!("No se pudo abrir Bambu Connect: {e}"),
+        Ok(()) => tr("Opened in Bambu Connect: pick the printer and press Print there.").to_owned(),
+        Err(e) => fill(tr("Could not open Bambu Connect: {}"), &[&e]),
     }
 }
 
@@ -201,14 +203,14 @@ pub(crate) fn status(printer: &SavedPrinter) -> Result<String, String> {
     }
     let s = nudl_send::status(printer, Duration::from_secs(6)).map_err(|e| e.to_string())?;
     let state = match &s.state {
-        GcodeState::Idle | GcodeState::Finish | GcodeState::Init => "lista",
-        GcodeState::Prepare => "preparando",
-        GcodeState::Running => "imprimiendo",
-        GcodeState::Pause => "en pausa",
-        GcodeState::Failed => "falló la impresión",
-        GcodeState::Slicing => "cortando",
-        GcodeState::Offline => "desconectada",
-        GcodeState::Unknown | GcodeState::Other(_) => "conectada",
+        GcodeState::Idle | GcodeState::Finish | GcodeState::Init => tr("ready"),
+        GcodeState::Prepare => tr("preparing"),
+        GcodeState::Running => tr("printing"),
+        GcodeState::Pause => tr("paused"),
+        GcodeState::Failed => tr("print failed"),
+        GcodeState::Slicing => tr("slicing"),
+        GcodeState::Offline => tr("offline"),
+        GcodeState::Unknown | GcodeState::Other(_) => tr("connected"),
     };
     Ok(line(state, s.state.is_active(), s.percent, s.remaining_minutes, s.hms.len()))
 }

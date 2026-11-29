@@ -179,7 +179,7 @@ fn pair(args: &[String]) -> Result<()> {
         .unwrap_or_else(|| nudl_bridge::nudl_dir().join("bridge-pair.png"));
     nudl_bridge::qr::png(&ticket, &png, 8)?;
     out!("{}", nudl_bridge::qr::terminal(&ticket)?);
-    outln!("Scan it with nudl on the phone (Impresoras > Emparejar). Good once, for {} minutes.", ttl / 60);
+    outln!("Scan it with nudl on the phone (Printers → Scan QR). Good once, for {} minutes.", ttl / 60);
     outln!("The same code as an image: {}", png.display());
     if args.iter().any(|a| a == "--no-wait") {
         return Ok(());

@@ -41,7 +41,7 @@ mod panel_ui {
 use panel_ui::{Device, Panel, Row, Strings};
 
 /// How the tray says hello (its own sessions are left out of "Conectados").
-const CLIENT: &str = "nudl-bridge (bandeja)";
+const CLIENT: &str = "nudl-bridge (tray)";
 /// The panel's width, logical pixels (its height follows its content).
 const WIDTH: f32 = 360.0;
 /// Between the panel and the taskbar or the screen's edge, logical pixels.
@@ -159,6 +159,7 @@ struct Texts {
 impl Texts {
     fn load() -> Result<Self, String> {
         let p = Panel::new().map_err(|e| e.to_string())?;
+        select_language();
         let s = p.global::<Strings>();
         Ok(Self {
             tooltip: s.get_tooltip().into(),
@@ -178,6 +179,24 @@ impl Texts {
         let printers = count(s.printers.len(), &self.printers_one, &self.printers_many);
         let devices = count(s.remote_devices(), &self.devices_one, &self.devices_many);
         fill(&fill(&self.tooltip, printers), devices)
+    }
+}
+
+/// The app's language (`language.json` in `%APPDATA%\nudl`, which nudl-gui's
+/// settings write), else English whatever the system's locale. Slint wants a
+/// component made first: [`Texts::load`] calls it, the panels made later keep it.
+fn select_language() {
+    let code = std::env::var_os("APPDATA")
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("nudl").join("language.json")).ok())
+        .and_then(|text| {
+            // {"language":"es"}: the string after the key.
+            let parts: Vec<&str> = text.split('"').collect();
+            let at = parts.iter().position(|p| *p == "language")?;
+            parts.get(at + 2).map(|s| (*s).to_owned())
+        })
+        .unwrap_or_default();
+    if slint::select_bundled_translation(&code).is_err() {
+        let _ = slint::select_bundled_translation("en");
     }
 }
 
@@ -438,14 +457,14 @@ fn menu_action(id: &str) {
     }
 }
 
-/// "Salir": the daemon stops as with `nudl bridge stop`; this thread ends
+/// "Quit": the daemon stops as with `nudl bridge stop`; this thread ends
 /// when it has (the daemon's thread stops the tray).
 fn quit_bridge() {
     close_panel();
     let log = with_state(|s| Arc::clone(&s.log));
     let _ = std::thread::Builder::new().name("nudl-tray-quit".into()).spawn(move || {
         if let Some(l) = &log {
-            l.info("tray: Salir");
+            l.info("tray: Quit");
         }
         let res = LocalClient::connect_local(CLIENT).and_then(|mut c| c.shutdown());
         if let Err(e) = res

@@ -16,6 +16,7 @@ use nudl_model::{ArrangeItem, FillPlan, Object, Placed};
 use slint::SharedString;
 
 use super::{App, Drag, arrange_params, outside, with_app};
+use crate::i18n::{fill, tr};
 use crate::pick;
 
 /// The most copies "Cantidad de copias" makes (Bambu's dialog: 1000).
@@ -101,7 +102,12 @@ impl App {
             (nudl_model::euler_deg(&st.objects[main].placement.rotation)[2], which.len())
         };
         self.ui.set_hint(
-            if n > 1 { format!("{n} objetos · Rotación Z {z:.0}°") } else { format!("Rotación Z {z:.0}°") }.into(),
+            if n > 1 {
+                fill(tr("{} objects · Rotation Z {}°"), &[&n, &format!("{z:.0}")])
+            } else {
+                fill(tr("Rotation Z {}°"), &[&format!("{z:.0}")])
+            }
+            .into(),
         );
         self.refresh_scene();
         self.upload_model();
@@ -318,7 +324,7 @@ impl App {
                         .collect();
                     (items, st.objects.len(), st.objects[sel].placement.position, st.plate_gen)
                 };
-                self.set_note("Llenando la cama…".into());
+                self.set_note(tr("Filling the bed…").into());
                 self.ui.set_busy(true);
                 let params = arrange_params(lo, hi);
                 std::thread::spawn(move || {
@@ -341,7 +347,7 @@ impl App {
             if st.plate_gen != generation || st.objects.len() != count || sel >= count {
                 drop(st);
                 self.ui.set_busy(false);
-                self.set_note("No se llenó la cama: la placa cambió mientras se acomodaba.".into());
+                self.set_note(tr("The bed was not filled: the plate changed while arranging.").into());
                 return;
             }
             let template = st.objects[sel].clone();
@@ -379,9 +385,9 @@ impl App {
             st.multi = false;
         }
         if added == 0 {
-            self.set_note("No entra ninguna copia más en la cama.".into());
+            self.set_note(tr("No more copies fit on the bed.").into());
         } else {
-            self.set_note(format!("Se agregaron {added} copias para llenar la cama."));
+            self.set_note(fill(tr("Added {} copies to fill the bed."), &[&added]));
         }
         self.frame_plate();
         self.plate_changed();

@@ -410,11 +410,11 @@ fn load_image(path: &std::path::Path) -> Option<(Vec<u8>, usize, usize, SharedPi
     Some((gray, w, h, preview))
 }
 
-/// "Elegir imagen…": a picture of the QR, decoded off the UI thread.
+/// "Pick an image…": a picture of the QR, decoded off the UI thread.
 #[cfg(not(target_os = "android"))]
 fn pick_image() {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("Imagen del QR", &["png", "jpg", "jpeg"])
+        .add_filter(crate::i18n::tr("QR image"), &["png", "jpg", "jpeg"])
         .pick_file()
     else {
         return;

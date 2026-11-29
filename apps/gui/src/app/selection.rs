@@ -11,6 +11,7 @@ use nudl_model::{Object, WorldMesh};
 use slint::SharedString;
 
 use super::{App, Drag, State};
+use crate::i18n::{fill, tr};
 use crate::pick;
 
 /// A second tap on the same object within this is a double tap.
@@ -167,7 +168,7 @@ impl App {
             (st.objects[grabbed].placement.position, which.len())
         };
         let hint = if n > 1 {
-            format!("{n} objetos · X {:.1} mm · Y {:.1} mm", pos[0], pos[1])
+            fill(tr("{} objects · X {} mm · Y {} mm"), &[&n, &format!("{:.1}", pos[0]), &format!("{:.1}", pos[1])])
         } else {
             format!("X {:.1} mm · Y {:.1} mm", pos[0], pos[1])
         };

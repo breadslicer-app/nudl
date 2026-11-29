@@ -324,7 +324,7 @@ public class NudlActivity extends NativeActivity {
             return "!" + e.getMessage();
         }
         if (uri == null) {
-            return "!no se pudo crear el archivo en Descargas";
+            return "!could not create the file in Downloads";
         }
         try (InputStream in = new FileInputStream(file);
              OutputStream out = resolver.openOutputStream(uri)) {
@@ -341,7 +341,7 @@ public class NudlActivity extends NativeActivity {
         } catch (Exception ignored) {
             // The name asked for is fine to show.
         }
-        return "Descargas/nudl/" + saved;
+        return "Downloads/nudl/" + saved;
     }
 
     /** Called from Rust: the share sheet for a file in files/share. */

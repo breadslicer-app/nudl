@@ -17,7 +17,7 @@ use slint::{ComponentHandle as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, 
 
 use crate::ui::{MainWindow, PairedDevice, PcPair, Strings};
 
-const CLIENT: &str = "nudl-gui (vincular celular)";
+const CLIENT: &str = "nudl-gui (pair phone)";
 
 struct State {
     window: Weak<MainWindow>,
@@ -238,13 +238,13 @@ pub(crate) fn demo() {
             ui,
             vec![
                 DeviceInfo {
-                    name: "nudl en SM-A546E".into(),
+                    name: "nudl on SM-A546E".into(),
                     key: "a".repeat(64),
                     paired_at: "2026-11-26 14:03:12Z".into(),
                     connected: true,
                 },
                 DeviceInfo {
-                    name: "nudl en Pixel 8".into(),
+                    name: "nudl on Pixel 8".into(),
                     key: "b".repeat(64),
                     paired_at: "2026-11-20 09:12:40Z".into(),
                     connected: false,

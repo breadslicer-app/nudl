@@ -77,7 +77,7 @@ fn lists(vendor: &VendorDir) -> ([Vec<String>; 3], [Vec<String>; 3]) {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MachineEntry {
     /// The vendor as shown ("Bambu Lab", "Creality"); the user's presets
-    /// are under [`MINE`].
+    /// are under [`mine`].
     pub(crate) vendor: String,
     /// The printer model (`printer_model`: "Creality Ender-3 V2").
     pub(crate) model: String,
@@ -88,7 +88,9 @@ pub(crate) struct MachineEntry {
 }
 
 /// The picker's group of the user's own printer presets.
-pub(crate) const MINE: &str = "Mis impresoras";
+pub(crate) fn mine() -> &'static str {
+    crate::i18n::tr("My printers")
+}
 
 /// A vendor folder's name as the picker shows it.
 fn vendor_label(folder: &str) -> String {
@@ -145,7 +147,7 @@ impl Catalog {
     /// Imports the presets in `file` into nudl's preset folder; those that
     /// fit the current machine join the pickers.
     pub(crate) fn import(&mut self, file: &std::path::Path) -> Result<ImportReport, String> {
-        let dir = self.vendor.imported_dir().ok_or("no hay carpeta para los perfiles")?.to_path_buf();
+        let dir = self.vendor.imported_dir().ok_or(crate::i18n::tr("there is no folder for the profiles"))?.to_path_buf();
         let report = nudl_profile::import::import_file(file, &dir, &self.vendor).map_err(|e| e.to_string())?;
         self.reload();
         Ok(report)
@@ -158,7 +160,7 @@ impl Catalog {
 
     /// Deletes the imported preset `name` of `kind`; it leaves the pickers.
     pub(crate) fn delete_imported(&mut self, kind: Kind, name: &str) -> Result<(), String> {
-        let dir = self.vendor.imported_dir().ok_or("no hay carpeta para los perfiles")?.to_path_buf();
+        let dir = self.vendor.imported_dir().ok_or(crate::i18n::tr("there is no folder for the profiles"))?.to_path_buf();
         nudl_profile::import::delete(&dir, kind, name).map_err(|e| e.to_string())?;
         let i = kind_index(kind);
         self.used[i].retain(|n| n != name);
@@ -219,7 +221,7 @@ impl Catalog {
         for name in &self.mine[0] {
             if self.offered_machine(name) {
                 out.push(MachineEntry {
-                    vendor: MINE.to_owned(),
+                    vendor: mine().to_owned(),
                     model: nudl_profile::printer_model_of(&self.system_machine(name)).to_owned(),
                     nozzle: name.clone(),
                     name: name.clone(),
@@ -435,7 +437,7 @@ mod tests {
         assert_eq!(entries.first().map(|e| e.vendor.as_str()), Some("Bambu Lab"));
         let a1 = entries.iter().find(|e| e.name == "Bambu Lab A1 0.4 nozzle").expect("A1");
         assert_eq!((a1.model.as_str(), a1.nozzle.as_str()), ("Bambu Lab A1", "0.4 mm"));
-        if let Some(other) = entries.iter().find(|e| e.vendor != "Bambu Lab" && e.vendor != MINE) {
+        if let Some(other) = entries.iter().find(|e| e.vendor != "Bambu Lab" && e.vendor != mine()) {
             let p = cat.pick_compatible(Kind::Process, &other.name, nudl_profile::bundled::A1_PROCESS);
             let f = cat.pick_compatible(Kind::Filament, &other.name, nudl_profile::bundled::A1_FILAMENT);
             let defaults = nudl_profile::default_profiles(&VendorDir::bundled(), &other.name).expect("defaults");

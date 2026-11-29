@@ -69,11 +69,21 @@ UsedUserAreasWarning=no
 ChangesAssociations=yes
 CloseApplications=force
 RestartApplications=no
+; English whatever the system's language; `/LANG=es` runs it in Spanish.
+LanguageDetectionMethod=none
+ShowLanguageDialog=no
 
 [Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
+en.AssocGroup=Files:
+en.OpenWith=Add nudl to "Open with" for STL and 3MF models
+en.BridgeGroup=nudl daemon:
+en.Bridge=Install the nudl daemon (connects your printers to nudl on the phone; starts with Windows)
+en.TypeStl=STL 3D model
+en.Type3mf=3MF 3D model
 es.AssocGroup=Archivos:
 es.OpenWith=Agregar nudl a "Abrir con" en los modelos STL y 3MF
 es.BridgeGroup=nudl daemon:

@@ -442,7 +442,7 @@ fn load_mesh_objects(path: &Path, center: [f64; 2]) -> Result<Vec<Object>, LoadE
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("modelo")
+        .unwrap_or("model")
         .to_owned();
 
     // Group the leaves by the top-level node they hang from. A file whose

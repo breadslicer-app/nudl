@@ -1,0 +1,1522 @@
+msgid ""
+msgstr "Language: es\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/gui/ui/strings.slint
+msgid "Open model (replaces the plate)"
+msgstr "Abrir modelo (reemplaza la placa)"
+
+#: apps/gui/ui/strings.slint
+msgid "Add model"
+msgstr "Agregar modelo"
+
+#: apps/gui/ui/strings.slint
+msgid "Duplicate"
+msgstr "Duplicar"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete"
+msgstr "Eliminar"
+
+#: apps/gui/ui/strings.slint
+msgid "Arrange"
+msgstr "Acomodar"
+
+#: apps/gui/ui/strings.slint
+msgid "Auto orient"
+msgstr "Auto-orientar"
+
+#: apps/gui/ui/strings.slint
+msgid "Lay on face"
+msgstr "Apoyar sobre una cara"
+
+#: apps/gui/ui/strings.slint
+msgid "Click the face that goes against the bed · Esc cancels"
+msgstr "Hacé clic en la cara que va contra la cama · Esc cancela"
+
+#: apps/gui/ui/strings.slint
+msgid "OBJECTS"
+msgstr "ESCENA"
+
+#: apps/gui/ui/strings.slint
+msgid "Open or drop a model (STL, OBJ or 3MF)."
+msgstr "Abrí o arrastrá un modelo (STL, OBJ o 3MF)."
+
+#: apps/gui/ui/strings.slint
+msgid " outside the bed: arrange or move them."
+msgstr " fuera de la cama: acomodá o movelos."
+
+#: apps/gui/ui/strings.slint
+msgid "MOVE"
+msgstr "MOVER"
+
+#: apps/gui/ui/strings.slint
+msgid "ROTATE"
+msgstr "ROTAR"
+
+#: apps/gui/ui/strings.slint
+msgid "SIZE"
+msgstr "TAMAÑO"
+
+#: apps/gui/ui/strings.slint
+msgid "Center"
+msgstr "Centrar"
+
+#: apps/gui/ui/strings.slint
+msgid "Reset"
+msgstr "Restablecer"
+
+#: apps/gui/ui/strings.slint
+msgid "Width (X)"
+msgstr "Ancho (X)"
+
+#: apps/gui/ui/strings.slint
+msgid "Depth (Y)"
+msgstr "Profundidad (Y)"
+
+#: apps/gui/ui/strings.slint
+msgid "Height (Z)"
+msgstr "Alto (Z)"
+
+#: apps/gui/ui/strings.slint
+msgid "Scale"
+msgstr "Escala"
+
+#: apps/gui/ui/strings.slint
+msgid "Export .gcode.3mf"
+msgstr "Exportar .gcode.3mf"
+
+#: apps/gui/ui/strings.slint
+msgid "Export .gcode"
+msgstr "Exportar .gcode"
+
+#: apps/gui/ui/strings.slint
+msgid "Export"
+msgstr "Exportar"
+
+#: apps/gui/ui/strings.slint
+msgid "Send to printer"
+msgstr "Enviar a la impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "Printer"
+msgstr "Impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "Find on the network"
+msgstr "Buscar en la red"
+
+#: apps/gui/ui/strings.slint
+msgid "Searching…"
+msgstr "Buscando…"
+
+#: apps/gui/ui/strings.slint
+msgid "Sending over LAN is not available in this version yet. You can save your printer and export the .gcode.3mf."
+msgstr "El envío por LAN todavía no está disponible en esta versión. Podés guardar tu impresora y exportar el .gcode.3mf."
+
+#: apps/gui/ui/strings.slint
+msgid "No saved printers."
+msgstr "No hay impresoras guardadas."
+
+#: apps/gui/ui/strings.slint
+msgid "Forget this printer"
+msgstr "Olvidar esta impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "ADD PRINTER"
+msgstr "AGREGAR IMPRESORA"
+
+#: apps/gui/ui/strings.slint
+msgid "Name"
+msgstr "Nombre"
+
+#: apps/gui/ui/strings.slint
+msgid "IP"
+msgstr "IP"
+
+#: apps/gui/ui/strings.slint
+msgid "Serial number"
+msgstr "Número de serie"
+
+#: apps/gui/ui/strings.slint
+msgid "Access code"
+msgstr "Código de acceso"
+
+#: apps/gui/ui/strings.slint
+msgid "On the A1, Settings → WLAN shows the IP and the access code; the serial number is in Settings → Device. \"Send and print\" needs LAN Only mode with Developer Mode; without it, send with Bambu Connect (one click there)."
+msgstr "En el A1: Configuración → WLAN muestra la IP y el código de acceso; el número de serie está en Configuración → Dispositivo. \"Enviar e imprimir\" necesita el modo solo LAN con el modo desarrollador; si no lo usás, mandalo con Bambu Connect (un clic ahí)."
+
+#: apps/gui/ui/strings.slint
+msgid "Save printer"
+msgstr "Guardar impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "Send and print"
+msgstr "Enviar e imprimir"
+
+#: apps/gui/ui/strings.slint
+msgid "Sending only works with Bambu Lab printers. Save the .gcode and open it on your printer (SD card, USB or its web interface)."
+msgstr "Enviar solo funciona con impresoras Bambu Lab. Guardá el .gcode y abrilo en tu impresora (tarjeta SD, USB o su interfaz web)."
+
+#: apps/gui/ui/strings.slint
+msgid "BEFORE PRINTING"
+msgstr "ANTES DE IMPRIMIR"
+
+#: apps/gui/ui/strings.slint
+msgid "Bed leveling"
+msgstr "Nivelar la cama"
+
+#: apps/gui/ui/strings.slint
+msgid "Flow dynamics calibration (new filament; turns off after sending)"
+msgstr "Calibrar flujo dinámico (filamento nuevo; se apaga al enviar)"
+
+#: apps/gui/ui/strings.slint
+msgid "Vibration calibration"
+msgstr "Calibrar vibración"
+
+#: apps/gui/ui/strings.slint
+msgid "Timelapse"
+msgstr "Timelapse"
+
+#: apps/gui/ui/strings.slint
+msgid "Send with Bambu Connect"
+msgstr "Enviar con Bambu Connect"
+
+#: apps/gui/ui/strings.slint
+msgid "coming soon"
+msgstr "próximamente"
+
+#: apps/gui/ui/strings.slint
+msgid "Process"
+msgstr "Proceso"
+
+#: apps/gui/ui/strings.slint
+msgid "Filament"
+msgstr "Filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "Plate"
+msgstr "Placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Textured PEI Plate"
+msgstr "PEI texturizada"
+
+#: apps/gui/ui/strings.slint
+msgid "Smooth PEI Plate"
+msgstr "PEI lisa"
+
+#: apps/gui/ui/strings.slint
+msgid "Cool Plate"
+msgstr "Cool Plate"
+
+#: apps/gui/ui/strings.slint
+msgid "Engineering Plate"
+msgstr "Engineering"
+
+#: apps/gui/ui/strings.slint
+msgid "See all…"
+msgstr "Ver todos…"
+
+#: apps/gui/ui/strings.slint
+msgid "All compatible profiles"
+msgstr "Todos los perfiles compatibles"
+
+#: apps/gui/ui/strings.slint
+msgid "Search…"
+msgstr "Buscar…"
+
+#: apps/gui/ui/strings.slint
+msgid "The printer's plate"
+msgstr "Cama de la impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "Import profiles…"
+msgstr "Importar perfiles…"
+
+#: apps/gui/ui/strings.slint
+msgid "Your profiles"
+msgstr "Perfiles propios"
+
+#: apps/gui/ui/strings.slint
+msgid ".json, .bbscfg, .bbsflmt or .zip from Bambu Studio"
+msgstr ".json, .bbscfg, .bbsflmt o .zip de Bambu Studio"
+
+#: apps/gui/ui/strings.slint
+msgid "Imported: {{}}."
+msgstr "Importados: {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "No profile was imported."
+msgstr "No se importó ningún perfil."
+
+#: apps/gui/ui/strings.slint
+msgid "printer"
+msgstr "impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "printers"
+msgstr "impresoras"
+
+#: apps/gui/ui/strings.slint
+msgid "process"
+msgstr "proceso"
+
+#: apps/gui/ui/strings.slint
+msgid "processes"
+msgstr "procesos"
+
+#: apps/gui/ui/strings.slint
+msgid "filament"
+msgstr "filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "filaments"
+msgstr "filamentos"
+
+#: apps/gui/ui/strings.slint
+msgid "They are for printers nudl doesn't offer yet, so they don't show: {{}}."
+msgstr "Son para impresoras que nudl todavía no ofrece, no aparecen: {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "Not imported: {{}}."
+msgstr "No se importaron: {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "not a profile"
+msgstr "no es un perfil"
+
+#: apps/gui/ui/strings.slint
+msgid "already a Bambu profile"
+msgstr "ya es un perfil de Bambu"
+
+#: apps/gui/ui/strings.slint
+msgid "its name can't be a file name"
+msgstr "su nombre no sirve como nombre de archivo"
+
+#: apps/gui/ui/strings.slint
+msgid "inherits “{{}}”, which is not one of Bambu's profiles"
+msgstr "hereda «{{}}», que no está entre los perfiles de Bambu"
+
+#: apps/gui/ui/strings.slint
+msgid "Deleted {{}}."
+msgstr "Se borró {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "PRINT"
+msgstr "IMPRESIÓN"
+
+#: apps/gui/ui/strings.slint
+msgid "SETTINGS"
+msgstr "AJUSTES"
+
+#: apps/gui/ui/strings.slint
+msgid "RESULT"
+msgstr "RESULTADO"
+
+#: apps/gui/ui/strings.slint
+msgid "Lite"
+msgstr "Lite"
+
+#: apps/gui/ui/strings.slint
+msgid "Advanced"
+msgstr "Avanzado"
+
+#: apps/gui/ui/strings.slint
+msgid "Supports"
+msgstr "Soportes"
+
+#: apps/gui/ui/strings.slint
+msgid "It has painted supports (enforce and block): they apply as in Bambu Studio."
+msgstr "Tiene soportes pintados (forzar y bloquear): se aplican como en Bambu Studio."
+
+#: apps/gui/ui/strings.slint
+msgid "The model has painted support enforcers, but supports are off: turn them on to print them."
+msgstr "El modelo tiene soportes forzados pintados, pero los soportes están apagados: activalos para imprimirlos."
+
+#: apps/gui/ui/strings.slint
+msgid "SLICED FILE"
+msgstr "ARCHIVO YA CORTADO"
+
+#: apps/gui/ui/strings.slint
+msgid "This is sliced for the {{}} and the printer is a {{}}: pick the {{}} profile and slice it again."
+msgstr "Esto está cortado para la {{}} y la impresora es una {{}}: elegí el perfil de la {{}} y cortalo de nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "The printer is a {{}}: profile {{}}."
+msgstr "La impresora es una {{}}: perfil {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "Sliced file: it is sent as it is, without slicing again. Its settings can't be changed; open a model to slice again."
+msgstr "Archivo ya cortado: se envía tal cual, sin volver a cortar. Sus ajustes no se pueden cambiar; abrí un modelo para cortar de nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "The model has support enforcer volumes, but supports are off: turn them on to print them."
+msgstr "El modelo tiene volúmenes de forzar soporte, pero los soportes están apagados: activalos para imprimirlos."
+
+#: apps/gui/ui/strings.slint
+msgid "It has Bambu modifiers or volumes (shown translucent): they apply as in Bambu Studio."
+msgstr "Tiene modificadores o volúmenes de Bambu (se ven translúcidos): se aplican como en Bambu Studio."
+
+#: apps/gui/ui/strings.slint
+msgid "Manual supports: paint where you want them (L opens the brush). Without painted support enforcers no support is printed."
+msgstr "Soportes manuales: pintá dónde los querés (L abre el pincel). Sin soporte forzado pintado no se imprime ningún soporte."
+
+#: apps/gui/ui/strings.slint
+msgid "Support painting"
+msgstr "Pintar soportes"
+
+#: apps/gui/ui/strings.slint
+msgid "SUPPORT PAINTING"
+msgstr "PINTAR SOPORTES"
+
+#: apps/gui/ui/strings.slint
+msgid "Exit painting"
+msgstr "Salir del pincel"
+
+#: apps/gui/ui/strings.slint
+msgid "Enforce supports"
+msgstr "Forzar soporte"
+
+#: apps/gui/ui/strings.slint
+msgid "Block supports"
+msgstr "Bloquear soporte"
+
+#: apps/gui/ui/strings.slint
+msgid "Tool"
+msgstr "Herramienta"
+
+#: apps/gui/ui/strings.slint
+msgid "Circle"
+msgstr "Círculo"
+
+#: apps/gui/ui/strings.slint
+msgid "Sphere"
+msgstr "Esfera"
+
+#: apps/gui/ui/strings.slint
+msgid "Fill"
+msgstr "Relleno"
+
+#: apps/gui/ui/strings.slint
+msgid "Cursor size"
+msgstr "Tamaño del pincel"
+
+#: apps/gui/ui/strings.slint
+msgid "Smart fill angle"
+msgstr "Ángulo del relleno"
+
+#: apps/gui/ui/strings.slint
+msgid "Highlight overhang areas"
+msgstr "Resaltar voladizos"
+
+#: apps/gui/ui/strings.slint
+msgid "On overhangs only"
+msgstr "Pintar solo en voladizos"
+
+#: apps/gui/ui/strings.slint
+msgid "Erase all"
+msgstr "Borrar todo"
+
+#: apps/gui/ui/strings.slint
+msgid "Undo (Ctrl+Z)"
+msgstr "Deshacer (Ctrl+Z)"
+
+#: apps/gui/ui/strings.slint
+msgid "Redo (Ctrl+Y)"
+msgstr "Rehacer (Ctrl+Y)"
+
+#: apps/gui/ui/strings.slint
+msgid "Left: enforce · Right: block · Shift + drag: erase · Alt + wheel: size · C, S, F: circle, sphere, fill."
+msgstr "Izquierdo: forzar · Derecho: bloquear · Shift + arrastrar: borrar · Alt + rueda: tamaño · C, S, F: círculo, esfera, relleno."
+
+#: apps/gui/ui/strings.slint
+msgid "Support painting · Left: enforce · Right: block · Shift: erase · Alt+wheel: size · Ctrl+Z / Ctrl+Y · Esc: exit"
+msgstr "Pintar soportes · Izquierdo: forzar · Derecho: bloquear · Shift: borrar · Alt+rueda: tamaño · Ctrl+Z / Ctrl+Y · Esc: salir"
+
+#: apps/gui/ui/strings.slint
+msgid "Save project (.3mf)"
+msgstr "Guardar proyecto (.3mf)"
+
+#: apps/gui/ui/strings.slint
+msgid "3MF project"
+msgstr "Proyecto 3MF"
+
+#: apps/gui/ui/strings.slint
+msgid "Project saved (with the painted supports) to "
+msgstr "Proyecto guardado (con los soportes pintados) en "
+
+#: apps/gui/ui/strings.slint
+msgid "Could not save the project: "
+msgstr "No se pudo guardar el proyecto: "
+
+#: apps/gui/ui/strings.slint
+msgid "FILAMENTS"
+msgstr "FILAMENTOS"
+
+#: apps/gui/ui/strings.slint
+msgid "Add filament"
+msgstr "Agregar filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "Remove this filament"
+msgstr "Quitar este filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "Filament color"
+msgstr "Color del filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "Line type"
+msgstr "Función"
+
+#: apps/gui/ui/strings.slint
+msgid "Brim"
+msgstr "Brim"
+
+#: apps/gui/ui/strings.slint
+msgid "Auto"
+msgstr "Automático"
+
+#: apps/gui/ui/strings.slint
+msgid "No brim"
+msgstr "Sin brim"
+
+#: apps/gui/ui/strings.slint
+msgid "Outer brim only"
+msgstr "Exterior"
+
+#: apps/gui/ui/strings.slint
+msgid "Inner brim only"
+msgstr "Interior"
+
+#: apps/gui/ui/strings.slint
+msgid "Outer and inner brim"
+msgstr "Ambos"
+
+#: apps/gui/ui/strings.slint
+msgid "Grid"
+msgstr "Rejilla (grid)"
+
+#: apps/gui/ui/strings.slint
+msgid "Rectilinear"
+msgstr "Rectilíneo"
+
+#: apps/gui/ui/strings.slint
+msgid "Zig Zag"
+msgstr "Zigzag"
+
+#: apps/gui/ui/strings.slint
+msgid "Aligned Rectilinear"
+msgstr "Rectilíneo alineado"
+
+#: apps/gui/ui/strings.slint
+msgid "Line"
+msgstr "Líneas"
+
+#: apps/gui/ui/strings.slint
+msgid "Triangles"
+msgstr "Triángulos"
+
+#: apps/gui/ui/strings.slint
+msgid "Tri-hexagon"
+msgstr "Tri-hexágono"
+
+#: apps/gui/ui/strings.slint
+msgid "Cubic"
+msgstr "Cúbico"
+
+#: apps/gui/ui/strings.slint
+msgid "2D Lattice"
+msgstr "Retícula 2D"
+
+#: apps/gui/ui/strings.slint
+msgid "Gyroid"
+msgstr "Giroide"
+
+#: apps/gui/ui/strings.slint
+msgid "Honeycomb"
+msgstr "Panal"
+
+#: apps/gui/ui/strings.slint
+msgid "Concentric"
+msgstr "Concéntrico"
+
+#: apps/gui/ui/strings.slint
+msgid "Zonal (nudl)"
+msgstr "Zonal (nudl)"
+
+#: apps/gui/ui/strings.slint
+msgid "Infill"
+msgstr "Relleno"
+
+#: apps/gui/ui/strings.slint
+msgid "Wall loops"
+msgstr "Paredes"
+
+#: apps/gui/ui/strings.slint
+msgid "Top shell layers"
+msgstr "Capas sólidas arriba"
+
+#: apps/gui/ui/strings.slint
+msgid "Bottom shell layers"
+msgstr "Capas sólidas abajo"
+
+#: apps/gui/ui/strings.slint
+msgid " advanced settings changed"
+msgstr " ajustes avanzados cambiados"
+
+#: apps/gui/ui/strings.slint
+msgid "Search settings…"
+msgstr "Buscar ajuste…"
+
+#: apps/gui/ui/strings.slint
+msgid "Reset to the profile's value"
+msgstr "Volver al valor del perfil"
+
+#: apps/gui/ui/strings.slint
+msgid "Model"
+msgstr "Modelo"
+
+#: apps/gui/ui/strings.slint
+msgid "Toolpaths"
+msgstr "Recorridos"
+
+#: apps/gui/ui/strings.slint
+msgid "From layer"
+msgstr "Desde capa"
+
+#: apps/gui/ui/strings.slint
+msgid "time"
+msgstr "tiempo"
+
+#: apps/gui/ui/strings.slint
+msgid "layers"
+msgstr "capas"
+
+#: apps/gui/ui/strings.slint
+msgid "OK to print"
+msgstr "OK para imprimir"
+
+#: apps/gui/ui/strings.slint
+msgid "DO NOT print"
+msgstr "NO imprimir"
+
+#: apps/gui/ui/strings.slint
+msgid "Slicing…"
+msgstr "Cortando…"
+
+#: apps/gui/ui/strings.slint
+msgid "Not sliced"
+msgstr "Sin cortar"
+
+#: apps/gui/ui/strings.slint
+msgid "Open or drop a 3D model here (STL, OBJ or 3MF)"
+msgstr "Abrí o arrastrá acá un modelo 3D (STL, OBJ o 3MF)"
+
+#: apps/gui/ui/strings.slint
+msgid "Open a model to start."
+msgstr "Abrí un modelo para empezar."
+
+#: apps/gui/ui/strings.slint
+msgid "Drag an object to move it · Left: rotate the view · Middle/right: pan · Wheel: zoom · Del: delete · Ctrl+D: duplicate · Ctrl+A: all"
+msgstr "Arrastrá un objeto para moverlo · Izquierdo: girar la vista · Medio/derecho: desplazar · Rueda: zoom · Supr: borrar · Ctrl+D: duplicar · Ctrl+A: todos"
+
+#: apps/gui/ui/strings.slint
+msgid "Drag the layer slider (or use the wheel over it) to check the slice."
+msgstr "Arrastrá la regla de capas (o usá la rueda sobre ella) para revisar el corte."
+
+#: apps/gui/ui/strings.slint
+msgid "Open"
+msgstr "Abrir"
+
+#: apps/gui/ui/strings.slint
+msgid "Open the sample"
+msgstr "Abrir el ejemplo"
+
+#: apps/gui/ui/strings.slint
+msgid "Tap Open to pick a 3D model (STL, OBJ or 3MF), or share one to nudl from another app."
+msgstr "Tocá Abrir para elegir un modelo 3D (STL, OBJ o 3MF), o compartilo a nudl desde otra app."
+
+#: apps/gui/ui/strings.slint
+msgid "Settings"
+msgstr "Ajustes"
+
+#: apps/gui/ui/strings.slint
+msgid "Profiles"
+msgstr "Perfiles"
+
+#: apps/gui/ui/strings.slint
+msgid "Printers"
+msgstr "Impresoras"
+
+#: apps/gui/ui/strings.slint
+msgid "Save"
+msgstr "Guardar"
+
+#: apps/gui/ui/strings.slint
+msgid "Share"
+msgstr "Compartir"
+
+#: apps/gui/ui/strings.slint
+msgid "FRONT"
+msgstr "FRENTE"
+
+#: apps/gui/ui/strings.slint
+msgid "Adjust"
+msgstr "Ajustar"
+
+#: apps/gui/ui/strings.slint
+msgid "Fill bed"
+msgstr "Llenar"
+
+#: apps/gui/ui/strings.slint
+msgid "All"
+msgstr "Todos"
+
+#: apps/gui/ui/strings.slint
+msgid "Move"
+msgstr "Mover"
+
+#: apps/gui/ui/strings.slint
+msgid "Tap objects to add or remove them · tap outside to finish"
+msgstr "Tocá objetos para sumar o sacar · tocá afuera para terminar"
+
+#: apps/gui/ui/strings.slint
+msgid " objects"
+msgstr " objetos"
+
+#: apps/gui/ui/strings.slint
+msgid "Fill bed with copies"
+msgstr "Llenar la cama"
+
+#: apps/gui/ui/strings.slint
+msgid "Number of copies"
+msgstr "Cantidad de copias"
+
+#: apps/gui/ui/strings.slint
+msgid "Position X"
+msgstr "Posición X"
+
+#: apps/gui/ui/strings.slint
+msgid "Position Y"
+msgstr "Posición Y"
+
+#: apps/gui/ui/strings.slint
+msgid "Rotation Z"
+msgstr "Rotación Z"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete all"
+msgstr "Borrar todo"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete every object on the plate?"
+msgstr "¿Borrar todos los objetos de la placa?"
+
+#: apps/gui/ui/strings.slint
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: apps/gui/ui/strings.slint
+msgid "Tap the face that goes against the bed"
+msgstr "Tocá la cara que va contra la cama"
+
+#: apps/gui/ui/strings.slint
+msgid "Settings · Profiles · Printers"
+msgstr "Ajustes · Perfiles · Impresoras"
+
+#: apps/gui/ui/strings.slint
+msgid "Pair this phone with your PC"
+msgstr "Vinculá el celular con tu PC"
+
+#: apps/gui/ui/strings.slint
+msgid "nudl on your PC has the printers: from here you see them, send them what you sliced and watch the camera, also away from home. On the PC open nudl → Printer → Pair phone (or run nudl bridge pair) and tap Scan QR (the phone's camera works too)."
+msgstr "nudl en tu PC tiene las impresoras: desde acá las ves, les mandás lo que cortaste y mirás la cámara, también fuera de casa. En la PC abrí nudl → Impresora → Vincular celular (o corré nudl bridge pair) y tocá Leer QR (también sirve la cámara del celular)."
+
+#: apps/gui/ui/strings.slint
+msgid "Or paste the code (nudl://pair?…)"
+msgstr "O pegá el código (nudl://pair?…)"
+
+#: apps/gui/ui/strings.slint
+msgid "Pair"
+msgstr "Vincular"
+
+#: apps/gui/ui/strings.slint
+msgid "Pairing…"
+msgstr "Vinculando…"
+
+#: apps/gui/ui/strings.slint
+msgid "That is not a nudl code: copy the whole text, it starts with nudl://pair."
+msgstr "Eso no es un código de nudl: copiá el texto entero, empieza con nudl://pair."
+
+#: apps/gui/ui/strings.slint
+msgid "The code is from another nudl version: update the phone's app or the PC's."
+msgstr "El código es de otra versión de nudl: actualizá la app del celular o la de la PC."
+
+#: apps/gui/ui/strings.slint
+msgid "The code expired (it lasts 10 minutes): show a new one on the PC and scan it again."
+msgstr "El código venció (dura 10 minutos): mostrá uno nuevo en la PC y escanealo otra vez."
+
+#: apps/gui/ui/strings.slint
+msgid "That code was already used or the PC no longer offers it: show a new one on the PC."
+msgstr "Ese código ya se usó o la PC ya no lo ofrece: mostrá uno nuevo en la PC."
+
+#: apps/gui/ui/strings.slint
+msgid "The code is not right: scan the QR the PC shows again."
+msgstr "El código no es correcto: escaneá de nuevo el QR que muestra la PC."
+
+#: apps/gui/ui/strings.slint
+msgid "The PC no longer knows this phone (it was unpaired there): pair it again."
+msgstr "La PC ya no reconoce este celular (lo desvincularon allá): vinculalo de nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "Could not reach the PC: is it on, with nudl's bridge running? ({{}})"
+msgstr "No se pudo llegar a la PC: ¿está prendida y con el puente de nudl andando? ({{}})"
+
+#: apps/gui/ui/strings.slint
+msgid "Unpair"
+msgstr "Desvincular"
+
+#: apps/gui/ui/strings.slint
+msgid "Unpair this phone from the PC? To use it again you will have to scan a new code."
+msgstr "¿Desvincular este celular de la PC? Para volver a usarla vas a tener que escanear un código nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "Scan QR"
+msgstr "Leer QR"
+
+#: apps/gui/ui/strings.slint
+msgid "Scan QR: pair again or another PC"
+msgstr "Leer QR: vincular de nuevo u otra PC"
+
+#: apps/gui/ui/strings.slint
+msgid "Point at the QR nudl shows on your PC"
+msgstr "Apuntá al QR que muestra nudl en tu PC"
+
+#: apps/gui/ui/strings.slint
+msgid "Opening the camera…"
+msgstr "Abriendo la cámara…"
+
+#: apps/gui/ui/strings.slint
+msgid "That QR is not nudl's: point at the one the PC shows in Pair phone."
+msgstr "Ese QR no es de nudl: apuntá al que muestra la PC en Vincular celular."
+
+#: apps/gui/ui/strings.slint
+msgid "nudl needs the camera to read the QR. Allow it in the app's settings (Permissions → Camera), or close this and paste the code."
+msgstr "nudl necesita la cámara para leer el QR. Permitila en los ajustes de la app (Permisos → Cámara), o cerrá esto y pegá el código."
+
+#: apps/gui/ui/strings.slint
+msgid "Open settings"
+msgstr "Abrir ajustes"
+
+#: apps/gui/ui/strings.slint
+msgid "Try again"
+msgstr "Probar de nuevo"
+
+#: apps/gui/ui/strings.slint
+msgid "This phone has no camera nudl can use: close this and paste the code."
+msgstr "Este celular no tiene una cámara que nudl pueda usar: cerrá esto y pegá el código."
+
+#: apps/gui/ui/strings.slint
+msgid "Could not open the camera: close the apps using it and try again."
+msgstr "No se pudo abrir la cámara: cerrá las apps que la estén usando y probá de nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "The PC has no camera: pick an image of the QR (PNG or JPG)."
+msgstr "En la PC no hay cámara: elegí una imagen del QR (PNG o JPG)."
+
+#: apps/gui/ui/strings.slint
+msgid "Pick an image…"
+msgstr "Elegir imagen…"
+
+#: apps/gui/ui/strings.slint
+msgid "No QR found in that image."
+msgstr "No se encontró un QR en esa imagen."
+
+#: apps/gui/ui/strings.slint
+msgid "Connecting to the PC…"
+msgstr "Conectando con la PC…"
+
+#: apps/gui/ui/strings.slint
+msgid "Direct"
+msgstr "Directo"
+
+#: apps/gui/ui/strings.slint
+msgid "Through the relay"
+msgstr "Por el relevo"
+
+#: apps/gui/ui/strings.slint
+msgid "{{}} · {{}} ms"
+msgstr "{{}} · {{}} ms"
+
+#: apps/gui/ui/strings.slint
+msgid "No connection to the PC · retrying in {{}} s"
+msgstr "Sin conexión con la PC · reintento en {{}} s"
+
+#: apps/gui/ui/strings.slint
+msgid "Retry"
+msgstr "Reintentar"
+
+#: apps/gui/ui/strings.slint
+msgid "Your PC has no saved printers: add one in nudl on the PC (Printer → Add printer)."
+msgstr "Tu PC no tiene impresoras guardadas: agregala en nudl de la PC (Impresora → Agregar impresora)."
+
+#: apps/gui/ui/strings.slint
+msgid "Connecting to the printer…"
+msgstr "Conectando con la impresora…"
+
+#: apps/gui/ui/strings.slint
+msgid "The PC can't reach the printer"
+msgstr "La PC no llega a la impresora"
+
+#: apps/gui/ui/strings.slint
+msgid "Ready"
+msgstr "Lista"
+
+#: apps/gui/ui/strings.slint
+msgid "Finished printing"
+msgstr "Terminó de imprimir"
+
+#: apps/gui/ui/strings.slint
+msgid "Preparing"
+msgstr "Preparando"
+
+#: apps/gui/ui/strings.slint
+msgid "Printing"
+msgstr "Imprimiendo"
+
+#: apps/gui/ui/strings.slint
+msgid "Paused"
+msgstr "En pausa"
+
+#: apps/gui/ui/strings.slint
+msgid "Print failed"
+msgstr "Falló la impresión"
+
+#: apps/gui/ui/strings.slint
+msgid "Slicing"
+msgstr "Cortando"
+
+#: apps/gui/ui/strings.slint
+msgid "Connected"
+msgstr "Conectada"
+
+#: apps/gui/ui/strings.slint
+msgid "{{}} left"
+msgstr "faltan {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Layer {{}} of {{}}"
+msgstr "Capa {{}} de {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Nozzle"
+msgstr "Boquilla"
+
+#: apps/gui/ui/strings.slint
+msgid "Bed"
+msgstr "Cama"
+
+#: apps/gui/ui/strings.slint
+msgid "Print error {{}}"
+msgstr "Error de impresión {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "HMS warning {{}}"
+msgstr "Aviso HMS {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Send the sliced plate"
+msgstr "Enviar lo cortado"
+
+#: apps/gui/ui/strings.slint
+msgid "Flow dynamics calibration"
+msgstr "Calibrar flujo dinámico"
+
+#: apps/gui/ui/strings.slint
+msgid "Flow dynamics calibration is for a new filament: it turns itself off after sending."
+msgstr "Calibrar el flujo dinámico es para un filamento nuevo: se apaga solo después de enviar."
+
+#: apps/gui/ui/strings.slint
+msgid "Slice a model first (Settings and Profiles tabs)."
+msgstr "Cortá un modelo primero (pestañas Ajustes y Perfiles)."
+
+#: apps/gui/ui/strings.slint
+msgid "The printer is printing: wait until it finishes."
+msgstr "La impresora está imprimiendo: esperá a que termine."
+
+#: apps/gui/ui/strings.slint
+msgid "Uploading to the PC…"
+msgstr "Subiendo a la PC…"
+
+#: apps/gui/ui/strings.slint
+msgid "The PC is checking the file…"
+msgstr "La PC revisa el archivo…"
+
+#: apps/gui/ui/strings.slint
+msgid "Passing it to the printer…"
+msgstr "Pasando a la impresora…"
+
+#: apps/gui/ui/strings.slint
+msgid "Waiting for the printer to start…"
+msgstr "Esperando que la impresora arranque…"
+
+#: apps/gui/ui/strings.slint
+msgid "Sent: the print started."
+msgstr "Enviado: la impresión empezó."
+
+#: apps/gui/ui/strings.slint
+msgid "Sent: the printer accepted the job."
+msgstr "Enviado: la impresora aceptó el trabajo."
+
+#: apps/gui/ui/strings.slint
+msgid "Sent, but the printer did not confirm: check it (is it in Developer Mode?)."
+msgstr "Enviado, pero la impresora no confirmó: mirala (¿está en modo desarrollador?)."
+
+#: apps/gui/ui/strings.slint
+msgid "Not sent: it fails the safety check ({{}})."
+msgstr "No se envió: no pasa el chequeo de seguridad ({{}})."
+
+#: apps/gui/ui/strings.slint
+msgid "Could not send: {{}}"
+msgstr "No se pudo enviar: {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Pause"
+msgstr "Pausar"
+
+#: apps/gui/ui/strings.slint
+msgid "Resume"
+msgstr "Reanudar"
+
+#: apps/gui/ui/strings.slint
+msgid "Stop"
+msgstr "Detener"
+
+#: apps/gui/ui/strings.slint
+msgid "Stop the print? It can't be resumed: it has to start over."
+msgstr "¿Detener la impresión? No se puede retomar: hay que empezarla de nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "Speed"
+msgstr "Velocidad"
+
+#: apps/gui/ui/strings.slint
+msgid "Change the speed"
+msgstr "Cambiar la velocidad"
+
+#: apps/gui/ui/strings.slint
+msgid "Silent"
+msgstr "Silenciosa"
+
+#: apps/gui/ui/strings.slint
+msgid "Standard"
+msgstr "Estándar"
+
+#: apps/gui/ui/strings.slint
+msgid "Sport"
+msgstr "Deportiva"
+
+#: apps/gui/ui/strings.slint
+msgid "Ludicrous"
+msgstr "Ludicrous"
+
+#: apps/gui/ui/strings.slint
+msgid "Light"
+msgstr "Luz"
+
+#: apps/gui/ui/strings.slint
+msgid "Turn on"
+msgstr "Prender"
+
+#: apps/gui/ui/strings.slint
+msgid "Turn off"
+msgstr "Apagar"
+
+#: apps/gui/ui/strings.slint
+msgid "Pause sent."
+msgstr "Pausa enviada."
+
+#: apps/gui/ui/strings.slint
+msgid "Resume sent."
+msgstr "Reanudar enviado."
+
+#: apps/gui/ui/strings.slint
+msgid "Stop sent."
+msgstr "Detener enviado."
+
+#: apps/gui/ui/strings.slint
+msgid "Speed sent."
+msgstr "Velocidad enviada."
+
+#: apps/gui/ui/strings.slint
+msgid "Light sent."
+msgstr "Luz enviada."
+
+#: apps/gui/ui/strings.slint
+msgid "It did not work: {{}}"
+msgstr "No se pudo: {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Camera"
+msgstr "Cámara"
+
+#: apps/gui/ui/strings.slint
+msgid "Waiting for the image…"
+msgstr "Esperando la imagen…"
+
+#: apps/gui/ui/strings.slint
+msgid "Through the relay: up to {{}} frames per second."
+msgstr "Por el relevo: hasta {{}} cuadros por segundo."
+
+#: apps/gui/ui/strings.slint
+msgid "The camera stopped: {{}}"
+msgstr "La cámara se cortó: {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Files on the SD card"
+msgstr "Archivos de la tarjeta"
+
+#: apps/gui/ui/strings.slint
+msgid "See files"
+msgstr "Ver archivos"
+
+#: apps/gui/ui/strings.slint
+msgid "Refresh"
+msgstr "Actualizar"
+
+#: apps/gui/ui/strings.slint
+msgid "The SD card has no files."
+msgstr "La tarjeta no tiene archivos."
+
+#: apps/gui/ui/strings.slint
+msgid "Could not read the SD card: {{}}"
+msgstr "No se pudo leer la tarjeta: {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "Print"
+msgstr "Imprimir"
+
+#: apps/gui/ui/strings.slint
+msgid "Print this file from the SD card? It uses the Before printing settings."
+msgstr "¿Imprimir este archivo de la tarjeta? Usa los ajustes de Antes de imprimir."
+
+#: apps/gui/ui/strings.slint
+msgid "Delete this file from the SD card? This can't be undone."
+msgstr "¿Borrar este archivo de la tarjeta? No se puede deshacer."
+
+#: apps/gui/ui/strings.slint
+msgid "Print requested."
+msgstr "Impresión pedida."
+
+#: apps/gui/ui/strings.slint
+msgid "File deleted."
+msgstr "Archivo borrado."
+
+#: apps/gui/ui/strings.slint
+msgid "Pair phone"
+msgstr "Vincular celular"
+
+#: apps/gui/ui/strings.slint
+msgid "Pair a phone"
+msgstr "Vincular un celular"
+
+#: apps/gui/ui/strings.slint
+msgid "Scan this code with the phone's camera (with nudl installed): it works once. Then the phone sees these printers from anywhere."
+msgstr "Escaneá este código con la cámara del celular (con nudl instalado): sirve una vez. Después el celular ve estas impresoras desde cualquier lugar."
+
+#: apps/gui/ui/strings.slint
+msgid "Asking the bridge for a code…"
+msgstr "Pidiendo un código al puente…"
+
+#: apps/gui/ui/strings.slint
+msgid "Expires in {{}}"
+msgstr "Vence en {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "The code expired."
+msgstr "El código venció."
+
+#: apps/gui/ui/strings.slint
+msgid "New code"
+msgstr "Código nuevo"
+
+#: apps/gui/ui/strings.slint
+msgid "Paired: {{}}."
+msgstr "Vinculado: {{}}."
+
+#: apps/gui/ui/strings.slint
+msgid "nudl's bridge is not running. Start it with nudl bridge in a console, or nudl bridge install so it starts with Windows, and press New code again."
+msgstr "El puente de nudl no está andando. Inicialo con nudl bridge en una consola, o nudl bridge install para que arranque con Windows, y volvé a tocar Código nuevo."
+
+#: apps/gui/ui/strings.slint
+msgid "The bridge's remote access is off ({{}}). Turn it on with nudl bridge remote on and restart the bridge."
+msgstr "El acceso remoto del puente está apagado ({{}}). Prendelo con nudl bridge remote on y reiniciá el puente."
+
+#: apps/gui/ui/strings.slint
+msgid "Could not ask for a code: {{}}"
+msgstr "No se pudo pedir el código: {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "PAIRED PHONES"
+msgstr "CELULARES VINCULADOS"
+
+#: apps/gui/ui/strings.slint
+msgid "No phone paired yet."
+msgstr "Ningún celular vinculado todavía."
+
+#: apps/gui/ui/strings.slint
+msgid "paired {{}}"
+msgstr "vinculado {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid " · connected now"
+msgstr " · conectado ahora"
+
+#: apps/gui/ui/strings.slint
+msgid "Revoke"
+msgstr "Revocar"
+
+#: apps/gui/ui/strings.slint
+msgid "Revoked: {{}} can no longer connect."
+msgstr "Revocado: {{}} ya no puede conectarse."
+
+#: apps/gui/ui/strings.slint
+msgid "Close"
+msgstr "Cerrar"
+
+#: apps/gui/ui/strings.slint
+msgid "Updates"
+msgstr "Actualizaciones"
+
+#: apps/gui/ui/strings.slint
+msgid "Version"
+msgstr "Versión"
+
+#: apps/gui/ui/strings.slint
+msgid "Check for updates"
+msgstr "Buscar actualizaciones"
+
+#: apps/gui/ui/strings.slint
+msgid "Check when nudl opens"
+msgstr "Buscar al abrir nudl"
+
+#: apps/gui/ui/strings.slint
+msgid "nudl {{}} available · Update"
+msgstr "nudl {{}} disponible · Actualizar"
+
+#: apps/gui/ui/strings.slint
+msgid "Downloading the update · {{}}% · Cancel"
+msgstr "Descargando la actualización · {{}}% · Cancelar"
+
+#: apps/gui/ui/strings.slint
+msgid "Install nudl {{}}"
+msgstr "Instalar nudl {{}}"
+
+#: apps/gui/ui/strings.slint
+msgid "nudl will close · Install now"
+msgstr "nudl se va a cerrar · Instalar ahora"
+
+#: apps/gui/ui/strings.slint
+msgid "nudl will close and the plate is lost if you did not save it · Install now"
+msgstr "nudl se va a cerrar y la placa se pierde si no la guardaste · Instalar ahora"
+
+#: apps/gui/ui/strings.slint
+msgid "To update, Android has to let nudl install apps: tap here, turn on \"Allow from this source\" and come back"
+msgstr "Para actualizar, Android tiene que dejar que nudl instale apps: tocá acá, activá \"Permitir de esta fuente\" y volvé"
+
+#: apps/gui/ui/strings.slint
+msgid "nudl is up to date"
+msgstr "nudl está al día"
+
+#: apps/gui/ui/strings.slint
+msgid "Could not reach GitHub"
+msgstr "No se pudo consultar GitHub"
+
+#: apps/gui/ui/strings.slint
+msgid "Wait until slicing or sending finishes"
+msgstr "Esperá a que termine de cortar o de enviar"
+
+#: apps/gui/ui/strings.slint
+msgid "The download failed: try again"
+msgstr "Falló la descarga: probá de nuevo"
+
+#: apps/gui/ui/strings.slint
+msgid "Could not open the installer"
+msgstr "No se pudo abrir el instalador"
+
+#: apps/gui/ui/strings.slint
+msgid "This copy of nudl does not check for updates"
+msgstr "Esta copia de nudl no busca actualizaciones"
+
+#: apps/gui/ui/strings.slint
+msgid "Language"
+msgstr "Idioma"
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "{} objects · Rotation Z {}°"
+msgstr "{} objetos · Rotación Z {}°"
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "Rotation Z {}°"
+msgstr "Rotación Z {}°"
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "Filling the bed…"
+msgstr "Llenando la cama…"
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "The bed was not filled: the plate changed while arranging."
+msgstr "No se llenó la cama: la placa cambió mientras se acomodaba."
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "No more copies fit on the bed."
+msgstr "No entra ninguna copia más en la cama."
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "Added {} copies to fill the bed."
+msgstr "Se agregaron {} copias para llenar la cama."
+
+#: apps/gui/src/app/selection.rs
+msgid "{} objects · X {} mm · Y {} mm"
+msgstr "{} objetos · X {} mm · Y {} mm"
+
+#: apps/gui/src/app.rs
+msgid "Could not open it: {}"
+msgstr "No se pudo abrir: {}"
+
+#: apps/gui/src/app.rs
+msgid "Only the 3MF's geometry was opened: your printer, filament and process did not change."
+msgstr "Se abrió solo la geometría del 3MF: tu impresora, filamento y proceso no cambiaron."
+
+#: apps/gui/src/app.rs
+msgid " It has painted colors: nudl does not print color painting yet; each object prints with its filament."
+msgstr " Tiene colores pintados: nudl todavía no imprime el pintado; cada objeto sale con su filamento."
+
+#: apps/gui/src/app.rs
+msgid " {}: its own settings ({}) do not apply (nudl slices the plate with one set; region settings do)."
+msgstr " {}: sus ajustes propios ({}) no se aplican (nudl corta la cama con un solo juego; los de región sí)."
+
+#: apps/gui/src/app.rs
+msgid " It changes filament at {} heights: your filaments 1 to {} of FILAMENTS are used (with one, it prints in one color)."
+msgstr " Cambia de filamento en {} alturas: se usan tus filamentos 1 a {} de FILAMENTOS (con uno solo sale de un color)."
+
+#: apps/gui/src/app.rs
+msgid " Its filament changes by height do not apply with several filaments per object."
+msgstr " Sus cambios de filamento por altura no se aplican con varios filamentos por objeto."
+
+#: apps/gui/src/app.rs
+msgid " {} color changes, pauses or G-code by height are not printed."
+msgstr " {} cambios de color, pausas o G-code por altura no se imprimen."
+
+#: apps/gui/src/app.rs
+msgid "{} object(s) do not fit on the bed: they stayed where they were (in yellow)."
+msgstr "{} objeto(s) no entran en la cama: quedaron donde estaban (en amarillo)."
+
+#: apps/gui/src/app.rs
+msgid "Not arranged: the plate changed while arranging."
+msgstr "No se acomodó: la placa cambió mientras se acomodaba."
+
+#: apps/gui/src/app.rs
+msgid "It was already in the best orientation."
+msgstr "Ya estaba en la mejor orientación."
+
+#: apps/gui/src/app.rs
+msgid "Processes"
+msgstr "Procesos"
+
+#: apps/gui/src/app.rs
+msgid "Filaments"
+msgstr "Filamentos"
+
+#: apps/gui/src/app.rs
+msgid "{}: all compatible"
+msgstr "{}: todos los compatibles"
+
+#: apps/gui/src/app.rs
+msgid "Back"
+msgstr "Atrás"
+
+#: apps/gui/src/app.rs
+msgid "{}: nozzle"
+msgstr "{}: boquilla"
+
+#: apps/gui/src/app.rs
+msgid "Could not import {}: {}"
+msgstr "No se pudo importar {}: {}"
+
+#: apps/gui/src/app.rs
+msgid "Could not delete {}: {}"
+msgstr "No se pudo borrar {}: {}"
+
+#: apps/gui/src/app.rs
+msgid "Could not load the profile {}: {}"
+msgstr "No se pudo cargar el perfil {}: {}"
+
+#: apps/gui/src/app.rs
+msgid "For {}: {}."
+msgstr "Para {}: {}."
+
+#: apps/gui/src/app.rs
+msgid " and "
+msgstr " y "
+
+#: apps/gui/src/app.rs
+msgid "{} filament changes · {}"
+msgstr "{} cambios de filamento · {}"
+
+#: apps/gui/src/app.rs
+msgid "{} · on the network, the access code is missing"
+msgstr "{} · en la red, falta el código de acceso"
+
+#: apps/gui/src/app.rs
+msgid "No printer found on the network."
+msgstr "No se encontró ninguna impresora en la red."
+
+#: apps/gui/src/app.rs
+msgid "{} on the network, {} not saved: pick it and enter its access code."
+msgstr "{} en la red, {} sin guardar: elegila y poné su código de acceso."
+
+#: apps/gui/src/app.rs
+msgid "Sending to {}…"
+msgstr "Enviando a {}…"
+
+#: apps/gui/src/app.rs
+msgid "Sent in {} s: the print started."
+msgstr "Enviado en {} s: la impresión empezó."
+
+#: apps/gui/src/app.rs
+msgid "Could not send: {}"
+msgstr "No se pudo enviar: {}"
+
+#: apps/gui/src/app.rs
+msgid "Opening Bambu Connect…"
+msgstr "Abriendo Bambu Connect…"
+
+#: apps/gui/src/app.rs
+msgid "Layers {}–{} of 0–{} · Z {} mm"
+msgstr "Capas {}–{} de 0–{} · Z {} mm"
+
+#: apps/gui/src/app.rs
+msgid "{}: it has no part to slice."
+msgstr "{}: no tiene ninguna pieza para cortar."
+
+#: apps/gui/src/catalog.rs
+msgid "My printers"
+msgstr "Mis impresoras"
+
+#: apps/gui/src/catalog.rs
+msgid "there is no folder for the profiles"
+msgstr "no hay carpeta para los perfiles"
+
+#: apps/gui/src/platform.rs
+msgid "Bambu Studio profiles"
+msgstr "Perfiles de Bambu Studio"
+
+#: apps/gui/src/platform.rs
+msgid "3D models"
+msgstr "Modelos 3D"
+
+#: apps/gui/src/platform.rs
+msgid "Saved to {}"
+msgstr "Guardado en {}"
+
+#: apps/gui/src/platform.rs
+msgid "Could not save: {}"
+msgstr "No se pudo guardar: {}"
+
+#: apps/gui/src/platform.rs
+msgid "Could not share: {}"
+msgstr "No se pudo compartir: {}"
+
+#: apps/gui/src/printer.rs
+msgid "it fails the safety check ({}): {}"
+msgstr "no pasa el chequeo de seguridad ({}): {}"
+
+#: apps/gui/src/printer.rs
+msgid "it fails the safety check: {}"
+msgstr "no pasa el chequeo de seguridad: {}"
+
+#: apps/gui/src/printer.rs
+msgid "connecting"
+msgstr "conectando"
+
+#: apps/gui/src/printer.rs
+msgid "ready"
+msgstr "lista"
+
+#: apps/gui/src/printer.rs
+msgid "preparing"
+msgstr "preparando"
+
+#: apps/gui/src/printer.rs
+msgid "printing"
+msgstr "imprimiendo"
+
+#: apps/gui/src/printer.rs
+msgid "paused"
+msgstr "en pausa"
+
+#: apps/gui/src/printer.rs
+msgid "print failed"
+msgstr "falló la impresión"
+
+#: apps/gui/src/printer.rs
+msgid "slicing"
+msgstr "cortando"
+
+#: apps/gui/src/printer.rs
+msgid "offline"
+msgstr "desconectada"
+
+#: apps/gui/src/printer.rs
+msgid "connected"
+msgstr "conectada"
+
+#: apps/gui/src/printer.rs
+msgid " · {} left"
+msgstr " · faltan {}"
+
+#: apps/gui/src/printer.rs
+msgid " · {} warning(s)"
+msgstr " · {} aviso(s)"
+
+#: apps/gui/src/printer.rs
+msgid "Bambu Connect is not installed. Download it from {}"
+msgstr "Bambu Connect no está instalado. Bajalo de {}"
+
+#: apps/gui/src/printer.rs
+msgid "Opened in Bambu Connect: pick the printer and press Print there."
+msgstr "Abierto en Bambu Connect: elegí la impresora y tocá Imprimir ahí."
+
+#: apps/gui/src/printer.rs
+msgid "Could not open Bambu Connect: {}"
+msgstr "No se pudo abrir Bambu Connect: {}"
+
+#: apps/gui/src/printer_off.rs
+msgid "On the phone, the printers are in the Printers tab (through nudl on your PC)."
+msgstr "En el celular, las impresoras están en la pestaña Impresoras (a través de nudl en tu PC)."
+
+#: apps/gui/src/remote.rs
+msgid "no connection to the PC"
+msgstr "sin conexión con la PC"
+
+#: apps/gui/src/remote.rs
+msgid "the printer is busy (printing, or receiving another file)"
+msgstr "la impresora está ocupada (imprimiendo, o recibe otro archivo)"
+
+#: apps/gui/src/remote.rs
+msgid "the PC has no connection to the printer now"
+msgstr "la PC no tiene conexión con la impresora ahora"
+
+#: apps/gui/src/scan.rs
+msgid "QR image"
+msgstr "Imagen del QR"
+
+#: apps/gui/src/sliced.rs
+msgid "it is not a sliced file that can be printed ({})"
+msgstr "no es un archivo cortado que se pueda imprimir ({})"
+
+#: apps/gui/src/slicer.rs
+msgid "{} = {}: nudl does not have it yet, it prints with {}."
+msgstr "{} = {}: nudl todavía no lo tiene, se imprime con {}."

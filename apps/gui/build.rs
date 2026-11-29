@@ -2,7 +2,12 @@
 //! executable (Explorer, shortcuts, a pinned taskbar button).
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    // The `@tr()` texts' translations (`translations/<lang>/LC_MESSAGES/nudl-gui.po`,
+    // see `src/i18n.rs`), without a context so Rust's `tr` finds them by text alone.
+    let config = slint_build::CompilerConfiguration::new()
+        .with_style("fluent-dark".into())
+        .with_bundled_translations("translations")
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None);
     if let Err(e) = slint_build::compile_with_config("ui/main.slint", config) {
         panic!("slint: {e}");
     }

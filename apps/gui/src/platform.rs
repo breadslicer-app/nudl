@@ -37,7 +37,7 @@ pub(crate) fn is_profile_file(path: &Path) -> bool {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn pick_profiles() -> Vec<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Perfiles de Bambu Studio", &["json", "bbscfg", "bbsflmt", "zip"])
+        .add_filter(crate::i18n::tr("Bambu Studio profiles"), &["json", "bbscfg", "bbsflmt", "zip"])
         .pick_files()
         .unwrap_or_default()
 }
@@ -53,7 +53,7 @@ pub(crate) fn pick_profiles() -> Vec<PathBuf> {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn pick_models() -> Vec<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Modelos 3D", &["stl", "obj", "3mf", "bread"])
+        .add_filter(crate::i18n::tr("3D models"), &["stl", "obj", "3mf", "bread"])
         .pick_files()
         .unwrap_or_default()
 }
@@ -75,16 +75,16 @@ pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
     };
     let path = dialog.set_file_name(file_name).save_file()?;
     Some(match std::fs::write(&path, bytes) {
-        Ok(()) => format!("Guardado en {}", path.display()),
-        Err(e) => format!("No se pudo guardar: {e}"),
+        Ok(()) => crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&path.display()]),
+        Err(e) => crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]),
     })
 }
 
 #[cfg(target_os = "android")]
 pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
     Some(match crate::android::save_to_downloads(bytes, file_name) {
-        Ok(place) => format!("Guardado en {place}"),
-        Err(e) => format!("No se pudo guardar: {e}"),
+        Ok(place) => crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place]),
+        Err(e) => crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]),
     })
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
 
 #[cfg(target_os = "android")]
 pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
-    crate::android::share(bytes, file_name).err().map(|e| format!("No se pudo compartir: {e}"))
+    crate::android::share(bytes, file_name).err().map(|e| crate::i18n::fill(crate::i18n::tr("Could not share: {}"), &[&e]))
 }
 
 /// Where to save a 3MF project named `file_name` (`filter` names the file

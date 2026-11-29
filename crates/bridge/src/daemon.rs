@@ -585,7 +585,10 @@ impl Bridge {
         if !p.jpeg_camera() {
             return Err(Failure::new(
                 ErrorCode::Unavailable,
-                format!("sin cámara: la de {} no es la que nudl lee", p.model_name().unwrap_or("esta impresora")),
+                format!(
+                    "no camera: nudl can't read the camera of {}",
+                    p.model_name().map_or("this printer".to_owned(), |m| format!("the {m}"))
+                ),
             ));
         }
         let hub = Arc::clone(lock(&self.inner.cameras).entry(p.serial.clone()).or_insert_with(CameraHub::new));

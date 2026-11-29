@@ -25,7 +25,7 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   triangle-range parts of `capped-cube.3mf`: no oracle for per-part filaments yet).
 - Slice: `target/quick-release/nudl slice <model> [-o out.gcode.3mf] [--gcode out.gcode] [--bed textured|smooth|cool|engineering] [--set key=value]`.
 - GUI: `cargo build --profile quick-release -p nudl-gui`, then `target/quick-release/nudl-gui [--open <model>]...
-  [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
+  [--set key=value]...`; `--screenshot <dir> [--layer <n>]` saves Lite, the settings menu, Avanzado, toolpaths, browse, a 3-object plate (`plate.png`, `plate-paths.png`) and
   the printer dialog, then support painting (`paint.png`, `paint-fill.png`, `paint-supports.png`, `painted.3mf` read
   back), logs open/change→preview and paint stroke timings, and quits (look at them after UI changes). `--only paint`
   takes only the paint shots, painting the whole plate (use it on big projects). It ignores the
@@ -33,7 +33,13 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   `--export <file.gcode.3mf>` slices as the app does (default profiles, their names logged), writes it and quits:
   compare with `nudl slice --end-lift 15 --machine/--process/--filament <those names>`. A `.gcode.3mf` opens read-only
   (`apps/gui/src/sliced.rs`: its G-code back as paths, header time/weight) and is exported or sent as it is.
-  UI texts live in `apps/gui/ui/strings.slint` (Spanish); Slint's generated code sits in `mod ui` with lint allows.
+  UI texts are English: `apps/gui/ui/strings.slint` (`@tr()`; a `{{}}` there is a `{}` Rust fills) and, for texts made
+  in Rust, `crate::i18n::{tr, fill}` (`tr("literal")`, never `format!` a shown text). Tray: `crates/tray/ui/strings.slint`.
+  Spanish is `translations/es/LC_MESSAGES/<package>.po` in each crate (Slint bundles it, `i18n.rs` reads the GUI's):
+  after adding or changing a text run `python -I scripts/translations.py` and fill its `msgstr` (a test fails on an
+  untranslated one); a new language is `--new <code>` plus a row in `i18n::LANGUAGES`. English is the default; the
+  choice is `%APPDATA%\nudl\language.json` (the top bar's settings menu, the phone's Profiles tab; `--lang es` for a
+  run). Slint's generated code sits in `mod ui` with lint allows.
   `--phone` shows the Android layout in a 412×892 window (`--phone --screenshot <dir>`: `phone-*.png` shots, also an
   object selected, its sheet, 4 copies, several selected (`phone-multi`, `phone-all`, `phone-all-sheet`), the bed
   filled, the panel folded, the Impresoras tab with made-up states; the `touch:` log line drives tap, drag, the turning

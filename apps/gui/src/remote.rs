@@ -833,7 +833,7 @@ fn device_name() -> String {
     let model = crate::android::device_model();
     #[cfg(not(target_os = "android"))]
     let model = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-    format!("nudl en {model}")
+    format!("nudl on {model}")
 }
 
 /// The daemon no longer knows this phone (revoked, or paired elsewhere).
@@ -950,10 +950,10 @@ impl<'a> Worker<'a> {
                         self.unpair();
                         break;
                     }
-                    Ok(Cmd::Print { .. }) => self.post(Post::Send(SendState::Failed(NO_LINK.into()))),
+                    Ok(Cmd::Print { .. }) => self.post(Post::Send(SendState::Failed(no_link().into()))),
                     Ok(Cmd::Camera(want)) => self.want_camera = want,
-                    Ok(Cmd::Files(_)) => self.post(Post::FilesFailed(NO_LINK.into())),
-                    Ok(cmd) => self.post(Post::Failed(action_of(&cmd), NO_LINK.into())),
+                    Ok(Cmd::Files(_)) => self.post(Post::FilesFailed(no_link().into())),
+                    Ok(cmd) => self.post(Post::Failed(action_of(&cmd), no_link().into())),
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -1247,8 +1247,8 @@ impl<'a> Worker<'a> {
             Err(e) => {
                 eprintln!("[nudl-gui] remote: send failed: {e}");
                 let why = match e.code() {
-                    Some(ErrorCode::Busy) => BUSY.to_owned(),
-                    Some(ErrorCode::PrinterOffline) => OFFLINE.to_owned(),
+                    Some(ErrorCode::Busy) => busy().to_owned(),
+                    Some(ErrorCode::PrinterOffline) => offline().to_owned(),
                     _ => e.to_string(),
                 };
                 self.post(Post::Send(SendState::Failed(why)));
@@ -1259,9 +1259,17 @@ impl<'a> Worker<'a> {
 }
 
 // Details the worker writes (the sentence around them is in `strings.slint`).
-const NO_LINK: &str = "sin conexión con la PC";
-const BUSY: &str = "la impresora está ocupada (imprimiendo, o recibe otro archivo)";
-const OFFLINE: &str = "la PC no tiene conexión con la impresora ahora";
+fn no_link() -> &'static str {
+    crate::i18n::tr("no connection to the PC")
+}
+
+fn busy() -> &'static str {
+    crate::i18n::tr("the printer is busy (printing, or receiving another file)")
+}
+
+fn offline() -> &'static str {
+    crate::i18n::tr("the PC has no connection to the printer now")
+}
 
 fn action_of(cmd: &Cmd) -> Action {
     match cmd {
@@ -1431,7 +1439,7 @@ pub(crate) fn live_shot(step: u32, save: &dyn Fn(&str)) -> Option<(u32, Duration
 pub(crate) fn demo(step: u32) {
     let printer = |state: &str, active: bool| PrinterInfo {
         id: "03919C000000000".into(),
-        name: "A1 del taller".into(),
+        name: "Workshop A1".into(),
         model: "N2S".into(),
         model_name: "A1".into(),
         link: Link::Online,
@@ -1453,7 +1461,7 @@ pub(crate) fn demo(step: u32) {
     match step {
         0 => apply(Post::Paired(None)),
         1 => {
-            apply(Post::Paired(Some("PC de casa".into())));
+            apply(Post::Paired(Some("Home PC".into())));
             apply(Post::Link(LinkState::Up {
                 relayed: false,
                 rtt_ms: Some(38),
@@ -1470,8 +1478,8 @@ pub(crate) fn demo(step: u32) {
                         modified: "Nov 26 14:03".into(),
                     },
                     FileEntry {
-                        name: "soporte-celular.gcode.3mf".into(),
-                        path: "soporte-celular.gcode.3mf".into(),
+                        name: "phone-stand.gcode.3mf".into(),
+                        path: "phone-stand.gcode.3mf".into(),
                         is_dir: false,
                         size: 812_000,
                         modified: "Nov 25 09:41".into(),
@@ -1542,9 +1550,9 @@ mod tests {
         assert_eq!(minutes_text(83), "1 h 23 min");
         assert_eq!(size_text(812_000), "793 KB");
         assert_eq!(size_text(3_400_000), "3.2 MB");
-        assert_eq!(temp_text("Cama".into(), Some(64.8), Some(65.0)), "Cama 65 / 65 °C");
-        assert_eq!(temp_text("Cama".into(), Some(25.0), Some(0.0)), "Cama 25 °C");
-        assert_eq!(temp_text("Cama".into(), None, Some(65.0)), "");
+        assert_eq!(temp_text("Bed".into(), Some(64.8), Some(65.0)), "Bed 65 / 65 °C");
+        assert_eq!(temp_text("Bed".into(), Some(25.0), Some(0.0)), "Bed 25 °C");
+        assert_eq!(temp_text("Bed".into(), None, Some(65.0)), "");
     }
 
     #[test]

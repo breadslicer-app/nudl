@@ -1,11 +1,12 @@
 // The updater's face (`apps/gui/src/update.rs` drives it): a small button in
 // the desktop's top bar and a banner on the phone while a newer version is
-// out, "Buscar actualizaciones" and the switch that turns the check off.
+// out, "Check for updates" and the switch that turns the check off; beside
+// them, the language (`apps/gui/src/i18n.rs`).
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
-import { Icon, ScButton, ScCheckBox } from "kit/controls.slint";
-import { Strings } from "strings.slint";
+import { Icon, ScButton, ScCheckBox, Segmented } from "kit/controls.slint";
+import { Language, Strings } from "strings.slint";
 import { SwitchRow } from "phone.slint";
 
 export global Updater {
@@ -47,15 +48,24 @@ export component UpdateButton inherits Rectangle {
     }
 }
 
-// The top bar's entry to check by hand and to turn the check off.
+// The top bar's settings: check by hand, turn the check off, the language.
 export component UpdateMenu inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: Theme.radius;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
-    accessible-label: Strings.update-title;
+    accessible-label: Strings.settings-title;
     accessible-action-default => { menu.show(); }
+
+    // For the screenshot run.
+    public function show-menu() {
+        menu.show();
+    }
+
+    public function close-menu() {
+        menu.close();
+    }
     Icon {
         commands: Icons.rotate;
         size: 16px;
@@ -81,7 +91,7 @@ export component UpdateMenu inherits Rectangle {
                 padding: 12px;
                 spacing: 10px;
                 Text {
-                    text: Strings.update-title;
+                    text: Strings.settings-title;
                     font-weight: 600;
                     color: Theme.text;
                 }
@@ -102,6 +112,16 @@ export component UpdateMenu inherits Rectangle {
                     text: Strings.update-auto;
                     checked <=> Updater.auto;
                     toggled => { Updater.auto-toggled(self.checked); }
+                }
+                Text {
+                    text: Strings.language;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                }
+                Segmented {
+                    options: Language.names;
+                    current: Language.current;
+                    picked(i) => { Language.picked(i); }
                 }
             }
         }
@@ -142,7 +162,7 @@ export component UpdateBanner inherits Rectangle {
     }
 }
 
-// The phone's rows: check now (with the version running), and the switch.
+// The phone's rows: check now (with the version running), the switch and the language.
 export component UpdateRows inherits VerticalLayout {
     spacing: 8px;
     Rectangle {
@@ -188,5 +208,31 @@ export component UpdateRows inherits VerticalLayout {
         label: Strings.update-auto;
         checked <=> Updater.auto;
         toggled(on) => { Updater.auto-toggled(on); }
+    }
+    Rectangle {
+        height: 56px;
+        border-radius: Theme.radius-lg;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 12px;
+            Text {
+                text: Strings.language;
+                font-size: Theme.font-lg;
+                color: Theme.text-soft;
+                vertical-alignment: center;
+            }
+            Segmented {
+                y: (parent.height - self.height) / 2;
+                height: 36px;
+                horizontal-stretch: 1;
+                options: Language.names;
+                current: Language.current;
+                picked(i) => { Language.picked(i); }
+            }
+        }
     }
 }

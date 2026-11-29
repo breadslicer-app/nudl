@@ -90,7 +90,7 @@ fn file_safe(name: &str) -> bool {
 /// the report.
 pub fn import_file(file: &Path, into: &Path, vendor: &VendorDir) -> std::io::Result<ImportReport> {
     let bytes = std::fs::read(file)?;
-    let label = file.file_name().and_then(|n| n.to_str()).unwrap_or("archivo");
+    let label = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     Ok(import_bytes(label, &bytes, into, vendor))
 }
 

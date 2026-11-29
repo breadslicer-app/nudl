@@ -13,6 +13,7 @@ mod app;
 mod camera;
 mod catalog;
 mod geometry;
+mod i18n;
 mod paint;
 #[cfg(not(target_os = "android"))]
 mod pairing;
@@ -150,12 +151,16 @@ struct Launch {
     sets: Vec<(String, String)>,
     /// `--pair <ticket>`: the phone layout pairs with it first.
     pair: Option<String>,
+    /// `--lang <en|es>` (else the one saved; a screenshot run takes English).
+    lang: Option<String>,
 }
 
 /// Builds the window and the app on a Slint platform already selected.
 fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     let catalog = catalog::Catalog::load()?;
     let ui = MainWindow::new()?;
+    let lang = launch.lang.as_deref().or(launch.screenshot.is_some().then_some("en"));
+    i18n::install(&ui, lang);
     ui.set_phone(launch.phone);
     // Screenshot runs never ask GitHub.
     update::install(&ui, launch.screenshot.is_none());
@@ -174,7 +179,7 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
 /// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
-/// [--only paint]] [--export <file.gcode.3mf>]`.
+/// [--only paint]] [--export <file.gcode.3mf>] [--lang en|es]`.
 ///
 /// `--set` changes an option as the Avanzado list does. With `--screenshot`
 /// the app opens the model, takes screenshots of the Lite panel, the
@@ -198,6 +203,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     let mut phone = false;
     let mut export = None;
     let mut pair = None;
+    let mut lang = None;
     let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -209,6 +215,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
                 pair = args.next();
             }
             "--export" => export = args.next().map(PathBuf::from),
+            "--lang" => lang = args.next(),
             "--set" => {
                 let kv = args.next().unwrap_or_default();
                 let Some((k, v)) = kv.split_once('=') else {
@@ -244,6 +251,7 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
             export,
             sets,
             pair,
+            lang,
         },
     )?;
     if phone {

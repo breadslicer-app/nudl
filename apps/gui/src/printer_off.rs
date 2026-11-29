@@ -29,7 +29,9 @@ pub(crate) struct SavedPrinter {
 /// Whether sending works in this build.
 pub(crate) const AVAILABLE: bool = false;
 
-const OFF: &str = "En el celular, las impresoras están en la pestaña Impresoras (a través de nudl en tu PC).";
+fn off() -> String {
+    crate::i18n::tr("On the phone, the printers are in the Printers tab (through nudl on your PC).").to_owned()
+}
 
 pub(crate) fn new_printer(name: &str, ip: &str, serial: &str, _access_code: &str) -> SavedPrinter {
     SavedPrinter {
@@ -57,7 +59,7 @@ pub(crate) fn load() -> Vec<SavedPrinter> {
 pub(crate) fn store(_printers: &[SavedPrinter]) {}
 
 pub(crate) fn discover(_timeout: Duration) -> Result<Vec<SavedPrinter>, String> {
-    Err(OFF.to_owned())
+    Err(off())
 }
 
 pub(crate) fn send(
@@ -67,13 +69,13 @@ pub(crate) fn send(
     _before: Before,
     _progress: &dyn Fn(f32),
 ) -> Result<SavedPrinter, String> {
-    Err(OFF.to_owned())
+    Err(off())
 }
 
 pub(crate) fn open_in_connect(_bytes: &[u8], _stem: &str) -> String {
-    OFF.to_owned()
+    off()
 }
 
 pub(crate) fn status(_printer: &SavedPrinter) -> Result<String, String> {
-    Err(OFF.to_owned())
+    Err(off())
 }
