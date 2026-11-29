@@ -327,7 +327,8 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   slice with Bambu's reason (its CLI returns -51), a `PrintWarning` is told. The default A1 must hit no row (a test);
   rows its own profile triggers (`pre_start_fan_time`) stay out, or every slice would warn and the output change.
 - Brim ears: Bambu prints them only at points placed with its gizmo (`Metadata/brim_ear_points.txt`); with none it
-  prints no brim at all (checked with its CLI), and so does nudl, with a note. A 3MF with points prints an outer brim.
+  prints no brim at all (checked with its CLI). nudl deliberately prints an outer brim instead, with or without points,
+  and says so as a not-applied row (#56 brings real ears).
 - Meshes the slicer refuses are repaired on opening (`nudl_model::repair_for_slicing`, mesh-core's repair: flips,
   holes, degenerate and repeated faces), in every loader (STL, OBJ, 3MF, `.bread`); a mesh `is_sliceable()` already
   is never touched. Bambu runs admesh on STL only and closes holes per layer instead; on the generated broken cubes

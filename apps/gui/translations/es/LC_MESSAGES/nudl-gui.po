@@ -1748,7 +1748,3 @@ msgstr "Filamentos de temperaturas distintas juntos pueden tapar la boquilla o d
 #: apps/gui/src/slicer.rs
 msgid "{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."
 msgstr "{} es más duro de lo que aguanta la boquilla de {}: la desgasta, y puede gotear y extruir de forma despareja."
-
-#: apps/gui/src/slicer.rs
-msgid "Brim ears: no ears are placed on the model, so no brim is printed (as in Bambu Studio). Pick an outer brim for one."
-msgstr "Orejas de borde: el modelo no tiene orejas puestas, así que no se imprime borde (como en Bambu Studio). Elegí un borde exterior para tenerlo."

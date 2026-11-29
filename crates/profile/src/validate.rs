@@ -81,8 +81,6 @@ pub enum PrintWarning {
     /// A filament harder on the nozzle than the nozzle (`required_nozzle_HRC`
     /// above the nozzle type's hardness).
     NozzleTooSoft { filament: String, nozzle: String },
-    /// Brim ears with none placed: no brim is printed, as in Bambu.
-    BrimEarsNonePlaced,
 }
 
 impl std::fmt::Display for PrintWarning {
@@ -100,9 +98,6 @@ impl std::fmt::Display for PrintWarning {
             Self::NozzleTooSoft { filament, nozzle } => write!(
                 f,
                 "The hardness of current material ({filament}) exceeds the hardness of the nozzle ({nozzle}). It may cause nozzle wear, leading to material leakage and unstable flow. Please exercise caution when using it."
-            ),
-            Self::BrimEarsNonePlaced => f.write_str(
-                "brim_type = brim_ears: no brim ears are placed on the model, so no brim is printed (as in Bambu Studio); choose outer_only for a brim",
             ),
         }
     }
@@ -271,9 +266,6 @@ pub fn validate(raw: &RawConfig, bed: BedType, plate: &Plate) -> Result<Vec<Prin
         }
     }
 
-    if raw.str("brim_type") == Some("brim_ears") && !plate.brim_ear_points {
-        warnings.push(PrintWarning::BrimEarsNonePlaced);
-    }
     Ok(warnings)
 }
 
@@ -386,7 +378,6 @@ mod tests {
         assert_eq!(check(&[("required_nozzle_HRC", "40"), ("nozzle_type", "hardened_steel")], &ONE), Ok(Vec::new()));
         // Bambu checks the hardness only when sending to its own printers.
         assert_eq!(check(&[("required_nozzle_HRC", "40"), ("printer_model", "Creality K1")], &ONE), Ok(Vec::new()));
-        assert_eq!(check(&[("brim_type", "brim_ears")], &ONE), Ok(vec![PrintWarning::BrimEarsNonePlaced]));
-        assert_eq!(check(&[("brim_type", "brim_ears")], &Plate { brim_ear_points: true, ..ONE }), Ok(Vec::new()));
+        assert_eq!(check(&[("brim_type", "brim_ears")], &ONE), Ok(Vec::new()));
     }
 }

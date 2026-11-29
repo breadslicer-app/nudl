@@ -387,9 +387,6 @@ fn warning_text(w: &nudl_profile::PrintWarning) -> String {
             tr("{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."),
             &[filament, nozzle],
         ),
-        W::BrimEarsNonePlaced => {
-            tr("Brim ears: no ears are placed on the model, so no brim is printed (as in Bambu Studio). Pick an outer brim for one.").to_owned()
-        }
     }
 }
 

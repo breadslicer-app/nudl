@@ -49,7 +49,6 @@ pub enum Needs {
     Any,
     SeveralObjects,
     SeveralFilaments,
-    BrimEarPoints,
 }
 
 /// One option nudl does not print as asked.
@@ -134,10 +133,9 @@ pub const UNSUPPORTED: &[Unsupported] = &[
     row("silent_mode", ON, "0", "0", 55),
     row("post_process", When::Text, "", "", 55),
     row("gcode_add_line_number", ON, "0", "0", 55),
-    Unsupported {
-        needs: Needs::BrimEarPoints,
-        ..row("brim_type", When::Is(&["brim_ears"]), "outer_only", "auto_brim", 56)
-    },
+    // Bambu prints no brim when no ears are placed; nudl prints an outer brim
+    // instead, so the part still gets the adhesion that was asked for.
+    row("brim_type", When::Is(&["brim_ears"]), "outer_only", "auto_brim", 56),
     row("draft_shield", When::Not("disabled"), "disabled", "disabled", 56),
     Unsupported {
         only_if: &[SUPPORT_ON, ("support_type", "normal(auto)", When::Is(&["normal(auto)", "normal(manual)"]))],
@@ -279,7 +277,6 @@ pub fn not_applied(raw: &RawConfig, plate: &Plate) -> Vec<Substitution> {
             Needs::Any => true,
             Needs::SeveralObjects => plate.objects > 1,
             Needs::SeveralFilaments => plate.filaments > 1,
-            Needs::BrimEarPoints => plate.brim_ear_points,
         })
         .filter(|r| {
             r.only_if
@@ -363,11 +360,12 @@ mod tests {
         let raw = with(&[("print_sequence", "by object")]);
         assert_eq!(not_applied(&raw, &ONE), []);
         assert_eq!(keys(&not_applied(&raw, &Plate { objects: 2, ..ONE })), ["print_sequence"]);
-        // Brim ears print as an outer brim only when the file placed ears.
+        // Brim ears print as an outer brim, with or without placed ears.
         let raw = with(&[("brim_type", "brim_ears")]);
-        assert_eq!(not_applied(&raw, &ONE), []);
-        let subs = not_applied(&raw, &Plate { brim_ear_points: true, ..ONE });
-        assert_eq!((subs[0].key, subs[0].used), ("brim_type", "outer_only"));
+        for plate in [ONE, Plate { brim_ear_points: true, ..ONE }] {
+            let subs = not_applied(&raw, &plate);
+            assert_eq!((subs[0].key, subs[0].used), ("brim_type", "outer_only"));
+        }
         // The A1's prime tower is on: with several filaments Bambu's default
         // rib wall is not printed, and that default is not written back.
         let mut raw = a1();
