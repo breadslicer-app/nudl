@@ -68,7 +68,11 @@ impl Issue {
 pub struct Report {
     /// The package part; `None` for a plain G-code file.
     pub package: Option<package::PackageInfo>,
+    /// The (first) plate's G-code.
     pub gcode: gcode::Analysis,
+    /// Every plate of a package of several (`(plate, its G-code)`); empty
+    /// otherwise.
+    pub plates: Vec<(u32, gcode::Analysis)>,
     pub issues: Vec<Issue>,
 }
 
@@ -126,13 +130,34 @@ pub fn check_file(path: &Path) -> Result<Report, CheckError> {
 /// See [`check_file`].
 pub fn check_bytes(bytes: &[u8]) -> Result<Report, CheckError> {
     if bytes.starts_with(b"PK") {
-        let (info, gcode_text, mut issues) = package::inspect(bytes)?;
-        let analysis = gcode::analyze(&gcode_text, info.settings.as_ref());
-        issues.extend(analysis.issues.iter().cloned());
-        issues.extend(package::cross_check(&info, &analysis));
+        let (info, gcodes, mut issues) = package::inspect(bytes)?;
+        let several = gcodes.len() > 1;
+        let mut plates = Vec::with_capacity(gcodes.len());
+        for (n, text) in &gcodes {
+            let analysis = gcode::analyze(text, info.settings.as_ref());
+            // The cross-check of plate `n` reads its own slice_info block.
+            let mut own = info.clone();
+            if let Some(p) = info.plates.iter().find(|p| p.plate == *n) {
+                own.prediction_s = p.prediction_s;
+                own.weight_g = p.weight_g;
+            }
+            let found = analysis.issues.iter().cloned().chain(package::cross_check(&own, &analysis));
+            issues.extend(found.map(|mut i| {
+                if several {
+                    i.message = format!("plate {n}: {}", i.message);
+                }
+                i
+            }));
+            plates.push((*n, analysis));
+        }
+        let gcode = plates.first().map(|p| p.1.clone()).unwrap_or_default();
+        if !several {
+            plates.clear();
+        }
         Ok(Report {
             package: Some(info),
-            gcode: analysis,
+            gcode,
+            plates,
             issues,
         })
     } else {
@@ -142,6 +167,7 @@ pub fn check_bytes(bytes: &[u8]) -> Result<Report, CheckError> {
         Ok(Report {
             package: None,
             gcode: analysis,
+            plates: Vec::new(),
             issues,
         })
     }

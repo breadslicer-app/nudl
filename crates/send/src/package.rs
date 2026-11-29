@@ -43,13 +43,45 @@ impl PlateInfo {
 ///
 /// [`Error::Package`] when it is not a zip or holds no sliced plate.
 pub fn plate_info(package: &[u8]) -> Result<PlateInfo, Error> {
-    let mut zip =
-        zip::ZipArchive::new(Cursor::new(package)).map_err(|e| Error::Package(format!("not a 3MF package: {e}")))?;
-    let plate = zip
+    plate_info_of(package, None)
+}
+
+/// The sliced plates of a `.gcode.3mf` (1-based numbers, in order).
+///
+/// # Errors
+///
+/// [`Error::Package`] when it is not a zip.
+pub fn sliced_plates(package: &[u8]) -> Result<Vec<u32>, Error> {
+    let zip = zip::ZipArchive::new(Cursor::new(package)).map_err(|e| Error::Package(format!("not a 3MF package: {e}")))?;
+    let mut plates: Vec<u32> = zip
         .file_names()
         .filter_map(|n| n.strip_prefix("Metadata/plate_")?.strip_suffix(".gcode")?.parse::<u32>().ok())
-        .min()
-        .ok_or_else(|| Error::Package("no sliced plate (Metadata/plate_<n>.gcode) in it: slice it first".into()))?;
+        .collect();
+    plates.sort_unstable();
+    Ok(plates)
+}
+
+/// Reads plate `plate` of a `.gcode.3mf` of several plates (`None`: its
+/// first sliced plate).
+///
+/// # Errors
+///
+/// [`Error::Package`] when it is not a zip, holds no sliced plate, or not
+/// that one.
+pub fn plate_info_of(package: &[u8], plate: Option<u32>) -> Result<PlateInfo, Error> {
+    let sliced = sliced_plates(package)?;
+    let plate = match plate {
+        Some(p) if sliced.contains(&p) => p,
+        Some(p) => {
+            let list: Vec<String> = sliced.iter().map(ToString::to_string).collect();
+            return Err(Error::Package(format!("it has no sliced plate {p} (sliced: {})", list.join(", "))));
+        }
+        None => *sliced
+            .first()
+            .ok_or_else(|| Error::Package("no sliced plate (Metadata/plate_<n>.gcode) in it: slice it first".into()))?,
+    };
+    let mut zip =
+        zip::ZipArchive::new(Cursor::new(package)).map_err(|e| Error::Package(format!("not a 3MF package: {e}")))?;
     let mut read = |name: &str| -> Option<String> {
         let mut f = zip.by_name(name).ok()?;
         let mut s = String::new();
@@ -130,6 +162,23 @@ mod tests {
         assert!(mini.check_package(&info).is_ok());
         let unknown = crate::Printer::new("?", "127.0.0.1", "XYZ", "12345678");
         assert!(unknown.check_package(&info).is_ok());
+    }
+
+    #[test]
+    fn picks_a_plate_of_several() {
+        let p = package(&[
+            ("Metadata/plate_1.gcode", "G28"),
+            ("Metadata/plate_1.json", r#"{"bed_type":"textured_plate"}"#),
+            ("Metadata/plate_3.gcode", "G28"),
+            ("Metadata/plate_3.json", r#"{"bed_type":"cool_plate","filament_ids":[0,1]}"#),
+        ]);
+        assert_eq!(sliced_plates(&p).unwrap(), vec![1, 3]);
+        assert_eq!(plate_info(&p).unwrap().plate, 1);
+        let third = plate_info_of(&p, Some(3)).unwrap();
+        assert_eq!((third.plate, third.bed_type.as_str()), (3, "cool_plate"));
+        assert_eq!(third.filament_ids, vec![0, 1]);
+        let Err(Error::Package(why)) = plate_info_of(&p, Some(2)) else { panic!("plate 2 is not sliced") };
+        assert!(why.contains("sliced: 1, 3"), "{why}");
     }
 
     #[test]

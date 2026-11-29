@@ -93,7 +93,7 @@ pub use job::{
     Confirmation, Control, JobOptions, Monitor, MonitorOptions, Sent, StartWatch, Uploaded, prepare_sd_print, send,
     start, status, upload,
 };
-pub use package::{PlateInfo, plate_info};
+pub use package::{PlateInfo, plate_info, plate_info_of, sliced_plates};
 pub use status::{GcodeState, Hms, Status, stage_name};
 pub use store::PrinterStore;
 

@@ -53,6 +53,9 @@ pub struct JobOptions {
     pub confirm_timeout: Duration,
     /// Time allowed for each network step.
     pub step_timeout: Duration,
+    /// Which plate of a package of several to print (1-based); `None`: its
+    /// first.
+    pub plate: Option<u32>,
 }
 
 impl Default for JobOptions {
@@ -72,6 +75,7 @@ impl Default for JobOptions {
             after_upload: Duration::from_secs(1),
             confirm_timeout: Duration::from_secs(30),
             step_timeout: crate::STEP_TIMEOUT,
+            plate: None,
         }
     }
 }
@@ -151,7 +155,7 @@ pub fn upload(
     opts: &JobOptions,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Uploaded, Error> {
-    let info = package::plate_info(package)?;
+    let info = package::plate_info_of(package, opts.plate)?;
     printer.check_package(&info)?;
     let opts = with_ams(&info, opts);
     let file = clean_file_name(file_name);

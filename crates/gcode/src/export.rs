@@ -1,7 +1,8 @@
 //! From toolpaths to the `.gcode.3mf` file in one call: G-code, thumbnails,
 //! metadata, package.
 
-use nudl_bambu::package::{FilamentUse, PackageError, PackageInput, SliceInfo, gcode_3mf_bytes};
+use nudl_bambu::package::{FilamentUse, PackageError, PackageInput, gcode_3mf_bytes};
+pub use nudl_bambu::package::{MergePlate, SliceInfo, merge_packages};
 use nudl_engine::SlicedPrint;
 use nudl_profile::{PrintConfig, RawConfig};
 
@@ -32,6 +33,9 @@ pub struct Exported {
     /// The `.gcode.3mf` bytes.
     pub package: Vec<u8>,
     pub gcode: GcodeOutput,
+    /// What the package reports about the plate (for merging plates:
+    /// `nudl_bambu::package::merge_packages`).
+    pub info: SliceInfo,
     /// How long each export stage took.
     pub timings: Vec<(&'static str, std::time::Duration)>,
 }
@@ -49,7 +53,40 @@ pub fn export_gcode_3mf(
     opts: &WriterOptions,
     object_name: &str,
 ) -> Result<Exported, ExportError> {
-    export_inner(print, cfg, raw, opts, object_name, None)
+    export_inner(print, cfg, raw, opts, object_name, None, Plate::FIRST)
+}
+
+/// Which plate of a project a package holds: its files are
+/// `Metadata/plate_<number>.*` (Bambu's export of one plate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plate<'a> {
+    /// 1-based.
+    pub number: usize,
+    /// `plater_name`; empty: "Plate n".
+    pub name: &'a str,
+}
+
+impl Plate<'_> {
+    /// Plate 1, unnamed: what a one-plate project exports.
+    pub const FIRST: Plate<'static> = Plate { number: 1, name: "" };
+}
+
+/// [`export_gcode_3mf`] or [`export_gcode_3mf_multi`] (with `multi`) as
+/// plate `plate` of a project.
+///
+/// # Errors
+///
+/// See [`ExportError`].
+pub fn export_plate(
+    print: &SlicedPrint,
+    cfg: &PrintConfig,
+    raw: &RawConfig,
+    opts: &WriterOptions,
+    object_name: &str,
+    multi: Option<&MultiFilament<'_>>,
+    plate: Plate<'_>,
+) -> Result<Exported, ExportError> {
+    export_inner(print, cfg, raw, opts, object_name, multi, plate)
 }
 
 /// [`export_gcode_3mf`] for several filaments (see
@@ -67,7 +104,7 @@ pub fn export_gcode_3mf_multi(
     object_name: &str,
     multi: &MultiFilament<'_>,
 ) -> Result<Exported, ExportError> {
-    export_inner(print, cfg, raw, opts, object_name, Some(multi))
+    export_inner(print, cfg, raw, opts, object_name, Some(multi), Plate::FIRST)
 }
 
 fn export_inner(
@@ -77,6 +114,7 @@ fn export_inner(
     opts: &WriterOptions,
     object_name: &str,
     multi: Option<&MultiFilament<'_>>,
+    plate: Plate<'_>,
 ) -> Result<Exported, ExportError> {
     let mut timings = Vec::new();
     let mut clock = std::time::Instant::now();
@@ -144,6 +182,8 @@ fn export_inner(
         }
     }
     let package = gcode_3mf_bytes(&PackageInput {
+        plate: plate.number,
+        plate_name: plate.name,
         gcode: &gcode.gcode,
         thumbnail_png: &big,
         thumbnail_small_png: &small,
@@ -155,6 +195,7 @@ fn export_inner(
     Ok(Exported {
         package,
         gcode,
+        info,
         timings,
     })
 }

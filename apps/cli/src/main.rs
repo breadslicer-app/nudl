@@ -23,6 +23,10 @@ macro_rules! outln {
 }
 
 mod bridge;
+// Shared with the app (`apps/gui/src/slicer.rs`), which reads what the CLI does not.
+#[allow(dead_code)]
+mod plate_job;
+mod plates;
 mod printers;
 mod volumes;
 
@@ -86,6 +90,13 @@ SLICE OPTIONS:
                          assignment, mapped onto these slots), with filament
                          changes and a prime tower.
       --object-filaments 1,2,..  Slot of each object of the model, in file order
+      --plate <n>        A project's plate n alone, as Bambu Studio exports one
+                         plate: its files are Metadata/plate_<n>.* and every
+                         plate is listed
+      --all-plates       Every plate of the project in one .gcode.3mf, as
+                         Bambu's export all (what a project of several plates
+                         slices without --plate); with --gcode, one
+                         <name>_plate_<n>.gcode each
 ";
 
 fn main() {
@@ -152,6 +163,9 @@ struct SliceArgs {
     caliper: bool,
     filaments: Vec<String>,
     object_filaments: Vec<usize>,
+    /// `--plate N` (1-based).
+    plate: Option<usize>,
+    all_plates: bool,
 }
 
 fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
@@ -172,6 +186,8 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
         caliper: true,
         filaments: Vec::new(),
         object_filaments: Vec::new(),
+        plate: None,
+        all_plates: false,
     };
     let mut it = args.iter();
     let mut model = None;
@@ -213,6 +229,8 @@ fn parse_slice_args(args: &[String]) -> Result<SliceArgs> {
                 out.center = Some((x.trim().parse()?, y.trim().parse()?));
             }
             "--runs" => out.runs = value(a)?.parse()?,
+            "--plate" => out.plate = Some(value(a)?.parse().context("--plate takes a plate number, 1 or more")?),
+            "--all-plates" => out.all_plates = true,
             "--filaments" => {
                 out.filaments = value(a)?.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
                 if out.filaments.len() > nudl_profile::MAX_SLOTS {
@@ -331,6 +349,10 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     }
     if a.filaments.len() > 1 && !nudl_profile::is_bambu_machine(&set.machine) {
         bail!("several filaments (filament changes, the AMS) only on Bambu Lab printers; this one prints one");
+    }
+    // A project's plates (Bambu's CLI slices every plate with `--slice 0`).
+    if !bench && (a.plate.is_some() || a.all_plates || plates::has_plates(&a.model)) {
+        return plates::slice_plates(&a, &set, t_total);
     }
     if a.filaments.len() > 1 && !bench {
         return slice_multi(&a, &set, t_total);

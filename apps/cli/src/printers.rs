@@ -16,7 +16,7 @@ PRINTING OVER THE LAN:
   nudl printers list
   nudl printers remove <name|serial|ip>
   nudl send <file.gcode.3mf> [--printer NAME] [--timelapse] [--flow-cali] [--no-leveling]
-            [--no-vibration-cali] [--dir FOLDER] [--force]
+            [--no-vibration-cali] [--dir FOLDER] [--plate N] [--force]
       Checks the file (refuses one that fails `nudl check` unless --force),
       uploads it to the printer's SD card and starts it.
   nudl send <file.gcode.3mf> --connect
@@ -107,7 +107,7 @@ pub(crate) fn printers_cmd(args: &[String]) -> Result<()> {
 }
 
 pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
-    let pos = positional(args, &["--printer", "--dir"]);
+    let pos = positional(args, &["--printer", "--dir", "--plate"]);
     let [file] = pos.as_slice() else {
         bail!("usage: nudl send <file.gcode.3mf> [--printer NAME] [options]\n\n{USAGE}");
     };
@@ -137,6 +137,7 @@ pub(crate) fn send_cmd(args: &[String]) -> Result<()> {
         flow_calibration: has("--flow-cali"),
         vibration_calibration: !has("--no-vibration-cali"),
         remote_dir: flag_value(args, "--dir").unwrap_or("").to_owned(),
+        plate: flag_value(args, "--plate").map(|p| p.parse::<u32>().context("--plate takes a plate number, 1 or more")).transpose()?,
         ..JobOptions::default()
     };
     let name = Path::new(file.as_str())

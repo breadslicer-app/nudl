@@ -674,6 +674,7 @@ fn send<R: Read + ReadTimeout, W: Write>(c: &mut Client<R, W>, args: &[String]) 
         flow_calibration: has("--flow-cali"),
         vibration_calibration: !has("--no-vibration-cali"),
         task_name: None,
+        plate: flag_value(args, "--plate").and_then(|p| p.parse().ok()),
     };
     let name = Path::new(file.as_str())
         .file_name()

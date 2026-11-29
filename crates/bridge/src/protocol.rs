@@ -128,6 +128,10 @@ pub struct PrintOptions {
     /// The name the printer shows; default: the file name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_name: Option<String>,
+    /// Which plate of a package of several to print (1-based); default:
+    /// its first. Added within version 1 (an older daemon prints the first).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plate: Option<u32>,
 }
 
 impl Default for PrintOptions {
@@ -140,6 +144,7 @@ impl Default for PrintOptions {
             vibration_calibration: true,
             timelapse: false,
             task_name: None,
+            plate: None,
         }
     }
 }
@@ -155,6 +160,7 @@ impl PrintOptions {
             vibration_calibration: self.vibration_calibration,
             timelapse: self.timelapse,
             task_name: self.task_name.clone(),
+            plate: self.plate,
             ..nudl_send::JobOptions::default()
         }
     }

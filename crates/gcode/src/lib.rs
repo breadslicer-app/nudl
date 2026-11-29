@@ -20,7 +20,7 @@ pub mod toolchange;
 pub mod tower;
 mod writer;
 
-pub use export::export_gcode_3mf_multi;
+pub use export::{Plate, export_gcode_3mf_multi, export_plate};
 pub use writer::{
     GcodeError, GcodeOutput, MultiFilament, ObjectLabel, PrintStats, WriterOptions, estimate_gcode_time, mm3_per_mm, write_gcode,
     write_gcode_multi,
