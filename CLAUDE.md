@@ -90,13 +90,22 @@ whose output passes the parity gate are offered). Rust 2024, AGPL-3.0-or-later.
   `packaging/windows/nudl.ico` (every size; the tray picks 16 px × scale).
   Try an installer without touching yours: `setup.exe /VERYSILENT /DIR=<tmp> /MERGETASKS="!openwith"` with `APPDATA`
   set to a temp dir (the bridge it starts reads no printers), then `<tmp>\unins000.exe /VERYSILENT`.
-- Before publishing a release, tell the T3 thread PORTFOLIO first, so the Discord post, nudl.synrgs.tech (and, when the
-  release brings `.bread`, portfolioweb's `ecosystem-nudl` page) go out together. Notes in English, no mention of AI,
-  with `## What's new` / `## Improvements` / `## Fixes` (`--notes`). Publishing announces it in #nudl-news (a test
-  build between versions is `X.Y.Z-dev.N`, published as a pre-release: announced in violet as a dev build)
-  (`.github/workflows/discord.yml`, shared script from Breadslicer's `dev`; secrets `NUDLNEWS`/
-  `NUDLISSUES`, loaded by Damian); opening/closing/reopening a GitHub issue posts in #nudl-issues. Preview:
-  `python .github/scripts/discord_notify.py --print release <event.json>`.
+- Releases and the web page (PORTFOLIO is the T3 thread `545a06be-c770-47b9-9e5f-6b5adcd774b7`; send with
+  `t3_thread_send`, `mode: "queue"`):
+  - Before publishing: a short notice to PORTFOLIO, so nudl.synrgs.tech and the Discord post go out together (and,
+    when the release brings `.bread`, portfolioweb's `ecosystem-nudl` page).
+  - In the release itself, update the web corpus (`web/`) for whatever the release changes, so the page switches in
+    the same deploy: `web/facts.toml` (the page shows only figures from it) and the `web/notes/*.md` it touches.
+    Pending for the next one: the English UI (`da0d490`) → `ui_language`, `notes/desktop.md`, `notes/limits.md`
+    (`notes/install-and-updates.md` if the installer changed); plates, `.bread` and anything else new.
+  - After publishing, on your own, every stable release, and a pre-release only if it changes something the page shows:
+    send PORTFOLIO `release nudl <version>`, the date, the release link, the full notes as published, whether it is a
+    pre-release, the corpus commit if updated, and anything the page says that stops being true.
+  - Notes in English, no mention of AI, with `## What's new` / `## Improvements` / `## Fixes` (`release.sh --notes`).
+    Publishing announces it in #nudl-news (a test build between versions is `X.Y.Z-dev.N`, published as a
+    pre-release: announced in violet as a dev build) through `.github/workflows/discord.yml` (shared script from
+    Breadslicer's `dev`; secrets `NUDLNEWS`/`NUDLISSUES`, loaded by Damian); opening, closing or reopening a GitHub
+    issue posts in #nudl-issues. Preview: `python .github/scripts/discord_notify.py --print release <event.json>`.
 - Updater (`apps/gui/src/update.rs`, Breadslicer's; UI `ui/update.slint`): asks `breadslicer-app/nudl`'s releases 4 s
   after start (switch in `%APPDATA%\nudl\update.json`), downloads the asset ending `-windows-x64-setup.exe` /
   `-android-arm64.apk`, checks its size and GitHub's `digest` SHA-256. `NUDL_RELEASES_REPO=owner/repo` at build time
