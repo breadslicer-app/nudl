@@ -40,7 +40,7 @@ Bambu Studio no tiene esto: sus placas comparten una sola impresora y un solo pe
 
 ## Modo Granja
 La primera pestaña de arriba pasa a tener dos opciones, **Preparar** y **Granja**, al lado de las vistas. Separar
-los modos evita confundir:
+los modos evita confundir (y no comparten datos: ver la decisión 6):
 - **Preparar** es nudl como un slicer normal: una impresora y un perfil para todo el proyecto, como hoy.
 - **Granja** cambia relativamente poco la UI, pero se nota que estás en ese modo. Ahí se agregan impresoras, cada
   cama tiene la suya y aparece todo lo de este issue.
@@ -52,12 +52,15 @@ los modos evita confundir:
    por el contorno con su nombre.
 3. **Todo en cola:** una A1 con 5 camas genera 5 archivos separados, que se imprimen uno tras otro (#28).
 4. **Se pueden mezclar marcas** (Bambu + Klipper...) en una misma granja.
-5. **El celular avisa:** la granja es para la PC. Si el celular abre un proyecto de granja, muestra un aviso.
+5. **El celular avisa:** la granja es para la PC. Si el celular abre un proyecto de granja, muestra un aviso
+   (y lo abre en solo lectura: decisión 7).
 
-## Preguntas que siguen abiertas
-- Pasar de Preparar a Granja con un proyecto abierto: ¿sus camas quedan como una impresora (la actual)?
-- Pasar de Granja a Preparar: ¿se elige una impresora y se dejan las demás de lado, o no se puede sin guardar?
-- ¿El celular, después del aviso, abre igual el proyecto (con el perfil de la primera impresora) o no lo abre?
+6. **Los dos modos no se mezclan:** Preparar y Granja son dos espacios de trabajo separados, cada uno con su propio
+   proyecto, sus camas y su estado (y su deshacer). Cambiar de modo cambia de espacio: no convierte nada ni pisa lo
+   del otro modo. Cada modo guarda y abre solo lo suyo, y al volver está todo como se dejó. Un proyecto de Granja se
+   guarda marcado como tal, y al abrirlo nudl pasa al modo Granja (y uno normal, al modo Preparar).
+7. **En el celular, un proyecto de Granja abre después del aviso en solo lectura:** se ven las camas y su estado,
+   sin poder editarlas.
 
 ## Criterio de aceptación
 Un proyecto con 3 grupos de impresoras de modelos distintos (una repetida) se corta de una vez con el perfil de cada
