@@ -426,18 +426,6 @@ export component PlateHeader inherits Rectangle {
         height: parent.height - 12px;
         background: Theme.accent;
     }
-    if !root.outside: PlateMenu {
-        plate: root.plate;
-        count: root.count;
-        act(a) => {
-            if (a == PlateAction.rename) {
-                root.editing = true;
-                name-edit.start(root.plate.name);
-            } else {
-                root.act(a);
-            }
-        }
-    }
     head-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -571,6 +559,20 @@ export component PlateHeader inherits Rectangle {
             }
         }
     }
+    }
+    // Over the header, so a right click reaches it (a left click goes
+    // through to the header and its tools).
+    if !root.outside: PlateMenu {
+        plate: root.plate;
+        count: root.count;
+        act(a) => {
+            if (a == PlateAction.rename) {
+                root.editing = true;
+                name-edit.start(root.plate.name);
+            } else {
+                root.act(a);
+            }
+        }
     }
 }
 

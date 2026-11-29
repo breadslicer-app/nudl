@@ -196,6 +196,15 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
+    // Context menus drawn by Slint in the app's dark style, not as Windows'
+    // light native menus (`SLINT_NO_MUDA`, read when a menu opens).
+    if std::env::var_os("SLINT_NO_MUDA").is_none() {
+        // Safe: set on the main thread before the app starts any thread.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("SLINT_NO_MUDA", "1");
+        }
+    }
     let mut open = Vec::new();
     let mut screenshot = None;
     let mut sets: Vec<(String, String)> = Vec::new();

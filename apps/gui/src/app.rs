@@ -172,6 +172,9 @@ struct State {
     last_tap: Option<(Option<usize>, Instant)>,
     /// "Acomodar" is running in the background.
     arranging: bool,
+    /// A slice was asked for while arranging: it goes out when the arrange
+    /// ends, whatever it ends in.
+    slice_held: bool,
     /// Counts the arranges started: only the last one's result applies.
     arrange_run: u64,
     lay_mode: bool,
@@ -363,6 +366,7 @@ impl App {
                 anim: None,
                 last_tap: None,
                 arranging: false,
+                slice_held: false,
                 arrange_run: 0,
                 lay_mode: false,
                 names,
@@ -1210,8 +1214,13 @@ impl App {
             if st.objects.is_empty() || st.arranging || st.filling {
                 return;
             }
-            let chosen: Vec<usize> = if st.selection.is_empty() { st.objects_on(active) } else { st.selection.clone() };
+            // A selection's objects on a locked plate stay (Bambu's).
+            let chosen: Option<Vec<usize>> = if st.selection.is_empty() { Some(st.objects_on(active)) } else { st.unlocked_selection() };
             (active, chosen)
+        };
+        let Some(chosen) = chosen else {
+            self.set_note(tr("All the selected objects are on a locked plate: they cannot be arranged.").into());
+            return;
         };
         if chosen.is_empty() {
             return;
@@ -1334,6 +1343,7 @@ impl App {
                 drop(st);
                 self.ui.set_busy(false);
                 self.set_note(tr("Not arranged: the plate changed while arranging.").into());
+                self.arrange_ended();
                 return;
             }
         }
@@ -1389,21 +1399,42 @@ impl App {
         self.plate_changed();
     }
 
+    /// An arrange or an orient ended without changing the plate: a slice
+    /// asked for meanwhile goes out now. (One that changed it slices
+    /// through `plate_changed`.)
+    pub(super) fn arrange_ended(self: &Rc<Self>) {
+        if std::mem::take(&mut self.st.borrow_mut().slice_held) {
+            self.submit_slices();
+        } else {
+            self.show_busy();
+        }
+    }
+
     /// Auto-orients the selected objects, or every object when none is.
     fn orient(self: &Rc<Self>) {
         let angle = self.effective().f64_or("support_threshold_angle", 30.0);
         let t = Instant::now();
         let before = self.snapshot();
+        let which: Option<Vec<usize>> = {
+            let st = self.st.borrow();
+            if st.selection.is_empty() {
+                // Every object, but a locked plate's (Bambu's orient all).
+                Some(
+                    (0..st.objects.len())
+                        .filter(|&i| !st.plate_of(i).and_then(|p| st.plates.list.get(p)).is_some_and(|p| p.locked))
+                        .collect(),
+                )
+            } else {
+                // A selection's objects on a locked plate stay (Bambu's).
+                st.unlocked_selection()
+            }
+        };
+        let Some(which) = which else {
+            self.set_note(tr("All the selected objects are on a locked plate: they cannot be auto-oriented.").into());
+            return;
+        };
         let turned = {
             let mut st = self.st.borrow_mut();
-            let which: Vec<usize> = if st.selection.is_empty() {
-                // Every object, but a locked plate's (Bambu's orient all).
-                (0..st.objects.len())
-                    .filter(|&i| !st.plate_of(i).and_then(|p| st.plates.list.get(p)).is_some_and(|p| p.locked))
-                    .collect()
-            } else {
-                st.selection.clone()
-            };
             let mut n = 0;
             for i in which {
                 if st.objects[i].auto_orient(angle) {
@@ -2362,9 +2393,14 @@ impl App {
     /// plates "Slice all" asked for that have none yet.
     fn submit_slices_at(self: &Rc<Self>, changed_at: Instant, from_paint: bool) {
         // Objects about to move (an arrange in flight): sliced once they
-        // stand where it puts them.
-        if self.st.borrow().arranging {
-            return;
+        // stand where it puts them, or where they were if it changes
+        // nothing ([`App::arrange_ended`]).
+        {
+            let mut st = self.st.borrow_mut();
+            st.slice_held = st.arranging;
+            if st.arranging {
+                return;
+            }
         }
         let keys = self.plate_keys();
         // "Export all" waits: a plate edited meanwhile slices again too.

@@ -155,6 +155,19 @@ impl Plates {
     }
 }
 
+/// What an orient or an arrange of the selection `selection` acts on, by
+/// each object's plate (`members`): the selected objects not on a locked
+/// plate, as Bambu's `OrientJob`/`ArrangeJob` skip those; `None` when every
+/// selected object is on one (Bambu then warns and does nothing).
+pub(super) fn unlocked_selection(selection: &[usize], members: &[Option<usize>], locked: &[bool]) -> Option<Vec<usize>> {
+    let free: Vec<usize> = selection
+        .iter()
+        .copied()
+        .filter(|&i| members.get(i).copied().flatten().is_none_or(|p| !locked.get(p).copied().unwrap_or(false)))
+        .collect();
+    (free.is_empty() == selection.is_empty()).then_some(free)
+}
+
 /// What "Select all" and "Delete all" take, by each object's plate
 /// (`members`): the active plate's objects, as Bambu's act on the plate
 /// shown, and with one plate those on no plate too (in object order).
@@ -413,6 +426,12 @@ impl State {
     /// The objects of plate `p` (printable or not), in object order.
     pub(super) fn objects_on(&self, p: usize) -> Vec<usize> {
         (0..self.objects.len()).filter(|&i| self.plate_of(i) == Some(p)).collect()
+    }
+
+    /// The selection an orient or arrange acts on ([`unlocked_selection`]).
+    pub(super) fn unlocked_selection(&self) -> Option<Vec<usize>> {
+        let locked: Vec<bool> = self.plates.list.iter().map(|p| p.locked).collect();
+        unlocked_selection(&self.selection, &self.members(), &locked)
     }
 
     /// What "Select all" and "Delete all" take ([`plate_scope`]).
@@ -803,13 +822,13 @@ impl App {
         };
         eprintln!("[nudl-gui] orient plate: {} turned in {:.0} ms (background)", turned.len(), t.elapsed().as_secs_f64() * 1000.0);
         if !same {
-            self.show_busy();
             self.set_note(tr("Not oriented: the plate changed meanwhile.").into());
+            self.arrange_ended();
             return;
         }
         if turned.is_empty() {
-            self.show_busy();
             self.set_note(tr("It was already in the best orientation.").into());
+            self.arrange_ended();
             return;
         }
         {
@@ -999,6 +1018,19 @@ mod tests {
 
     fn cube(at: [f64; 2]) -> Object {
         Object::new("c".into(), crate::geometry::cuboid([0.0; 3], [10.0; 3]), at)
+    }
+
+    /// An orient or arrange of a selection leaves the objects on locked
+    /// plates alone, and does nothing when all of them are (Bambu's).
+    #[test]
+    fn locked_plates_keep_their_selected_objects() {
+        // Objects 0, 1 on plate 1 (locked), 2 on plate 2, 3 on no plate.
+        let members = [Some(0), Some(0), Some(1), None];
+        let locked = [true, false];
+        assert_eq!(unlocked_selection(&[0, 2, 3], &members, &locked), Some(vec![2, 3]));
+        assert_eq!(unlocked_selection(&[0, 1], &members, &locked), None);
+        assert_eq!(unlocked_selection(&[], &members, &locked), Some(Vec::new()));
+        assert_eq!(unlocked_selection(&[0, 1], &members, &[false, false]), Some(vec![0, 1]));
     }
 
     #[test]

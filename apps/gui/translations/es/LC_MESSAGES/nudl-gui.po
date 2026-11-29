@@ -1486,6 +1486,10 @@ msgid " {} color changes, pauses or G-code by height are not printed."
 msgstr " {} cambios de color, pausas o G-code por altura no se imprimen."
 
 #: apps/gui/src/app.rs
+msgid "All the selected objects are on a locked plate: they cannot be arranged."
+msgstr "Todos los objetos seleccionados están en una placa bloqueada: no se pueden acomodar."
+
+#: apps/gui/src/app.rs
 msgid "Not arranged: the plate changed while arranging."
 msgstr "No se acomodó: la placa cambió mientras se acomodaba."
 
@@ -1508,6 +1512,10 @@ msgstr "{} objeto(s) acomodados en {} placa(s)"
 #: apps/gui/src/app.rs
 msgid " ({} new plate(s))"
 msgstr " ({} placa(s) nueva(s))"
+
+#: apps/gui/src/app.rs
+msgid "All the selected objects are on a locked plate: they cannot be auto-oriented."
+msgstr "Todos los objetos seleccionados están en una placa bloqueada: no se pueden orientar."
 
 #: apps/gui/src/app.rs
 msgid "Processes"
