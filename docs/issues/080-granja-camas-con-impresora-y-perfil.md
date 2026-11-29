@@ -13,7 +13,7 @@ impresora. Por ejemplo, 16 camas en 4×4: las 4 primeras rodeadas por "A1 #1", o
 
 - **Cortar todas** genera los archivos de todas las impresoras de una vez, cada cama con el perfil de su impresora.
 - **Enviar** ya trae la impresora correcta elegida; "Enviar todo" manda cada cama a su impresora.
-- Solo en el escritorio: en el celular sería demasiado. El celular abre igual esos proyectos (ver preguntas).
+- Solo en el escritorio, en el modo Granja (ver abajo): en el celular sería demasiado.
 
 Bambu Studio no tiene esto: sus placas comparten una sola impresora y un solo perfil.
 
@@ -34,20 +34,30 @@ Bambu Studio no tiene esto: sus placas comparten una sola impresora y un solo pe
 - **Mover un objeto** a una cama de otro grupo lo revalida contra esa cama (tamaño, altura, filamentos).
 - **Acomodar en la granja:** además de "acomodar todas", repartir objetos entre las impresoras **equilibrando el
   tiempo**, para que todas terminen más o menos a la vez. Es lo que más valor le da a una granja.
-- **Exportar:** un `.gcode.3mf` por impresora (con sus camas adentro, como Bambu) o uno por cama; nombre de archivo
-  con el nombre de la impresora.
+- **Exportar:** un archivo por cama, con el nombre de la impresora y de la cama, listo para la cola.
 - **Proyecto:** el grupo de cada cama se guarda en el 3MF como metadato propio de nudl (Bambu lo ignora y abre las
   camas con su perfil único). Nada privado en el archivo: ni serie ni código, solo un id local y el nombre.
 
-## Preguntas a decidir
-1. ¿El perfil va solo por grupo, o una cama puede pisarle algo a su grupo (por ejemplo, otro filamento)?
-2. ¿Se pueden mezclar marcas en un mismo proyecto (Bambu + Klipper)? El corte sí; el envío depende de cada una.
-3. Si una impresora tiene más camas que las que puede imprimir sin intervención: ¿cola automática (#28), o solo
-   subirlas y avisar?
-4. ¿Qué hace el celular al abrir un proyecto de granja: lo muestra sin contornos, lo abre en solo lectura, o deja
-   elegir un grupo?
-5. ¿Los grupos se crean a mano ("agregar impresora a la granja") o salen de la lista de impresoras de la red?
-6. ¿Cómo se ve una granja de impresoras con camas de tamaños distintos: filas por grupo o un único grid?
+## Modo Granja
+La primera pestaña de arriba pasa a tener dos opciones, **Preparar** y **Granja**, al lado de las vistas. Separar
+los modos evita confundir:
+- **Preparar** es nudl como un slicer normal: una impresora y un perfil para todo el proyecto, como hoy.
+- **Granja** cambia relativamente poco la UI, pero se nota que estás en ese modo. Ahí se agregan impresoras, cada
+  cama tiene la suya y aparece todo lo de este issue.
+
+## Decisiones (2026-11-29)
+1. **Una cama puede cambiar lo que quiera**, filamento incluido. Al elegir una cama se cargan en la UI su impresora y
+   sus ajustes, y se editan como hoy. El grupo da los valores de partida.
+2. **Las camas se acomodan por impresora, en bloque:** cada impresora tiene su bloque de camas con su tamaño, rodeado
+   por el contorno con su nombre.
+3. **Todo en cola:** una A1 con 5 camas genera 5 archivos separados, que se imprimen uno tras otro (#28).
+4. **Se pueden mezclar marcas** (Bambu + Klipper...) en una misma granja.
+5. **El celular avisa:** la granja es para la PC. Si el celular abre un proyecto de granja, muestra un aviso.
+
+## Preguntas que siguen abiertas
+- Pasar de Preparar a Granja con un proyecto abierto: ¿sus camas quedan como una impresora (la actual)?
+- Pasar de Granja a Preparar: ¿se elige una impresora y se dejan las demás de lado, o no se puede sin guardar?
+- ¿El celular, después del aviso, abre igual el proyecto (con el perfil de la primera impresora) o no lo abre?
 
 ## Criterio de aceptación
 Un proyecto con 3 grupos de impresoras de modelos distintos (una repetida) se corta de una vez con el perfil de cada
