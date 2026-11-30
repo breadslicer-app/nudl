@@ -249,6 +249,8 @@ struct State {
     project: Option<String>,
     /// "Export all" waits for the plates to slice.
     export_all_pending: bool,
+    /// "Export this plate" waits for the plate shown's slice.
+    export_plate_pending: bool,
     /// The note the shown plate's slice brought (`show_told`), so the next
     /// plate shown can take it away.
     plate_note: String,
@@ -407,6 +409,7 @@ impl App {
                 sliced_model: None,
                 project: None,
                 export_all_pending: false,
+                export_plate_pending: false,
                 plate_note: String::new(),
                 export_all_path: None,
             }),
@@ -2710,6 +2713,9 @@ impl App {
                     self.maybe_start_screenshots();
                     self.shot_slice_done();
                     self.maybe_export();
+                    if std::mem::take(&mut self.st.borrow_mut().export_plate_pending) {
+                        self.export();
+                    }
                 }
                 self.refresh_plate_rows();
                 self.export_all_when_ready();

@@ -581,7 +581,9 @@ impl App {
             self.ui.set_front_y(y);
         }
         self.ui.set_gizmo_visible(self.gizmo_shown());
-        // Each plate's name at its back left corner (with several).
+        // Each plate's name at its back left corner (with several), no
+        // wider than the plate's back edge; one that would still cover
+        // another (the active plate's goes first) shows its number only.
         let labels: Vec<crate::PlateLabel> = {
             let st = self.st.borrow();
             let layout = st.layout();
@@ -590,20 +592,41 @@ impl App {
                 Vec::new()
             } else {
                 let cam = self.camera.borrow();
-                (0..count)
+                let phone = self.ui.get_phone();
+                let by_plate = st.by_plate(false);
+                let mut labels: Vec<crate::PlateLabel> = (0..count)
                     .filter_map(|p| {
                         let (lo, hi) = layout.rect(p);
                         let corner = Vec3::new(lo[0] as f32, hi[1] as f32 + 3.0, 0.0);
                         let (x, y) = pick::project(&cam, corner, w, h).filter(on_screen)?;
+                        let right = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32 + 3.0, 0.0), w, h);
+                        // The number and the gap before the name.
+                        let room = right.map_or(160.0, |r| (r.0 - x).abs()) - LABEL_NUMBER;
+                        // Bambu's tools at the back right corner, when the
+                        // plate is big enough on screen for them (desktop).
+                        let corner = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32, 0.0), w, h);
+                        let tools = !phone && room >= TOOLS_MIN_EDGE && corner.is_some_and(|c| c.0 + 30.0 < w && c.1 + 100.0 < h);
+                        let (tx, ty) = corner.unwrap_or((0.0, 0.0));
+                        let info = &st.plates.list[p];
                         Some(crate::PlateLabel {
                             x,
                             y,
-                            label: super::plates::plate_label(&st.plates.list[p], p).into(),
+                            label: super::plates::plate_label(info, p).into(),
                             number: i32::try_from(p + 1).unwrap_or(0),
                             active: p == st.plates.active,
+                            width: room.clamp(0.0, 160.0),
+                            faded: room < 24.0,
+                            name: info.name.as_str().into(),
+                            tools,
+                            tools_x: tx,
+                            tools_y: ty,
+                            locked: info.locked,
+                            empty: by_plate.get(p).is_none_or(Vec::is_empty),
                         })
                     })
-                    .collect()
+                    .collect();
+                fade_colliding(&mut labels);
+                labels
             }
         };
         // Every frame asks; the view's list changes only when they move.
@@ -641,5 +664,68 @@ mod tests {
         assert_eq!(mix_count(&[100.0], 20_000.0, 10_000.0, 0.0), 0);
         assert_eq!(mix_count(&[], 0.0, 10_000.0, 0.0), 0);
         assert!((area(&[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]]) - 50.0).abs() < 1e-9);
+    }
+}
+
+/// The least width of a plate's back edge on screen for its tools, px.
+const TOOLS_MIN_EDGE: f32 = 90.0;
+
+/// A plate label's number and the gap before its name, px.
+const LABEL_NUMBER: f32 = 22.0;
+/// A plate label's height, px; a name's width per character, about.
+const LABEL_HEIGHT: f32 = 18.0;
+const LABEL_CHAR: f32 = 6.0;
+
+/// The box a plate label takes on screen, `(x0, y0, x1, y1)`.
+fn label_box(l: &crate::PlateLabel) -> (f32, f32, f32, f32) {
+    let name = if l.faded { 0.0 } else { (l.label.chars().count() as f32 * LABEL_CHAR).min(l.width) };
+    (l.x, l.y - LABEL_HEIGHT, l.x + LABEL_NUMBER + name, l.y)
+}
+
+/// Fades the labels that would cover one already placed (the active
+/// plate's first, then by number): they show their number only.
+fn fade_colliding(labels: &mut [crate::PlateLabel]) {
+    let mut order: Vec<usize> = (0..labels.len()).collect();
+    order.sort_by_key(|&i| (!labels[i].active, labels[i].number));
+    let mut placed: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(labels.len());
+    for i in order {
+        let hits = |b: (f32, f32, f32, f32)| placed.iter().any(|p| b.0 < p.2 && p.0 < b.2 && b.1 < p.3 && p.1 < b.3);
+        if hits(label_box(&labels[i])) {
+            labels[i].faded = true;
+        }
+        placed.push(label_box(&labels[i]));
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    fn label(number: i32, x: f32, y: f32, active: bool) -> crate::PlateLabel {
+        crate::PlateLabel {
+            x,
+            y,
+            label: "Plate with a long name".into(),
+            number,
+            active,
+            width: 120.0,
+            faded: false,
+            name: "".into(),
+            tools: false,
+            tools_x: 0.0,
+            tools_y: 0.0,
+            locked: false,
+            empty: false,
+        }
+    }
+
+    /// Labels that would overlap: the active plate's keeps its name, the
+    /// other shows its number only; apart, both keep theirs.
+    #[test]
+    fn colliding_labels_fade_all_but_the_first() {
+        let mut l = vec![label(1, 100.0, 100.0, false), label(2, 150.0, 105.0, true), label(3, 400.0, 100.0, false)];
+        fade_colliding(&mut l);
+        assert!(l[0].faded, "covers the active plate's");
+        assert!(!l[1].faded && !l[2].faded);
     }
 }

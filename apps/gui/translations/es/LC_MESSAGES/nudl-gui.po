@@ -490,6 +490,18 @@ msgid "Cancel"
 msgstr "Cancelar"
 
 #: apps/gui/ui/strings.slint
+msgid "Slice this plate"
+msgstr "Laminar esta placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Export this plate…"
+msgstr "Exportar esta placa…"
+
+#: apps/gui/ui/strings.slint
+msgid "Send this plate…"
+msgstr "Enviar esta placa…"
+
+#: apps/gui/ui/strings.slint
 msgid "Export all: waiting for plates {{}}…"
 msgstr "Exportar todas: esperando las placas {{}}…"
 

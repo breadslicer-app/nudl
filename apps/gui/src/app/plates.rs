@@ -702,6 +702,25 @@ impl App {
             PlateAction::MoveLeft => self.move_plate(p, p.wrapping_sub(1)),
             PlateAction::MoveRight => self.move_plate(p, p + 1),
             PlateAction::Delete => self.delete_plate(p),
+            // As Bambu's plate tools: the plate shown, then sliced,
+            // exported (once sliced) or sent.
+            PlateAction::Slice => {
+                self.set_active_plate(p);
+                self.slice_active();
+            }
+            PlateAction::Export => {
+                self.set_active_plate(p);
+                if self.active_result().is_some() {
+                    self.export();
+                } else {
+                    self.st.borrow_mut().export_plate_pending = true;
+                    self.slice_active();
+                }
+            }
+            PlateAction::Send => {
+                self.set_active_plate(p);
+                self.ui.invoke_show_printer();
+            }
         }
     }
 

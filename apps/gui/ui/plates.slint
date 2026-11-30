@@ -36,15 +36,82 @@ export global PlateMark {
     out property <string> rename: "M4 20 L4 16 L15 5 L19 9 L8 20 Z M13 7 L17 11";
 }
 
-// What can be done with a plate, from its context menu (desktop).
-export enum PlateAction { rename, lock, arrange, orient, move-left, move-right, delete }
+// A plate's tool in the 3D view (Bambu's column beside each plate): a small
+// icon button, desktop only.
+export component PlateTool inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> on;
+    in property <bool> danger;
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: Theme.radius;
+    background: tool-touch.has-hover && root.enabled ? Theme.hover : Theme.chrome;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        commands: root.icon;
+        size: 13px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: root.on ? Theme.accent : tool-touch.has-hover && root.danger ? Theme.danger : tool-touch.has-hover ? Theme.text : Theme.text-muted;
+    }
+    tool-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tool-touch.has-hover: Rectangle {
+        x: parent.width + 4px;
+        y: (parent.height - self.height) / 2;
+        width: tip.preferred-width + 12px;
+        height: 20px;
+        border-radius: Theme.radius;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        tip := Text {
+            text: root.label;
+            font-size: Theme.font-xs;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
 
-// A plate's context menu: rename, lock, arrange, orient, move, delete.
+// What can be done with a plate, from its context menu (desktop).
+export enum PlateAction { rename, lock, arrange, orient, move-left, move-right, delete, slice, export, send }
+
+// A plate's context menu: slice, export and send it; rename, lock,
+// arrange, orient, move, delete.
 component PlateMenu inherits ContextMenuArea {
     in property <PlateRow> plate;
     in property <int> count;
     callback act(PlateAction);
     Menu {
+        MenuItem {
+            title: Strings.plate-slice;
+            enabled: root.enabled && root.plate.objects > 0;
+            activated => { root.act(PlateAction.slice); }
+        }
+        MenuItem {
+            title: Strings.plate-export;
+            enabled: root.enabled && root.plate.objects > 0;
+            activated => { root.act(PlateAction.export); }
+        }
+        MenuItem {
+            title: Strings.plate-send;
+            enabled: root.enabled && root.plate.objects > 0;
+            activated => { root.act(PlateAction.send); }
+        }
+        MenuSeparator { }
         MenuItem {
             title: Strings.plate-rename;
             enabled: root.enabled;

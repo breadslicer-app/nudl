@@ -14,7 +14,7 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
-import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
+import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
 export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
@@ -50,6 +50,19 @@ export struct PlateLabel {
     label: string,
     number: int,
     active: bool,
+    // Room for the name: the plate's back edge on screen.
+    width: length,
+    // It would cover another label: its number only, faint.
+    faded: bool,
+    // Its own name (empty: "Plate N"), for renaming in place.
+    name: string,
+    // Bambu's tools beside the plate, at its back right corner (desktop,
+    // when the plate is big enough on screen).
+    tools: bool,
+    tools-x: length,
+    tools-y: length,
+    locked: bool,
+    empty: bool,
 }
 
 // One AMS slot of the FILAMENTOS section.
@@ -400,6 +413,8 @@ export component MainWindow inherits Window {
     in property <int> plates-slicing;
     in property <int> plates-ready;
     in property <[PlateLabel]> plate-labels;
+    // The plate whose name is being edited over the 3D view (-1: none).
+    property <int> renaming-plate: -1;
     // The most plates a project has (`nudl_model::plates::MAX_PLATES`).
     in property <int> max-plates: 36;
     // The plates' names, for the printer dialog's picker.
@@ -1737,13 +1752,47 @@ export component MainWindow inherits Window {
                         letter-spacing: 1.5px;
                         color: Theme.brand;
                     }
-                    // Each plate's number and name at its back left corner.
+                    // Each plate's number and name at its back left corner,
+                    // and Bambu's tools beside it: arrange, orient, lock,
+                    // delete; the pencil renames it here.
                     if root.several-plates && !root.show-paths: Rectangle {
+                        for l in root.plate-labels: VerticalLayout {
+                                visible: l.tools && !root.sliced-file;
+                                x: l.tools-x + 6px;
+                                y: l.tools-y;
+                                spacing: 3px;
+                                PlateTool {
+                                    icon: Icons.arrange;
+                                    label: Strings.plate-arrange;
+                                    enabled: !l.locked && !l.empty;
+                                    clicked => { root.plate-arrange(l.number - 1); }
+                                }
+                                PlateTool {
+                                    icon: Icons.orient;
+                                    label: Strings.plate-orient;
+                                    enabled: !l.locked && !l.empty;
+                                    clicked => { root.plate-act(l.number - 1, PlateAction.orient); }
+                                }
+                                PlateTool {
+                                    icon: l.locked ? PlateMark.lock : PlateMark.unlock;
+                                    label: l.locked ? Strings.plate-unlock : Strings.plate-lock;
+                                    on: l.locked;
+                                    clicked => { root.plate-act(l.number - 1, PlateAction.lock); }
+                                }
+                                PlateTool {
+                                    icon: Icons.trash;
+                                    label: Strings.plate-delete;
+                                    danger: true;
+                                    enabled: root.plates.length > 1;
+                                    clicked => { root.plate-delete(l.number - 1); }
+                                }
+                            }
                         for l in root.plate-labels: Rectangle {
                             x: l.x;
                             y: l.y - self.height;
                             width: label-row.preferred-width;
                             height: 18px;
+                            opacity: l.faded ? 0.45 : 1;
                             label-row := HorizontalLayout {
                                 spacing: 5px;
                                 Text {
@@ -1754,13 +1803,49 @@ export component MainWindow inherits Window {
                                     color: l.active ? Theme.accent : Theme.text-faint;
                                     vertical-alignment: center;
                                 }
-                                Text {
+                                if !l.faded && root.renaming-plate != l.number - 1: Text {
                                     text: l.label;
                                     font-size: Theme.font-xs;
                                     color: l.active ? Theme.text : Theme.text-muted;
                                     vertical-alignment: center;
                                     overflow: elide;
-                                    max-width: 160px;
+                                    max-width: l.width - (l.tools ? 20px : 0px);
+                                }
+                                if root.renaming-plate == l.number - 1: NameEdit {
+                                    width: max(120px, l.width);
+                                    height: 18px;
+                                    font-size: Theme.font-xs;
+                                    placeholder: l.label;
+                                    init => {
+                                        self.start(l.name);
+                                    }
+                                    done(t) => {
+                                        root.renaming-plate = -1;
+                                        root.plate-rename(l.number - 1, t);
+                                        keys.focus();
+                                    }
+                                    cancelled => {
+                                        root.renaming-plate = -1;
+                                        keys.focus();
+                                    }
+                                }
+                                if l.tools && !l.faded && !root.sliced-file && root.renaming-plate != l.number - 1: Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: 1px;
+                                    border-radius: Theme.radius-sm;
+                                    background: pencil-touch.has-hover ? Theme.hover : transparent;
+                                    Icon {
+                                        commands: PlateMark.rename;
+                                        size: 11px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        color: pencil-touch.has-hover ? Theme.text : Theme.text-faint;
+                                    }
+                                    pencil-touch := TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => { root.renaming-plate = l.number - 1; }
+                                    }
                                 }
                             }
                         }
@@ -2823,6 +2908,7 @@ export component MainWindow inherits Window {
                         y: l.y - self.height;
                         width: phone-label-row.preferred-width;
                         height: 20px;
+                        opacity: l.faded ? 0.45 : 1;
                         phone-label-row := HorizontalLayout {
                             spacing: 5px;
                             Text {
@@ -2833,13 +2919,13 @@ export component MainWindow inherits Window {
                                 color: l.active ? Theme.accent : Theme.text-faint;
                                 vertical-alignment: center;
                             }
-                            Text {
+                            if !l.faded: Text {
                                 text: l.label;
                                 font-size: Theme.font-sm;
                                 color: l.active ? Theme.text : Theme.text-muted;
                                 vertical-alignment: center;
                                 overflow: elide;
-                                max-width: 120px;
+                                max-width: min(l.width, 120px);
                             }
                         }
                     }
