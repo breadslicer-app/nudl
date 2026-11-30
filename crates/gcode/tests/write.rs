@@ -163,3 +163,24 @@ fn package_round_trip() {
     zip.by_name("Metadata/plate_1.png").unwrap().read_to_end(&mut png).unwrap();
     assert_eq!(&png[..4], b"\x89PNG");
 }
+
+/// Several filaments loaded, one used (no change, no prime tower): the
+/// print is the one-filament print, the A1's timelapse on every layer
+/// included, as Bambu's (Benchy with four filaments loaded took 6 minutes
+/// less and cooled otherwise without it).
+#[test]
+fn one_filament_used_of_several_keeps_the_timelapse() {
+    let (cfg, raw) = a1();
+    let print = squares(6, 0.2);
+    let opts = WriterOptions { timelapse: true, ..WriterOptions::default() };
+    let count = |g: &[u8]| String::from_utf8_lossy(g).matches("; SKIPTYPE: timelapse").count();
+    let single = write_gcode(&print, &cfg, &raw, &opts).unwrap();
+    assert!(count(&single.gcode) >= 6);
+    let plan = nudl_gcode::multi::ToolPlan { runs: vec![vec![(0, 0)]; 6], first_filament: 0, slots: 4 };
+    let slots = vec![raw.clone(); 4];
+    let flush = vec![0.0; 16];
+    let multi = nudl_gcode::MultiFilament { plan: &plan, slots: &slots, flush: &flush };
+    let out = nudl_gcode::write_gcode_multi(&print, &cfg, &raw, &opts, &multi).unwrap();
+    assert_eq!(count(&out.gcode), count(&single.gcode), "a timelapse per layer");
+    assert!((out.stats.total_time_s - single.stats.total_time_s).abs() < 1.0, "{} vs {}", out.stats.total_time_s, single.stats.total_time_s);
+}

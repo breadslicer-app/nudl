@@ -1876,7 +1876,7 @@ fn write_gcode_inner(
         // (`GCode::process_layer`), else at the end of the layer. Every
         // layer, the last one too: the A1's end G-code waits for its frame
         // (a print missing it stalled at the last layer, heaters on).
-        let mut timelapse_done = ctx.timelapse.is_none() || mf.is_some() || !ctx.machine.i3;
+        let mut timelapse_done = ctx.timelapse.is_none() || mf.as_ref().is_some_and(|m| m.tower.is_some()) || !ctx.machine.i3;
         // Klipper's object label: around the object's paths (after a skirt,
         // which is the plate's).
         let mut label_open = false;
