@@ -14,7 +14,7 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
-import { NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
+import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
 export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
@@ -385,6 +385,9 @@ export component MainWindow inherits Window {
     in property <string> model-name;
     in property <string> note;
     in property <string> hint;
+    // "Export all plates" waiting: what for (empty: not waiting).
+    in property <string> export-waiting;
+    callback export-cancel();
 
     // The plate.
     in property <[ObjectRow]> objects;
@@ -1785,6 +1788,12 @@ export component MainWindow inherits Window {
                             keys.focus();
                         }
                     }
+                    if root.export-waiting != "": ExportWaiting {
+                        x: 12px;
+                        y: parent.height - self.height - 44px;
+                        text: root.export-waiting;
+                        cancel => { root.export-cancel(); }
+                    }
                     // The camera on this plate or on all of them.
                     if root.has-model && !root.sliced-file: HorizontalLayout {
                         width: self.preferred-width;
@@ -2898,6 +2907,15 @@ export component MainWindow inherits Window {
                     big: true;
                 }
 
+                if root.export-waiting != "": ExportWaiting {
+                    phone: true;
+                    x: 8px;
+                    width: parent.width - 16px;
+                    y: parent.height - self.height - (root.selected-index >= 0 ? 76px : 52px);
+                    text: root.export-waiting;
+                    cancel => { root.export-cancel(); }
+                }
+
                 // What the finger is doing (moving, turning, laying on a face,
                 // picking several).
                 if (root.hint != "" || root.lay-mode || root.multi-mode) && !root.show-paths: Rectangle {
@@ -2966,11 +2984,13 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // A note (a 3MF opened as geometry only, a file saved...).
+                // A note (a 3MF opened as geometry only, a file saved...),
+                // right of the undo column when it shows.
                 if root.note != "": Rectangle {
-                    x: 10px;
+                    property <bool> beside-undo: root.has-model && !root.show-paths && !root.sliced-file;
+                    x: self.beside-undo ? 60px : 10px;
                     y: 54px;
-                    width: parent.width - 20px - (root.show-paths && root.layer-count > 0 ? 100px : 0px);
+                    width: parent.width - self.x - 10px - (root.show-paths && root.layer-count > 0 ? 100px : 0px);
                     height: Math.max(44px, phone-note.preferred-height + 20px);
                     background: Theme.raised;
                     border-width: 1px;

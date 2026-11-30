@@ -490,6 +490,10 @@ msgid "Cancel"
 msgstr "Cancelar"
 
 #: apps/gui/ui/strings.slint
+msgid "Export all: waiting for plates {{}}…"
+msgstr "Exportar todas: esperando las placas {{}}…"
+
+#: apps/gui/ui/strings.slint
 msgid "Project saved (with the painted supports) to "
 msgstr "Proyecto guardado (con los soportes pintados) en "
 
@@ -1474,6 +1478,10 @@ msgid "It was already in the best orientation."
 msgstr "Ya estaba en la mejor orientación."
 
 #: apps/gui/src/app.rs
+msgid "Export all plates was cancelled."
+msgstr "Se canceló exportar todas las placas."
+
+#: apps/gui/src/app.rs
 msgid "Could not open it: {}"
 msgstr "No se pudo abrir: {}"
 
@@ -1590,6 +1598,10 @@ msgid "Nothing to export: no plate has anything to print."
 msgstr "Nada que exportar: ninguna placa tiene algo para imprimir."
 
 #: apps/gui/src/app.rs
+msgid "Saved to {}"
+msgstr "Guardado en {}"
+
+#: apps/gui/src/app.rs
 msgid "Could not save: {}"
 msgstr "No se pudo guardar: {}"
 
@@ -1676,10 +1688,6 @@ msgstr "Perfiles de Bambu Studio"
 #: apps/gui/src/platform.rs
 msgid "3D models"
 msgstr "Modelos 3D"
-
-#: apps/gui/src/platform.rs
-msgid "Saved to {}"
-msgstr "Guardado en {}"
 
 #: apps/gui/src/platform.rs
 msgid "Could not share: {}"

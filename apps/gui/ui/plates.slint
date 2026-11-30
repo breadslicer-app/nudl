@@ -6,7 +6,7 @@
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
-import { Icon, ScButton } from "kit/controls.slint";
+import { ButtonKind, Icon, ScButton } from "kit/controls.slint";
 import { Strings } from "strings.slint";
 
 // One plate of the project (or of the open sliced file).
@@ -820,6 +820,44 @@ export component PhonePlateSheet inherits Rectangle {
                 enabled: root.count > 1;
                 clicked => { root.delete(); }
             }
+        }
+    }
+}
+
+// "Export all plates" waiting for its plates to slice: which ones, and a way
+// out (the file is written, or shared, once they are).
+export component ExportWaiting inherits Rectangle {
+    in property <string> text;
+    in property <bool> phone;
+    callback cancel();
+    height: root.phone ? 48px : 32px;
+    width: min(row.preferred-width, 640px);
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.accent;
+    border-radius: Theme.radius-lg;
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 4px;
+        spacing: 10px;
+        StatusDot {
+            y: (parent.height - self.height) / 2;
+            status: 2;
+        }
+        Text {
+            text: root.text;
+            font-size: root.phone ? Theme.font : Theme.font-sm;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        ScButton {
+            y: (parent.height - self.height) / 2;
+            text: Strings.save-cancel;
+            kind: ButtonKind.ghost;
+            button-height: root.phone ? 40px : 24px;
+            clicked => { root.cancel(); }
         }
     }
 }

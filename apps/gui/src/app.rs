@@ -550,6 +550,13 @@ impl App {
         cb!(on_slice_plate, |app| app.slice_active());
         cb!(on_slice_all, |app| app.slice_all());
         cb!(on_export_all, |app| app.export_all());
+        cb!(on_export_cancel, |app| {
+            if std::mem::take(&mut app.st.borrow_mut().export_all_pending) {
+                app.st.borrow_mut().export_all_path = None;
+                app.show_export_waiting();
+                app.set_note(tr("Export all plates was cancelled.").into());
+            }
+        });
         cb!(on_send_plate_picked, |app, index: i32| {
             if let Ok(p) = usize::try_from(index) {
                 app.set_active_plate(p);
@@ -2855,9 +2862,48 @@ impl App {
             self.export();
             return;
         }
+        // Where it goes is asked now (desktop), not when the last plate is
+        // sliced, in the middle of whatever comes next; meanwhile a banner
+        // says which plates it waits for, with a way out. The phone saves
+        // to Downloads, nothing to ask.
+        #[cfg(not(target_os = "android"))]
+        if self.st.borrow().export_all_path.is_none() {
+            let stem = project_stem(&self.st.borrow());
+            let target = if nudl_profile::is_bambu_machine(&self.effective()) {
+                rfd::FileDialog::new().add_filter("Bambu .gcode.3mf", &["3mf"]).set_file_name(format!("{stem}.gcode.3mf")).save_file()
+            } else {
+                rfd::FileDialog::new().pick_folder()
+            };
+            let Some(target) = target else { return };
+            self.st.borrow_mut().export_all_path = Some(target);
+        }
         self.st.borrow_mut().export_all_pending = true;
         self.slice_all();
         self.export_all_when_ready();
+    }
+
+    /// The banner of "Export all" waiting: the plates it waits for.
+    fn show_export_waiting(&self) {
+        let text = if self.st.borrow().export_all_pending {
+            let keys = self.plate_keys();
+            let waiting: Vec<String> = self
+                .plate_statuses(&keys)
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| matches!(s, plates::Status::Slicing | plates::Status::Stale))
+                .map(|(p, _)| (p + 1).to_string())
+                .collect();
+            if waiting.is_empty() {
+                String::new()
+            } else {
+                fill(&self.ui.global::<crate::Strings>().get_export_waiting(), &[&waiting.join(", ")])
+            }
+        } else {
+            String::new()
+        };
+        if self.ui.get_export_waiting() != text.as_str() {
+            self.ui.set_export_waiting(text.into());
+        }
     }
 
     /// "Export all" waiting for its plates no longer applies (another
@@ -2866,6 +2912,7 @@ impl App {
         let was = std::mem::take(&mut self.st.borrow_mut().export_all_pending);
         if was {
             self.st.borrow_mut().export_all_path = None;
+            self.show_export_waiting();
             self.set_note(tr("Export all plates was cancelled: another project was opened before its plates were sliced.").into());
         }
     }
@@ -2880,9 +2927,12 @@ impl App {
         let keys = self.plate_keys();
         let statuses = self.plate_statuses(&keys);
         if statuses.iter().any(|s| matches!(s, plates::Status::Slicing | plates::Status::Stale)) {
+            self.show_export_waiting();
             return;
         }
         self.st.borrow_mut().export_all_pending = false;
+        self.show_export_waiting();
+        let target = self.st.borrow_mut().export_all_path.take();
         type Part = (usize, String, Option<(Arc<Vec<u8>>, nudl_gcode::export::SliceInfo)>);
         let parts: Vec<Part> = {
             let st = self.st.borrow();
@@ -2921,11 +2971,16 @@ impl App {
                         bytes.len() / 1024,
                         t.elapsed().as_secs_f64() * 1000.0
                     );
-                    match self.st.borrow_mut().export_all_path.take() {
+                    match target {
                         Some(path) => {
-                            let check = nudl_check::check_bytes(&bytes).map(|r| (r.passes(), r.plates.len(), r.count(nudl_check::Severity::Error)));
-                            eprintln!("[nudl-gui] export all: wrote {} ({check:?}: passes, plates checked, errors)", path.display());
-                            std::fs::write(&path, &bytes).err().map(|e| e.to_string())
+                            if self.shots.borrow().is_some() {
+                                let check = nudl_check::check_bytes(&bytes).map(|r| (r.passes(), r.plates.len(), r.count(nudl_check::Severity::Error)));
+                                eprintln!("[nudl-gui] export all: wrote {} ({check:?}: passes, plates checked, errors)", path.display());
+                            }
+                            Some(match std::fs::write(&path, &bytes) {
+                                Ok(()) => fill(tr("Saved to {}"), &[&path.display()]),
+                                Err(e) => fill(tr("Could not save: {}"), &[&e]),
+                            })
                         }
                         None => crate::platform::save_package(&bytes, &format!("{stem}.gcode.3mf")),
                     }
@@ -2938,7 +2993,13 @@ impl App {
                 .iter()
                 .filter_map(|(i, _, sliced)| sliced.as_ref().map(|(b, _)| (format!("{stem} - {}.gcode", labels[*i]), b.clone())))
                 .collect();
-            crate::platform::save_files(&files)
+            match target.filter(|d| d.is_dir()) {
+                Some(dir) => Some(match files.iter().try_for_each(|(name, bytes)| std::fs::write(dir.join(name), &***bytes)) {
+                    Ok(()) => fill(tr("Saved to {}"), &[&dir.display()]),
+                    Err(e) => fill(tr("Could not save: {}"), &[&e]),
+                }),
+                None => crate::platform::save_files(&files),
+            }
         };
         if let Some(mut note) = note {
             if failed > 0 {
@@ -3899,6 +3960,12 @@ impl App {
                 self.ui.invoke_ask_save();
                 save(if phone { "phone-save-project.png" } else { "save-project.png" });
                 self.ui.invoke_close_save();
+                // Export all's banner while it waits (its layout; the plates
+                // here are made up).
+                let waiting = fill(&self.ui.global::<crate::Strings>().get_export_waiting(), &[&"3, 7"]);
+                self.ui.set_export_waiting(waiting.into());
+                save(if phone { "phone-export-waiting.png" } else { "export-waiting.png" });
+                self.ui.set_export_waiting(SharedString::new());
                 if phone {
                     let _ = slint::quit_event_loop();
                     return;
