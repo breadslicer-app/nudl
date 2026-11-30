@@ -923,6 +923,16 @@ impl App {
 
     /// The plate whose bed is under `(x, y)` of the view (`None`: no plate
     /// there).
+    /// Opens plate `p`'s menu at `(x, y)` in the 3D view (a right click on
+    /// its floor).
+    pub(super) fn show_plate_menu(&self, p: usize, x: f32, y: f32) {
+        self.ui.set_view_menu_plate(i32::try_from(p).unwrap_or(-1));
+        self.ui.set_view_menu_x(x);
+        self.ui.set_view_menu_y(y);
+        self.ui.set_view_menu_asked(self.ui.get_view_menu_asked().wrapping_add(1));
+        eprintln!("[nudl-gui] view menu: plate {} at {x:.0}, {y:.0}", p + 1);
+    }
+
     pub(super) fn plate_under(&self, x: f32, y: f32) -> Option<usize> {
         let ray = self.view_ray(x, y);
         if ray.dir.z.abs() < 1e-6 {

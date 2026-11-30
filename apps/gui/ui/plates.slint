@@ -91,7 +91,7 @@ export enum PlateAction { rename, lock, arrange, orient, move-left, move-right, 
 
 // A plate's context menu: slice, export and send it; rename, lock,
 // arrange, orient, move, delete.
-component PlateMenu inherits ContextMenuArea {
+export component PlateMenu inherits ContextMenuArea {
     in property <PlateRow> plate;
     in property <int> count;
     callback act(PlateAction);

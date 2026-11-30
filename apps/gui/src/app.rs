@@ -113,10 +113,12 @@ pub(crate) fn follow_printer(model: &str, serial: &str) {
 /// What a press in the 3D view started.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
-    /// Turning (left) or panning (middle, right) the view; `moved` once the
-    /// pointer went somewhere. `tap`: on the phone, what a tap that never
-    /// moved selects (the object under it, or nothing).
-    View { button: i32, x: f32, y: f32, moved: bool, tap: Option<Option<usize>> },
+    /// Turning (left) or panning (middle, right) the view, pressed at
+    /// `from`, last at `(x, y)`; `moved` once the pointer went further than
+    /// a click's slack from `from` ([`view_drag_started`]). `tap`: on the
+    /// phone, what a tap that never moved selects (the object under it, or
+    /// nothing).
+    View { button: i32, from: (f32, f32), x: f32, y: f32, moved: bool, tap: Option<Option<usize>> },
     /// A press on object `index`'s body at `(sx, sy)`: a tap, or once it
     /// moved, the gizmo's body drag of the selection (`State::gizmo`).
     Object { index: usize, moved: bool, sx: f32, sy: f32 },
@@ -127,6 +129,39 @@ enum Drag {
     /// Shift or Ctrl held at the press (desktop): a click adds or takes
     /// `toggle`, a drag draws a selection box from `(x0, y0)` to `(x, y)`.
     Box { x0: f32, y0: f32, x: f32, y: f32, toggle: Option<usize>, moved: bool },
+}
+
+/// How far (Manhattan, logical px) a press of the view may travel and
+/// still be a click: a right click opens a menu, past it a right drag pans.
+const CLICK_SLACK: f32 = 4.0;
+
+/// Whether a press of the view at `from`, now at `at`, is a drag (turn or
+/// pan) rather than a click.
+fn view_drag_started(from: (f32, f32), at: (f32, f32)) -> bool {
+    (at.0 - from.0).abs() + (at.1 - from.1).abs() > CLICK_SLACK
+}
+
+/// What a pointer move in the view does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveRoute {
+    /// Drags what the press started (turn, pan, move, box, paint).
+    Drag,
+    /// The gizmo's hover or the brush's ring follow the mouse.
+    Hover,
+    Nothing,
+}
+
+/// Where a move of `kind` (2: from the view, which reports every move; 3: a
+/// hover only) goes, with a press `held` (any button: the view's TouchArea
+/// marks only the left one `pressed`, so the app keeps its own state) and the
+/// toolpaths shown or not.
+fn pointer_move_route(kind: i32, held: bool, paths: bool) -> MoveRoute {
+    match (held, kind) {
+        (true, 2) => MoveRoute::Drag,
+        (true, _) => MoveRoute::Nothing,
+        (false, 2) if paths => MoveRoute::Nothing,
+        (false, _) => MoveRoute::Hover,
+    }
 }
 
 /// Objects sliding to where an arrange or a fill put them: each object's
@@ -3284,10 +3319,15 @@ impl App {
         match kind {
             0 => self.pointer_down(button, x, y, keys),
             1 => self.pointer_up(),
-            2 => self.pointer_move(x, y, keys),
+            // A move: a drag while a button is held (whichever: the view's
+            // TouchArea reports every move, since its `pressed` is the left
+            // button's alone), else a hover.
             _ => {
-                if self.st.borrow().drag.is_some() {
-                    return;
+                let held = self.st.borrow().drag.is_some() || self.st.borrow().paint.as_ref().is_some_and(paint_mode::PaintMode::stroking);
+                match pointer_move_route(kind, held, self.ui.get_show_paths()) {
+                    MoveRoute::Drag => return self.pointer_move(x, y, keys),
+                    MoveRoute::Nothing => return,
+                    MoveRoute::Hover => {}
                 }
                 if self.painting() {
                     self.paint_hover(x, y, keys.shift);
@@ -3364,6 +3404,7 @@ impl App {
             if phone {
                 self.st.borrow_mut().drag = Some(Drag::View {
                     button,
+                    from: (x, y),
                     x,
                     y,
                     moved: false,
@@ -3372,7 +3413,7 @@ impl App {
                 return;
             }
         }
-        self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved: false, tap: None });
+        self.st.borrow_mut().drag = Some(Drag::View { button, from: (x, y), x, y, moved: false, tap: None });
     }
 
     fn pointer_up(self: &Rc<Self>) {
@@ -3437,6 +3478,15 @@ impl App {
                     self.select(None);
                 }
             }
+            // A right click that never dragged, on a plate's floor: its
+            // menu, where the pointer is (a right drag panned instead).
+            Some(Drag::View { button: 2, moved: false, x, y, .. }) if !self.ui.get_show_paths() && !self.painting() => {
+                if self.pick(x, y).is_none()
+                    && let Some(p) = self.plate_under(x, y)
+                {
+                    self.show_plate_menu(p, x, y);
+                }
+            }
             _ => {}
         }
     }
@@ -3448,10 +3498,10 @@ impl App {
         }
         let Some(drag) = self.st.borrow().drag else { return };
         match drag {
-            Drag::View { button, x: lx, y: ly, moved, tap } => {
+            Drag::View { button, from, x: lx, y: ly, moved, tap } => {
                 let (dx, dy) = (x - lx, y - ly);
-                let moved = moved || dx.abs() + dy.abs() > 2.0;
-                self.st.borrow_mut().drag = Some(Drag::View { button, x, y, moved, tap });
+                let moved = moved || view_drag_started(from, (x, y));
+                self.st.borrow_mut().drag = Some(Drag::View { button, from, x, y, moved, tap });
                 let mut cam = self.camera.borrow_mut();
                 if button == 0 {
                     cam.orbit(dx, dy);
@@ -3978,7 +4028,12 @@ impl App {
                 }
                 // Frame time from 1 to 32 plates of 10 objects.
                 self.shot_bench_view(1, 10);
+                self.shot_pan();
+                self.shot_close_menu();
                 self.shot_bench_view(32, 10);
+                self.shot_pan();
+                save("plates-view-menu.png");
+                self.shot_close_menu();
                 self.shot_bench_drag(120);
                 // The same objects on one plate: what plates cost apart from
                 // what stands on them.
@@ -4587,5 +4642,37 @@ impl App {
         st.slot1_colour = c1;
         drop(st);
         self.refresh_slots();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A right (or middle) drag pans: every move of a held press drags,
+    /// whichever the button, and a press that stays within the slack is a
+    /// click (a right click opens the plate's menu).
+    #[test]
+    fn a_held_press_drags_whatever_the_button_and_a_short_one_clicks() {
+        // Moves while held drag, with or without the toolpaths shown.
+        assert_eq!(pointer_move_route(2, true, false), MoveRoute::Drag);
+        assert_eq!(pointer_move_route(2, true, true), MoveRoute::Drag);
+        // Without a press: a hover, but not over the toolpaths.
+        assert_eq!(pointer_move_route(2, false, false), MoveRoute::Hover);
+        assert_eq!(pointer_move_route(2, false, true), MoveRoute::Nothing);
+        // A hover asked by the app never moves a drag on.
+        assert_eq!(pointer_move_route(3, true, false), MoveRoute::Nothing);
+        assert_eq!(pointer_move_route(3, false, true), MoveRoute::Hover);
+        // Click or drag: the travel from the press, not the last step.
+        assert!(!view_drag_started((100.0, 100.0), (101.0, 102.0)));
+        assert!(!view_drag_started((100.0, 100.0), (104.0, 100.0)));
+        assert!(view_drag_started((100.0, 100.0), (103.0, 102.0)));
+        // Slow steps of 1 px add up to a drag.
+        let mut moved = false;
+        let from = (50.0, 50.0);
+        for k in 1..=10 {
+            moved = moved || view_drag_started(from, (50.0 + k as f32, 50.0));
+        }
+        assert!(moved);
     }
 }

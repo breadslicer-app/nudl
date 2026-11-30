@@ -394,4 +394,86 @@ impl App {
             if fits { "" } else { ", over the GPU's buffer limit: the view could not show it" },
         );
     }
+
+    /// The mouse through the window as Windows sends it (Slint's own
+    /// events, so the view's TouchArea sees them): a right drag on the
+    /// floor and on a model and a middle drag must pan; a right click that
+    /// stays put on a plate's floor opens its menu (closed with Escape).
+    /// Logs `pan:` with how far each moved the view.
+    pub(super) fn shot_pan(self: &Rc<Self>) {
+        use slint::ComponentHandle as _;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        self.ui.set_show_paths(false);
+        self.frame_plates(true);
+        self.render_now();
+        let (left, top) = (self.ui.get_vp_left(), self.ui.get_vp_top());
+        let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
+        let at = |p: glam::Vec3| crate::pick::project(&self.camera.borrow(), p, w, h);
+        // A point of the active plate's floor with nothing on it, and the
+        // first object's top.
+        let (lo, hi) = self.bed_rect();
+        let floor = (1..20)
+            .flat_map(|i| (1..20).map(move |j| (i, j)))
+            .filter_map(|(i, j)| {
+                let x = lo[0] + (hi[0] - lo[0]) * f64::from(i) / 20.0;
+                let y = lo[1] + (hi[1] - lo[1]) * f64::from(j) / 20.0;
+                at(glam::Vec3::new(x as f32, y as f32, 0.0))
+            })
+            .find(|&(x, y)| x > 40.0 && y > 40.0 && x < w - 120.0 && y < h - 80.0 && self.pick(x, y).is_none());
+        let model = {
+            let st = self.st.borrow();
+            st.world.first().map(|wm| {
+                glam::Vec3::new(((wm.min[0] + wm.max[0]) / 2.0) as f32, ((wm.min[1] + wm.max[1]) / 2.0) as f32, wm.max[2] as f32)
+            })
+        }
+        .and_then(at)
+        .filter(|&(x, y)| self.pick(x, y).is_some());
+        let win = self.ui.window();
+        let pos = |x: f32, y: f32| slint::LogicalPosition::new(left + x, top + y);
+        let mut report = Vec::new();
+        let tries = [("right on the floor", PointerEventButton::Right, floor), ("right on a model", PointerEventButton::Right, model), ("middle", PointerEventButton::Middle, floor)];
+        for (what, button, start) in tries {
+            let Some((x, y)) = start else {
+                report.push(format!("{what}: no point"));
+                continue;
+            };
+            let before = self.camera.borrow().target;
+            let placed: Vec<[f64; 2]> = self.st.borrow().objects.iter().map(|o| o.placement.position).collect();
+            win.dispatch_event(WindowEvent::PointerMoved { position: pos(x, y) });
+            win.dispatch_event(WindowEvent::PointerPressed { position: pos(x, y), button });
+            // Slow steps, a pixel or two each, as a hand drags.
+            for k in 1..=40 {
+                win.dispatch_event(WindowEvent::PointerMoved { position: pos(x + k as f32 * 1.5, y + k as f32 * 0.75) });
+            }
+            win.dispatch_event(WindowEvent::PointerReleased { position: pos(x + 60.0, y + 30.0), button });
+            let moved = (self.camera.borrow().target - before).length();
+            let still = self.st.borrow().objects.iter().map(|o| o.placement.position).eq(placed.iter().copied());
+            report.push(format!("{what}: view moved {moved:.1} mm{}", if still { "" } else { ", AN OBJECT MOVED" }));
+        }
+        // A right click without a drag on the floor (the view framed
+        // again, as it was): the plate's menu.
+        self.frame_plates(true);
+        self.render_now();
+        let asked = self.ui.get_view_menu_asked();
+        if let Some((x, y)) = floor {
+            let before = self.camera.borrow().target;
+            win.dispatch_event(WindowEvent::PointerMoved { position: pos(x, y) });
+            win.dispatch_event(WindowEvent::PointerPressed { position: pos(x, y), button: PointerEventButton::Right });
+            win.dispatch_event(WindowEvent::PointerMoved { position: pos(x + 1.0, y + 1.0) });
+            win.dispatch_event(WindowEvent::PointerReleased { position: pos(x + 1.0, y + 1.0), button: PointerEventButton::Right });
+            let opened = self.ui.get_view_menu_asked() != asked;
+            let moved = (self.camera.borrow().target - before).length();
+            report.push(format!("right click: menu {}, view moved {moved:.2} mm", if opened { "opened" } else { "NOT opened" }));
+        }
+        eprintln!("[nudl-gui] pan: {} plate(s): {}", self.st.borrow().plates.count(), report.join("; "));
+    }
+
+    /// Closes the menu a right click opened (Escape, as a key).
+    pub(super) fn shot_close_menu(&self) {
+        use slint::ComponentHandle as _;
+        use slint::platform::{Key, WindowEvent};
+        let esc: slint::SharedString = Key::Escape.into();
+        self.ui.window().dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+        self.ui.window().dispatch_event(WindowEvent::KeyReleased { text: esc });
+    }
 }

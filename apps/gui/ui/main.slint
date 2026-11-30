@@ -14,7 +14,7 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
-import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
+import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
 export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
@@ -391,6 +391,10 @@ export component MainWindow inherits Window {
     in property <image> viewport;
     out property <length> vp-width: root.phone ? root.width : vp.width;
     out property <length> vp-height: root.phone ? root.phone-vp-height : vp.height;
+    // Where the desktop's 3D view sits in the window (the screenshot run's
+    // pointer events).
+    out property <length> vp-left: vp.absolute-position.x;
+    out property <length> vp-top: vp.absolute-position.y;
     in property <bool> has-model;
     // A .gcode.3mf is open: its paths are shown, it is sent as it is and
     // nothing can be set (opening a model leaves this).
@@ -415,6 +419,13 @@ export component MainWindow inherits Window {
     in property <[PlateLabel]> plate-labels;
     // The plate whose name is being edited over the 3D view (-1: none).
     property <int> renaming-plate: -1;
+    // A right click on a plate's floor in the 3D view (no drag): that
+    // plate's menu at (`view-menu-x`, `view-menu-y`); the app bumps
+    // `view-menu-asked` to open it.
+    in property <int> view-menu-plate: -1;
+    in property <length> view-menu-x;
+    in property <length> view-menu-y;
+    in property <int> view-menu-asked;
     // The most plates a project has (`nudl_model::plates::MAX_PLATES`).
     in property <int> max-plates: 36;
     // The plates' names, for the printer dialog's picker.
@@ -1705,21 +1716,40 @@ export component MainWindow inherits Window {
                                     ev.modifiers.shift,
                                     ev.modifiers.control);
                             }
-                            // A drag (Shift slows it, Ctrl snaps); with no button
-                            // the brush's ring and the gizmo's hover follow the mouse.
-                            if (ev.kind == PointerEventKind.move && !root.show-paths) {
-                                root.pointer(self.pressed ? 2 : 3, 0, self.mouse-x, self.mouse-y, ev.modifiers.shift, ev.modifiers.control);
-                            }
-                        }
-                        moved => {
-                            if (root.show-paths) {
-                                root.pointer(2, 0, self.mouse-x, self.mouse-y, false, false);
+                            // Every move: the app knows which button is held (a
+                            // TouchArea's `pressed` is the left button's alone, so
+                            // a right or middle drag would read as hovering). A
+                            // drag (Shift slows it, Ctrl snaps); with no button the
+                            // brush's ring and the gizmo's hover follow the mouse.
+                            if (ev.kind == PointerEventKind.move) {
+                                root.pointer(2, 0, self.mouse-x, self.mouse-y, ev.modifiers.shift, ev.modifiers.control);
                             }
                         }
                         scroll-event(ev) => {
                             root.scroll(ev.delta-y, ev.modifiers.alt || ev.modifiers.control);
                             accept
                         }
+                    }
+                    // The plate menu a right click opens (no size: it never
+                    // takes the button from the view, which pans with it).
+                    view-menu := PlateMenu {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        plate: root.view-menu-plate >= 0 && root.view-menu-plate < root.plates.length ? root.plates[root.view-menu-plate] : { number: 0, label: "", status: 0 };
+                        count: root.plates.length;
+                        act(a) => {
+                            if (a == PlateAction.rename) {
+                                root.renaming-plate = root.view-menu-plate;
+                            } else {
+                                root.plate-act(root.view-menu-plate, a);
+                            }
+                        }
+                    }
+                    property <int> menu-asked: root.view-menu-asked;
+                    changed menu-asked => {
+                        view-menu.show({ x: root.view-menu-x, y: root.view-menu-y });
                     }
                     if !root.has-model: Text {
                         text: Strings.empty;
