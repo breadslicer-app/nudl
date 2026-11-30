@@ -442,6 +442,7 @@ impl App {
         {
             let st = app.st.borrow();
             app.ui.set_advanced(st.saved.advanced);
+            app.ui.global::<crate::ui::Project>().set_bambu(st.saved.bambu_compatible);
         }
         app.ui.set_send_available(printer::AVAILABLE);
         app.ui.set_max_plates(i32::try_from(MAX_PLATES).unwrap_or(36));
@@ -609,6 +610,15 @@ impl App {
         cb!(on_paint_undo, |app| app.paint_undo(false));
         cb!(on_paint_redo, |app| app.paint_undo(true));
         cb!(on_save_project, |app| app.save_project());
+        {
+            let weak = Rc::downgrade(self);
+            self.ui.global::<crate::ui::Project>().on_bambu_toggled(move |on| {
+                if let Some(app) = weak.upgrade() {
+                    app.st.borrow_mut().saved.bambu_compatible = on;
+                    app.st.borrow().saved.save();
+                }
+            });
+        }
         cb!(on_dismiss_note, |app| {
             app.st.borrow_mut().note.clear();
             app.ui.set_note(SharedString::new());
@@ -3885,6 +3895,10 @@ impl App {
             }
             6 => {
                 save(if phone { "phone-plates-last.png" } else { "plates-last.png" });
+                // The save panel ("Bambu Studio compatible").
+                self.ui.invoke_ask_save();
+                save(if phone { "phone-save-project.png" } else { "save-project.png" });
+                self.ui.invoke_close_save();
                 if phone {
                     let _ = slint::quit_event_loop();
                     return;

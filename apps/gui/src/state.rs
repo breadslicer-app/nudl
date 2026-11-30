@@ -1,7 +1,8 @@
 //! What the app remembers between sessions, in `state.json` of the app's
 //! folder (`platform::data_dir`, `%APPDATA%\nudl` on the desktop):
 //! the Lite/Avanzado mode, the plate type, the window size, the user's
-//! overrides for each process profile and the AMS filament slots. The profiles last used are kept by
+//! overrides for each process profile, the AMS filament slots and how
+//! projects are saved ("Bambu Studio compatible"). The profiles last used are kept by
 //! the catalog (`used_profiles.json`).
 
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Saved {
     pub(crate) advanced: bool,
     pub(crate) plate: usize,
@@ -21,6 +22,23 @@ pub(crate) struct Saved {
     pub(crate) slots: Vec<(String, String)>,
     /// Slot 1's colour (empty: the profile's).
     pub(crate) slot1_colour: String,
+    /// Projects are saved for Bambu Studio to open as its own (on unless
+    /// turned off: most users print on Bambu printers).
+    pub(crate) bambu_compatible: bool,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            advanced: false,
+            plate: 0,
+            window: None,
+            overrides: BTreeMap::new(),
+            slots: Vec::new(),
+            slot1_colour: String::new(),
+            bambu_compatible: true,
+        }
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -71,6 +89,7 @@ impl Saved {
                 })
                 .unwrap_or_default(),
             slot1_colour: v["slot1_colour"].as_str().unwrap_or("").to_owned(),
+            bambu_compatible: v["bambu_compatible"].as_bool().unwrap_or(true),
         }
     }
 
@@ -86,6 +105,7 @@ impl Saved {
             "overrides": self.overrides,
             "slots": self.slots.iter().map(|(f, c)| json!({"filament": f, "colour": c})).collect::<Vec<_>>(),
             "slot1_colour": self.slot1_colour,
+            "bambu_compatible": self.bambu_compatible,
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }

@@ -133,36 +133,43 @@ impl App {
         self.export_all();
     }
 
-    /// The project saved with its plates and read back.
+    /// The project saved with its plates and read back, "Bambu Studio
+    /// compatible" (at `path`) and not (beside it, `-nudl`): both read back
+    /// the same.
     pub(super) fn shot_save_plates(&self, path: std::path::PathBuf) {
-        let (objects, plates, plate_of, layout) = {
+        let (objects, plates, plate_of, layout, bed) = {
             let st = self.st.borrow();
             (
                 st.objects.clone(),
                 st.plates.list.clone(),
                 (0..st.objects.len()).map(|i| st.plate_of(i)).collect::<Vec<_>>(),
                 st.layout(),
+                st.bed,
             )
         };
-        let t = Instant::now();
-        let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
-        let res = nudl_model::save_project_plates(&objects, Some(&save), &path);
-        let saved = t.elapsed().as_secs_f64() * 1000.0;
-        let t = Instant::now();
-        let back = res.as_ref().ok().and_then(|()| nudl_model::plates::load_project(&path, &layout).ok());
-        let read = t.elapsed().as_secs_f64() * 1000.0;
-        let same = back.as_ref().is_some_and(|b| {
-            b.plates == plates
-                && b.objects.len() == objects.len()
-                && b.objects.iter().zip(&objects).all(|(x, y)| {
-                    let (a, c) = (x.world_bounds(), y.world_bounds());
-                    (0..3).all(|k| (a.0[k] - c.0[k]).abs() < 1e-3 && (a.1[k] - c.1[k]).abs() < 1e-3)
-                })
-        });
-        eprintln!(
-            "[nudl-gui] plates: project saved in {saved:.0} ms, read back in {read:.0} ms: {}",
-            if same { "same plates, names and places" } else { "DIFFERS" }
-        );
+        let settings = nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name());
+        let plain = path.with_file_name(format!("{}-nudl.3mf", path.file_stem().and_then(|s| s.to_str()).unwrap_or("plates")));
+        for (file, settings, what) in [(&path, Some(settings.as_slice()), "Bambu Studio compatible"), (&plain, None, "nudl only")] {
+            let t = Instant::now();
+            let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
+            let res = super::paint_mode::save_project_file(&objects, &save, settings, file);
+            let saved = t.elapsed().as_secs_f64() * 1000.0;
+            let t = Instant::now();
+            let back = res.as_ref().ok().and_then(|()| nudl_model::plates::load_project(file, &layout).ok());
+            let read = t.elapsed().as_secs_f64() * 1000.0;
+            let same = back.as_ref().is_some_and(|b| {
+                b.plates == plates
+                    && b.objects.len() == objects.len()
+                    && b.objects.iter().zip(&objects).all(|(x, y)| {
+                        let (a, c) = (x.world_bounds(), y.world_bounds());
+                        (0..3).all(|k| (a.0[k] - c.0[k]).abs() < 1e-3 && (a.1[k] - c.1[k]).abs() < 1e-3)
+                    })
+            });
+            eprintln!(
+                "[nudl-gui] plates: project ({what}) saved in {saved:.0} ms, read back in {read:.0} ms: {}",
+                if same { "same plates, names and places" } else { "DIFFERS" }
+            );
+        }
     }
 
     /// `--only priority` (open a project of several heavy plates): the

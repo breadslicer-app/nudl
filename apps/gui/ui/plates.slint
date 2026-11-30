@@ -663,6 +663,7 @@ export component PhonePlateSheet inherits Rectangle {
     callback export-all();
     callback delete();
     callback act(PlateAction);
+    callback save-project();
 
     background: Theme.raised;
     border-width: 1px;
@@ -802,12 +803,23 @@ export component PhonePlateSheet inherits Rectangle {
                 clicked => { root.export-all(); }
             }
         }
-        ScButton {
-            text: Strings.plate-delete;
-            icon: Icons.trash;
-            button-height: 44px;
-            enabled: root.count > 1;
-            clicked => { root.delete(); }
+        HorizontalLayout {
+            spacing: 8px;
+            ScButton {
+                text: Strings.save-project-title;
+                icon: Icons.save;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.save-project(); }
+            }
+            ScButton {
+                text: Strings.plate-delete;
+                icon: Icons.trash;
+                button-height: 44px;
+                horizontal-stretch: 1;
+                enabled: root.count > 1;
+                clicked => { root.delete(); }
+            }
         }
     }
 }

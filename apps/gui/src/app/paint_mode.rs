@@ -642,19 +642,28 @@ impl App {
         self.write_project(objects, path);
     }
 
-    /// Writes the project with its plates in the background and says how
-    /// it went.
+    /// Writes the project with its plates in the background ("Bambu Studio
+    /// compatible": see [`project_meta`]) and says how it went.
     pub(super) fn write_project(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) {
         // A screenshot run also reads it back, to check the round trip.
         let check = self.shots.borrow().is_some();
-        let (plates, plate_of, layout) = {
+        let (plates, plate_of, layout, bambu, bed) = {
             let st = self.st.borrow();
-            (st.plates.list.clone(), (0..objects.len()).map(|i| st.plate_of(i)).collect::<Vec<_>>(), st.layout())
+            (
+                st.plates.list.clone(),
+                (0..objects.len()).map(|i| st.plate_of(i)).collect::<Vec<_>>(),
+                st.layout(),
+                st.saved.bambu_compatible,
+                st.bed,
+            )
         };
+        // For Bambu Studio to open it as its own project: its settings,
+        // from the profiles in use.
+        let settings = bambu.then(|| nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name()));
         std::thread::spawn(move || {
             let t = Instant::now();
             let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
-            let res = nudl_model::save_project_plates(&objects, Some(&save), &path);
+            let res = save_project_file(&objects, &save, settings.as_deref(), &path);
             let took = ms(t);
             if check && res.is_ok() {
                 let same = nudl_model::load_objects(&path, [128.0, 128.0]).is_ok_and(|back| {
@@ -676,6 +685,15 @@ impl App {
                     let text = match res {
                         Ok(()) => {
                             eprintln!("[nudl-gui] project saved: {} in {took:.0} ms", path.display());
+                            // No file dialog on Android: the project is shared from
+                            // the app's folder.
+                            #[cfg(target_os = "android")]
+                            if let Some(note) = std::fs::read(&path).ok().and_then(|bytes| {
+                                crate::platform::share_package(&bytes, path.file_name().and_then(|n| n.to_str()).unwrap_or("project.3mf"))
+                            }) {
+                                app.set_note(note);
+                                return;
+                            }
                             format!("{}{}", app.ui.global::<crate::Strings>().get_project_saved(), path.display())
                         }
                         Err(e) => format!("{}{e}", app.ui.global::<crate::Strings>().get_project_not_saved()),
@@ -774,4 +792,34 @@ impl App {
             self.pointer(3, 0, p.0, p.1, super::gizmo_input::Keys::default());
         }
     }
+}
+
+/// The namespace of nudl's own model metadata (`nudl:`).
+const NUDL_NAMESPACE: &str = "https://nudl.synrgs.tech/3mf/2026";
+
+/// Saves the project with what it says beside its objects (no private
+/// data): nudl's version always (`nudl:Version`, so nudl knows the file is
+/// its own); "Bambu Studio compatible" (`settings`, its
+/// `project_settings.config`) Bambu Studio's `Application` and 3MF version
+/// too, so Bambu Studio opens it as its own project, plates included;
+/// otherwise `Application` says nudl.
+pub(super) fn save_project_file(
+    objects: &[nudl_model::Object],
+    plates: &nudl_model::plates::SavePlates<'_>,
+    settings: Option<&[u8]>,
+    path: &std::path::Path,
+) -> Result<(), nudl_model::SaveError> {
+    use nudl_gcode::export::{BAMBU_3MF_VERSION, BAMBU_APPLICATION, BAMBU_NAMESPACE};
+    let version = env!("CARGO_PKG_VERSION");
+    let nudl_app = format!("nudl-{version}");
+    let mut metadata = vec![("Application", if settings.is_some() { BAMBU_APPLICATION } else { nudl_app.as_str() })];
+    let mut namespaces = vec![("nudl", NUDL_NAMESPACE)];
+    if settings.is_some() {
+        metadata.push(("BambuStudio:3mfVersion", BAMBU_3MF_VERSION));
+        namespaces.push(("BambuStudio", BAMBU_NAMESPACE));
+    }
+    metadata.push(("nudl:Version", version));
+    let files: Vec<(&str, &[u8])> = settings.map(|s| ("Metadata/project_settings.config", s)).into_iter().collect();
+    let meta = nudl_model::ProjectMeta { metadata: &metadata, namespaces: &namespaces, files: &files };
+    nudl_model::save_project_meta(objects, Some(plates), &meta, path)
 }

@@ -44,7 +44,9 @@ pub use object::{
     Object, Placement, WorldMesh, load_objects, load_objects_noted, merge, merge_by_slot, repair_notes, split_by_slot,
 };
 pub use orient::best_up;
-pub use project::{SaveError, project_scene, save_project, save_project_plates, write_project, write_project_plates};
+pub use project::{
+    ProjectMeta, SaveError, project_scene, save_project, save_project_meta, save_project_plates, write_project, write_project_meta, write_project_plates,
+};
 pub use repair::{Repaired, repair_for_slicing, repair_note};
 
 /// Lets the repair on opening hand broken meshes to Caliper when it is

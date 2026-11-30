@@ -2,7 +2,10 @@
 //! metadata, package.
 
 use nudl_bambu::package::{FIRST_IDENTIFY_ID, FilamentUse, ObjectInfo, PackageError};
-pub use nudl_bambu::package::{MergePlate, PackageInput, SliceInfo, gcode_3mf_bytes, merge_packages};
+pub use nudl_bambu::package::{
+    BAMBU_3MF_VERSION, BAMBU_APPLICATION, BAMBU_NAMESPACE, MergePlate, PackageInput, SliceInfo, gcode_3mf_bytes, merge_packages,
+    project_settings_config,
+};
 use nudl_engine::SlicedPrint;
 use nudl_profile::{PrintConfig, RawConfig};
 

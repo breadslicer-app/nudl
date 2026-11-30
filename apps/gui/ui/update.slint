@@ -5,9 +5,71 @@
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
-import { Icon, ScButton, ScCheckBox, Segmented } from "kit/controls.slint";
+import { ButtonKind, Icon, ScButton, ScCheckBox, Segmented } from "kit/controls.slint";
 import { Language, Strings } from "strings.slint";
 import { SwitchRow } from "phone.slint";
+
+// How projects are saved: the "Bambu Studio compatible" switch (in the save
+// panel and the settings), remembered by the app.
+export global Project {
+    in-out property <bool> bambu: true;
+    callback bambu-toggled(bool);
+}
+
+// Asked before a project is saved: the switch and what it means, then the
+// file dialog (`save`). On the phone the switch is a row of its own.
+export component SaveProjectPanel inherits Rectangle {
+    in property <bool> phone;
+    callback save();
+    callback cancel();
+    background: Theme.raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+    VerticalLayout {
+        padding: root.phone ? 16px : 12px;
+        spacing: 10px;
+        Text {
+            text: Strings.save-project-title;
+            font-weight: 600;
+            font-size: Theme.font-lg;
+            color: Theme.text;
+        }
+        if !root.phone: ScCheckBox {
+            text: Strings.bambu-compatible;
+            checked <=> Project.bambu;
+            toggled => { Project.bambu-toggled(self.checked); }
+        }
+        if root.phone: SwitchRow {
+            label: Strings.bambu-compatible;
+            checked <=> Project.bambu;
+            toggled(on) => { Project.bambu-toggled(on); }
+        }
+        Text {
+            text: Project.bambu ? Strings.bambu-compatible-on : Strings.bambu-compatible-off;
+            font-size: Theme.font-sm;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            ScButton {
+                text: Strings.save-cancel;
+                kind: ButtonKind.ghost;
+                button-height: root.phone ? 44px : 28px;
+                clicked => { root.cancel(); }
+            }
+            ScButton {
+                text: Strings.save-project-go;
+                icon: Icons.save;
+                kind: ButtonKind.primary;
+                button-height: root.phone ? 44px : 28px;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
 
 export global Updater {
     // The button's (and the banner's) text; empty hides them.
@@ -113,6 +175,11 @@ export component UpdateMenu inherits Rectangle {
                     checked <=> Updater.auto;
                     toggled => { Updater.auto-toggled(self.checked); }
                 }
+                ScCheckBox {
+                    text: Strings.bambu-compatible;
+                    checked <=> Project.bambu;
+                    toggled => { Project.bambu-toggled(self.checked); }
+                }
                 Text {
                     text: Strings.language;
                     font-size: Theme.font-sm;
@@ -208,6 +275,11 @@ export component UpdateRows inherits VerticalLayout {
         label: Strings.update-auto;
         checked <=> Updater.auto;
         toggled(on) => { Updater.auto-toggled(on); }
+    }
+    SwitchRow {
+        label: Strings.bambu-compatible;
+        checked <=> Project.bambu;
+        toggled(on) => { Project.bambu-toggled(on); }
     }
     Rectangle {
         height: 56px;

@@ -489,6 +489,31 @@ fn a_saved_project_keeps_its_plates_names_and_places() {
             assert!((alo[k] - blo[k]).abs() < 1e-3 && (ahi[k] - bhi[k]).abs() < 1e-3, "{}: {alo:?} {ahi:?} / {blo:?} {bhi:?}", a.name);
         }
     }
+    // With the model's metadata and a file of the caller's (what makes it
+    // Bambu Studio's own project): written, and read back the same.
+    let settings = br#"{"name":"project_settings"}"#;
+    let meta = ProjectMeta {
+        metadata: &[("Application", "BambuStudio-02.07.01.62"), ("BambuStudio:3mfVersion", "1"), ("nudl:Version", "9.9.9")],
+        namespaces: &[("BambuStudio", "http://schemas.bambulab.com/package/2021"), ("nudl", "https://nudl.synrgs.tech/3mf/2026")],
+        files: &[("Metadata/project_settings.config", settings)],
+    };
+    save_project_meta(&objects, Some(&save), &meta, &path).expect("save with metadata");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut model = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("3D/3dmodel.model").unwrap(), &mut model).unwrap();
+    assert!(model.contains(r#"xmlns:BambuStudio="http://schemas.bambulab.com/package/2021""#), "{}", &model[..400]);
+    assert!(model.contains(r#"<metadata name="Application">BambuStudio-02.07.01.62</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><metadata name="nudl:Version">9.9.9</metadata><resources>"#));
+    let mut s = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name("Metadata/project_settings.config").unwrap(), &mut s).unwrap();
+    assert_eq!(s, settings);
+    drop(zip);
+    let tagged = load_project(&path, &layout).expect("reload");
+    assert_eq!(tagged.plates, plates);
+    for (a, b) in objects.iter().zip(&tagged.objects) {
+        let (alo, ahi) = a.world_bounds();
+        let (blo, bhi) = b.world_bounds();
+        assert!((0..3).all(|k| (alo[k] - blo[k]).abs() < 1e-3 && (ahi[k] - bhi[k]).abs() < 1e-3), "{}", a.name);
+    }
     // Opened on another printer's plates (the A1 mini's 180 mm bed): each
     // object on the same plate, kept from the plate's centre.
     save_project_plates(&objects, Some(&save), &path).expect("save");

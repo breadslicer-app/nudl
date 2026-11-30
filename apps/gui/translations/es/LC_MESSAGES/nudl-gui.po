@@ -466,6 +466,30 @@ msgid "3MF project"
 msgstr "Proyecto 3MF"
 
 #: apps/gui/ui/strings.slint
+msgid "Bambu Studio compatible"
+msgstr "Compatible con Bambu Studio"
+
+#: apps/gui/ui/strings.slint
+msgid "Bambu Studio opens it as its own project: the plates, their names and your printer, filament and process."
+msgstr "Bambu Studio lo abre como proyecto propio: las placas, sus nombres y tu impresora, filamento y proceso."
+
+#: apps/gui/ui/strings.slint
+msgid "Bambu Studio opens only its objects. nudl opens it the same either way."
+msgstr "Bambu Studio abre solo sus objetos. nudl lo abre igual de las dos formas."
+
+#: apps/gui/ui/strings.slint
+msgid "Save project"
+msgstr "Guardar proyecto"
+
+#: apps/gui/ui/strings.slint
+msgid "Save…"
+msgstr "Guardar…"
+
+#: apps/gui/ui/strings.slint
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: apps/gui/ui/strings.slint
 msgid "Project saved (with the painted supports) to "
 msgstr "Proyecto guardado (con los soportes pintados) en "
 
@@ -836,10 +860,6 @@ msgstr "¿Borrar todos los objetos de la placa?"
 #: apps/gui/ui/strings.slint
 msgid "Delete every object on {}? The other plates stay."
 msgstr "¿Borrar todos los objetos de {}? Las demás placas quedan."
-
-#: apps/gui/ui/strings.slint
-msgid "Cancel"
-msgstr "Cancelar"
 
 #: apps/gui/ui/strings.slint
 msgid "Tap the face that goes against the bed"

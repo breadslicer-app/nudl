@@ -514,6 +514,26 @@ fn plate_json(config: &RawConfig, info: &SliceInfo) -> String {
     v.to_string()
 }
 
+/// A project's model `Application` as Bambu Studio writes it: Bambu
+/// Studio opens a 3MF as its own project (plates, settings) only when it
+/// starts with `BambuStudio-`.
+pub const BAMBU_APPLICATION: &str = "BambuStudio-02.07.01.62";
+
+/// Bambu's 3MF format version (`BambuStudio:3mfVersion`, its namespace
+/// [`BAMBU_NAMESPACE`]).
+pub const BAMBU_3MF_VERSION: &str = "1";
+
+/// The namespace of Bambu's model metadata (`BambuStudio:`).
+pub const BAMBU_NAMESPACE: &str = "http://schemas.bambulab.com/package/2021";
+
+/// `project_settings.config` for a project file Bambu Studio opens as its
+/// own: the configuration `config` as Bambu types it, plate type
+/// `curr_bed_type` (Bambu's name, e.g. "Textured PEI Plate").
+#[must_use]
+pub fn project_settings_config(config: &RawConfig, curr_bed_type: &str) -> Vec<u8> {
+    project_settings(config, curr_bed_type)
+}
+
 /// The options Bambu Studio writes in `project_settings.config` that nudl's
 /// profiles lack, with Bambu's values and types
 /// (`scripts/make_project_defaults.py`).
@@ -527,7 +547,7 @@ const NUDL_ONLY_VALUES: [(&str, &str, &str); 1] = [("sparse_infill_pattern", "zo
 /// `project_settings.config` as Bambu Studio writes it: every option, typed
 /// as Bambu types it (Bambu Connect does not import a package whose
 /// settings lack options or have a list as plain text).
-fn project_settings(config: &RawConfig, info: &SliceInfo) -> Vec<u8> {
+fn project_settings(config: &RawConfig, curr_bed_type: &str) -> Vec<u8> {
     use serde_json::Value;
     let mut obj = match serde_json::from_str::<Value>(PROJECT_DEFAULTS) {
         Ok(Value::Object(m)) => m,
@@ -574,7 +594,7 @@ fn project_settings(config: &RawConfig, info: &SliceInfo) -> Vec<u8> {
         obj.entry(key)
             .or_insert_with(|| Value::Array(vec![Value::String(String::new()); 3]));
     }
-    obj.insert("curr_bed_type".into(), info.curr_bed_type.clone().into());
+    obj.insert("curr_bed_type".into(), curr_bed_type.into());
     obj.insert("from".into(), "project".into());
     obj.insert("name".into(), "project_settings".into());
     obj.insert("version".into(), BAMBU_COMPAT_VERSION.into());
@@ -647,7 +667,7 @@ fn write_package<W: Write + Seek>(
     put(&mut zip, &format!("Metadata/plate_{n}.json"), plate_json(input.config, input.info).as_bytes(), deflate)?;
     put(&mut zip, 
         "Metadata/project_settings.config",
-        &project_settings(input.config, input.info),
+        &project_settings(input.config, &input.info.curr_bed_type),
         deflate,
     )?;
     put(&mut zip, 
@@ -1043,7 +1063,7 @@ mod tests {
             layer_count: 0,
             objects: Vec::new(),
         };
-        let v: serde_json::Value = serde_json::from_slice(&project_settings(&config, &info)).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&project_settings(&config, &info.curr_bed_type)).unwrap();
         assert!(v["filament_settings_id"].is_array());
         assert!(v["filament_colour"].is_array());
         assert_eq!(v["best_object_pos"], "0.5,0.5");
@@ -1056,7 +1076,7 @@ mod tests {
         // nudl's own zonal infill is written as Bambu's closest pattern.
         let mut zonal = config.clone();
         zonal.set_text("sparse_infill_pattern", "zonal");
-        let v: serde_json::Value = serde_json::from_slice(&project_settings(&zonal, &info)).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&project_settings(&zonal, &info.curr_bed_type)).unwrap();
         assert_eq!(v["sparse_infill_pattern"], "tri-hexagon");
     }
 

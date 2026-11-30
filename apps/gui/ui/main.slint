@@ -11,13 +11,13 @@ import {
 } from "kit/controls.slint";
 import { Language, Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton, ViewChip } from "phone.slint";
-import { Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
+import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateRow, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -617,6 +617,21 @@ export component MainWindow inherits Window {
         browse-popup.show();
     }
 
+    /// Asks how to save the project ("Bambu Studio compatible"), then saves.
+    public function ask-save() {
+        if (root.phone) {
+            phone-save-popup.show();
+        } else {
+            save-popup.show();
+        }
+    }
+
+    /// Closes the save panel (for the screenshot run).
+    public function close-save() {
+        save-popup.close();
+        phone-save-popup.close();
+    }
+
     /// Opens the top bar's settings menu (for the screenshot run).
     public function show-settings() {
         settings-menu.show-menu();
@@ -672,6 +687,35 @@ export component MainWindow inherits Window {
     changed layer-hi => { root.hi-f = root.layer-hi; }
     changed layer-lo => { root.lo-f = root.layer-lo; }
     property <bool> has-selection: root.selected-index >= 0;
+
+    save-popup := PopupWindow {
+        x: Theme.rail-width + 8px;
+        y: Theme.topbar-height + 40px;
+        width: 320px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        SaveProjectPanel {
+            save => {
+                save-popup.close();
+                root.save-project();
+            }
+            cancel => { save-popup.close(); }
+        }
+    }
+
+    phone-save-popup := PopupWindow {
+        x: 0;
+        width: root.width;
+        y: root.height - self.height - root.safe-area-insets.bottom;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        SaveProjectPanel {
+            phone: true;
+            save => {
+                phone-save-popup.close();
+                root.save-project();
+            }
+            cancel => { phone-save-popup.close(); }
+        }
+    }
 
     palette-popup := PopupWindow {
         x: root.width - Theme.inspector-width - 212px;
@@ -1046,7 +1090,7 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if (event.text == "s" || event.text == "S") {
-                    root.save-project();
+                    if (root.has-model) { root.ask-save(); }
                     return accept;
                 }
                 return reject;
@@ -1337,7 +1381,7 @@ export component MainWindow inherits Window {
                             label: Strings.save-project;
                             shortcut: "^S";
                             enabled: root.has-model;
-                            clicked => { root.save-project(); }
+                            clicked => { root.ask-save(); }
                         }
                         ToolButton {
                             icon: Icons.export;
@@ -3243,6 +3287,10 @@ export component MainWindow inherits Window {
                     // The lock stays in view; the others change the plate.
                     if (a != PlateAction.lock) { root.phone-plate-sheet = false; }
                     root.plate-act(root.active-plate, a);
+                }
+                save-project => {
+                    root.phone-plate-sheet = false;
+                    root.ask-save();
                 }
             }
         }

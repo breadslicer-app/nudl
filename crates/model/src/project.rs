@@ -15,9 +15,12 @@
 //! `model_settings.config` and the objects on Bambu's plate grid
 //! ([`crate::plates`]).
 //!
-//! Only geometry, painting and the model's own settings are written: no
-//! printer, filament or process settings (nudl never reads them back
-//! either), and an object's filament slots are not kept.
+//! Only geometry, painting and the model's own settings are written by
+//! nudl itself (nudl never reads printer, filament or process settings back
+//! from a project), and an object's filament slots are not kept. A caller
+//! may add the model's metadata and package files ([`ProjectMeta`]): the app
+//! writes Bambu Studio's `Application` and `project_settings.config` when
+//! the file is to open in Bambu Studio as its own project, with its plates.
 
 use std::fmt;
 use std::fmt::Write as _;
@@ -46,6 +49,23 @@ impl fmt::Display for SaveError {
 }
 
 impl std::error::Error for SaveError {}
+
+/// What a project says beside its objects: the model's `<metadata>`
+/// (`(name, value)`, e.g. `Application`; a prefixed name's namespace in
+/// `namespaces`) and package files of its own (`(path, bytes)`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectMeta<'a> {
+    pub metadata: &'a [(&'a str, &'a str)],
+    /// `(prefix, uri)` of the prefixed metadata names.
+    pub namespaces: &'a [(&'a str, &'a str)],
+    pub files: &'a [(&'a str, &'a [u8])],
+}
+
+impl ProjectMeta<'_> {
+    fn is_empty(&self) -> bool {
+        self.metadata.is_empty() && self.files.is_empty()
+    }
+}
 
 /// The plate as a 3MF scene: one build item per object.
 ///
@@ -203,31 +223,46 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
     (config, ranges)
 }
 
-/// Adds the model's settings files to the 3MF package in `package`.
-fn add_model_settings(objects: &[Object], package: Vec<u8>, plates: Option<&SavePlates<'_>>, parked: &[(usize, [f64; 2])]) -> Result<Vec<u8>, SaveError> {
+/// The 3MF package in `package` with the model's settings files and
+/// `meta` added (the model's metadata in its XML, so the package is
+/// written again around it).
+fn add_model_settings(
+    objects: &[Object],
+    package: Vec<u8>,
+    plates: Option<&SavePlates<'_>>,
+    parked: &[(usize, [f64; 2])],
+    meta: &ProjectMeta<'_>,
+) -> Result<Vec<u8>, SaveError> {
     use std::io::Read as _;
+    const MODEL: &str = "3D/3dmodel.model";
     let err = |e: &dyn fmt::Display| SaveError(e.to_string());
+    let mut source = zip::ZipArchive::new(Cursor::new(package)).map_err(|e| err(&e))?;
     let mut model = String::new();
-    zip::ZipArchive::new(Cursor::new(&package))
-        .map_err(|e| err(&e))?
-        .by_name("3D/3dmodel.model")
-        .map_err(|e| err(&e))?
-        .read_to_string(&mut model)
-        .map_err(|e| err(&e))?;
-    let (config, ranges) = model_settings(objects, &model, plates);
+    source.by_name(MODEL).map_err(|e| err(&e))?.read_to_string(&mut model).map_err(|e| err(&e))?;
+    let (config, ranges) = if has_model_settings(objects) || plates.is_some() { model_settings(objects, &model, plates) } else { Default::default() };
     let bed = plates.map(|p| crate::plates::bed_file(&p.layout, parked)).unwrap_or_default();
-    let mut zip = zip::ZipWriter::new_append(Cursor::new(package)).map_err(|e| err(&e))?;
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, text) in [
-        ("Metadata/model_settings.config", &config),
-        ("Metadata/layer_config_ranges.xml", &ranges),
-        (crate::plates::BED_FILE, &bed),
-    ] {
-        if text.is_empty() {
+    let names: Vec<String> = source.file_names().map(str::to_owned).collect();
+    for name in names {
+        if name == MODEL {
+            zip.start_file(MODEL, options).map_err(|e| err(&e))?;
+            zip.write_all(with_metadata(&model, meta).as_bytes()).map_err(|e| err(&e))?;
+        } else {
+            zip.raw_copy_file(source.by_name(&name).map_err(|e| err(&e))?).map_err(|e| err(&e))?;
+        }
+    }
+    let files = [
+        ("Metadata/model_settings.config", config.as_bytes()),
+        ("Metadata/layer_config_ranges.xml", ranges.as_bytes()),
+        (crate::plates::BED_FILE, bed.as_bytes()),
+    ];
+    for (name, bytes) in files.iter().copied().chain(meta.files.iter().copied()) {
+        if bytes.is_empty() {
             continue;
         }
         zip.start_file(name, options).map_err(|e| err(&e))?;
-        zip.write_all(text.as_bytes()).map_err(|e| err(&e))?;
+        zip.write_all(bytes).map_err(|e| err(&e))?;
     }
     Ok(zip.finish().map_err(|e| err(&e))?.into_inner())
 }
@@ -250,6 +285,16 @@ pub fn write_project(objects: &[Object], out: &mut impl Write) -> Result<(), Sav
 ///
 /// When the package cannot be built or written.
 pub fn write_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>, out: &mut impl Write) -> Result<(), SaveError> {
+    write_project_meta(objects, plates, &ProjectMeta::default(), out)
+}
+
+/// [`write_project_plates`] with the model's metadata and package files of
+/// the caller's (`meta`).
+///
+/// # Errors
+///
+/// When the package cannot be built or written.
+pub fn write_project_meta(objects: &[Object], plates: Option<&SavePlates<'_>>, meta: &ProjectMeta<'_>, out: &mut impl Write) -> Result<(), SaveError> {
     let plates = plates.filter(|p| p.listed());
     // Objects off the plates: where they stand in nudl, for the file.
     let mut parked = Vec::new();
@@ -278,10 +323,33 @@ pub fn write_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>,
     let scene = project_scene(objects)?;
     let mut package = Vec::new();
     sc_mesh_formats::threemf::write_threemf(&scene, &mut package).map_err(|e| SaveError(e.to_string()))?;
-    if has_model_settings(objects) || plates.is_some() {
-        package = add_model_settings(objects, package, plates, &parked)?;
+    if has_model_settings(objects) || plates.is_some() || !meta.is_empty() {
+        package = add_model_settings(objects, package, plates, &parked, meta)?;
     }
     out.write_all(&package).map_err(|e| SaveError(e.to_string()))
+}
+
+/// `model` (the 3D model's XML) with `meta`'s metadata first in `<model>`
+/// and their namespaces declared on it.
+fn with_metadata(model: &str, meta: &ProjectMeta<'_>) -> String {
+    if meta.metadata.is_empty() {
+        return model.to_owned();
+    }
+    let Some(start) = model.find("<model") else { return model.to_owned() };
+    let Some(end) = model[start..].find('>').map(|e| start + e) else { return model.to_owned() };
+    let mut out = String::with_capacity(model.len() + 512);
+    out.push_str(&model[..end]);
+    for (prefix, uri) in meta.namespaces {
+        if !model[start..end].contains(&format!("xmlns:{prefix}=")) {
+            let _ = write!(out, r#" xmlns:{prefix}="{}""#, escape(*uri));
+        }
+    }
+    out.push('>');
+    for (name, value) in meta.metadata {
+        let _ = write!(out, r#"<metadata name="{}">{}</metadata>"#, escape(*name), escape(*value));
+    }
+    out.push_str(&model[end + 1..]);
+    out
 }
 
 /// Writes the plate as a 3MF project at `path` (through a temporary file,
@@ -300,8 +368,17 @@ pub fn save_project(objects: &[Object], path: &std::path::Path) -> Result<(), Sa
 ///
 /// When the package cannot be built or the file written.
 pub fn save_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>, path: &std::path::Path) -> Result<(), SaveError> {
+    save_project_meta(objects, plates, &ProjectMeta::default(), path)
+}
+
+/// [`save_project_plates`] with [`ProjectMeta`].
+///
+/// # Errors
+///
+/// When the package cannot be built or the file written.
+pub fn save_project_meta(objects: &[Object], plates: Option<&SavePlates<'_>>, meta: &ProjectMeta<'_>, path: &std::path::Path) -> Result<(), SaveError> {
     let mut buf = Vec::new();
-    write_project_plates(objects, plates, &mut buf)?;
+    write_project_meta(objects, plates, meta, &mut buf)?;
     let tmp = path.with_extension("3mf.part");
     std::fs::write(&tmp, &buf).map_err(|e| SaveError(format!("{}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, path).map_err(|e| SaveError(format!("{}: {e}", path.display())))
