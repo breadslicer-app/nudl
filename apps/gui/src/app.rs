@@ -951,7 +951,7 @@ impl App {
 
     fn objects_loaded(self: &Rc<Self>, path: &Path, project: LoadedProject, replace: bool, load_ms: f64) {
         let on_ui = Instant::now();
-        let LoadedProject { objects, world, plates: file_plates, notes, placed } = project;
+        let LoadedProject { objects, world, plates: file_plates, notes, placed, colours } = project;
         let notes = &notes;
         eprintln!(
             "[nudl-gui] loaded {} ({} object(s) on {} plate(s)) in {load_ms:.0} ms",
@@ -1001,7 +1001,8 @@ impl App {
             self.frame_plates(keep_plates);
         }
         if nudl_model::is_project_file(path) {
-            let colours = nudl_model::filaments::read_3mf_colours(path);
+            // Read on the loading thread (a 20-Benchy project is 44 MB).
+            let colours = colours.unwrap_or_default();
             let mut note = String::from(tr("Only the 3MF's geometry was opened: your printer, filament and process did not change."));
             let count = self.st.borrow().plates.count();
             if keep_plates && count > 1 {
@@ -4119,6 +4120,8 @@ struct LoadedProject {
     notes: Vec<String>,
     /// Each object stands where the file has it, on its plate.
     placed: bool,
+    /// A 3MF's filament changes by height and painted colours.
+    colours: Option<nudl_model::filaments::ColourInfo>,
 }
 
 /// What a file opened as.
@@ -4142,7 +4145,12 @@ fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         return sliced(bytes);
     }
-    match nudl_model::plates::load_project(path, layout) {
+    // A project's filament changes and painted colours, read beside it.
+    let (loaded, colours) = rayon::join(
+        || nudl_model::plates::load_project(path, layout),
+        || nudl_model::is_project_file(path).then(|| nudl_model::filaments::read_3mf_colours(path)),
+    );
+    match loaded {
         Ok(p) => {
             let mut objects = p.objects;
             // One plate's objects, centred on the active plate.
@@ -4162,6 +4170,7 @@ fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64
                 plates: p.plates,
                 notes: p.notes,
                 placed: p.placed,
+                colours,
             })))
         }
         Err(e) => {
