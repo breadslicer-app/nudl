@@ -108,6 +108,8 @@ fn show_owner(ui: &crate::ui::MainWindow) {
 }
 
 /// Whether a command-line argument is one of Bambu's links (not a file).
+/// The phone has no command line (its links come through Java).
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) fn is_link(arg: &str) -> bool {
     starts_with_ignore_case(arg, "bambustudio://") || starts_with_ignore_case(arg, "bambustudioopen://")
 }
