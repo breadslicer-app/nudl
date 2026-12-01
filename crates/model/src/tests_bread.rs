@@ -435,3 +435,35 @@ fn a_broken_mesh_is_repaired_on_opening() {
     }
     assert_eq!(crate::repair_notes(&l.objects).len(), 2);
 }
+
+#[test]
+fn what_a_file_unpacks_to_comes_from_its_chunk_headers() {
+    let mut w = BreadWriter::new(Vec::new()).unwrap();
+    w.chunk(bread_format::ChunkTag(*b"TST1"), 1, &[0u8; 1000]).unwrap();
+    w.chunk(bread_format::ChunkTag(*b"TST2"), 1, &[7u8; 5000]).unwrap();
+    let mut raw = w.finish().unwrap();
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(&raw)), Some(6000));
+    // The first chunk's raw length (after the 10-byte header, tag and version)
+    // said to be 5 GiB: read from the header, nothing decompressed.
+    raw[16..24].copy_from_slice(&(5u64 << 30).to_le_bytes());
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(&raw)), Some((5 << 30) + 5000));
+    // Not a .bread, another container version, a chunk past the end.
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(b"PK\x03\x04 not bread")), None);
+    let mut v2 = raw.clone();
+    v2[8] = 2;
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(&v2)), None);
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(&raw[..raw.len() - 1])), None);
+}
+
+#[test]
+fn a_file_that_unpacks_past_the_limit_is_refused_before_decoding() {
+    let file = BreadFile {
+        scene: Scene { meshes: vec![cube([10.0, 10.0, 10.0], None)], nodes: vec![leaf(0, Some("Cube"), None)], roots: vec![0], ..Scene::default() },
+        ..BreadFile::default()
+    };
+    let mut raw = bytes(&file);
+    assert!(read_bread(&raw, "cube", [128.0, 128.0]).is_ok());
+    raw[16..24].copy_from_slice(&(5u64 << 30).to_le_bytes());
+    let refused = read_bread(&raw, "cube", [128.0, 128.0]).unwrap_err();
+    assert!(refused.0.contains("unpacks to 5 GB"), "{}", refused.0);
+}

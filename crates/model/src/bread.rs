@@ -104,6 +104,17 @@ pub fn load_bread(path: &Path, center: [f64; 2]) -> Result<BreadLoad, LoadError>
 ///
 /// As [`load_bread`], the message without the path.
 pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoad, LoadError> {
+    // What the chunks unpack to, from their headers, before anything is
+    // decompressed (a file of a few MB can declare gigabytes).
+    if let Some(n) = unpacked_size(&mut std::io::Cursor::new(bytes))
+        && n > MAX_UNPACKED
+    {
+        return Err(LoadError(format!(
+            "it unpacks to {} GB, more than nudl opens ({} GB)",
+            n >> 30,
+            MAX_UNPACKED >> 30
+        )));
+    }
     let file = bread_format::read_file(bytes).map_err(|e| LoadError(format!("not a readable .bread file: {e}")))?;
     let scene = &file.scene;
     let roles = leaf_roles(&file, has_chunk(bytes, *b"SUPP"));
@@ -218,6 +229,52 @@ fn leaf_roles(file: &BreadFile, has_supports_chunk: bool) -> Roles {
 /// Whether `bytes`, a whole `.bread` file, holds a chunk tagged `tag` of any
 /// version (the crate skips a draft supports chunk without saying so). Reads
 /// the chunk headers only (SPEC §4.2).
+/// The most a `.bread` file's chunks may unpack to, in all: the 4 GiB a 3MF
+/// may (`nudl_zip::MAX_TOTAL`).
+pub const MAX_UNPACKED: u64 = nudl_zip::MAX_TOTAL;
+
+/// The container's header: `"BREAD\0\r\n"` and its version (u16).
+const CONTAINER_MAGIC: &[u8; 8] = b"BREAD\0\r\n";
+/// The container version whose chunk headers [`unpacked_size`] reads.
+const CONTAINER_VERSION: u16 = 1;
+/// A chunk's header: tag `[u8; 4]`, version u16, raw length u64, stored
+/// length u64, CRC-32 u32 (little-endian), then the stored bytes.
+const CHUNK_HEAD: u64 = 26;
+
+/// What a `.bread` file's chunks unpack to, in all: the sum of their raw
+/// lengths, read from the chunk headers alone, skipping the stored bytes
+/// (nothing is decompressed). `bread-format` holds each chunk's
+/// decompression to its raw length (`take(raw_len + 1)`), so this bounds
+/// what opening the file can take. `None` when it is not a `.bread` of the
+/// container version 1, or a chunk runs past the end.
+///
+/// `bread-format` has no size cap nor a header API (0.5 and 0.6 alike):
+/// this reads the container layout of its `container.rs` and SPEC §4,
+/// which 0.6 keeps unchanged; a new container version is not measured
+/// (and `bread-format` itself refuses one it does not know).
+pub fn unpacked_size(input: &mut (impl std::io::Read + std::io::Seek)) -> Option<u64> {
+    use std::io::SeekFrom;
+    let len = input.seek(SeekFrom::End(0)).ok()?;
+    input.seek(SeekFrom::Start(0)).ok()?;
+    let mut head = [0u8; 10];
+    input.read_exact(&mut head).ok()?;
+    if &head[..8] != CONTAINER_MAGIC || u16::from_le_bytes([head[8], head[9]]) != CONTAINER_VERSION {
+        return None;
+    }
+    let mut at = 10u64;
+    let mut total = 0u64;
+    while at < len {
+        let mut chunk = [0u8; CHUNK_HEAD as usize];
+        input.read_exact(&mut chunk).ok()?;
+        let raw = u64::from_le_bytes(chunk[6..14].try_into().ok()?);
+        let stored = u64::from_le_bytes(chunk[14..22].try_into().ok()?);
+        at = at.checked_add(CHUNK_HEAD)?.checked_add(stored).filter(|&end| end <= len)?;
+        input.seek(SeekFrom::Start(at)).ok()?;
+        total = total.saturating_add(raw);
+    }
+    Some(total)
+}
+
 fn has_chunk(bytes: &[u8], tag: [u8; 4]) -> bool {
     let mut at = 10usize;
     while let Some(head) = bytes.get(at..at + 26) {
