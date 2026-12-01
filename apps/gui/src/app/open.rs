@@ -1,0 +1,330 @@
+//! Opening files: one or many at once (the picker, a drop, `--open`, the
+//! phone's inbox), as Bambu imports them. Every file of a batch loads in
+//! parallel on one thread; the batch then lands on the UI thread as one
+//! load: one undo step, one arrange of what it brought, the first plate
+//! cleared first when it replaces it. Batches land in the order they were
+//! asked for, whichever finishes first, so an "Open" then an "Add" never
+//! swap (each file racing to the plate on its own, the first one clearing
+//! it whenever it came, left a single model of many).
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use super::{App, LoadedProject, Opened, open_file, with_app};
+use crate::i18n::{fill, tr};
+
+/// A batch asked for, waiting for its files or for those asked before it.
+pub(super) struct PendingLoad {
+    id: u64,
+    replace: bool,
+    done: Option<(Batch, f64)>,
+}
+
+/// The loads in flight, in the order they were asked for.
+#[derive(Default)]
+pub(super) struct Loads {
+    queue: VecDeque<PendingLoad>,
+    next: u64,
+}
+
+impl Loads {
+    /// Whether nothing is loading.
+    pub(super) fn idle(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
+/// Where a load's objects came from.
+#[derive(Debug)]
+pub(super) struct Source {
+    /// The first file (the one file, mostly).
+    pub(super) first: PathBuf,
+    /// How many files brought objects.
+    pub(super) files: usize,
+    /// One of them is a 3MF project.
+    pub(super) project_file: bool,
+    /// The project's name: the file's stem, or the folder the files share,
+    /// or how many files they are.
+    pub(super) name: String,
+}
+
+/// What the files of a batch opened as.
+#[derive(Default)]
+pub(super) struct Batch {
+    /// Every model's objects, merged (in the order the files were given).
+    model: Option<(Source, LoadedProject)>,
+    /// A sliced package, opened alone.
+    sliced: Option<(PathBuf, Box<crate::sliced::SlicedFile>)>,
+    /// What could not be opened, and why.
+    errors: Vec<String>,
+}
+
+impl Batch {
+    /// Gathers what each of `paths` opened as (`opened`, in the same order).
+    pub(super) fn gather(paths: &[PathBuf], opened: Vec<Result<Opened, String>>) -> Self {
+        let mut batch = Batch::default();
+        let mut models: Vec<(&Path, LoadedProject)> = Vec::new();
+        for (path, result) in paths.iter().zip(opened) {
+            match result {
+                Ok(Opened::Model(p)) => models.push((path, *p)),
+                // A sliced package opens as it is, alone: with models, it
+                // is left out (and told).
+                Ok(Opened::Sliced(f)) => {
+                    if batch.sliced.is_none() {
+                        batch.sliced = Some((path.clone(), f));
+                    } else {
+                        batch.errors.push(fill(tr("{}: a sliced file opens alone."), &[&file_name(path)]));
+                    }
+                }
+                Err(e) => batch.errors.push(e),
+            }
+        }
+        if !models.is_empty()
+            && let Some((path, _)) = batch.sliced.take()
+        {
+            batch.errors.push(fill(tr("{}: a sliced file opens alone."), &[&file_name(&path)]));
+        }
+        let files = models.len();
+        let mut merged: Option<LoadedProject> = None;
+        let mut project_file = false;
+        let mut first: Option<PathBuf> = None;
+        for (path, p) in models {
+            project_file |= nudl_model::is_project_file(path);
+            first.get_or_insert_with(|| path.to_path_buf());
+            match &mut merged {
+                None => merged = Some(p),
+                Some(m) => {
+                    m.objects.extend(p.objects);
+                    m.world.extend(p.world);
+                    m.notes.extend(p.notes);
+                    // Several files: each goes where there is room.
+                    m.placed = false;
+                    if m.colours.is_none() {
+                        m.colours = p.colours;
+                    }
+                }
+            }
+        }
+        if let (Some(m), Some(first)) = (merged, first) {
+            let paths_with_objects: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            let name = project_name(&first, files, &paths_with_objects);
+            batch.model = Some((Source { first, files, project_file, name }, m));
+        }
+        batch
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The name of what `files` files opened at once make: one file's stem
+/// (only its extension dropped: `obj_1_轴.stl_1.stl` is `obj_1_轴.stl_1`),
+/// else the folder they all come from, else how many they are.
+pub(super) fn project_name(first: &Path, files: usize, paths: &[&Path]) -> String {
+    if files <= 1 {
+        return first.file_stem().map_or_else(|| file_name(first), |s| s.to_string_lossy().into_owned());
+    }
+    let folder = first.parent();
+    let shared = folder.filter(|f| paths.iter().all(|p| p.parent() == Some(*f)));
+    match shared.and_then(Path::file_name) {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => fill(tr("{} models"), &[&files]),
+    }
+}
+
+impl App {
+    /// "Open" (`replace`) or "Add" from the file picker: every file picked.
+    pub(super) fn pick_model(self: &Rc<Self>, replace: bool) {
+        self.open_many(crate::platform::pick_models(), replace);
+    }
+
+    /// Loads a model in the background and puts it on the plate when ready:
+    /// `replace` clears the plate first, otherwise it is added where there
+    /// is room.
+    pub(crate) fn open(self: &Rc<Self>, path: PathBuf, replace: bool) {
+        self.open_many(vec![path], replace);
+    }
+
+    /// Opens `paths` as one batch: presets are imported, the models load in
+    /// parallel off the UI thread and land together (`replace`: in place of
+    /// the plate), arranged once.
+    pub(crate) fn open_many(self: &Rc<Self>, paths: Vec<PathBuf>, replace: bool) {
+        // Presets, from the picker, a drop, "Abrir con" or "Compartir".
+        // Absolute, so files named from the current folder still name it.
+        let (profiles, models): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .into_iter()
+            .map(|p| std::path::absolute(&p).unwrap_or(p))
+            .partition(|p| crate::platform::is_profile_file(p));
+        for p in &profiles {
+            self.import_profiles(p);
+        }
+        if models.is_empty() {
+            return;
+        }
+        let center = self.bed_center();
+        let layout = self.st.borrow().layout();
+        let t = Instant::now();
+        let id = {
+            let mut st = self.st.borrow_mut();
+            st.opened_at.get_or_insert(t);
+            let id = st.loads.next;
+            st.loads.next += 1;
+            st.loads.queue.push_back(PendingLoad { id, replace, done: None });
+            id
+        };
+        if models.len() > 1 {
+            self.ui.set_hint(fill(tr("Opening {} files…"), &[&models.len()]).into());
+        }
+        std::thread::spawn(move || {
+            use rayon::prelude::*;
+            let opened: Vec<Result<Opened, String>> = models.par_iter().map(|p| open_file(p, &layout, center)).collect();
+            let batch = Batch::gather(&models, opened);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| app.load_done(id, batch, ms));
+            });
+        });
+    }
+
+    /// Batch `id` is loaded: it and every batch after it that is ready land,
+    /// in the order they were asked for.
+    fn load_done(self: &Rc<Self>, id: u64, batch: Batch, ms: f64) {
+        {
+            let mut st = self.st.borrow_mut();
+            if let Some(p) = st.loads.queue.iter_mut().find(|p| p.id == id) {
+                p.done = Some((batch, ms));
+            }
+        }
+        loop {
+            let ready = {
+                let mut st = self.st.borrow_mut();
+                if st.loads.queue.front().is_some_and(|p| p.done.is_some()) { st.loads.queue.pop_front() } else { None }
+            };
+            let Some(PendingLoad { replace, done: Some((batch, ms)), .. }) = ready else { break };
+            self.land(batch, replace, ms);
+        }
+    }
+
+    /// Puts a loaded batch on the plate.
+    fn land(self: &Rc<Self>, batch: Batch, replace: bool, ms: f64) {
+        let Batch { model, sliced, errors } = batch;
+        if model.is_some() || sliced.is_some() {
+            self.ui.set_hint(slint::SharedString::new());
+        }
+        match (model, sliced) {
+            (Some((source, project)), _) => {
+                self.objects_loaded(&source, project, replace, ms);
+                if !errors.is_empty() {
+                    let mut note = self.st.borrow().note.clone();
+                    for e in &errors {
+                        if !note.is_empty() {
+                            note.push(' ');
+                        }
+                        note.push_str(&fill(tr("Could not open it: {}"), &[e]));
+                    }
+                    self.set_note(note);
+                }
+            }
+            (None, Some((path, file))) => self.sliced_loaded(&path, *file, ms),
+            (None, None) => {
+                self.ui.set_hint(slint::SharedString::new());
+                if self.st.borrow().loads.idle() {
+                    self.st.borrow_mut().opened_at = None;
+                }
+                let text: Vec<String> = errors.iter().map(|e| fill(tr("Could not open it: {}"), &[e])).collect();
+                self.set_note(text.join(" "));
+            }
+        }
+    }
+
+    /// Files dropped on the window: winit hands them one event each, all in
+    /// the same turn of the event loop; they open as one batch once the
+    /// drop is over.
+    pub(super) fn dropped(self: &Rc<Self>, path: PathBuf) {
+        let first = {
+            let mut dropped = self.dropped.borrow_mut();
+            dropped.push(path);
+            dropped.len() == 1
+        };
+        if first {
+            let weak = Rc::downgrade(self);
+            slint::Timer::single_shot(Duration::from_millis(30), move || {
+                if let Some(app) = weak.upgrade() {
+                    let paths = std::mem::take(&mut *app.dropped.borrow_mut());
+                    app.open_many(paths, false);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A binary STL of a cube of `size` mm.
+    fn cube_stl(path: &Path, size: f32) {
+        let mesh = crate::geometry::cuboid([0.0; 3], [f64::from(size); 3]);
+        let mut bytes = vec![0u8; 80];
+        bytes.extend((mesh.faces().len() as u32).to_le_bytes());
+        for f in mesh.faces() {
+            bytes.extend([0u8; 12]);
+            for &v in &f.vertices {
+                for c in mesh.vertices[usize::from(v)].as_array() {
+                    bytes.extend(c.to_le_bytes());
+                }
+            }
+            bytes.extend([0u8; 2]);
+        }
+        std::fs::write(path, bytes).expect("write");
+    }
+
+    /// Several files opened at once: every one's objects arrive in one
+    /// batch, in the order given, named after their files (only the
+    /// extension dropped, whatever the script), and the project is named
+    /// after their folder.
+    #[test]
+    fn several_files_open_together_with_their_names() {
+        let dir = std::env::temp_dir().join(format!("nudl-open-many-{}", std::process::id()));
+        let folder = dir.join("仿真羽毛扇子_stls");
+        std::fs::create_dir_all(&folder).unwrap();
+        let names = ["obj_1_轴.stl_1.stl", "obj_14_短轴.stl", "obj_4_1.stl"];
+        let paths: Vec<PathBuf> = names.iter().map(|n| folder.join(n)).collect();
+        for (k, p) in paths.iter().enumerate() {
+            cube_stl(p, 10.0 + k as f32);
+        }
+        let layout = nudl_model::plates::PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+        let opened: Vec<Result<Opened, String>> = paths.iter().map(|p| open_file(p, &layout, [128.0, 128.0])).collect();
+        let batch = Batch::gather(&paths, opened);
+        let (source, project) = batch.model.expect("models");
+        assert!(batch.errors.is_empty(), "{:?}", batch.errors);
+        assert_eq!(source.files, 3);
+        assert!(!project.placed, "several files are arranged");
+        let got: Vec<&str> = project.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(got, ["obj_1_轴.stl_1", "obj_14_短轴", "obj_4_1"]);
+        assert_eq!(project.world.len(), 3);
+        assert_eq!(source.name, "仿真羽毛扇子_stls");
+        // One file: its stem.
+        let one = Batch::gather(&paths[..1], vec![open_file(&paths[0], &layout, [128.0, 128.0])]);
+        assert_eq!(one.model.expect("model").0.name, "obj_1_轴.stl_1");
+        // A file that cannot open is told; the others still come.
+        let missing = folder.join("missing.stl");
+        let with_missing = vec![paths[0].clone(), missing.clone()];
+        let opened = with_missing.iter().map(|p| open_file(p, &layout, [128.0, 128.0])).collect();
+        let b = Batch::gather(&with_missing, opened);
+        assert_eq!(b.model.expect("model").1.objects.len(), 1);
+        assert_eq!(b.errors.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_from_several_folders_are_counted() {
+        let a = Path::new("a/x.stl");
+        let b = Path::new("b/y.stl");
+        assert_eq!(project_name(a, 2, &[a, b]), "2 models");
+        assert_eq!(project_name(a, 1, &[a]), "x");
+    }
+}

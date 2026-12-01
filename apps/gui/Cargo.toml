@@ -53,6 +53,8 @@ slint = { version = "1.18.1", default-features = false, features = [
     "accessibility",
     "backend-winit",
     "compat-1-2",
+    # The Han fallback put on a Chinese font (`fonts.rs`).
+    "unstable-fontique-011",
     "image-default-formats",
     "renderer-skia",
     "renderer-software",
@@ -75,6 +77,8 @@ mimalloc = { workspace = true, features = ["local_dynamic_tls"] }
 slint = { version = "1.18.1", default-features = false, features = [
     "backend-android-activity-06",
     "compat-1-2",
+    # The Han fallback put on a Chinese font (`fonts.rs`).
+    "unstable-fontique-011",
     "image-default-formats",
     "renderer-skia",
     "std",

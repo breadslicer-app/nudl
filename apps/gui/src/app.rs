@@ -3,6 +3,8 @@
 mod box_select;
 mod gizmo_input;
 mod history;
+mod open;
+mod pack;
 mod paint_mode;
 mod phone_edit;
 mod plate_shots;
@@ -37,9 +39,6 @@ use crate::{MainWindow, ObjectRow, OptionRow, PrinterRow, SlotRow};
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Bambu's brim types, in the order of the Lite combo (`Strings.brims`).
 const BRIMS: [&str; 5] = ["auto_brim", "no_brim", "outer_only", "inner_only", "outer_and_inner"];
-/// Gap arrange keeps between objects, mm (Bambu's automatic spacing on a
-/// plate without sequential printing).
-const ARRANGE_GAP: f64 = 6.0;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -212,6 +211,11 @@ struct State {
     slice_held: bool,
     /// Counts the arranges started: only the last one's result applies.
     arrange_run: u64,
+    /// The arrange of new objects in flight puts those from this index on:
+    /// a load landing meanwhile arranges them with its own.
+    arranging_new: Option<usize>,
+    /// The files loading, in the order they were asked for.
+    loads: open::Loads,
     lay_mode: bool,
     names: [String; 3],
     profiles: [RawConfig; 3],
@@ -306,6 +310,8 @@ struct Shots {
     /// `--only priority`: the active plate's edits timed alone and during
     /// "Slice all" (`app/plate_shots.rs`).
     only_priority: bool,
+    /// `--only pack`: what was opened, packed into fewest plates.
+    only_pack: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -329,6 +335,8 @@ const PAINT_SHOTS: u32 = 9;
 const PLATE_SHOTS: u32 = 100;
 /// The first step of `--only priority`.
 const PRIORITY_SHOTS: u32 = 200;
+/// The first step of `--only pack`.
+const PACK_SHOTS: u32 = 300;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -347,6 +355,8 @@ pub(crate) struct App {
     /// Screenshot runs: goes on when the slice a step waits for is kept
     /// already (a plate that looks as before is not sliced again).
     kick_timer: slint::Timer,
+    /// Shows a pack's progress.
+    pack_timer: slint::Timer,
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
@@ -354,6 +364,8 @@ pub(crate) struct App {
     export_to: RefCell<Option<PathBuf>>,
     /// The plates' names over the 3D view, as last shown.
     plate_labels: RefCell<Vec<crate::PlateLabel>>,
+    /// Files dropped on the window, opened together once the drop is over.
+    dropped: RefCell<Vec<PathBuf>>,
 }
 
 impl App {
@@ -405,6 +417,8 @@ impl App {
                 arranging: false,
                 slice_held: false,
                 arrange_run: 0,
+                arranging_new: None,
+                loads: open::Loads::default(),
                 lay_mode: false,
                 names,
                 profiles,
@@ -456,6 +470,7 @@ impl App {
             hint_timer: slint::Timer::default(),
             anim_timer: slint::Timer::default(),
             kick_timer: slint::Timer::default(),
+            pack_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -465,6 +480,7 @@ impl App {
                 only_paint: only == 1,
                 only_plates: only == 2,
                 only_priority: only == 3,
+                only_pack: only == 4,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -475,12 +491,14 @@ impl App {
             })),
             export_to: RefCell::new(export),
             plate_labels: RefCell::new(Vec::new()),
+            dropped: RefCell::new(Vec::new()),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
         {
             let st = app.st.borrow();
             app.ui.set_advanced(st.saved.advanced);
             app.ui.global::<crate::ui::Project>().set_bambu(st.saved.bambu_compatible);
+            app.ui.set_pack_turn(st.saved.pack_turn);
         }
         app.ui.set_send_available(printer::AVAILABLE);
         app.ui.set_max_plates(i32::try_from(MAX_PLATES).unwrap_or(36));
@@ -578,7 +596,8 @@ impl App {
                 app.arrange_all();
             }
         });
-        cb!(on_arrange_plates, |app| app.arrange_plates());
+        cb!(on_arrange_plates, |app| app.repack());
+        cb!(on_pack_turn_changed, |app, on: bool| app.set_pack_turn(on));
         cb!(on_plate_act, |app, index: i32, action: crate::PlateAction| {
             if let Ok(p) = usize::try_from(index) {
                 app.plate_act(p, action);
@@ -752,7 +771,7 @@ impl App {
             let weak = Rc::downgrade(self);
             crate::platform::on_dropped_files(ui.window(), move |path| {
                 if let Some(app) = weak.upgrade() {
-                    app.open(path.to_path_buf(), false);
+                    app.dropped(path.to_path_buf());
                 }
             });
         }
@@ -796,41 +815,6 @@ impl App {
     }
 
     // ---------- Models ----------
-
-    fn pick_model(self: &Rc<Self>, replace: bool) {
-        for (i, path) in crate::platform::pick_models().into_iter().enumerate() {
-            self.open(path, replace && i == 0);
-        }
-    }
-
-    /// Loads a model in the background and puts it on the plate when ready:
-    /// `replace` clears the plate first, otherwise it is added where there
-    /// is room.
-    pub(crate) fn open(self: &Rc<Self>, path: PathBuf, replace: bool) {
-        // Presets, from the picker, a drop, "Abrir con" or "Compartir".
-        if crate::platform::is_profile_file(&path) {
-            self.import_profiles(&path);
-            return;
-        }
-        let center = self.bed_center();
-        let layout = self.st.borrow().layout();
-        let t = Instant::now();
-        self.st.borrow_mut().opened_at.get_or_insert(t);
-        std::thread::spawn(move || {
-            let loaded = open_file(&path, &layout, center);
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
-            let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| match loaded {
-                    Ok(Opened::Model(project)) => app.objects_loaded(&path, *project, replace, ms),
-                    Ok(Opened::Sliced(file)) => app.sliced_loaded(&path, *file, ms),
-                    Err(e) => {
-                        app.st.borrow_mut().opened_at = None;
-                        app.set_note(fill(tr("Could not open it: {}"), &[&e]));
-                    }
-                });
-            });
-        });
-    }
 
     /// A `.gcode.3mf` opened as it is: the plate empties, its paths show
     /// (each plate's, with several) and it is what export and send take,
@@ -1004,16 +988,16 @@ impl App {
         }
     }
 
-    fn objects_loaded(self: &Rc<Self>, path: &Path, project: LoadedProject, replace: bool, load_ms: f64) {
+    fn objects_loaded(self: &Rc<Self>, source: &open::Source, project: LoadedProject, replace: bool, load_ms: f64) {
         let on_ui = Instant::now();
         let LoadedProject { objects, world, plates: file_plates, notes, placed, colours } = project;
         let notes = &notes;
-        eprintln!(
-            "[nudl-gui] loaded {} ({} object(s) on {} plate(s)) in {load_ms:.0} ms",
-            path.display(),
-            objects.len(),
-            file_plates.len()
-        );
+        let what = if source.files > 1 {
+            format!("{} files from {}", source.files, source.first.parent().map_or_else(String::new, |d| d.display().to_string()))
+        } else {
+            source.first.display().to_string()
+        };
+        eprintln!("[nudl-gui] loaded {what} ({} object(s) on {} plate(s)) in {load_ms:.0} ms", objects.len(), file_plates.len());
         self.paint_leave();
         self.paint_forget_history();
         // A model ends the sliced file: it starts a fresh plate.
@@ -1027,7 +1011,7 @@ impl App {
         self.leave_sliced();
         // A project of several plates opened in place of the plate keeps
         // them, each object where it stood on its plate.
-        let keep_plates = replace && placed;
+        let keep_plates = replace && placed && source.files == 1;
         let first_new;
         {
             let mut st = self.st.borrow_mut();
@@ -1040,7 +1024,10 @@ impl App {
                 } else if let Some(p) = file_plates.into_iter().next() {
                     st.plates.list = vec![p];
                 }
-                st.project = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                st.project = Some(source.name.clone());
+            } else if st.objects.is_empty() {
+                // Added to an empty plate: named as if opened.
+                st.project = Some(source.name.clone());
             }
             first_new = st.objects.len();
             st.objects.extend(objects);
@@ -1051,11 +1038,11 @@ impl App {
         // New objects go where there is room (on the arrange's thread, once
         // in place below); a fresh plate keeps the file's own layout when
         // it fits.
-        let arrange = !keep_plates && (first_new > 0 || !self.all_on_bed(first_new));
+        let arrange = !keep_plates && (first_new > 0 || source.files > 1 || !self.all_on_bed(first_new));
         if replace {
             self.frame_plates(keep_plates);
         }
-        if nudl_model::is_project_file(path) {
+        if source.project_file {
             // Read on the loading thread (a 20-Benchy project is 44 MB).
             let colours = colours.unwrap_or_default();
             let mut note = String::from(tr("Only the 3MF's geometry was opened: your printer, filament and process did not change."));
@@ -1122,7 +1109,7 @@ impl App {
             .filter_map(|o| o.repaired.as_ref().map(|r| repair_text(&o.name, r)))
             .collect();
         if !repaired.is_empty() {
-            let mut note = if nudl_model::is_project_file(path) || !notes.is_empty() { self.st.borrow().note.clone() } else { String::new() };
+            let mut note = if source.project_file || !notes.is_empty() { self.st.borrow().note.clone() } else { String::new() };
             for r in repaired {
                 if !note.is_empty() {
                     note.push(' ');
@@ -1166,10 +1153,23 @@ impl App {
         (from..st.objects.len()).all(|i| st.printable(i))
     }
 
+    /// The gap every arrange keeps between objects: Bambu's "auto" spacing
+    /// (its arrange's default), the room supports take: 6 mm a side with
+    /// normal supports, 12 with tree supports (their branches); without,
+    /// Bambu lets objects touch and nudl keeps 2 mm (their brims may still
+    /// meet, as in Bambu).
+    pub(super) fn arrange_gap(&self) -> f64 {
+        let raw = self.effective();
+        if !raw.bool_or("enable_support", false) {
+            return 2.0;
+        }
+        if raw.str("support_type").is_some_and(|t| t.starts_with("tree")) { 24.0 } else { 12.0 }
+    }
+
     /// The arrange's bed and gap on plate `p`.
     fn plate_params(&self, p: usize) -> ArrangeParams {
         let (lo, hi) = self.st.borrow().layout().rect(p);
-        arrange_params(lo, hi)
+        arrange_params(lo, hi, self.arrange_gap())
     }
 
     /// Every object as an arrange item: the `movable` ones go where the
@@ -1244,6 +1244,13 @@ impl App {
         if from >= n {
             return;
         }
+        // Objects of an earlier load still waiting for their places (its
+        // arrange is overtaken, the plate having changed) go with these.
+        let from = match self.st.borrow().arranging_new {
+            Some(earlier) if self.st.borrow().arranging => from.min(earlier),
+            _ => from,
+        };
+        self.st.borrow_mut().arranging_new = Some(from);
         // Not onto a locked plate (Bambu's arrange leaves it alone).
         let order: Vec<usize> = {
             let st = self.st.borrow();
@@ -1285,25 +1292,6 @@ impl App {
         let count = self.st.borrow().plates.count();
         let plan = PlatePlan { order: vec![active], new_from: count, max_plates: count };
         self.arrange_in_background(&|i| chosen.contains(&i), plan, if some { ArrangeScope::Selected } else { ArrangeScope::Plate });
-    }
-
-    /// "Arrange all plates" (Bambu's arrange all): every object of the
-    /// plates not locked, onto the plates in order, as few as fit, new ones
-    /// when they are full.
-    fn arrange_plates(self: &Rc<Self>) {
-        let (order, movable) = {
-            let st = self.st.borrow();
-            if st.objects.is_empty() || st.arranging || st.filling {
-                return;
-            }
-            let locked: Vec<bool> = st.plates.list.iter().map(|p| p.locked).collect();
-            let order: Vec<usize> = (0..st.plates.count()).filter(|&p| !locked[p]).collect();
-            let movable: Vec<bool> = (0..st.objects.len()).map(|i| st.plate_of(i).is_none_or(|p| !locked[p])).collect();
-            (order, movable)
-        };
-        let count = self.st.borrow().plates.count();
-        let plan = PlatePlan { order, new_from: count, max_plates: MAX_PLATES };
-        self.arrange_in_background(&|i| movable[i], plan, ArrangeScope::All);
     }
 
     /// An arrange on a thread: the objects' footprints, the turn along Y,
@@ -1395,6 +1383,7 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             st.arranging = false;
+            st.arranging_new = None;
             if st.plate_gen != generation.0 || st.objects.len() != count {
                 drop(st);
                 self.ui.set_busy(false);
@@ -1435,7 +1424,6 @@ impl App {
             let mut text = match scope {
                 ArrangeScope::Selected => fill(tr("Arranged {} selected object(s) around the others"), &[&moving]),
                 ArrangeScope::Plate => fill(tr("Arranged {} object(s)"), &[&moving]),
-                ArrangeScope::All => fill(tr("Arranged {} object(s) on {} plate(s)"), &[&moving, &plates_now]),
                 ArrangeScope::New if plates_now > plates_before => String::new(),
                 ArrangeScope::New => {
                     self.plate_changed();
@@ -1448,9 +1436,6 @@ impl App {
             }
             self.ui.set_hint(text.into());
             self.clear_hint_later();
-        }
-        if scope == ArrangeScope::All {
-            self.frame_plates(true);
         }
         self.plate_changed();
     }
@@ -1746,7 +1731,9 @@ impl App {
         self.ui.set_has_model(!st.objects.is_empty() || st.sliced.is_some());
         self.ui.set_model_name(match &st.sliced {
             Some(stem) => format!("{stem}.gcode.3mf").into(),
-            None => st.project.clone().filter(|_| st.plates.count() > 1).unwrap_or_else(|| plate_name(&st.objects)).into(),
+            // Several plates or objects: the project's name (the folder of
+            // files opened together, the 3MF's), not its first object's.
+            None => st.project.clone().filter(|_| st.plates.count() > 1 || st.objects.len() > 1).unwrap_or_else(|| plate_name(&st.objects)).into(),
         });
         // The open sliced file's plates, for the switcher.
         if st.sliced.is_some() {
@@ -3606,6 +3593,9 @@ impl App {
                 if s.only_priority {
                     s.step = PRIORITY_SHOTS;
                 }
+                if s.only_pack {
+                    s.step = PACK_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -3718,6 +3708,10 @@ impl App {
             Err(e) => eprintln!("[nudl-gui] snapshot failed: {e}"),
         };
         let mut wait = Duration::from_millis(500);
+        if step >= PACK_SHOTS {
+            self.pack_shot(step - PACK_SHOTS, &save);
+            return;
+        }
         if step >= PRIORITY_SHOTS {
             self.priority_shot(step - PRIORITY_SHOTS);
             return;
@@ -4046,7 +4040,7 @@ impl App {
                 }
                 self.refresh_scene();
                 let t = Instant::now();
-                self.arrange_plates();
+                self.repack();
                 eprintln!("[nudl-gui] plates: arrange all plates of 200 objects started, the UI thread back in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
                 wait = Some(Duration::from_millis(8000));
             }
@@ -4356,11 +4350,11 @@ fn repair_text(name: &str, r: &nudl_model::Repaired) -> String {
 }
 
 /// The arrange's bed and gap.
-fn arrange_params(lo: [f64; 2], hi: [f64; 2]) -> ArrangeParams {
+fn arrange_params(lo: [f64; 2], hi: [f64; 2], gap: f64) -> ArrangeParams {
     ArrangeParams {
         bed_min: lo,
         bed_max: hi,
-        spacing: ARRANGE_GAP,
+        spacing: gap,
         edge: 0.0,
     }
 }
@@ -4374,8 +4368,6 @@ enum ArrangeScope {
     Selected,
     /// The active plate's objects.
     Plate,
-    /// Every plate's (Bambu's arrange all).
-    All,
 }
 
 /// The preview keys of an open sliced file's plates (plate keys are hashes

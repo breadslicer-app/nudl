@@ -6,7 +6,7 @@
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
-import { ButtonKind, Icon, ScButton } from "kit/controls.slint";
+import { ButtonKind, Icon, ScButton, ScCheckBox } from "kit/controls.slint";
 import { Strings } from "strings.slint";
 
 // One plate of the project (or of the open sliced file).
@@ -725,6 +725,9 @@ export component PhonePlateSheet inherits Rectangle {
     callback rename(string);
     callback arrange();
     callback arrange-all();
+    // Packing turns objects (saved).
+    in property <bool> pack-turn: true;
+    callback pack-turn-changed(bool);
     callback fit(bool);
     callback slice-all();
     callback export-all();
@@ -851,6 +854,11 @@ export component PhonePlateSheet inherits Rectangle {
                 horizontal-stretch: 1;
                 clicked => { root.fit(true); }
             }
+        }
+        if root.count > 1: ScCheckBox {
+            text: Strings.pack-turn;
+            checked: root.pack-turn;
+            toggled => { root.pack-turn-changed(self.checked); }
         }
         if root.count > 1: HorizontalLayout {
             spacing: 8px;

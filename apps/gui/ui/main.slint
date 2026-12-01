@@ -635,6 +635,9 @@ export component MainWindow inherits Window {
     // Lock, orient, move (rename and delete have their own).
     callback plate-act(int, PlateAction);
     callback arrange-plates();
+    // "Pack all into fewest plates" turns objects (saved).
+    in-out property <bool> pack-turn: true;
+    callback pack-turn-changed(bool);
     callback fit-view(bool);
     callback slice-plate();
     callback slice-all();
@@ -1535,10 +1538,15 @@ export component MainWindow inherits Window {
                                 enabled: root.plates.length < root.max-plates;
                                 clicked => { root.plate-add(); }
                             }
-                            if root.several-plates: ScButton {
+                            ScButton {
                                 text: Strings.arrange-plates;
                                 icon: Icons.arrange;
                                 clicked => { root.arrange-plates(); }
+                            }
+                            ScCheckBox {
+                                text: Strings.pack-turn;
+                                checked: root.pack-turn;
+                                toggled => { root.pack-turn-changed(self.checked); }
                             }
                         }
                         if root.outside-count > 0: HorizontalLayout {
@@ -3403,6 +3411,8 @@ export component MainWindow inherits Window {
                     root.phone-plate-sheet = false;
                     root.arrange-plates();
                 }
+                pack-turn: root.pack-turn;
+                pack-turn-changed(on) => { root.pack-turn-changed(on); }
                 fit(all) => {
                     root.phone-plate-sheet = false;
                     root.fit-view(all);

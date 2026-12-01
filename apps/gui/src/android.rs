@@ -93,8 +93,10 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
     let poll = slint::Timer::default();
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
         let Some(nudl) = weak.upgrade() else { return };
-        for (i, path) in take_inbox(&inbox).into_iter().enumerate() {
-            nudl.open(path, i == 0);
+        // Everything picked or shared at once opens as one batch.
+        let arrived = take_inbox(&inbox);
+        if !arrived.is_empty() {
+            nudl.open_many(arrived, true);
         }
         if let Ok(text) = std::fs::read_to_string(&ticket) {
             let _ = std::fs::remove_file(&ticket);
@@ -364,10 +366,18 @@ fn take_inbox(inbox: &Path) -> Vec<PathBuf> {
     let Ok(dir) = std::fs::read_dir(inbox) else {
         return Vec::new();
     };
-    let mut names: Vec<PathBuf> = dir
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.')))
-        .collect();
+    let all: Vec<PathBuf> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
+    let hidden = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'));
+    // A file still being copied (a picker's batch comes one file after
+    // another): wait, so the batch opens as one (one left behind for a
+    // minute is a copy that failed).
+    let fresh = |p: &PathBuf| {
+        std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age.as_secs() < 60)
+    };
+    if all.iter().any(|p| hidden(p) && fresh(p)) {
+        return Vec::new();
+    }
+    let mut names: Vec<PathBuf> = all.into_iter().filter(|p| !hidden(p)).collect();
     names.sort();
     let Some(models) = inbox.parent().map(|p| p.join("models")) else {
         return Vec::new();

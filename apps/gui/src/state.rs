@@ -25,6 +25,8 @@ pub(crate) struct Saved {
     /// Projects are saved for Bambu Studio to open as its own (on unless
     /// turned off: most users print on Bambu printers).
     pub(crate) bambu_compatible: bool,
+    /// "Pack all into fewest plates" turns objects to fit more.
+    pub(crate) pack_turn: bool,
 }
 
 impl Default for Saved {
@@ -37,6 +39,7 @@ impl Default for Saved {
             slots: Vec::new(),
             slot1_colour: String::new(),
             bambu_compatible: true,
+            pack_turn: true,
         }
     }
 }
@@ -90,6 +93,7 @@ impl Saved {
                 .unwrap_or_default(),
             slot1_colour: v["slot1_colour"].as_str().unwrap_or("").to_owned(),
             bambu_compatible: v["bambu_compatible"].as_bool().unwrap_or(true),
+            pack_turn: v["pack_turn"].as_bool().unwrap_or(true),
         }
     }
 
@@ -106,6 +110,7 @@ impl Saved {
             "slots": self.slots.iter().map(|(f, c)| json!({"filament": f, "colour": c})).collect::<Vec<_>>(),
             "slot1_colour": self.slot1_colour,
             "bambu_compatible": self.bambu_compatible,
+            "pack_turn": self.pack_turn,
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }

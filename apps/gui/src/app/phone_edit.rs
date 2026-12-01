@@ -248,7 +248,7 @@ impl App {
                 .map(|i| st.objects[i].footprint())
                 .chain(self.tower_item(&st).map(|t| t.footprint))
                 .collect();
-            (group, nudl_model::plan_fill_bed(&mine, &others, &arrange_params(lo, hi)))
+            (group, nudl_model::plan_fill_bed(&mine, &others, &arrange_params(lo, hi, self.arrange_gap())))
         };
         self.paint_leave();
         self.paint_forget_history();
@@ -304,7 +304,7 @@ impl App {
                 };
                 self.set_note(tr("Filling the bed…").into());
                 self.ui.set_busy(true);
-                let params = arrange_params(lo, hi);
+                let params = arrange_params(lo, hi, self.arrange_gap());
                 std::thread::spawn(move || {
                     // Bambu turns the final centring off here.
                     let placed = nudl_model::arrange_with(&items, &params, false);
@@ -348,7 +348,7 @@ impl App {
             let taken: f64 = fixed.iter().map(|f| area(&f.footprint)).sum();
             let bed = ((hi[0] - lo[0]) * (hi[1] - lo[1])).max(0.0);
             let areas: Vec<f64> = shapes.iter().map(|s| area(s)).collect();
-            let k = mix_count(&areas, taken, bed, super::ARRANGE_GAP);
+            let k = mix_count(&areas, taken, bed, self.arrange_gap());
             let templates: Vec<(usize, [f64; 2])> =
                 (0..k).map(|j| models[j % models.len()]).map(|m| (m, st.objects[m].placement.position)).collect();
             let copies = (0..k).map(|j| ArrangeItem {
@@ -363,7 +363,7 @@ impl App {
         let fixed_count = items.len() - templates.len();
         self.set_note(tr("Filling the bed…").into());
         self.ui.set_busy(true);
-        let params = arrange_params(lo, hi);
+        let params = arrange_params(lo, hi, self.arrange_gap());
         std::thread::spawn(move || {
             let mut placed = nudl_model::arrange_with(&items, &params, false);
             // Back to the plate's order: the objects, then the copies (the
@@ -602,11 +602,18 @@ impl App {
                         let right = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32 + 3.0, 0.0), w, h);
                         // The number and the gap before the name.
                         let room = right.map_or(160.0, |r| (r.0 - x).abs()) - LABEL_NUMBER;
-                        // Bambu's tools at the back right corner, when the
-                        // plate is big enough on screen for them (desktop).
+                        // Bambu's tools from the back right corner down,
+                        // right of the plate (in the gap to the next one) so
+                        // they never cover what stands on it, when the plate
+                        // is big enough on screen for them (desktop).
                         let corner = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32, 0.0), w, h);
-                        let tools = !phone && room >= TOOLS_MIN_EDGE && corner.is_some_and(|c| c.0 + 30.0 < w && c.1 + 100.0 < h);
-                        let (tx, ty) = corner.unwrap_or((0.0, 0.0));
+                        let outline: Vec<(f32, f32)> = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]
+                            .iter()
+                            .filter_map(|c| pick::project(&cam, Vec3::new(c[0] as f32, c[1] as f32, 0.0), w, h))
+                            .collect();
+                        let tx = corner.map(|c| right_of(&outline, c.1, c.1 + TOOLS_HEIGHT).unwrap_or(c.0).max(c.0));
+                        let tools = !phone && room >= TOOLS_MIN_EDGE && corner.is_some_and(|c| c.1 + TOOLS_HEIGHT < h) && tx.is_some_and(|x| x + 30.0 < w);
+                        let (tx, ty) = (tx.unwrap_or(0.0), corner.map_or(0.0, |c| c.1));
                         let info = &st.plates.list[p];
                         Some(crate::PlateLabel {
                             x,
@@ -727,5 +734,46 @@ mod label_tests {
         fade_colliding(&mut l);
         assert!(l[0].faded, "covers the active plate's");
         assert!(!l[1].faded && !l[2].faded);
+    }
+}
+
+/// How tall the column of a plate's tools is on screen (four buttons), px.
+const TOOLS_HEIGHT: f32 = 100.0;
+
+/// The rightmost x of polygon `outline` (screen points, in order) between
+/// heights `y0` and `y1`; `None` when it lies wholly above or below.
+fn right_of(outline: &[(f32, f32)], y0: f32, y1: f32) -> Option<f32> {
+    let n = outline.len();
+    let mut best: Option<f32> = None;
+    for k in 0..n {
+        let (a, b) = (outline[k], outline[(k + 1) % n]);
+        let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+        if hi < y0 || lo > y1 {
+            continue;
+        }
+        // The edge within the band: x where it enters and leaves it.
+        for y in [lo.max(y0), hi.min(y1)] {
+            let x = if (b.1 - a.1).abs() < 1e-6 { a.0.max(b.0) } else { a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1) };
+            best = Some(best.map_or(x, |m: f32| m.max(x)));
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tools_tests {
+    use super::right_of;
+
+    /// A plate seen from the front right: its right edge leans out as it
+    /// comes down. The tools go right of it all the way down.
+    #[test]
+    fn the_tools_clear_a_slanted_plate() {
+        // Back left, back right (100, 50), front right (160, 200), front left.
+        let plate = [(0.0, 60.0), (100.0, 50.0), (160.0, 200.0), (40.0, 220.0)];
+        let x = right_of(&plate, 50.0, 150.0).unwrap();
+        assert!((x - 140.0).abs() < 1e-3, "{x}");
+        assert_eq!(right_of(&plate, 300.0, 400.0), None);
+        // A band through the widest corner takes it.
+        assert!((right_of(&plate, 190.0, 210.0).unwrap() - 160.0).abs() < 1e-3);
     }
 }

@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nudl_model::Object;
 use nudl_model::plates::PlateInfo;
@@ -223,7 +223,7 @@ impl App {
                 }
                 self.shot_plates_done();
             } else {
-                self.next_shot(std::time::Duration::from_millis(2500));
+                self.next_shot(Duration::from_millis(2500));
             }
             return;
         }
@@ -258,7 +258,7 @@ impl App {
                 self.shots.borrow().as_ref().map_or(0.0, |s| s.alone_ms.iter().sum::<f64>() / s.alone_ms.len().max(1) as f64 / 2.0)
             });
             let weak = Rc::downgrade(self);
-            slint::Timer::single_shot(std::time::Duration::from_secs_f64(half / 1000.0), move || {
+            slint::Timer::single_shot(Duration::from_secs_f64(half / 1000.0), move || {
                 let Some(app) = weak.upgrade() else { return };
                 nudge(&app, &|p| p == Some(active), 0.5);
                 app.plate_changed();
@@ -475,5 +475,68 @@ impl App {
         let esc: slint::SharedString = Key::Escape.into();
         self.ui.window().dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
         self.ui.window().dispatch_event(WindowEvent::KeyReleased { text: esc });
+    }
+
+    /// `--only pack`: what `--open` brought (all of it, arranged as it
+    /// came), shot; packed into fewest plates, shot again; the pack undone
+    /// in one step and redone. Logs `pack shot:` lines and quits.
+    pub(super) fn pack_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        let phone = self.ui.get_phone();
+        let name = |n: &str| if phone { format!("phone-{n}") } else { n.to_owned() };
+        let busy = {
+            let st = self.st.borrow();
+            st.arranging || !st.loads.idle() || st.objects.is_empty()
+        };
+        if busy {
+            self.next_shot(Duration::from_millis(200));
+            return;
+        }
+        let per_plate = |app: &Rc<Self>| app.st.borrow().by_plate(false).iter().map(Vec::len).collect::<Vec<_>>();
+        let next = |app: &Rc<Self>| {
+            if let Some(s) = app.shots.borrow_mut().as_mut() {
+                s.step += 1;
+            }
+        };
+        // Even steps frame the plates and let the view draw; odd ones shoot.
+        if step.is_multiple_of(2) && step < 6 {
+            self.frame_plates(true);
+            self.request_render();
+            next(self);
+            self.next_shot(Duration::from_millis(700));
+            return;
+        }
+        let outside = || (0..self.st.borrow().objects.len()).filter(|&i| !self.st.borrow().printable(i)).count();
+        match step {
+            1 => {
+                save(&name("pack-before.png"));
+                eprintln!(
+                    "[nudl-gui] pack shot: opened {} object(s) on {} plate(s) {:?}, {} not printable; name {:?}",
+                    self.st.borrow().objects.len(),
+                    self.st.borrow().plates.count(),
+                    per_plate(self),
+                    outside(),
+                    self.ui.get_model_name().as_str(),
+                );
+                next(self);
+                self.repack();
+                self.next_shot(Duration::from_millis(300));
+            }
+            3 => {
+                save(&name("pack.png"));
+                eprintln!("[nudl-gui] pack shot: packed onto {} plate(s) {:?}, {} not printable", self.st.borrow().plates.count(), per_plate(self), outside());
+                // One undo brings the plates back as they were, one redo
+                // the pack.
+                self.scene_undo(false);
+                let undone = (self.st.borrow().plates.count(), per_plate(self));
+                self.scene_undo(true);
+                eprintln!("[nudl-gui] pack shot: undone: {} plate(s) {:?}; redone: {} plate(s)", undone.0, undone.1, self.st.borrow().plates.count());
+                next(self);
+                self.next_shot(Duration::from_millis(100));
+            }
+            _ => {
+                save(&name("pack-after-undo-redo.png"));
+                let _ = slint::quit_event_loop();
+            }
+        }
     }
 }

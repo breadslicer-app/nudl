@@ -12,6 +12,7 @@
 mod app;
 mod camera;
 mod catalog;
+mod fonts;
 mod geometry;
 mod gizmo;
 mod i18n;
@@ -158,6 +159,10 @@ struct Launch {
 
 /// Builds the window and the app on a Slint platform already selected.
 fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
+    // Names in Chinese show (the fallback for Han, before any text lays out).
+    let t = Instant::now();
+    let han = fonts::prefer_chinese_for_han();
+    eprintln!("[nudl-gui] Han falls back to {} ({:.1} ms)", han.as_deref().unwrap_or("the system's choice"), t.elapsed().as_secs_f64() * 1000.0);
     let catalog = catalog::Catalog::load()?;
     let ui = MainWindow::new()?;
     let lang = launch.lang.as_deref().or(launch.screenshot.is_some().then_some("en"));
@@ -243,7 +248,8 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
                     "paint" => 1,
                     "plates" => 2,
                     "priority" => 3,
-                    _ => return Err(format!("--only takes paint, plates or priority, got {what:?}").into()),
+                    "pack" => 4,
+                    _ => return Err(format!("--only takes paint, plates, priority or pack, got {what:?}").into()),
                 };
             }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),
@@ -271,8 +277,8 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     } else if !shots && let Some((w, h)) = app.saved_window() {
         app.ui().window().set_size(slint::PhysicalSize::new(w, h));
     }
-    for (i, path) in open.into_iter().enumerate() {
-        app.open(path, i == 0);
+    if !open.is_empty() {
+        app.open_many(open, true);
     }
     app.request_render();
     app.ui().run()?;
