@@ -602,6 +602,7 @@ impl App {
         let (lo, hi) = self.bed_rect();
         let front = Vec3::new(((lo[0] + hi[0]) / 2.0) as f32, lo[1] as f32 - 9.0, 0.0);
         let at = pick::project(&self.camera.borrow(), front, w, h).filter(on_screen);
+        let front_at = at;
         self.ui.set_front_visible(at.is_some());
         if let Some((x, y)) = at {
             self.ui.set_front_x(x);
@@ -621,8 +622,7 @@ impl App {
                 let cam = self.camera.borrow();
                 let phone = self.ui.get_phone();
                 let by_plate = st.by_plate(false);
-                // Every plate's floor on screen: a plate's tools go where
-                // they cover none.
+                // Every plate's floor on screen: a plate's tools cover none.
                 let floors: Vec<Vec<(f32, f32)>> = (0..count)
                     .map(|q| {
                         let (lo, hi) = layout.rect(q);
@@ -640,14 +640,37 @@ impl App {
                         let right = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32 + 3.0, 0.0), w, h);
                         // The number and the gap before the name.
                         let room = right.map_or(160.0, |r| (r.0 - x).abs()) - LABEL_NUMBER;
-                        // Bambu's tools from the back right corner down,
-                        // right of the plate (in the gap to the next one) so
-                        // they never cover what stands on it, when the plate
-                        // is big enough on screen for them (desktop).
-                        let corner = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32, 0.0), w, h);
-                        let spot = corner.and_then(|c| tools_spot(&floors, p, c, [w, h]));
-                        let tools = !phone && room >= TOOLS_MIN_EDGE && spot.is_some();
-                        let (tx, ty) = spot.unwrap_or((0.0, 0.0));
+                        // Bambu's tools in a row behind the plate, after its
+                        // label, ending at the back right corner; where that
+                        // strip is another plate's (rows of plates) or would
+                        // leave the name only a few letters, in a row in front
+                        // of it; else behind, the name giving way down to its
+                        // number; else in a column beside it. Never on a
+                        // plate's floor: they cover no model (desktop).
+                        let least = x + LABEL_NUMBER + LABEL_PENCIL;
+                        let at = |px: f64, py: f64| pick::project(&cam, Vec3::new(px as f32, py as f32, 0.0), w, h);
+                        let behind = |name: f32| right.and_then(|r| tools_row(&floors, [(x, y), r], least + name, [w, h]));
+                        let mark = (p == st.plates.active).then_some(front_at).flatten().map(|(fx, fy)| {
+                            [fx - FRONT_HALF.0, fy - FRONT_HALF.1, fx + FRONT_HALF.0, fy + FRONT_HALF.1]
+                        });
+                        let ahead = || {
+                            let (l, r) = (at(lo[0], lo[1] - 3.0)?, at(hi[0], lo[1] - 3.0)?);
+                            tools_front(&floors, [l, r], mark, [w, h])
+                        };
+                        let column = || at(hi[0], hi[1]).and_then(|c| tools_column(&floors, p, c, [w, h]));
+                        let spot = if phone {
+                            None
+                        } else {
+                            behind(LABEL_MIN_NAME)
+                                .map(|s| (s, false, true))
+                                .or_else(|| ahead().map(|s| (s, false, false)))
+                                .or_else(|| behind(0.0).map(|s| (s, false, true)))
+                                .or_else(|| column().map(|s| (s, true, false)))
+                        };
+                        let tools = spot.is_some();
+                        let ((tx, ty), down, after_label) = spot.unwrap_or(((0.0, 0.0), false, false));
+                        // Behind, the label ends before the row.
+                        let name_room = if after_label { room.min(tx - TOOLS_GAP - x - LABEL_NUMBER) } else { room };
                         let info = &st.plates.list[p];
                         Some(crate::PlateLabel {
                             x,
@@ -655,12 +678,13 @@ impl App {
                             label: super::plates::plate_label(info, p).into(),
                             number: i32::try_from(p + 1).unwrap_or(0),
                             active: p == st.plates.active,
-                            width: room.clamp(0.0, 160.0),
+                            width: name_room.clamp(0.0, 160.0),
                             faded: room < 24.0,
                             name: info.name.as_str().into(),
                             tools,
                             tools_x: tx,
                             tools_y: ty,
+                            tools_down: down,
                             locked: info.locked,
                             empty: by_plate.get(p).is_none_or(Vec::is_empty),
                         })
@@ -708,9 +732,6 @@ mod tests {
     }
 }
 
-/// The least width of a plate's back edge on screen for its tools, px.
-const TOOLS_MIN_EDGE: f32 = 90.0;
-
 /// A plate label's number and the gap before its name, px.
 const LABEL_NUMBER: f32 = 22.0;
 /// A plate label's height, px; a name's width per character, about.
@@ -755,6 +776,7 @@ mod label_tests {
             tools: false,
             tools_x: 0.0,
             tools_y: 0.0,
+            tools_down: false,
             locked: false,
             empty: false,
         }
@@ -771,19 +793,86 @@ mod label_tests {
     }
 }
 
-/// How tall the column of a plate's tools is on screen (four buttons), px.
-const TOOLS_HEIGHT: f32 = 100.0;
-/// How wide it is, px (a button and the gap before it).
-const TOOLS_WIDTH: f32 = 32.0;
+/// The row of a plate's tools on screen (four 22 px buttons, 3 px apart):
+/// its width and height, px.
+const TOOLS_ROW_WIDTH: f32 = 97.0;
+const TOOLS_ROW_HEIGHT: f32 = 22.0;
+/// The gap between the label and the row, px.
+const TOOLS_GAP: f32 = 6.0;
+/// What a label keeps beside the row: its pencil, and a few letters of
+/// the name (the row goes in front rather than squeeze it further, where
+/// it can), px.
+const LABEL_PENCIL: f32 = 21.0;
+const LABEL_MIN_NAME: f32 = 30.0;
+/// The column of a plate's tools (the row stood on end), when the strip
+/// behind is taken: its height and width (a button and the 6 px before
+/// it), px.
+const TOOLS_HEIGHT: f32 = 97.0;
+const TOOLS_WIDTH: f32 = 28.0;
+
+/// Where a plate's tools row goes (its left and top, px): behind the
+/// plate, along its back `edge` (its two ends on screen, a little behind
+/// the plate, where the label sits), ending at the back right corner. That
+/// strip is the plate's own: no plate's floor, nothing standing there, so
+/// the tools cover no model. `label` is where the label's least right end
+/// lies (its number, a few letters, the pencil). `None` where the row
+/// does not fit beside it, would cover a plate's floor (`floors`, every
+/// plate's outline on screen) or leaves the screen.
+fn tools_row(floors: &[Vec<(f32, f32)>], edge: [(f32, f32); 2], label: f32, screen: [f32; 2]) -> Option<(f32, f32)> {
+    let [(lx, ly), (rx, ry)] = edge;
+    let x0 = rx - TOOLS_ROW_WIDTH;
+    if x0 - TOOLS_GAP < label {
+        return None;
+    }
+    // The edge slants on screen: the row stands above it at both its ends.
+    let y_at = |x: f32| if (rx - lx).abs() < 1e-3 { ry } else { ly + (ry - ly) * (x - lx) / (rx - lx) };
+    let bottom = ry.min(y_at(x0)) - 1.0;
+    let top = bottom - TOOLS_ROW_HEIGHT;
+    let rect = [(x0, top), (rx, top), (rx, bottom), (x0, bottom)];
+    let clear = floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f));
+    (clear && x0 >= 0.0 && rx <= screen[0] && top >= 0.0 && bottom <= screen[1]).then_some((x0, top))
+}
+
+/// Half the box the "FRONT" mark takes on screen, px.
+const FRONT_HALF: (f32, f32) = (30.0, 8.0);
+
+/// Where a plate's tools row goes when the strip behind it is another
+/// plate's (rows of plates): in front of it, along its front `edge` (its
+/// ends on screen, a little in front of the plate), ending at the front
+/// right corner. Nothing stands in front of the first row (what fits no
+/// plate is parked further out); the active plate's "FRONT" mark (`mark`,
+/// its box `x0, y0, x1, y1`) stays clear, the row going under it. `None`
+/// where the row does not fit the edge, would cover a plate's floor or
+/// leaves the screen.
+fn tools_front(floors: &[Vec<(f32, f32)>], edge: [(f32, f32); 2], mark: Option<[f32; 4]>, screen: [f32; 2]) -> Option<(f32, f32)> {
+    let [(lx, ly), (rx, ry)] = edge;
+    let x0 = rx - TOOLS_ROW_WIDTH;
+    if x0 < lx {
+        return None;
+    }
+    let y_at = |x: f32| if (rx - lx).abs() < 1e-3 { ry } else { ly + (ry - ly) * (x - lx) / (rx - lx) };
+    let mut top = ry.max(y_at(x0)) + 1.0;
+    if let Some([m0, m1, m2, m3]) = mark
+        && x0 < m2
+        && m0 < rx
+        && top < m3
+        && m1 < top + TOOLS_ROW_HEIGHT
+    {
+        top = m3 + 2.0;
+    }
+    let bottom = top + TOOLS_ROW_HEIGHT;
+    let rect = [(x0, top), (rx, top), (rx, bottom), (x0, bottom)];
+    let clear = floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f));
+    (clear && x0 >= 0.0 && rx <= screen[0] && top >= 0.0 && bottom <= screen[1]).then_some((x0, top))
+}
 
 /// Where plate `p`'s tools column goes (its left x, less the 6 px the view
 /// adds, and its top), its top at the plate's back right `corner`: right
 /// of the plate, else left of it, wherever it covers no plate's floor
-/// (`floors`, every plate's outline on screen: in perspective the next
-/// plate's lies right beside). Where neither is clear (a middle plate,
-/// its neighbours close on both sides), on its own floor just inside that
-/// corner: the tools are always there. `None` only off the screen.
-fn tools_spot(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: [f32; 2]) -> Option<(f32, f32)> {
+/// (`floors`: in perspective the next plate's lies right beside). For a
+/// plate whose strip behind is another plate's (rows of plates: the gap
+/// between rows is thin on screen). `None` where neither side is clear.
+fn tools_column(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: [f32; 2]) -> Option<(f32, f32)> {
     let own = floors.get(p)?;
     let (y0, y1) = (corner.1, corner.1 + TOOLS_HEIGHT);
     if y1 >= screen[1] {
@@ -791,20 +880,14 @@ fn tools_spot(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: 
     }
     let right = right_of(own, y0, y1).unwrap_or(corner.0).max(corner.0);
     let left = left_of(own, y0, y1).map(|x| x - TOOLS_WIDTH - 12.0);
-    let on_screen = |x: f32| x >= 0.0 && x + TOOLS_WIDTH < screen[0];
-    let beside = [Some(right), left].into_iter().flatten().find(|&x| {
-        let rect = [(x + 6.0, y0), (x + TOOLS_WIDTH, y0), (x + TOOLS_WIDTH, y1), (x + 6.0, y1)];
-        on_screen(x) && floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f))
-    });
-    if let Some(x) = beside {
-        return Some((x, y0));
-    }
-    // Inside: the buttons' right side 6 px left of the corner, their top
-    // 6 px below the back edge (in perspective the right edge leans out
-    // further down: the column stays on the floor).
-    let x = corner.0 - TOOLS_WIDTH - 6.0;
-    let y = y0 + 6.0;
-    (on_screen(x) && y + TOOLS_HEIGHT < screen[1]).then_some((x, y))
+    [Some(right), left]
+        .into_iter()
+        .flatten()
+        .find(|&x| {
+            let rect = [(x + 6.0, y0), (x + TOOLS_WIDTH, y0), (x + TOOLS_WIDTH, y1), (x + 6.0, y1)];
+            x >= 0.0 && x + TOOLS_WIDTH < screen[0] && floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f))
+        })
+        .map(|x| (x, y0))
 }
 
 /// The leftmost x of polygon `outline` between heights `y0` and `y1`.
@@ -852,41 +935,89 @@ fn right_of(outline: &[(f32, f32)], y0: f32, y1: f32) -> Option<f32> {
 
 #[cfg(test)]
 mod tools_tests {
-    use super::{convex_overlap, right_of, tools_spot};
+    use super::{TOOLS_ROW_HEIGHT, TOOLS_ROW_WIDTH, convex_overlap, right_of, tools_column, tools_front, tools_row};
 
-    /// In perspective plate 2 lies right beside plate 1: plate 1's tools go
-    /// where they cover neither (here, left of it).
-    #[test]
-    fn the_tools_never_cover_another_plates_floor() {
-        // Plate 1 and plate 2 just right of it, slanted as the view shows.
-        let p1 = vec![(100.0, 300.0), (300.0, 290.0), (340.0, 420.0), (120.0, 440.0)];
-        let p2 = vec![(310.0, 288.0), (500.0, 280.0), (540.0, 410.0), (345.0, 418.0)];
-        let floors = vec![p1.clone(), p2.clone()];
-        let (x, y) = tools_spot(&floors, 0, (300.0, 290.0), [800.0, 600.0]).expect("a clear spot");
-        let rect = [(x + 6.0, y), (x + 32.0, y), (x + 32.0, y + 100.0), (x + 6.0, y + 100.0)];
-        assert!(!convex_overlap(&rect, &p1) && !convex_overlap(&rect, &p2), "{x}");
-        assert!(x < 100.0, "left of plate 1: {x}");
-        // Alone, it sits right of the plate.
-        let (x, _) = tools_spot(&floors[..1], 0, (300.0, 290.0), [800.0, 600.0]).unwrap();
-        assert!(x >= 300.0);
-        // Off the screen: none.
-        assert_eq!(tools_spot(&floors, 0, (300.0, 550.0), [800.0, 600.0]), None);
+    fn row_rect(x: f32, y: f32) -> [(f32, f32); 4] {
+        [(x, y), (x + TOOLS_ROW_WIDTH, y), (x + TOOLS_ROW_WIDTH, y + TOOLS_ROW_HEIGHT), (x, y + TOOLS_ROW_HEIGHT)]
     }
 
-    /// A middle plate, its neighbours too close on both sides for the
-    /// column: the tools go on its own floor at the back right corner,
-    /// still clear of the others (at the default window, three plates, the
-    /// middle one had none).
+    /// Three plates side by side, as the default window shows the fan: each
+    /// one's row lies behind its back edge, at its right end, on no
+    /// plate's floor (the middle one's too, which had no room beside).
     #[test]
-    fn a_middle_plate_keeps_its_tools() {
-        let left = vec![(0.0, 300.0), (190.0, 296.0), (205.0, 430.0), (10.0, 436.0)];
-        let middle = vec![(200.0, 296.0), (400.0, 292.0), (420.0, 426.0), (215.0, 430.0)];
-        let right = vec![(410.0, 292.0), (600.0, 288.0), (630.0, 420.0), (430.0, 426.0)];
-        let floors = vec![left.clone(), middle.clone(), right.clone()];
-        let (x, y) = tools_spot(&floors, 1, (400.0, 292.0), [800.0, 600.0]).expect("always tools");
-        let rect = [(x + 6.0, y), (x + 32.0, y), (x + 32.0, y + 100.0), (x + 6.0, y + 100.0)];
-        assert!(!convex_overlap(&rect, &left) && !convex_overlap(&rect, &right), "{x}, {y}");
-        assert!(x + 32.0 <= 400.0 && x + 6.0 >= 200.0 && y > 292.0, "on its own floor: {x}, {y}");
+    fn the_tools_lie_behind_the_plate_on_no_floor() {
+        let floors = vec![
+            vec![(345.0, 512.0), (590.0, 468.0), (657.0, 598.0), (382.0, 660.0)],
+            vec![(625.0, 462.0), (840.0, 424.0), (940.0, 535.0), (680.0, 588.0)],
+            vec![(872.0, 410.0), (1062.0, 377.0), (1187.0, 478.0), (957.0, 522.0)],
+        ];
+        for (p, f) in floors.iter().enumerate() {
+            // The edge a little behind the plate, as the label stands.
+            let edge = [(f[0].0, f[0].1 - 3.0), (f[1].0, f[1].1 - 3.0)];
+            let (x, y) = tools_row(&floors, edge, f[0].0 + 73.0, [1300.0, 900.0]).expect("room behind");
+            let rect = row_rect(x, y);
+            assert!(floors.iter().all(|g| !convex_overlap(&rect, g)), "plate {p}: {x}, {y}");
+            assert!((x + TOOLS_ROW_WIDTH - edge[1].0).abs() < 1e-3, "at the back right corner");
+            assert!(y + TOOLS_ROW_HEIGHT < edge[1].1, "behind the edge");
+        }
+    }
+
+    /// The row never covers the label (it ends before the row) nor the
+    /// front of a plate in the row behind; it stays on the screen.
+    #[test]
+    fn the_tools_row_makes_way() {
+        let plate = vec![(100.0, 300.0), (300.0, 300.0), (320.0, 420.0), (80.0, 420.0)];
+        let edge = [(100.0, 297.0), (300.0, 297.0)];
+        assert!(tools_row(std::slice::from_ref(&plate), edge, 160.0, [800.0, 600.0]).is_some());
+        // A short back edge: the label's least would meet the row.
+        assert_eq!(tools_row(std::slice::from_ref(&plate), edge, 210.0, [800.0, 600.0]), None);
+        // A plate of the row behind, its front edge 10 px behind this one's.
+        let behind = vec![(110.0, 200.0), (290.0, 200.0), (300.0, 287.0), (100.0, 287.0)];
+        assert_eq!(tools_row(&[plate.clone(), behind], edge, 160.0, [800.0, 600.0]), None);
+        // At the top of the screen.
+        assert_eq!(tools_row(&[plate], [(100.0, 15.0), (300.0, 15.0)], 160.0, [800.0, 600.0]), None);
+    }
+
+    /// Two rows of plates, plate 2 between plates 1 and 3, plate 6 behind:
+    /// no strip behind, no side clear; its row goes in front of it, under
+    /// the "FRONT" mark when it is the active plate.
+    #[test]
+    fn a_front_row_plate_with_one_behind_has_its_tools_in_front() {
+        let p1 = vec![(105.0, 544.0), (289.0, 505.0), (340.0, 630.0), (130.0, 680.0)];
+        let p2 = vec![(318.0, 500.0), (500.0, 465.0), (560.0, 580.0), (350.0, 625.0)];
+        let p3 = vec![(512.0, 462.0), (690.0, 430.0), (760.0, 540.0), (568.0, 578.0)];
+        let p6 = vec![(300.0, 380.0), (470.0, 352.0), (495.0, 455.0), (316.0, 488.0)];
+        let floors = vec![p1, p2, p3, p6];
+        let front = [(352.0, 628.0), (562.0, 583.0)];
+        let (x, y) = tools_front(&floors, front, None, [984.0, 894.0]).expect("room in front");
+        let rect = row_rect(x, y);
+        assert!(floors.iter().all(|f| !convex_overlap(&rect, f)), "{x}, {y}");
+        assert!((x + TOOLS_ROW_WIDTH - 562.0).abs() < 1e-3 && y > 583.0);
+        // The FRONT mark where the row would stand: the row goes under it.
+        let mark = [430.0, 600.0, 490.0, 616.0];
+        let (_, y2) = tools_front(&floors, front, Some(mark), [984.0, 894.0]).unwrap();
+        assert!(y2 >= 618.0, "{y2}");
+        // Off the bottom of the screen: none.
+        assert_eq!(tools_front(&floors, front, None, [984.0, 600.0]), None);
+    }
+
+    /// Two rows of plates: plate 1's strip behind is plate 5's front, so
+    /// its tools stand beside it, on no plate's floor (left: plate 2 lies
+    /// close on the right).
+    #[test]
+    fn a_plate_with_one_behind_has_its_tools_beside() {
+        let p1 = vec![(105.0, 544.0), (289.0, 505.0), (340.0, 630.0), (130.0, 680.0)];
+        let p2 = vec![(318.0, 500.0), (500.0, 465.0), (560.0, 580.0), (350.0, 625.0)];
+        let p5 = vec![(80.0, 420.0), (250.0, 395.0), (282.0, 495.0), (98.0, 530.0)];
+        let floors = vec![p1.clone(), p2.clone(), p5.clone()];
+        let edge = [(105.0, 541.0), (289.0, 502.0)];
+        assert_eq!(tools_row(&floors, edge, 148.0, [984.0, 894.0]), None, "the strip is plate 5's");
+        let (x, y) = tools_column(&floors, 0, (289.0, 505.0), [984.0, 894.0]).expect("a clear side");
+        let rect = [(x + 6.0, y), (x + 28.0, y), (x + 28.0, y + 97.0), (x + 6.0, y + 97.0)];
+        assert!(floors.iter().all(|f| !convex_overlap(&rect, f)), "{x}, {y}");
+        // Neither side clear: none (never on a floor).
+        let wide = vec![(0.0, 480.0), (984.0, 480.0), (984.0, 700.0), (0.0, 700.0)];
+        assert_eq!(tools_column(&[p1, wide], 0, (289.0, 505.0), [984.0, 894.0]), None);
     }
 
     /// A plate seen from the front right: its right edge leans out as it

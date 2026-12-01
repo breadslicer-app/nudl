@@ -51,17 +51,20 @@ export struct PlateLabel {
     label: string,
     number: int,
     active: bool,
-    // Room for the name: the plate's back edge on screen.
+    // Room for the name: the plate's back edge on screen, up to its tools.
     width: length,
     // It would cover another label: its number only, faint.
     faded: bool,
     // Its own name (empty: "Plate N"), for renaming in place.
     name: string,
-    // Bambu's tools beside the plate, at its back right corner (desktop,
-    // when the plate is big enough on screen).
+    // Bambu's tools in a row behind the plate, after the name, ending at
+    // its back right corner (desktop, when the row fits there), else in a
+    // column beside the plate (tools-down); tools-x and tools-y are the top
+    // left (a column's less the 6 px before it).
     tools: bool,
     tools-x: length,
     tools-y: length,
+    tools-down: bool,
     locked: bool,
     empty: bool,
 }
@@ -1810,30 +1813,43 @@ export component MainWindow inherits Window {
                     // and Bambu's tools beside it: arrange, orient, lock,
                     // delete; the pencil renames it here.
                     if root.several-plates && !root.show-paths: Rectangle {
-                        for l in root.plate-labels: VerticalLayout {
+                        for l in root.plate-labels: Rectangle {
                                 visible: l.tools && !root.sliced-file;
-                                x: l.tools-x + 6px;
+                                x: l.tools-x + (l.tools-down ? 6px : 0px);
                                 y: l.tools-y;
-                                spacing: 3px;
+                                width: l.tools-down ? 22px : 97px;
+                                height: l.tools-down ? 97px : 22px;
                                 PlateTool {
+                                    x: 0px;
+                                    y: 0px;
+                                    tip-above: !l.tools-down;
                                     icon: Icons.arrange;
                                     label: Strings.plate-arrange;
                                     enabled: !l.locked && !l.empty;
                                     clicked => { root.plate-arrange(l.number - 1); }
                                 }
                                 PlateTool {
+                                    x: l.tools-down ? 0px : 25px;
+                                    y: l.tools-down ? 25px : 0px;
+                                    tip-above: !l.tools-down;
                                     icon: Icons.orient;
                                     label: Strings.plate-orient;
                                     enabled: !l.locked && !l.empty;
                                     clicked => { root.plate-act(l.number - 1, PlateAction.orient); }
                                 }
                                 PlateTool {
+                                    x: l.tools-down ? 0px : 50px;
+                                    y: l.tools-down ? 50px : 0px;
+                                    tip-above: !l.tools-down;
                                     icon: l.locked ? PlateMark.lock : PlateMark.unlock;
                                     label: l.locked ? Strings.plate-unlock : Strings.plate-lock;
                                     on: l.locked;
                                     clicked => { root.plate-act(l.number - 1, PlateAction.lock); }
                                 }
                                 PlateTool {
+                                    x: l.tools-down ? 0px : 75px;
+                                    y: l.tools-down ? 75px : 0px;
+                                    tip-above: !l.tools-down;
                                     icon: Icons.trash;
                                     label: Strings.plate-delete;
                                     danger: true;

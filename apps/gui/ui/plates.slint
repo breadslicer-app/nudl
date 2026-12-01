@@ -44,6 +44,8 @@ export component PlateTool inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> on;
     in property <bool> danger;
+    // Its name shows above it (a row of tools), not to its right.
+    in property <bool> tip-above;
     callback clicked();
     width: 22px;
     height: 22px;
@@ -68,8 +70,8 @@ export component PlateTool inherits Rectangle {
         clicked => { root.clicked(); }
     }
     if tool-touch.has-hover: Rectangle {
-        x: parent.width + 4px;
-        y: (parent.height - self.height) / 2;
+        x: root.tip-above ? (parent.width - self.width) / 2 : parent.width + 4px;
+        y: root.tip-above ? -self.height - 4px : (parent.height - self.height) / 2;
         width: tip.preferred-width + 12px;
         height: 20px;
         border-radius: Theme.radius;
