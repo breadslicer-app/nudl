@@ -107,11 +107,25 @@ fn show_owner(ui: &crate::ui::MainWindow) {
     g.set_owner(line.into());
 }
 
-/// Whether a command-line argument is one of Bambu's links (not a file).
-/// The phone has no command line (its links come through Java).
+/// What the registered command puts before the link: `"nudl-gui.exe"
+/// --makerworld-link "%1"` (`registry.rs`); `parse_args` then takes exactly
+/// that and nothing else. The phone has no command line (its links come
+/// through Java).
 #[cfg(any(test, not(target_os = "android")))]
-pub(crate) fn is_link(arg: &str) -> bool {
-    starts_with_ignore_case(arg, "bambustudio://") || starts_with_ignore_case(arg, "bambustudioopen://")
+pub(crate) const MARKER: &str = "--makerworld-link";
+
+/// Whether a command-line argument starts with a URL scheme
+/// (`^[A-Za-z][A-Za-z0-9+.-]+:`, any case): `bambustudio://…`, but also
+/// `bambustudio:x` or `BambuStudioOpen:/x`, which Windows hands to the
+/// handler as well. A drive letter (`C:\…`) has one letter only, so it is a
+/// path. Such an argument is never a file.
+#[cfg(any(test, not(target_os = "android")))]
+pub(crate) fn has_url_scheme(arg: &str) -> bool {
+    let Some((scheme, _)) = arg.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    scheme.len() >= 2
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
 }
 
 /// The file a link asks to open.
@@ -469,9 +483,28 @@ mod tests {
         let link = parse("bambustudioopen://https%3A%2F%2Fpublic-cdn.bblmw.com%2Fm%2Fa.3mf").unwrap();
         assert_eq!(link.url, "https://public-cdn.bblmw.com/m/a.3mf");
         assert!(link.trusted);
-        assert!(is_link("BambuStudio://open?file=x"));
-        assert!(is_link("bambustudioopen://x"));
-        assert!(!is_link("C:\\models\\a.3mf"));
+    }
+
+    #[test]
+    fn url_schemes_on_the_command_line() {
+        for arg in [
+            "bambustudio://open?file=x",
+            "BambuStudio://open?file=x",
+            "bambustudio:x",
+            "bambustudio:/x",
+            "bambustudio:open?file=x",
+            "BAMBUSTUDIOOPEN:x",
+            "bambustudioopen://x",
+            "file:///C:/a.3mf",
+            "http://evil/a.3mf",
+            "ms-settings:",
+            "x+y.z-w:1",
+        ] {
+            assert!(has_url_scheme(arg), "{arg}");
+        }
+        for arg in [r"C:\models\a.3mf", "c:a.3mf", r"\\evil\share\a.3mf", "a.3mf", "--open", "1abc:x", "-x:y", "a b:c", ":x", "model"] {
+            assert!(!has_url_scheme(arg), "{arg}");
+        }
     }
 
     #[test]

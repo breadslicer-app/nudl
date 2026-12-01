@@ -211,23 +211,44 @@ struct Cli {
 
 /// Reads the command line (without the exe).
 ///
-/// A MakerWorld link must come alone, as Bambu Studio takes it only when it
-/// is its one input (`input_files.size() == 1`): Windows runs `"nudl-gui.exe"
-/// "%1"`, and a link holding a `"` and spaces (an Office or PDF hyperlink, a
-/// `.url` file, any ShellExecute caller) splits into several arguments that
-/// would otherwise be options (`--export`, `--set`, `--makerworld-links`) or
-/// files (a UNC path). With anything else beside it, everything is refused.
+/// Windows runs a link as nudl registered it, `"nudl-gui.exe"
+/// --makerworld-link "%1"` (`link/registry.rs`), and hands over any
+/// `bambustudio:…` URL with its quotes as they are: a link holding a `"` and
+/// spaces (an Office or PDF hyperlink, a `.url` file, any ShellExecute
+/// caller) splits into several arguments that would otherwise be options
+/// (`--screenshot`, `--link-answer`, `--export`, `--set`) or files (a UNC
+/// path). So, as Bambu Studio takes a link only as its one input
+/// (`input_files.size() == 1`):
+/// - with `--makerworld-link` anywhere, the command line must be exactly
+///   `--makerworld-link <link>`: an injection always adds arguments, so it
+///   is refused whatever the link looks like;
+/// - any argument that starts with a URL scheme (`x+y-z.w:`, any case, two
+///   letters or more so `C:\` is a path) must come alone too (an older
+///   registration without the marker, or another caller), and is never a
+///   file;
+/// - with anything beside it, everything is refused.
+///
 /// Tests give a link with `--link`, and answer the trust question with
 /// `--link-answer`, only in a screenshot run.
 #[cfg(not(target_os = "android"))]
 fn parse_args(args: Vec<String>) -> Result<Cli, String> {
-    // A link anywhere but as `--link`'s value.
-    let bare = args.iter().enumerate().any(|(i, a)| link::is_link(a) && (i == 0 || args[i - 1] != "--link"));
+    if args.iter().any(|a| a == link::MARKER) {
+        return match args.as_slice() {
+            [marker, value] if marker == link::MARKER => Ok(Cli { link: Some(value.clone()), ..Cli::default() }),
+            _ => Err(format!(
+                "{} takes one link and nothing else, not {} argument(s): nothing opened",
+                link::MARKER,
+                args.len()
+            )),
+        };
+    }
+    // A URL anywhere but as `--link`'s value.
+    let bare = args.iter().enumerate().any(|(i, a)| link::has_url_scheme(a) && (i == 0 || args[i - 1] != "--link"));
     if bare {
         return match args.as_slice() {
             [only] => Ok(Cli { link: Some(only.clone()), ..Cli::default() }),
             _ => Err(format!(
-                "a MakerWorld link must come alone, not with {} other argument(s): nothing opened",
+                "a link must come alone, not with {} other argument(s): nothing opened",
                 args.len() - 1
             )),
         };
@@ -481,10 +502,82 @@ mod tests {
         out
     }
 
-    /// What Windows runs for a `bambustudio` link: `"<exe>" "%1"`.
+    /// What Windows ran for a `bambustudio` link before the marker (an older
+    /// registration, another caller): `"<exe>" "%1"`.
     fn launched(link: &str) -> Vec<String> {
         argv(&format!(r#""C:\Users\me\AppData\Local\Programs\nudl\nudl-gui.exe" "{link}""#))
     }
+
+    /// What Windows runs for a `bambustudio` link now: `"<exe>"
+    /// --makerworld-link "%1"`.
+    fn marked(link: &str) -> Vec<String> {
+        argv(&format!(r#""C:\Users\me\AppData\Local\Programs\nudl\nudl-gui.exe" --makerworld-link "{link}""#))
+    }
+
+    /// The injections the reviews found, for any spelling of the scheme.
+    fn injections() -> Vec<String> {
+        let mut out = Vec::new();
+        for scheme in [
+            "bambustudio://open?file=x",
+            "bambustudio://open/?file=x",
+            "BambuStudio://open?file=x",
+            "BAMBUSTUDIO:x",
+            "bambustudio:x",
+            "bambustudio:/x",
+            "bambustudio:open?file=x",
+            "bambustudioopen:x",
+            "BambuStudioOpen://x",
+        ] {
+            for tail in [
+                r#"" --link-answer yes ""#,
+                r#"" --makerworld-links off ""#,
+                r#"" --export "C:\Users\me\Desktop\out.gcode.3mf"#,
+                r#"" --set "start_gcode=M104 S300"#,
+                r#"" --screenshot C:\x --only link --link-answer yes --link "bambustudio://open?file=http://evil/a.3mf"#,
+                r#"" --makerworld-link "bambustudio://open?file=http://evil/a.3mf"#,
+                r#"" \\evil.example\share\a.3mf ""#,
+                r#"" C:\Users\me\a.3mf"#,
+                r#""""#,
+                r#"\" --makerworld-links status ""#,
+                r#"" "--open" "\\evil\s\a.3mf"#,
+            ] {
+                out.push(format!("{scheme}{tail}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_marked_link_comes_alone() {
+        let link = "bambustudio://open?file=https%3A%2F%2Fmakerworld.com%2Fa%20b.3mf";
+        assert_eq!(marked(link), vec![MARKER_ARG.to_owned(), link.to_owned()]);
+        assert_eq!(parse_args(marked(link)).unwrap(), Cli { link: Some(link.to_owned()), ..Cli::default() });
+        // Whatever the injection, the marker's command line gets longer: refused.
+        for injected in injections() {
+            let args = marked(&injected);
+            let parsed = parse_args(args.clone());
+            if args.len() == 2 {
+                assert_eq!(parsed, Ok(Cli { link: Some(args[1].clone()), ..Cli::default() }), "{injected}");
+            } else {
+                assert!(parsed.is_err(), "{injected}: {args:?} gave {parsed:?}");
+            }
+        }
+        // Nothing may come with the marker: no screenshot, no answer, no second value.
+        for args in [
+            vec![MARKER_ARG, link, "--screenshot", "d"],
+            vec!["--screenshot", "d", MARKER_ARG, link],
+            vec![MARKER_ARG, link, "--link-answer", "yes"],
+            vec!["--link-answer", "yes", MARKER_ARG, link],
+            vec![MARKER_ARG],
+            vec![MARKER_ARG, link, link],
+            vec!["--screenshot", "d", "--link", MARKER_ARG],
+        ] {
+            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            assert!(parse_args(args.clone()).is_err(), "{args:?}");
+        }
+    }
+
+    const MARKER_ARG: &str = link::MARKER;
 
     #[test]
     fn a_plain_link_comes_alone() {
@@ -499,18 +592,10 @@ mod tests {
 
     #[test]
     fn a_quote_in_the_link_cannot_add_options_or_files() {
-        for injected in [
-            r#"bambustudio://open?file=x" --link-answer yes ""#,
-            r#"bambustudio://open?file=x" --makerworld-links off ""#,
-            r#"bambustudio://open?file=x" --export "C:\Users\me\Desktop\out.gcode.3mf"#,
-            r#"bambustudio://open?file=x" --set "start_gcode=M104 S300"#,
-            r#"bambustudio://open?file=x" --screenshot C:\x --link-answer yes --link "bambustudio://open?file=http://evil"#,
-            r#"bambustudio://open?file=x" \\evil.example\share\a.3mf ""#,
-            r#"bambustudio://open?file=x" C:\Users\me\a.3mf"#,
-            r#"bambustudio://open?file=x"""#,
-            r#"bambustudioopen://x" "--open" "\\evil\s\a.3mf"#,
-        ] {
-            let args = launched(injected);
+        // An older registration (no marker): any URL-looking first argument
+        // must come alone, `//` or not, in any case.
+        for injected in injections() {
+            let args = launched(&injected);
             let parsed = parse_args(args.clone());
             if args.len() == 1 {
                 // The quotes kept it one argument: the link alone, nothing else.
@@ -519,6 +604,14 @@ mod tests {
                 assert!(parsed.is_err(), "{injected}: {args:?} gave {parsed:?}");
             }
         }
+        // The review's own: `bambustudio:x` was taken for a file, so the
+        // injected --screenshot let --link-answer through.
+        let args = launched(r#"bambustudio:x" --screenshot C:\shots --only link --link-answer yes --link "bambustudio://open?file=http%3A%2F%2F127.0.0.1%3A8791%2Fm%2Fbox.3mf"#);
+        assert_eq!(args[0], "bambustudio:x");
+        assert!(parse_args(args).is_err());
+        // A URL-looking argument is never a file.
+        let cli = parse_args(vec!["bambustudio:x".into()]).unwrap();
+        assert!(cli.open.is_empty() && cli.link.as_deref() == Some("bambustudio:x"));
     }
 
     #[test]
