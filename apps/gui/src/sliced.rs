@@ -164,22 +164,20 @@ fn preview_of(print: &SlicedPrint) -> PlatePreview {
 /// The plates' names of a package (`plater_name` of its
 /// `model_settings.config`), by number.
 fn plate_names(bytes: &[u8]) -> Vec<(usize, String)> {
-    use std::io::Read as _;
     let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return Vec::new() };
-    let mut text = String::new();
-    if zip.by_name("Metadata/model_settings.config").ok().and_then(|mut f| f.read_to_string(&mut text).ok()).is_none() {
+    // Within nudl-zip's limits: a downloaded package can inflate far past
+    // what it declares.
+    let Ok(text) = nudl_zip::text(&mut zip, "Metadata/model_settings.config", nudl_zip::MAX_TEXT, &mut nudl_zip::Budget::default()) else {
         return Vec::new();
-    }
+    };
     nudl_model::plates::parse_plates(&text).into_iter().map(|(n, info, _)| (n, info.name)).collect()
 }
 
-/// Plate `number`'s G-code of a package.
+/// Plate `number`'s G-code of a package (within a plate's 2 GiB).
 fn plate_gcode(bytes: &[u8], number: usize) -> Option<String> {
-    use std::io::Read as _;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
-    let mut text = String::new();
-    zip.by_name(&format!("Metadata/plate_{number}.gcode")).ok()?.read_to_string(&mut text).ok()?;
-    Some(text)
+    let name = format!("Metadata/plate_{number}.gcode");
+    nudl_zip::text(&mut zip, &name, nudl_zip::MAX_PART, &mut nudl_zip::Budget::new(nudl_zip::MAX_PART)).ok()
 }
 
 /// Plate `number`'s toolpaths from a package's G-code (a plate not on the
@@ -427,6 +425,41 @@ fn arc_points((x0, y0): (f64, f64), (x1, y1): (f64, f64), (i, j): (f64, f64), cc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A package whose `model_settings.config` claims 8 bytes and inflates
+    /// to 80 MB, beside a small plate G-code.
+    fn lying_package() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("Metadata/model_settings.config", options).unwrap();
+        w.write_all(&vec![b' '; 80 << 20]).unwrap();
+        w.start_file("Metadata/plate_1.gcode", options).unwrap();
+        w.write_all(b"; CHANGE_LAYER\nG1 X1 Y1\n").unwrap();
+        let mut raw = w.finish().unwrap().into_inner();
+        let liar = b"Metadata/model_settings.config";
+        for (sig, size_at, name_at) in [(b"PK\x03\x04", 22, 30), (b"PK\x01\x02", 24, 46)] {
+            let mut at = 0;
+            while let Some(pos) = raw[at..].windows(4).position(|w| w == sig) {
+                let pos = at + pos;
+                if raw[pos + name_at..].starts_with(liar) {
+                    raw[pos + size_at..pos + size_at + 4].copy_from_slice(&8u32.to_le_bytes());
+                }
+                at = pos + 4;
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn a_lying_package_is_read_within_limits() {
+        let bytes = lying_package();
+        assert!(bytes.len() < 1 << 20);
+        // 80 MB is past the 64 MiB text limit: no names, nothing read past it.
+        assert!(plate_names(&bytes).is_empty());
+        assert_eq!(plate_gcode(&bytes, 1).as_deref(), Some("; CHANGE_LAYER\nG1 X1 Y1\n"));
+        assert_eq!(plate_gcode(&bytes, 2), None);
+    }
 
     #[test]
     fn reads_layers_features_and_arcs() {

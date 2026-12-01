@@ -422,13 +422,19 @@ pub(crate) fn is_device_name(name: &str) -> bool {
 }
 
 /// The most a downloaded 3MF's entries may unpack to, as their sizes are
-/// declared: the mesh reader's own ceiling for a whole package (4 GiB).
-/// MakerWorld's biggest projects (500 MB packed, models deflating ~3-5x)
-/// stay under it; a zip bomb does not.
-pub(crate) const MAX_UNPACKED: u64 = 4 << 30;
+/// declared: the mesh reader's own ceiling for a whole package (4 GiB,
+/// `nudl_zip::MAX_TOTAL`). MakerWorld's biggest projects (500 MB packed,
+/// models deflating ~3-5x) stay under it.
+pub(crate) const MAX_UNPACKED: u64 = nudl_zip::MAX_TOTAL;
 
 /// What the entries of the ZIP at `path` declare they unpack to; `None`
 /// when it is not a ZIP.
+///
+/// Only a guard against files whose declared sizes are honest (a plain
+/// oversized project): the sizes are the file's own claims, and `zip`
+/// does not hold Deflate output to them, so an entry can say 8 bytes and
+/// inflate to gigabytes. What stops that is every reader going through
+/// `nudl-zip`'s bounded reads (the mesh reader, `sc-3mf`, has its own).
 pub(crate) fn unpacked_size(path: &std::path::Path) -> Option<u64> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
     let mut total = 0u64;

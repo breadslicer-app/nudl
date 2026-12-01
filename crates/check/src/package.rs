@@ -1,6 +1,6 @@
 //! The `.gcode.3mf` package: entries, MD5, parseable metadata.
 
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 use md5::{Digest, Md5};
 use serde_json::Value;
@@ -98,11 +98,15 @@ pub fn inspect_each(
         ..PackageInfo::default()
     };
     let mut issues = Vec::new();
-    // Everything but the plates' G-code, read; those are read in turn below.
-    let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(zip.len());
+    // Everything but the plates' G-code, read within nudl-zip's limits (an
+    // entry can inflate far past the size it declares: 64 MiB for settings
+    // and thumbnails, 2 GiB for a model part, 4 GiB in all); the G-code is
+    // read in turn below, one plate at a time within its own limit.
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut gcode_entries: Vec<(u32, usize)> = Vec::new();
+    let mut budget = nudl_zip::Budget::default();
     for i in 0..zip.len() {
-        let mut f = match zip.by_index(i) {
+        let f = match zip.by_index(i) {
             Ok(f) => f,
             Err(e) => {
                 issues.push(Issue::new(
@@ -119,15 +123,24 @@ pub fn inspect_each(
             gcode_entries.push((n, i));
             continue;
         }
-        let mut data = Vec::with_capacity(usize::try_from(f.size()).unwrap_or(0));
-        if let Err(e) = f.read_to_end(&mut data) {
-            issues.push(Issue::new(
-                Severity::Error,
-                "zip-entry-corrupt",
-                format!("{name}: {e} (CRC or deflate error)"),
-            ));
-            continue;
-        }
+        let max = if name.ends_with(".model") { nudl_zip::MAX_PART } else { nudl_zip::MAX_TEXT };
+        let declared = f.size();
+        let data = match nudl_zip::read(f, &name, declared, max, &mut budget) {
+            Ok(data) => data,
+            // Not read: a required entry is also reported missing below.
+            Err(e @ nudl_zip::Error::TooBig(..)) => {
+                issues.push(Issue::new(Severity::Warning, "zip-entry-too-big", format!("{e}: not read")));
+                continue;
+            }
+            Err(e) => {
+                issues.push(Issue::new(
+                    Severity::Error,
+                    "zip-entry-corrupt",
+                    format!("{e} (CRC or deflate error)"),
+                ));
+                continue;
+            }
+        };
         info.entries.push((name.clone(), data.len() as u64));
         files.push((name, data));
     }
@@ -178,13 +191,17 @@ pub fn inspect_each(
             }
         }
         let name = format!("Metadata/plate_{n}.gcode");
+        // One plate's G-code in memory at a time: its own 2 GiB limit.
         let mut gcode = Vec::new();
         match zip.by_index(index) {
-            Ok(mut f) => {
-                gcode.reserve(usize::try_from(f.size()).unwrap_or(0));
-                if let Err(e) = f.read_to_end(&mut gcode) {
-                    issues.push(Issue::new(Severity::Error, "zip-entry-corrupt", format!("{name}: {e} (CRC or deflate error)")));
-                    gcode.clear();
+            Ok(f) => {
+                let declared = f.size();
+                match nudl_zip::read(f, &name, declared, nudl_zip::MAX_PART, &mut nudl_zip::Budget::new(nudl_zip::MAX_PART)) {
+                    Ok(g) => gcode = g,
+                    Err(e @ nudl_zip::Error::TooBig(..)) => {
+                        issues.push(Issue::new(Severity::Error, "zip-entry-too-big", format!("{e}: not read")));
+                    }
+                    Err(e) => issues.push(Issue::new(Severity::Error, "zip-entry-corrupt", format!("{e} (CRC or deflate error)"))),
                 }
             }
             Err(e) => issues.push(Issue::new(Severity::Error, "zip-entry-unreadable", format!("{name} cannot be read: {e}"))),
@@ -401,5 +418,61 @@ mod tests {
     #[test]
     fn md5_hex_is_upper_case() {
         assert_eq!(hex_upper(&[0xab, 0x01]), "AB01");
+    }
+
+    /// A ZIP of `entries`, with `liar`'s declared size set to 8 bytes in
+    /// both headers (the review's bomb: zip 8.6 does not hold Deflate
+    /// output to it).
+    fn package(entries: &[(&str, &[u8])], liar: &str) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            w.start_file(*name, options).unwrap();
+            w.write_all(body).unwrap();
+        }
+        let mut raw = w.finish().unwrap().into_inner();
+        for (sig, size_at, name_len_at, name_at) in [(b"PK\x03\x04", 22, 26, 30), (b"PK\x01\x02", 24, 28, 46)] {
+            let mut at = 0;
+            while let Some(pos) = raw[at..].windows(4).position(|w| w == sig) {
+                let pos = at + pos;
+                let n = usize::from(u16::from_le_bytes([raw[pos + name_len_at], raw[pos + name_len_at + 1]]));
+                if &raw[pos + name_at..pos + name_at + n] == liar.as_bytes() {
+                    raw[pos + size_at..pos + size_at + 4].copy_from_slice(&8u32.to_le_bytes());
+                }
+                at = pos + 4;
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn an_entry_that_lies_about_its_size_is_not_read_past_the_limit() {
+        // 80 MB of zeros (about 80 KB packed) claiming 8 bytes, beside a plate.
+        let zeros = vec![0u8; 80 << 20];
+        let bytes = package(
+            &[("Metadata/project_settings.config", &zeros), ("Metadata/plate_1.gcode", b"; HEADER_BLOCK_START\nG1 X1 Y1\n")],
+            "Metadata/project_settings.config",
+        );
+        assert!(bytes.len() < 1 << 20);
+        let mut plates = 0;
+        let (info, issues) = inspect_each(&bytes, |_, _, _| plates += 1).unwrap();
+        assert_eq!(plates, 1);
+        assert!(issues.iter().any(|i| i.code == "zip-entry-too-big"), "{issues:?}");
+        // Not read, so reported missing, and nothing of it kept.
+        assert!(issues.iter().any(|i| i.code == "missing-entry" && i.message.contains("project_settings")));
+        assert!(!info.entries.iter().any(|(n, _)| n == "Metadata/project_settings.config"));
+    }
+
+    #[test]
+    fn a_plate_gcode_that_lies_about_its_size_is_cut_too() {
+        let mut big = b"; HEADER_BLOCK_START\n".to_vec();
+        big.resize(80 << 20, b';');
+        let bytes = package(&[("Metadata/plate_1.gcode", &big)], "Metadata/plate_1.gcode");
+        let mut seen = Vec::new();
+        let (_, issues) = inspect_each(&bytes, |_, entry, text| seen.push((entry.gcode_size, text.len()))).unwrap();
+        // Under the 2 GiB limit it is read whole, whatever it declared.
+        assert_eq!(seen, vec![((80 << 20) as u64, 80 << 20)]);
+        assert!(!issues.iter().any(|i| i.code == "zip-entry-too-big"));
     }
 }

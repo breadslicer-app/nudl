@@ -4611,6 +4611,7 @@ name = "nudl-check"
 version = "0.1.0"
 dependencies = [
  "md-5",
+ "nudl-zip",
  "quick-xml 0.41.0",
  "serde_json",
  "zip",
@@ -4704,6 +4705,7 @@ dependencies = [
  "nudl-model",
  "nudl-profile",
  "nudl-send",
+ "nudl-zip",
  "pollster",
  "quircs",
  "rayon",
