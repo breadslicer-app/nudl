@@ -5,7 +5,9 @@
 //!
 //! - an entry is read only up to its limit ([`MAX_TEXT`] for settings,
 //!   thumbnails and other small entries, [`MAX_PART`] for model parts and
-//!   plate G-code), cut with `take()` however much it inflates;
+//!   plate G-code), and never past the size it declares: inflating beyond
+//!   it is refused one byte past it ([`Error::Larger`]), so the declared
+//!   sizes a caller sums are what reading can cost;
 //! - an archive's entries share a [`Budget`] (a running total, [`MAX_TOTAL`]
 //!   by default), so many entries under their own limit cannot add up;
 //! - buffers grow with what really came, never from the declared size.
@@ -39,6 +41,9 @@ pub enum Error {
     /// The entry is bigger than it may be (as declared, or as it inflated):
     /// its name and the limit it hit.
     TooBig(String, u64),
+    /// The entry inflates past the size it declares (a forged ZIP): its name
+    /// and that size.
+    Larger(String, u64),
     /// It could not be read (a damaged deflate stream, a CRC error).
     Io(String, io::Error),
     /// A text entry that is not UTF-8.
@@ -50,6 +55,7 @@ impl fmt::Display for Error {
         match self {
             Self::Missing(name) => write!(f, "{name} is missing"),
             Self::TooBig(name, limit) => write!(f, "{name} unpacks to more than {} MB", limit >> 20),
+            Self::Larger(name, declared) => write!(f, "{name} unpacks to more than the {declared} bytes it declares"),
             Self::Io(name, e) => write!(f, "{name}: {e}"),
             Self::NotText(name) => write!(f, "{name} is not UTF-8 text"),
         }
@@ -88,21 +94,26 @@ impl Default for Budget {
 /// Reads `entry` (named `name`, declaring `declared` bytes) within `max` and
 /// what `budget` has left, and takes what it read from the budget.
 ///
+/// An entry may not inflate past the size it declares (the central
+/// directory's, final in any honest ZIP): reading stops one byte past it,
+/// so an entry claiming 8 bytes costs 9 however much it holds.
+///
 /// # Errors
 ///
-/// [`Error::TooBig`] when it declares or inflates past the limit,
+/// [`Error::TooBig`] when it declares more than the limit,
+/// [`Error::Larger`] when it inflates past what it declares,
 /// [`Error::Io`] when it cannot be read.
 pub fn read(mut entry: impl Read, name: &str, declared: u64, max: u64, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     let cap = max.min(budget.left);
     if declared > cap {
         return Err(Error::TooBig(name.to_owned(), cap));
     }
-    // Grown by doubling, but never past the limit (`read_to_end` would
-    // double the buffer past the limit to see the one byte more).
-    let limit = usize::try_from(cap.saturating_add(1)).unwrap_or(usize::MAX);
+    // Grown by doubling, but never past what it declares and the one byte
+    // more that shows it lied (`read_to_end` would double past it).
+    let limit = usize::try_from(declared.saturating_add(1)).unwrap_or(usize::MAX);
     let mut out: Vec<u8> = Vec::new();
     let mut piece = vec![0u8; 64 << 10];
-    let mut reader = (&mut entry).take(cap.saturating_add(1));
+    let mut reader = (&mut entry).take(declared.saturating_add(1));
     loop {
         let n = match reader.read(&mut piece) {
             Ok(0) => break,
@@ -116,8 +127,8 @@ pub fn read(mut entry: impl Read, name: &str, declared: u64, max: u64, budget: &
         }
         out.extend_from_slice(&piece[..n]);
     }
-    if out.len() as u64 > cap {
-        return Err(Error::TooBig(name.to_owned(), cap));
+    if out.len() as u64 > declared {
+        return Err(Error::Larger(name.to_owned(), declared));
     }
     budget.left -= out.len() as u64;
     Ok(out)
@@ -208,8 +219,11 @@ mod tests {
         // The review's bomb, small: an entry that says 8 bytes and inflates to 4 MB.
         let raw = lie(zip_bytes(&[("Metadata/project_settings.config", &vec![0u8; 4 << 20])]), "Metadata/project_settings.config", 8);
         let mut zip = open(raw);
-        let got = bytes(&mut zip, "Metadata/project_settings.config", 1 << 20, &mut Budget::default());
-        assert!(matches!(got, Err(Error::TooBig(_, limit)) if limit == 1 << 20), "{got:?}");
+        let mut budget = Budget::default();
+        let got = bytes(&mut zip, "Metadata/project_settings.config", MAX_PART, &mut budget);
+        // Refused one byte past the 8 it declares, whatever the limit.
+        assert!(matches!(got, Err(Error::Larger(_, 8))), "{got:?}");
+        assert_eq!(budget.left(), MAX_TOTAL);
     }
 
     #[test]

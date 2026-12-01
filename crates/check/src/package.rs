@@ -132,6 +132,10 @@ pub fn inspect_each(
                 issues.push(Issue::new(Severity::Warning, "zip-entry-too-big", format!("{e}: not read")));
                 continue;
             }
+            Err(e @ nudl_zip::Error::Larger(..)) => {
+                issues.push(Issue::new(Severity::Error, "zip-entry-forged", format!("{e}: not read")));
+                continue;
+            }
             Err(e) => {
                 issues.push(Issue::new(
                     Severity::Error,
@@ -200,6 +204,9 @@ pub fn inspect_each(
                     Ok(g) => gcode = g,
                     Err(e @ nudl_zip::Error::TooBig(..)) => {
                         issues.push(Issue::new(Severity::Error, "zip-entry-too-big", format!("{e}: not read")));
+                    }
+                    Err(e @ nudl_zip::Error::Larger(..)) => {
+                        issues.push(Issue::new(Severity::Error, "zip-entry-forged", format!("{e}: not read")));
                     }
                     Err(e) => issues.push(Issue::new(Severity::Error, "zip-entry-corrupt", format!("{e} (CRC or deflate error)"))),
                 }
@@ -447,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_lies_about_its_size_is_not_read_past_the_limit() {
+    fn an_entry_that_lies_about_its_size_is_not_read_past_it() {
         // 80 MB of zeros (about 80 KB packed) claiming 8 bytes, beside a plate.
         let zeros = vec![0u8; 80 << 20];
         let bytes = package(
@@ -458,21 +465,26 @@ mod tests {
         let mut plates = 0;
         let (info, issues) = inspect_each(&bytes, |_, _, _| plates += 1).unwrap();
         assert_eq!(plates, 1);
-        assert!(issues.iter().any(|i| i.code == "zip-entry-too-big"), "{issues:?}");
+        assert!(issues.iter().any(|i| i.code == "zip-entry-forged" && i.severity == Severity::Error), "{issues:?}");
         // Not read, so reported missing, and nothing of it kept.
         assert!(issues.iter().any(|i| i.code == "missing-entry" && i.message.contains("project_settings")));
         assert!(!info.entries.iter().any(|(n, _)| n == "Metadata/project_settings.config"));
     }
 
     #[test]
-    fn a_plate_gcode_that_lies_about_its_size_is_cut_too() {
+    fn a_plate_gcode_that_lies_about_its_size_is_not_read() {
         let mut big = b"; HEADER_BLOCK_START\n".to_vec();
         big.resize(80 << 20, b';');
         let bytes = package(&[("Metadata/plate_1.gcode", &big)], "Metadata/plate_1.gcode");
         let mut seen = Vec::new();
         let (_, issues) = inspect_each(&bytes, |_, entry, text| seen.push((entry.gcode_size, text.len()))).unwrap();
-        // Under the 2 GiB limit it is read whole, whatever it declared.
+        // Stopped 1 byte past the 8 it declares: an empty G-code, and an error.
+        assert_eq!(seen, vec![(0, 0)]);
+        assert!(issues.iter().any(|i| i.code == "zip-entry-forged" && i.severity == Severity::Error), "{issues:?}");
+        // An honest 80 MB G-code is read whole.
+        let honest = package(&[("Metadata/plate_1.gcode", &big)], "none");
+        let mut seen = Vec::new();
+        inspect_each(&honest, |_, entry, text| seen.push((entry.gcode_size, text.len()))).unwrap();
         assert_eq!(seen, vec![((80 << 20) as u64, 80 << 20)]);
-        assert!(!issues.iter().any(|i| i.code == "zip-entry-too-big"));
     }
 }
