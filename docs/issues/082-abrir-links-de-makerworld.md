@@ -18,20 +18,33 @@ sigue a `file=`, pregunta "This file is not from a trusted site, do you want to 
   `nudl-gui.exe` (gana sobre la clave de la máquina solo para este usuario, sin administrador); apagado la borra y
   Bambu Studio vuelve a recibir los links. Si otra app (OrcaSlicer, Bambu) tenía su propia clave en HKCU, se guarda
   en `HKCU\Software\nudl\MakerWorldLinks\Saved` y vuelve al apagar. Nunca se toca HKLM ni la clave de Bambu. Debajo
-  dice qué app recibe los links. Si nudl cambió de carpeta (actualización, reinstalación), al arrancar la clave
-  vuelve a apuntar a este exe; si otra app la tomó después, se respeta y la opción queda apagada.
+  dice qué app recibe los links (primero la elección de Windows en Aplicaciones predeterminadas,
+  `UrlAssociations\bambustudio\UserChoice`, que gana sobre la clave; solo se lee). Si el nudl de la clave ya no
+  existe (actualización, reinstalación en otra carpeta), al arrancar la clave pasa a este exe; otra copia de nudl
+  que sí existe (portátil, instalación vieja, build de desarrollo) se la queda, y su "apagar" no toca la de otra. Si
+  otra app la tomó después, se respeta y la opción queda apagada.
 - `nudl-gui "bambustudio://open?file=…"` (y `bambustudioopen://…`): las reglas de Bambu (`apps/gui/src/link.rs`),
   pero los sitios de confianza son nombres de dominio enteros comparados con el host de la URL, no un prefijo ni un
   pedazo del texto: `makerworld.com`, `makerworld.com.cn`, `bblmw.com` y sus subdominios (`makerworld.evil.example`
   o `makerworldfree.com` no pasan). Como en Bambu, cualquier bucket de `amazonaws.com` o `aliyuncs.com` es de
-  confianza: quien suba un 3MF a un bucket propio ahí lo baja sin pregunta. Solo http(s). La descarga
-  usa el cliente HTTP de la app en un hilo (`link/fetch.rs`: 500 MB como Bambu, tiempos de espera), con progreso y
-  Cancelar sobre la vista 3D, en `%LOCALAPPDATA%\nudl\downloads` con el nombre de `&name=`, `Content-Disposition` o
-  la URL (limpio); después se abre como Archivo > Abrir, en lugar de la placa. Errores en avisos claros (sin
-  conexión, 403, 404, no es un modelo, demasiado grande).
+  confianza: quien suba un 3MF a un bucket propio ahí lo baja sin pregunta. Solo http(s). Las redirecciones se
+  siguen a mano (hasta 5) y cada una pasa la misma prueba (o es el host que el usuario aceptó), nunca de https a
+  http.
+- El link tiene que venir solo en la línea de comandos (como Bambu, `input_files.size() == 1`): un link con `"` y
+  espacios no puede agregar opciones ni archivos; si hay algo más, no se abre nada. Las pruebas usan `--link` y
+  `--link-answer`, solo con `--screenshot`.
+- La descarga usa el cliente HTTP de la app en un hilo (`link/fetch.rs`: 500 MB como Bambu, tiempos de espera), con
+  progreso y Cancelar sobre la vista 3D (también en el celular); Cancelar suelta en el acto, y 60 s sin recibir nada
+  la dan por perdida (lo que llegue después se tira). Va a `%LOCALAPPDATA%\nudl\downloads` con el nombre de
+  `&name=` (decodificado), `Content-Disposition` (RFC 6266/5987) o la URL, limpio (sin nombres de dispositivo de
+  Windows). Un 3MF que declara más de 4 GiB descomprimido no se abre, y los lectores del 3MF cortan cada entrada en
+  su límite. Después se abre como Archivo > Abrir, en lugar de la placa. Errores en avisos claros (sin conexión,
+  403, 404, no es un modelo, demasiado grande, redirigido a otro sitio, el sitio dejó de enviar).
 - Los perfiles del autor (impresora, filamento, proceso) del 3MF no se cargan nunca (#73).
 - Cada link abre una ventana nueva, como un archivo abierto desde el Explorador: nudl no tiene instancia única.
-- El desinstalador corre `nudl-gui --makerworld-links off` (y borra la clave si todavía apunta a su carpeta).
+- El desinstalador corre `nudl-gui --makerworld-links off`; si no puede, hace lo mismo a mano (`LinksOffByHand`:
+  devuelve la clave guardada y borra el estado de nudl). `scripts/test_installer_links.ps1` lo prueba con un
+  instalador de prueba sobre claves propias.
 
 ## Qué falta
 - Probar el botón real de MakerWorld en un navegador con la opción encendida (las pruebas usaron un servidor local
