@@ -134,7 +134,8 @@ pub(crate) fn parse(arg: &str) -> Result<Link, LinkError> {
     };
     let url = sanitize_download_url(&raw);
     let (url, name) = match url.find("&name=") {
-        Some(at) => (url[..at].to_owned(), Some(url[at + "&name=".len()..].to_owned()).filter(|n| !n.is_empty())),
+        // Decoded once more: MakerWorld encodes the name inside the encoded URL.
+        Some(at) => (url[..at].to_owned(), Some(url_decode(&url[at + "&name=".len()..])).filter(|n| !n.is_empty())),
         None => (url, None),
     };
     if !(starts_with_ignore_case(&url, "http://") || starts_with_ignore_case(&url, "https://")) || host(&url).is_none() {
@@ -289,29 +290,80 @@ pub(crate) fn file_name(link: &Link, content_disposition: Option<&str>) -> Strin
     name
 }
 
-/// The file name of a `Content-Disposition` header: RFC 6266's `filename*`
-/// (UTF-8, percent-encoded) before the plain `filename`.
-pub(crate) fn disposition_name(header: &str) -> Option<String> {
-    let mut plain = None;
-    for part in header.split(';').map(str::trim) {
-        let Some((key, value)) = part.split_once('=') else { continue };
-        let key = key.trim().to_ascii_lowercase();
-        let value = value.trim();
-        if key == "filename*" {
-            // charset'language'value
-            let encoded = value.splitn(3, '\'').nth(2).unwrap_or(value);
-            let name = url_decode(encoded.trim_matches('"'));
-            if !name.is_empty() {
-                return Some(name);
-            }
-        } else if key == "filename" {
-            let name = value.trim_matches('"').to_owned();
-            if !name.is_empty() {
-                plain = Some(name);
-            }
+/// A header's bytes as text: UTF-8 when they are (what servers send and
+/// browsers read), else ISO-8859-1 (HTTP's own charset).
+pub(crate) fn header_text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| bytes.iter().map(|&b| char::from(b)).collect())
+}
+
+/// A header's `; key=value` parameters (RFC 6266 / 7230): keys in lower
+/// case, values unquoted, a quoted-string's `\x` read as `x`, a `;` inside
+/// quotes kept.
+fn header_params(header: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut chars = header.chars().peekable();
+    // The disposition type.
+    while chars.next_if(|&c| c != ';').is_some() {}
+    while chars.next().is_some() {
+        let key: String = std::iter::from_fn(|| chars.next_if(|&c| c != '=' && c != ';')).collect();
+        if chars.next_if_eq(&'=').is_none() {
+            continue;
         }
+        while chars.next_if(|&c| c == ' ' || c == '\t').is_some() {}
+        let mut value = String::new();
+        if chars.next_if_eq(&'"').is_some() {
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => value.extend(chars.next()),
+                    c => value.push(c),
+                }
+            }
+            while chars.next_if(|&c| c != ';').is_some() {}
+        } else {
+            value = std::iter::from_fn(|| chars.next_if(|&c| c != ';')).collect::<String>().trim().to_owned();
+        }
+        out.push((key.trim().to_ascii_lowercase(), value));
     }
-    plain
+    out
+}
+
+/// An RFC 5987 `ext-value` (`charset'language'pct-encoded`): UTF-8 or
+/// ISO-8859-1, the charsets RFC 6266 asks for; `None` for another charset
+/// or bytes that are not UTF-8.
+fn ext_value(value: &str) -> Option<String> {
+    let mut parts = value.splitn(3, '\'');
+    let (charset, _language, encoded) = (parts.next()?, parts.next()?, parts.next()?);
+    let raw = encoded.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && let (Some(h), Some(l)) = (raw.get(i + 1).and_then(|b| hex(*b)), raw.get(i + 2).and_then(|b| hex(*b)))
+        {
+            bytes.push(h << 4 | l);
+            i += 3;
+            continue;
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    if charset.eq_ignore_ascii_case("utf-8") {
+        String::from_utf8(bytes).ok()
+    } else if charset.eq_ignore_ascii_case("iso-8859-1") {
+        Some(bytes.iter().map(|&b| char::from(b)).collect())
+    } else {
+        None
+    }
+}
+
+/// The file name of a `Content-Disposition` header (RFC 6266): `filename*`
+/// (RFC 5987, UTF-8 or ISO-8859-1) before the plain `filename`, whose
+/// quoted-string may hold raw UTF-8, `;` and `\"`.
+pub(crate) fn disposition_name(header: &str) -> Option<String> {
+    let params = header_params(header);
+    let extended = params.iter().filter(|(k, _)| k == "filename*").find_map(|(_, v)| ext_value(v)).filter(|n| !n.is_empty());
+    extended.or_else(|| params.into_iter().find(|(k, v)| k == "filename" && !v.is_empty()).map(|(_, v)| v))
 }
 
 /// `name` as a file name: its last path part, without characters Windows
@@ -330,16 +382,27 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
         let keep: String = cleaned.chars().take(120 - ext.chars().count()).collect();
         cleaned = format!("{keep}{ext}");
     }
-    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
-    if device {
+    if is_device_name(&cleaned) {
         cleaned.insert(0, '_');
     }
     if cleaned.is_empty() || cleaned.starts_with('.') {
         cleaned.insert_str(0, "model");
     }
     cleaned
+}
+
+/// Whether Windows takes `name` for a device whatever its extension: the
+/// part before the first dot, without the spaces and dots Windows drops at
+/// its end (`CON .3mf`), is `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`,
+/// or `COM`/`LPT` and a digit or a superscript 1, 2 or 3.
+pub(crate) fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches([' ', '.']).to_ascii_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
+        return true;
+    }
+    let chars: Vec<char> = stem.chars().collect();
+    let prefix: String = chars.iter().take(3).collect();
+    (prefix == "COM" || prefix == "LPT") && chars.len() == 4 && (chars[3].is_ascii_digit() || matches!(chars[3], '¹' | '²' | '³'))
 }
 
 /// The most a downloaded 3MF's entries may unpack to, as their sizes are
@@ -388,8 +451,15 @@ mod tests {
         .unwrap();
         assert_eq!(link.url, "https://makerworld.bblmw.com/makerworld/model/US1a/83804/instance/benchy.3mf?at=1&exp=2&key=ab+c");
         // Decoded once with the link, once more as the name.
-        assert_eq!(link.name.as_deref(), Some("3DBenchy%20-%20plate.3mf"));
+        assert_eq!(link.name.as_deref(), Some("3DBenchy - plate.3mf"));
+        assert_eq!(file_name(&link, None), "3DBenchy - plate.3mf");
         assert!(link.trusted);
+        // A name with a `%` that is not an escape keeps it; an encoded
+        // separator is still cut to the last part when saved.
+        let link = parse("bambustudio://open?file=https%3A%2F%2Fmakerworld.com%2Fa.3mf%26name%3D100%2525%2520PLA.3mf").unwrap();
+        assert_eq!(link.name.as_deref(), Some("100% PLA.3mf"));
+        let link = parse("bambustudio://open?file=https%3A%2F%2Fmakerworld.com%2Fa.3mf%26name%3D..%252F..%252Fevil.3mf").unwrap();
+        assert_eq!(file_name(&link, None), "evil.3mf");
     }
 
     #[test]
@@ -485,6 +555,40 @@ mod tests {
         let n = file_name(&link("https://a.com/x", Some(&long)), None);
         assert_eq!(n.chars().count(), 120);
         assert!(n.ends_with(".3mf"));
+    }
+
+    #[test]
+    fn content_disposition_as_rfc_6266() {
+        // Raw UTF-8 in the quoted name (the header's bytes, not to_str).
+        let raw = header_text("attachment; filename=\"猫.3mf\"".as_bytes());
+        assert_eq!(disposition_name(&raw).as_deref(), Some("猫.3mf"));
+        // Bytes that are not UTF-8 are ISO-8859-1.
+        assert_eq!(header_text(b"attachment; filename=\"caf\xe9.3mf\""), "attachment; filename=\"café.3mf\"");
+        // `;` and an escaped quote inside the quotes.
+        assert_eq!(disposition_name(r#"attachment; filename="a; b \"c\".3mf"; size=3"#).as_deref(), Some(r#"a; b "c".3mf"#));
+        assert_eq!(disposition_name("attachment;filename=plain.3mf;size=3").as_deref(), Some("plain.3mf"));
+        // filename* first, in UTF-8 or ISO-8859-1 (RFC 5987), language ignored.
+        assert_eq!(disposition_name("attachment; filename=\"a.3mf\"; filename*=UTF-8''%E7%8C%AB.3mf").as_deref(), Some("猫.3mf"));
+        assert_eq!(disposition_name("attachment; filename*=iso-8859-1'es'caf%E9.3mf").as_deref(), Some("café.3mf"));
+        assert_eq!(disposition_name("attachment; FILENAME*=utf-8'en'caf%C3%A9.3mf").as_deref(), Some("café.3mf"));
+        // A filename* that cannot be read falls back on filename.
+        assert_eq!(disposition_name("attachment; filename*=UTF-8''%E9.3mf; filename=\"ok.3mf\"").as_deref(), Some("ok.3mf"));
+        assert_eq!(disposition_name("attachment; filename*=koi8-r''x.3mf; filename=ok.3mf").as_deref(), Some("ok.3mf"));
+        assert_eq!(disposition_name("inline"), None);
+    }
+
+    #[test]
+    fn device_names() {
+        for name in [
+            "CON.3mf", "con.3mf", "CON .3mf", "CON..3mf", "PRN", "AUX.x.3mf", "NUL.3mf", "CONIN$.3mf", "conout$.3mf", "COM1.3mf",
+            "LPT9.3mf", "COM0.3mf", "COM¹.3mf", "LPT².3mf", "lpt³ .3mf",
+        ] {
+            assert!(is_device_name(name), "{name}");
+            assert!(sanitize_file_name(name).starts_with('_'), "{name}");
+        }
+        for name in ["CONSOLE.3mf", "COM10.3mf", "COM.3mf", "LPT¹2.3mf", "my CON.3mf", "nul-free.3mf", "Benchy.3mf"] {
+            assert!(!is_device_name(name), "{name}");
+        }
     }
 
     #[test]

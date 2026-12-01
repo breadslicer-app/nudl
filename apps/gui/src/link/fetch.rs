@@ -174,7 +174,8 @@ pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<Path
         url = next_hop(&url, &location, &accepted)?;
     };
     let host = accepted;
-    let disposition = answer.headers().get("content-disposition").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    // Raw bytes: a UTF-8 name is not `to_str` (visible ASCII only).
+    let disposition = answer.headers().get("content-disposition").map(|v| super::header_text(v.as_bytes()));
     let total = answer
         .headers()
         .get("content-length")
