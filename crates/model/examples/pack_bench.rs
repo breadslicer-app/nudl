@@ -20,6 +20,9 @@ fn main() {
             "--turns" => settings.turns = value().parse().expect("count"),
             "--cell" => settings.cell = value().parse().expect("mm"),
             "--png" => png = Some(std::path::PathBuf::from(value())),
+            "--prefer-y" => settings.prefer_y = true,
+            "--work" => settings.work = value().parse().expect("count"),
+            "--moves" => settings.squeeze_moves = value().parse().expect("count"),
             _ => files.push(std::path::PathBuf::from(a)),
         }
     }

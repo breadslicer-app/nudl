@@ -162,8 +162,12 @@ impl Counts {
 
 /// The objects `on` a plate (`base`: what stands on every plate) with
 /// `extra` squeezed in among them, all clear of each other; `None` when
-/// they do not come clear before `deadline`.
-pub(super) fn squeeze_in(fps: &[Arc<Footprint>], base: &Plate, on: &[Spot], extra: usize, deadline: Instant, cancel: &AtomicBool) -> Option<Vec<Spot>> {
+/// they do not come clear within `moves` moves (a count, so the outcome is
+/// the same on any machine; `deadline` is only a safety cap).
+pub(super) fn squeeze_in(fps: &[Arc<Footprint>], base: &Plate, on: &[Spot], extra: usize, moves: usize, deadline: Instant, cancel: &AtomicBool) -> Option<Vec<Spot>> {
+    if moves == 0 {
+        return None;
+    }
     let turns = fps[extra].shapes.len();
     let every: Vec<usize> = (0..turns).collect();
     let mut counts = Counts::new(base);
@@ -185,10 +189,16 @@ pub(super) fn squeeze_in(fps: &[Arc<Footprint>], base: &Plate, on: &[Spot], extr
     let mut seed = 0x2545_f491_4f6c_dd1d_u64 ^ (extra as u64);
     let mut stuck = 0;
     let mut last: Option<usize> = None;
-    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+    for step in 0..=moves {
+        if Instant::now() >= deadline || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let over: Vec<u64> = (0..spots.len()).map(|k| own(&spots, &counts, k)).collect();
         if over.iter().all(|&o| o == 0) {
             return Some(spots);
+        }
+        if step == moves {
+            break;
         }
         // The object overlapping most (not the one just moved, unless it
         // is the only one).

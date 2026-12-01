@@ -17,8 +17,13 @@
 //!   that keep the pile lowest, then leftmost (bottom-left fill): the small
 //!   ones fall into the gaps the big ones leave.
 //! - Several orders and weightings run in parallel; the result with the
-//!   fewest plates wins, then the one whose last plate holds least. A
-//!   variant stops as soon as it needs more plates than the best so far.
+//!   fewest plates wins, then the one with more long parts along Y when
+//!   asked ([`PackSettings::prefer_y`]), then the one whose last plate holds
+//!   least. A variant stops as soon as it needs more plates than another
+//!   one did (it could not win). Which variants run is fixed by the count of
+//!   objects ([`PackSettings::work`]), never by the clock: the same objects
+//!   pack the same on any machine and any number of threads. Time is only a
+//!   safety cap, which a normal pack never reaches.
 //! - Each plate's pile is then centred on it.
 //!
 //! The rows of a drawing are lists of intervals: a place is tested row by
@@ -53,10 +58,18 @@ pub struct PackSettings {
     /// What stands on every plate already (a prime tower), as polygons in
     /// the plate's own frame (its corner at 0, 0), mm.
     pub obstacles: Vec<Vec<[f64; 2]>>,
-    /// No variant starts after this long (the first one always runs).
+    /// How many object placements the variants may make in all (variants
+    /// times objects): which variants run, the same on any machine.
+    pub work: usize,
+    /// How many moves the squeeze of one object onto one plate may make.
+    pub squeeze_moves: usize,
+    /// Among layouts with as few plates, prefer long parts along Y (Bambu's
+    /// `align_to_y_axis` on a bed slinger such as the A1).
+    pub prefer_y: bool,
+    /// A safety cap only: no variant starts after this long (the first one
+    /// always runs). A normal pack never reaches it.
     pub time_limit: Duration,
-    /// How long, at most, the last plate's objects are squeezed onto the
-    /// others (when the plates could be fewer).
+    /// A safety cap only, for the squeeze.
     pub squeeze_for: Duration,
 }
 
@@ -69,8 +82,11 @@ impl Default for PackSettings {
             turns: 72,
             max_plates: crate::plates::MAX_PLATES,
             obstacles: Vec::new(),
-            time_limit: Duration::from_millis(1500),
-            squeeze_for: Duration::from_millis(2500),
+            work: 1000,
+            squeeze_moves: 1000,
+            prefer_y: false,
+            time_limit: Duration::from_secs(60),
+            squeeze_for: Duration::from_secs(60),
         }
     }
 }
@@ -133,12 +149,16 @@ struct Footprint {
     least: i64,
     /// The longest side over the angles, cells.
     long: i32,
+    /// The angles whose drawing no earlier angle has (a rod is the same
+    /// half a turn round): the only ones searched.
+    distinct: Vec<usize>,
 }
 
 /// Packs `meshes` (each object's mesh as it stands on the bed, world
 /// coordinates) into as few plates as they take. `None` when `cancel` is
 /// set. `done` counts the variants finished (for a progress bar out of
-/// [`variant_count`]).
+/// [`variant_count`]). An object too big for a plate at any angle it may
+/// take is found so from its bounding box, before anything is drawn.
 #[must_use]
 pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBool, done: &AtomicUsize) -> Option<PackOutcome> {
     let started = Instant::now();
@@ -147,13 +167,14 @@ pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBoo
     let angles: Vec<f64> = (0..turns).map(|k| std::f64::consts::TAU * f64::from(k) / f64::from(turns)).collect();
     // Grown so that cells this far apart keep the gap (see the module doc).
     let reach = (settings.gap.max(0.0) + std::f64::consts::SQRT_2 * cell) / cell;
+    let grid = [(settings.plate[0] / cell).floor() as i32, (settings.plate[1] / cell).floor() as i32];
     // Copies share their drawings.
     let keys: Vec<u64> = meshes.par_iter().map(|m| shape_key(m)).collect();
     let mut firsts: HashMap<u64, usize> = HashMap::new();
     let from: Vec<usize> = keys.iter().enumerate().map(|(i, k)| *firsts.entry(*k).or_insert(i)).collect();
     let drawn: Vec<Option<Arc<Footprint>>> = (0..meshes.len())
         .into_par_iter()
-        .map(|i| (from[i] == i).then(|| Arc::new(footprint(meshes[i], &angles, cell, reach))))
+        .map(|i| (from[i] == i).then(|| Arc::new(footprint(meshes[i], &angles, cell, reach, grid))))
         .collect();
     let footprints: Vec<Arc<Footprint>> =
         (0..meshes.len()).map(|i| drawn[from[i]].clone().expect("the first copy is drawn")).collect();
@@ -161,20 +182,21 @@ pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBoo
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let grid = [(settings.plate[0] / cell).floor() as i32, (settings.plate[1] / cell).floor() as i32];
     let empty = Plate::new(grid, &settings.obstacles, cell);
     let room = i64::from(grid[0]) * i64::from(grid[1]) - empty.area;
     let total: i64 = footprints.iter().filter(|f| fits_empty(f, &empty)).map(|f| f.least).sum();
     let room = room.max(1);
     let at_least = usize::try_from((total + room - 1) / room).unwrap_or(1).max(1);
 
-    let variants = variants(&footprints, turns as usize);
+    let mut variants = variants(&footprints, turns as usize);
+    variants.truncate(budget(meshes.len(), variants.len(), settings.work));
     // The first variant alone: often it is as good as it gets.
     let first = run(&footprints, &variants[0], &empty, settings.max_plates, usize::MAX, cancel)?;
     done.fetch_add(1, Ordering::Relaxed);
     let mut best = (0, first);
     let mut ran = 1;
-    if best.1.plates > at_least {
+    // As good as it gets, unless long parts lie across that could go along Y.
+    if best.1.plates > at_least || (settings.prefer_y && best.1.along_y < best.1.long) {
         let bound = AtomicUsize::new(best.1.plates);
         let deadline = started + settings.time_limit;
         let rest: Vec<Option<(usize, Layout)>> = variants[1..]
@@ -196,14 +218,14 @@ pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBoo
         }
         for (k, layout) in rest.into_iter().flatten() {
             ran += 1;
-            if layout.better_than(&best.1) {
+            if layout.better_than(&best.1, settings.prefer_y) {
                 best = (k, layout);
             }
         }
     }
     let mut layout = best.1;
     if layout.plates > at_least {
-        empty_last(&footprints, &mut layout, &empty, at_least, Instant::now() + settings.squeeze_for, cancel);
+        empty_last(&footprints, &mut layout, &empty, at_least, settings.squeeze_moves, Instant::now() + settings.squeeze_for, cancel);
     }
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -219,13 +241,24 @@ pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBoo
     })
 }
 
-/// How many variants [`pack`] may run for `count` objects turning to
-/// `turns` angles.
+/// How many variants [`pack`] runs for `count` objects with `settings`.
 #[must_use]
-pub fn variant_count(count: usize, turns: u32) -> usize {
+pub fn variant_count(count: usize, settings: &PackSettings) -> usize {
+    let turns = settings.turns.max(1);
     let aligned = if turns >= 4 && turns.is_multiple_of(2) { turns as usize / 2 * ALIGNED.len() } else { 0 };
-    if count <= 1 { 1 } else { ORDERS * FREE.len() + aligned }
+    let all = if count <= 1 { 1 } else { ORDERS * FREE.len() + aligned };
+    budget(count, all, settings.work)
 }
+
+/// How many of `all` variants run for `count` objects: `work` placements in
+/// all, at least [`MIN_VARIANTS`]. A count, never a time: the result is the
+/// same on any machine.
+fn budget(count: usize, all: usize, work: usize) -> usize {
+    (work / count.max(1)).clamp(MIN_VARIANTS, all.max(1)).min(all.max(1))
+}
+
+/// The variants that always run (the likeliest ones come first).
+const MIN_VARIANTS: usize = 4;
 
 /// Orders tried: by area, by length, then shuffled a little.
 const ORDERS: usize = 6;
@@ -297,7 +330,8 @@ fn variants(fps: &[Arc<Footprint>], turns: usize) -> Vec<Variant> {
     out
 }
 
-/// Whether an object fits on an empty plate at some angle.
+/// Whether an object fits on an empty plate at some angle (too big at every
+/// angle, nothing of it was drawn).
 fn fits_empty(fp: &Footprint, empty: &Plate) -> bool {
     fp.shapes.iter().any(|s| s.w <= empty.grid[0] && s.h <= empty.grid[1] && !s.rows.is_empty())
 }
@@ -331,30 +365,36 @@ fn xy_bounds(mesh: &IndexedMesh) -> ([f64; 2], [f64; 2]) {
 }
 
 /// `mesh`'s drawings at `angles`, grown by `reach` cells for testing.
-fn footprint(mesh: &IndexedMesh, angles: &[f64], cell: f64, reach: f64) -> Footprint {
+fn footprint(mesh: &IndexedMesh, angles: &[f64], cell: f64, reach: f64, grid: [i32; 2]) -> Footprint {
     let (lo, hi) = xy_bounds(mesh);
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
     let pts: Vec<[f64; 2]> = mesh.vertices().iter().map(|v| [f64::from(v.as_array()[0]) - c[0], f64::from(v.as_array()[1]) - c[1]]).collect();
-    // Only faces with area from above draw (walls add nothing).
-    let tris: Vec<[usize; 3]> = mesh
-        .faces()
-        .iter()
-        .map(|f| f.vertices.map(usize::from))
-        .filter(|t| {
-            let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
-            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() > 1e-12
-        })
-        .collect();
-    let shapes: Vec<Shape> = angles.par_iter().map(|&a| draw(&pts, &tris, a, cell, reach, None)).collect();
-    let least = shapes.iter().map(|s| s.area).min().unwrap_or(0);
+    // Only faces with area from above draw (walls add nothing). A closed
+    // mesh's shadow is that of its faces seen from above alone (as much area
+    // faces up as down): half the work.
+    let signed = |t: &[usize; 3]| {
+        let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let all: Vec<([usize; 3], f64)> = mesh.faces().iter().map(|f| f.vertices.map(usize::from)).map(|t| (t, signed(&t))).filter(|(_, a)| a.abs() > 1e-12).collect();
+    let (up, down): (f64, f64) = all.iter().fold((0.0, 0.0), |(u, d), (_, a)| if *a > 0.0 { (u + a, d) } else { (u, d - a) });
+    let closed = (up - down).abs() <= 1e-6 * up.max(down).max(1e-9);
+    let tris: Vec<[usize; 3]> = all.into_iter().filter(|(_, a)| !closed || *a > 0.0).map(|(t, _)| t).collect();
+    let shapes: Vec<Shape> = angles.par_iter().map(|&a| draw(&pts, &tris, a, cell, reach, None, Some(grid))).collect();
+    let least = shapes.iter().filter(|s| !s.rows.is_empty()).map(|s| s.area).min().unwrap_or(0);
     let long = shapes.iter().map(|s| s.w.max(s.h)).max().unwrap_or(0);
-    Footprint { shapes, least, long }
+    let distinct = (0..shapes.len())
+        .filter(|&a| !shapes[..a].iter().any(|b| b.w == shapes[a].w && b.h == shapes[a].h && b.rows == shapes[a].rows))
+        .collect();
+    Footprint { shapes, least, long, distinct }
 }
 
 /// The shadow of `tris` turned by `turn`, on the grid: every cell a triangle
 /// touches. The grid starts at `origin` (turned frame, mm), else at the
-/// shadow's corner.
-fn draw(pts: &[[f64; 2]], tris: &[[usize; 3]], turn: f64, cell: f64, reach: f64, origin: Option<[f64; 2]>) -> Shape {
+/// shadow's corner. Bigger than `limit` cells, nothing is drawn (`rows`
+/// empty): the memory a drawing takes is never more than a plate's.
+#[allow(clippy::too_many_arguments)]
+fn draw(pts: &[[f64; 2]], tris: &[[usize; 3]], turn: f64, cell: f64, reach: f64, origin: Option<[f64; 2]>, limit: Option<[i32; 2]>) -> Shape {
     let (s, c) = turn.sin_cos();
     let q: Vec<[f64; 2]> = pts.iter().map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]]).collect();
     // The box of every point: its middle is where the object's footprint
@@ -374,8 +414,11 @@ fn draw(pts: &[[f64; 2]], tris: &[[usize; 3]], turn: f64, cell: f64, reach: f64,
     if let Some(o) = origin {
         lo = o;
     }
-    let w = ((hi[0] - lo[0]) / cell).floor() as i32 + 1;
-    let h = ((hi[1] - lo[1]) / cell).floor() as i32 + 1;
+    let w = ((hi[0] - lo[0]) / cell).floor().min(f64::from(i32::MAX / 4)) as i32 + 1;
+    let h = ((hi[1] - lo[1]) / cell).floor().min(f64::from(i32::MAX / 4)) as i32 + 1;
+    if limit.is_some_and(|l| w > l[0] || h > l[1]) {
+        return Shape { turn, w, h, rows: Vec::new(), grown: Vec::new(), grow: 0, area: 0, size };
+    }
     let words = (w as usize).div_ceil(64);
     let mut bits = vec![0u64; words * h as usize];
     let at = |p: [f64; 2]| [(p[0] - lo[0]) / cell, (p[1] - lo[1]) / cell];
@@ -492,6 +535,11 @@ fn merge(mut all: Vec<(i32, i32)>) -> Row {
     out
 }
 
+/// A place found: the angle, the corner (cells) and its score.
+type Found = (usize, [i32; 2], f64);
+/// What a search learned of an angle: no room below this row.
+type Learned = (usize, i32);
+
 /// A plate being filled: the covered cells of what is on it, row by row.
 #[derive(Clone, Debug)]
 struct Plate {
@@ -501,11 +549,16 @@ struct Plate {
     area: i64,
     /// The box around what was put on it (not its obstacles), cells.
     pile: Option<[i32; 4]>,
+    /// Per shape (its footprint's address) and angle, the lowest row it may
+    /// still fit from: the plate only fills up, so a row it found no room in
+    /// stays full for it (a full plate is not searched again from its
+    /// bottom for every copy).
+    lows: HashMap<(usize, usize), i32>,
 }
 
 impl Plate {
     fn new(grid: [i32; 2], obstacles: &[Vec<[f64; 2]>], cell: f64) -> Self {
-        let mut plate = Plate { grid, rows: vec![Vec::new(); grid[1].max(0) as usize], area: 0, pile: None };
+        let mut plate = Plate { grid, rows: vec![Vec::new(); grid[1].max(0) as usize], area: 0, pile: None, lows: HashMap::new() };
         for poly in obstacles {
             if poly.len() < 3 {
                 continue;
@@ -515,7 +568,7 @@ impl Plate {
             let tris: Vec<[usize; 3]> = (1..pts.len() - 1).map(|k| [0, k, k + 1]).collect();
             let lo = pts.iter().fold([f64::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
             let at = [(lo[0] / cell).floor() as i32, (lo[1] / cell).floor() as i32];
-            let shape = draw(&pts, &tris, 0.0, cell, 0.0, Some([f64::from(at[0]) * cell, f64::from(at[1]) * cell]));
+            let shape = draw(&pts, &tris, 0.0, cell, 0.0, Some([f64::from(at[0]) * cell, f64::from(at[1]) * cell]), None);
             plate.stamp(&shape, at);
         }
         plate.pile = None;
@@ -530,11 +583,13 @@ impl Plate {
                 continue;
             }
             let target = &mut self.rows[y as usize];
+            let before: i64 = target.iter().map(|&(a, b)| i64::from(b - a)).sum();
             let mut all = std::mem::take(target);
-            all.extend(row.iter().map(|&(a, b)| ((a + at[0]).max(0), (b + at[0]).min(self.grid[0]))));
+            all.extend(row.iter().map(|&(a, b)| ((a + at[0]).max(0), (b + at[0]).min(self.grid[0]))).filter(|(a, b)| a < b));
             *target = merge(all);
+            // What it covers on the plate (an obstacle may reach past it).
+            self.area += target.iter().map(|&(a, b)| i64::from(b - a)).sum::<i64>() - before;
         }
-        self.area += shape.area;
         let b = [at[0], at[1], at[0] + shape.w, at[1] + shape.h];
         self.pile = Some(self.pile.map_or(b, |p| [p[0].min(b[0]), p[1].min(b[1]), p[2].max(b[2]), p[3].max(b[3])]));
     }
@@ -664,41 +719,54 @@ impl Plate {
 
     /// The best place for `fp` here at one of `angles`, as `aim` scores
     /// it: its angle, its corner and its score; `None` when it does not fit.
+    /// [`Plate::best_from`] for a shape this plate keeps no rows for.
     fn best(&self, fp: &Footprint, aim: Aim, angles: &[usize]) -> Option<(usize, [i32; 2], f64)> {
+        self.best_from(fp, aim, angles, None).0
+    }
+
+    /// The best place for `fp` here at one of `angles`, as `aim` scores
+    /// it: its angle, its corner and its score; `None` when it does not fit.
+    /// `key` (the footprint's address) starts each angle's search at the
+    /// lowest row it may still fit ([`Plate::lows`]); what it learned comes
+    /// back, per angle, for [`Plate::learn`].
+    fn best_from(&self, fp: &Footprint, aim: Aim, angles: &[usize], key: Option<usize>) -> (Option<Found>, Vec<(usize, i32)>) {
         let best = std::sync::Mutex::new(f64::MAX);
-        let found: Vec<Option<(usize, [i32; 2], f64)>> = angles
+        let found: Vec<(Option<Found>, Option<Learned>)> = angles
             .par_iter()
             .map(|&a| {
                 let s = &fp.shapes[a];
                 if s.rows.is_empty() || s.w > self.grid[0] || s.h > self.grid[1] {
-                    return None;
+                    return (None, None);
                 }
                 let x1 = self.grid[0] - s.w;
+                let top = self.grid[1] - s.h;
+                let low = key.and_then(|k| self.lows.get(&(k, a)).copied()).unwrap_or(0);
                 if aim == Aim::Near {
                     // The spot nearest the middle, scored by the pile.
                     let goal = [(self.grid[0] - s.w) / 2, (self.grid[1] - s.h) / 2];
-                    let (at, d) = self.nearest(s, goal)?;
-                    return Some((a, at, aim.score(self.pile, self.grid, at, [s.w, s.h]) + d * 1e-4));
+                    let Some((at, d)) = self.nearest(s, goal) else { return (None, None) };
+                    return (Some((a, at, aim.score(self.pile, self.grid, at, [s.w, s.h]) + d * 1e-4)), None);
                 }
                 if aim == Aim::Extent {
                     // The bottom-left spot of this angle, scored by the pile
                     // it makes.
-                    for y in 0..=self.grid[1] - s.h {
+                    for y in low..=top {
                         if let Some(x) = self.leftmost(s, y, 0, x1) {
-                            return Some((a, [x, y], aim.score(self.pile, self.grid, [x, y], [s.w, s.h])));
+                            return (Some((a, [x, y], aim.score(self.pile, self.grid, [x, y], [s.w, s.h]))), Some((a, y)));
                         }
                     }
-                    return None;
+                    return (None, Some((a, top + 1)));
                 }
                 if let Aim::Low(weight) = aim {
                     // The lowest row with room is this angle's best: no
                     // need to look higher.
                     let lift = weight * f64::from(s.h);
-                    for y in 0..=self.grid[1] - s.h {
+                    for y in low..=top {
                         // Nothing lower than the best so far can come of
-                        // this angle any more.
+                        // this angle any more (and no row below this one
+                        // had room).
                         if f64::from(y) + lift > *best.lock().expect("lock") {
-                            return None;
+                            return (None, Some((a, y)));
                         }
                         if let Some(x) = self.leftmost(s, y, 0, x1) {
                             let score = f64::from(y) + lift;
@@ -708,26 +776,39 @@ impl Plate {
                             }
                             // Ties: the leftmost, then the narrowest.
                             let tie = (f64::from(x) + weight * f64::from(s.w)) * 1e-6;
-                            return Some((a, [x, y], score + tie));
+                            return (Some((a, [x, y], score + tie)), Some((a, y)));
                         }
                     }
-                    return None;
+                    return (None, Some((a, top + 1)));
                 }
                 // Every row's leftmost place (from the middle, pulled
                 // there), scored.
                 let from = if aim == Aim::Middle { ((self.grid[0] - s.w) / 2).max(0) } else { 0 };
                 let mut mine: Option<([i32; 2], f64)> = None;
-                for y in 0..=self.grid[1] - s.h {
+                let mut first: Option<i32> = None;
+                for y in low..=top {
                     let Some(x) = self.leftmost(s, y, from, x1).or_else(|| if from > 0 { self.leftmost(s, y, 0, x1) } else { None }) else { continue };
+                    first.get_or_insert(y);
                     let score = aim.score(self.pile, self.grid, [x, y], [s.w, s.h]);
                     if mine.is_none_or(|m| score < m.1) {
                         mine = Some(([x, y], score));
                     }
                 }
-                mine.map(|(at, score)| (a, at, score))
+                (mine.map(|(at, score)| (a, at, score)), Some((a, first.unwrap_or(top + 1))))
             })
             .collect();
-        found.into_iter().flatten().min_by(|p, q| p.2.total_cmp(&q.2).then(p.0.cmp(&q.0)))
+        let learned: Vec<(usize, i32)> = found.iter().filter_map(|f| f.1).collect();
+        let best = found.into_iter().filter_map(|f| f.0).min_by(|p, q| p.2.total_cmp(&q.2).then(p.0.cmp(&q.0)));
+        (best, learned)
+    }
+
+    /// Keeps what a search learned about shape `key`: no room below these
+    /// rows.
+    fn learn(&mut self, key: usize, learned: &[(usize, i32)]) {
+        for &(a, y) in learned {
+            let low = self.lows.entry((key, a)).or_insert(0);
+            *low = (*low).max(y);
+        }
     }
 }
 
@@ -790,12 +871,17 @@ struct Layout {
     plates: usize,
     /// Cells covered on the last plate.
     last: i64,
+    /// Long objects that stand along Y, of all the long ones.
+    along_y: usize,
+    long: usize,
 }
 
 impl Layout {
-    fn better_than(&self, other: &Layout) -> bool {
+    fn better_than(&self, other: &Layout, prefer_y: bool) -> bool {
         let placed = |l: &Layout| l.spots.iter().filter(|s| s.is_some()).count();
-        (std::cmp::Reverse(placed(self)), self.plates, self.last) < (std::cmp::Reverse(placed(other)), other.plates, other.last)
+        let y = |l: &Layout| if prefer_y { l.along_y } else { 0 };
+        (std::cmp::Reverse(placed(self)), self.plates, std::cmp::Reverse(y(self)), self.last)
+            < (std::cmp::Reverse(placed(other)), other.plates, std::cmp::Reverse(y(other)), other.last)
     }
 
     /// Each object's place, each plate's pile centred on it (a whole
@@ -870,7 +956,7 @@ impl Layout {
 /// Takes plates away from the end while every object of the last one can be
 /// squeezed onto the others (the ones with most room first), the objects
 /// there moving aside, and `at_least` allows fewer.
-fn empty_last(fps: &[Arc<Footprint>], layout: &mut Layout, empty: &Plate, at_least: usize, deadline: Instant, cancel: &AtomicBool) {
+fn empty_last(fps: &[Arc<Footprint>], layout: &mut Layout, empty: &Plate, at_least: usize, moves: usize, deadline: Instant, cancel: &AtomicBool) {
     while layout.plates > at_least && layout.plates >= 2 && Instant::now() < deadline {
         let last = layout.plates - 1;
         let mut on: Vec<Vec<squeeze::Spot>> = vec![Vec::new(); layout.plates];
@@ -887,10 +973,7 @@ fn empty_last(fps: &[Arc<Footprint>], layout: &mut Layout, empty: &Plate, at_lea
             let mut order: Vec<usize> = (0..last).collect();
             order.sort_by_key(|&q| (used(&on[q]), q));
             let went = order.into_iter().take(3).find_map(|q| {
-                // Each try gets a share of what is left.
-                let left = deadline.saturating_duration_since(Instant::now());
-                let until = Instant::now() + left.min(Duration::from_millis(900));
-                squeeze::squeeze_in(fps, empty, &on[q], x, until, cancel).map(|spots| (q, spots))
+                squeeze::squeeze_in(fps, empty, &on[q], x, moves, deadline, cancel).map(|spots| (q, spots))
             });
             match went {
                 Some((q, spots)) => on[q] = spots,
@@ -921,6 +1004,11 @@ fn run(fps: &[Arc<Footprint>], variant: &Variant, empty: &Plate, max_plates: usi
     let mut spots = vec![None; fps.len()];
     let every: Vec<usize> = (0..fps.first().map_or(0, |f| f.shapes.len())).collect();
     let big = BIG * f64::from(empty.grid[0]) * f64::from(empty.grid[1]);
+    // A plate only fills up: a shape (copies share it) that found no room
+    // on one never will (a full plate is not searched again for each copy).
+    let mut full: std::collections::HashSet<(usize, *const Footprint)> = std::collections::HashSet::new();
+    let mut along_y = 0;
+    let mut long = 0;
     for &i in &variant.order {
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -935,18 +1023,22 @@ fn run(fps: &[Arc<Footprint>], variant: &Variant, empty: &Plate, max_plates: usi
                 pair = [k, (k + every.len() / 2) % every.len()];
                 &pair
             }
-            _ => &every,
+            _ => &fp.distinct,
         };
         let mut put = None;
+        let mut learn: Vec<(usize, Vec<(usize, i32)>)> = Vec::new();
         for (p, plate) in plates.iter().enumerate() {
             // Not bigger than what is left of the plate.
-            if fp.least > i64::from(plate.grid[0]) * i64::from(plate.grid[1]) - plate.area {
+            if fp.least > i64::from(plate.grid[0]) * i64::from(plate.grid[1]) - plate.area || full.contains(&(p, Arc::as_ptr(fp))) {
                 continue;
             }
-            if let Some((a, at, _)) = plate.best(fp, variant.aim, angles) {
+            let (found, learned) = plate.best_from(fp, variant.aim, angles, Some(Arc::as_ptr(fp) as usize));
+            learn.push((p, learned));
+            if let Some((a, at, _)) = found {
                 put = Some((p, a, at));
                 break;
             }
+            full.insert((p, Arc::as_ptr(fp)));
         }
         if put.is_none() && plates.len() < max_plates {
             if plates.len() + 1 > bound {
@@ -958,13 +1050,23 @@ fn run(fps: &[Arc<Footprint>], variant: &Variant, empty: &Plate, max_plates: usi
                 put = Some((plates.len() - 1, a, at));
             }
         }
+        for (p, learned) in learn {
+            plates[p].learn(Arc::as_ptr(fp) as usize, &learned);
+        }
         if let Some((p, a, at)) = put {
-            plates[p].stamp(&fp.shapes[a], at);
+            let s = &fp.shapes[a];
+            plates[p].stamp(s, at);
             spots[i] = Some((p, a, at));
+            if f64::from(s.h) > 1.1 * f64::from(s.w) {
+                along_y += 1;
+            }
+            if f64::from(s.h.max(s.w)) > 1.1 * f64::from(s.h.min(s.w)) {
+                long += 1;
+            }
         }
     }
     let last = plates.last().map_or(0, |p| p.area - empty.area);
-    Some(Layout { spots, plates: plates.len(), last })
+    Some(Layout { spots, plates: plates.len(), last, along_y, long })
 }
 
 #[cfg(test)]
@@ -1110,12 +1212,10 @@ mod tests {
         let outlines = vec![ell(120.0, 120.0, 20.0); 8];
         let meshes: Vec<IndexedMesh> = outlines.iter().map(|o| prism(o, 3.0)).collect();
         let refs: Vec<&IndexedMesh> = meshes.iter().collect();
-        let greedy = PackSettings { squeeze_for: Duration::ZERO, ..PackSettings::default() };
+        let greedy = PackSettings { squeeze_moves: 0, ..PackSettings::default() };
         let out = pack(&refs, &greedy, &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled");
         assert_eq!(out.plates, 2, "the greedy packing alone");
-        // A slow machine (or a debug build) gets the time it needs: the
-        // squeeze ends as soon as the plate comes clear.
-        let settings = PackSettings { squeeze_for: Duration::from_secs(30), ..PackSettings::default() };
+        let settings = PackSettings::default();
         let out = pack(&refs, &settings, &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled");
         assert_eq!(out.plates, 1);
         assert!(out.placed.iter().all(Option::is_some));
@@ -1154,6 +1254,69 @@ mod tests {
         }
     }
 
+    /// Which variants run and how far the squeeze goes are counts, not
+    /// times: one thread or several, the same objects pack the same.
+    #[test]
+    fn the_same_objects_pack_the_same_on_any_number_of_threads() {
+        let mut outlines = vec![ell(120.0, 120.0, 20.0); 8];
+        outlines.extend((0..6).map(|k| rect(30.0 + f64::from(k) * 7.0, 12.0)));
+        let meshes: Vec<IndexedMesh> = outlines.iter().map(|o| prism(o, 3.0)).collect();
+        let refs: Vec<&IndexedMesh> = meshes.iter().collect();
+        let settings = PackSettings::default();
+        let on = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| pack(&refs, &settings, &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled"))
+        };
+        let (one, four) = (on(1), on(4));
+        assert_eq!(one.placed, four.placed);
+        assert_eq!(one.plates, 1);
+        check(&outlines, &one, &settings);
+    }
+
+    /// An object no angle fits on a plate (a part exported in µm, opened in
+    /// metres) is told so from its box: nothing of it is drawn, which would
+    /// take memory as its area.
+    #[test]
+    fn an_object_bigger_than_a_plate_is_found_so_before_drawing() {
+        let meshes = [prism(&rect(4000.0, 4000.0), 2.0), prism(&rect(20.0, 20.0), 2.0)];
+        let refs: Vec<&IndexedMesh> = meshes.iter().collect();
+        let t = Instant::now();
+        let out = pack(&refs, &PackSettings::default(), &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled");
+        assert!(out.placed[0].is_none() && out.placed[1].is_some());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // Its drawings hold nothing.
+        let fp = footprint(&meshes[0], &[0.0, 1.0], 0.5, 6.0, [512, 512]);
+        assert!(fp.shapes.iter().all(|s| s.rows.is_empty() && s.grown.is_empty()));
+    }
+
+    /// An obstacle reaching past the plate takes only the room it covers on
+    /// it (the fewest plates are not overestimated).
+    #[test]
+    fn an_obstacle_counts_only_where_it_lies_on_the_plate() {
+        let half_off = vec![[-50.0, 0.0], [50.0, 0.0], [50.0, 100.0], [-50.0, 100.0]];
+        let plate = Plate::new([512, 512], &[half_off], 0.5);
+        // 50 x 100 mm on it, at 0.5 mm cells: 100 x 200, give or take an
+        // edge row and column.
+        assert!((20_000..=20_400).contains(&plate.area), "{}", plate.area);
+    }
+
+    /// On a bed slinger (the A1) long parts are laid along Y when that takes
+    /// no more plates (Bambu's align_to_y_axis).
+    #[test]
+    fn long_parts_go_along_y_when_asked() {
+        let outlines = vec![rect(150.0, 30.0); 4];
+        let meshes: Vec<IndexedMesh> = outlines.iter().map(|o| prism(o, 3.0)).collect();
+        let refs: Vec<&IndexedMesh> = meshes.iter().collect();
+        let settings = PackSettings { turns: 4, prefer_y: true, ..PackSettings::default() };
+        let out = pack(&refs, &settings, &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled");
+        assert_eq!(out.plates, 1);
+        for p in out.placed.iter().flatten() {
+            let along_y = (p.turn.sin().abs() - 1.0).abs() < 1e-9;
+            assert!(along_y, "turned {:.0}°", p.turn.to_degrees());
+        }
+        check(&outlines, &out, &settings);
+    }
+
     #[test]
     fn grown_rows_reach_a_disc() {
         let rows = vec![vec![(5, 6)]];
@@ -1167,5 +1330,6 @@ mod tests {
         assert_eq!(intervals(&row, 128), vec![(60, 71)]);
     }
 }
+
 
 
