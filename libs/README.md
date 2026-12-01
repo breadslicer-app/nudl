@@ -24,3 +24,7 @@ Changes made in nudl:
   of the list (a painted project took minutes to load). `mesh-core`'s `MeshMetadata::support_paint`
   carries it per mesh (cleared where faces are split: shells, presupported); `mesh-formats` fills it
   from a 3MF object and writes it.
+- `3mf`: a ZIP entry may not inflate past the size it declares (`package::read_part_bytes`): reading
+  stops one byte past the claim and fails with `PartRead`, and the buffer is no longer preallocated
+  from the claim. An entry claiming 8 bytes and holding 600 MB of zeros took the app to 1.9 GB; it
+  now costs 9 bytes. The cap tests that relied on a lying-low claim reaching the caps say so.

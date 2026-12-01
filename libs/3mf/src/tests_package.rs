@@ -1734,10 +1734,10 @@ mod read_limits_tests {
     }
 
     #[test]
-    fn forged_header_claiming_fewer_bytes_than_real_is_still_capped() {
-        // The header claims 10 bytes, so the claimed-size check passes; the
-        // bytes actually inflated must still be counted and refused through the
-        // take bound.
+    fn forged_header_claiming_fewer_bytes_than_real_is_refused_past_the_claim() {
+        // The header claims 10 bytes, so the claimed-size check passes; reading
+        // stops one byte past the claim (nudl: an entry may not inflate past
+        // what it declares), well before the part cap.
         let mut bytes = single_entry_archive(vec![0u8; 100 * 1024]);
         forge_claimed_size(&mut bytes, 10);
         let limits = PackageReadLimits {
@@ -1746,26 +1746,27 @@ mod read_limits_tests {
         };
         let err = Package::read_from_with_limits(Cursor::new(bytes), limits).unwrap_err();
         assert!(matches!(
-            err,
-            PackageReadError::OversizedPart { part, cap_bytes: 1024 } if part == "/big.bin"
-        ));
+            &err,
+            PackageReadError::PartRead { part, source } if part == "/big.bin" && source.to_string().contains("10 bytes")
+        ), "{err:?}");
     }
 
     #[test]
     fn forged_header_cannot_sneak_past_the_total_cap_either() {
-        // Same lying-low header, but here the total ceiling is the tighter one,
-        // so the overrun must surface as a package-level refusal.
-        let mut bytes = single_entry_archive(vec![0u8; 100 * 1024]);
-        forge_claimed_size(&mut bytes, 10);
-        let limits = PackageReadLimits {
-            max_part_bytes: 2048,
-            max_total_bytes: 1024,
-        };
-        let err = Package::read_from_with_limits(Cursor::new(bytes), limits).unwrap_err();
-        assert!(matches!(
-            err,
-            PackageReadError::OversizedPackage { cap_bytes: 1024 }
-        ));
+        // Same lying-low header with the total ceiling the tighter one: still
+        // refused at the claim, under the default ceilings too.
+        for limits in [
+            PackageReadLimits {
+                max_part_bytes: 2048,
+                max_total_bytes: 1024,
+            },
+            PackageReadLimits::default(),
+        ] {
+            let mut bytes = single_entry_archive(vec![0u8; 100 * 1024]);
+            forge_claimed_size(&mut bytes, 10);
+            let err = Package::read_from_with_limits(Cursor::new(bytes), limits).unwrap_err();
+            assert!(matches!(err, PackageReadError::PartRead { .. }), "{err:?}");
+        }
     }
 
     #[test]
@@ -1796,9 +1797,11 @@ mod read_limits_tests {
     }
 
     #[test]
-    fn the_total_cap_is_reported_when_it_is_1_byte_under_the_part_cap() {
-        // The read stops 1 byte over the total cap, so it proves only that the
-        // total cap is exceeded.
+    fn a_lying_claim_under_both_caps_is_refused_at_the_claim() {
+        // Before nudl's rule the read stopped 1 byte over the total cap and
+        // reported it; now it stops 1 byte past the 10-byte claim, under both
+        // caps, and reports that (a part within its claim cannot pass a cap
+        // the claim passed).
         let mut bytes = single_entry_archive(vec![0u8; 100 * 1024]);
         forge_claimed_size(&mut bytes, 10);
         let limits = PackageReadLimits {
@@ -1806,10 +1809,7 @@ mod read_limits_tests {
             max_total_bytes: 1023,
         };
         let err = Package::read_from_with_limits(Cursor::new(bytes), limits).unwrap_err();
-        assert!(
-            matches!(err, PackageReadError::OversizedPackage { cap_bytes: 1023 }),
-            "{err:?}",
-        );
+        assert!(matches!(err, PackageReadError::PartRead { .. }), "{err:?}");
     }
 }
 
@@ -1956,26 +1956,20 @@ mod progress_tests {
     }
 
     #[test]
-    fn lying_low_claim_ticks_past_the_announced_total() {
-        // The header claims 10 bytes but inflation yields 100 KiB; under the
-        // default ceilings the entry itself is accepted, so the counts step
-        // past the claimed total exactly as the `DecompressionProgress` docs
-        // warn. The read still fails later (no content-types entry), which must
-        // not retract the ticks already delivered.
+    fn lying_low_claim_stops_one_byte_past_the_announced_total() {
+        // The header claims 10 bytes but inflation would yield 100 KiB: the
+        // entry is refused one byte past its claim (nudl's rule), so the
+        // counts step past the claimed total by that one byte only.
         let mut bytes = single_entry_archive(vec![0u8; 100 * 1024]);
         forge_claimed_size(&mut bytes, 10);
         let (result, ticks) = read_collecting_ticks(bytes);
         assert!(matches!(
             result.unwrap_err(),
-            PackageReadError::MissingContentTypes
+            PackageReadError::PartRead { .. }
         ));
         let last = ticks.last().expect("extraction must have ticked");
         assert_eq!(last.total_bytes, 10, "the forged claim is the total");
-        assert_eq!(
-            last.decompressed_bytes,
-            100 * 1024,
-            "counts report real inflated bytes, not the claim"
-        );
+        assert_eq!(last.decompressed_bytes, 11, "read stops one byte past the claim");
     }
 }
 

@@ -859,14 +859,27 @@ fn read_part_bytes<R: Read>(
         });
     }
     let budget = limits.max_part_bytes.min(remaining_total);
-    let mut data = Vec::with_capacity(claimed_size as usize);
+    // A part may not inflate past the size its ZIP entry declares (final in
+    // the central directory): reading stops one byte past it, so a forged
+    // entry claiming 8 bytes costs 9, not up to the part limit. The buffer
+    // grows with what came, never preallocated from the claim.
+    let mut data = Vec::with_capacity(claimed_size.min(1 << 20) as usize);
     reader
-        .take(budget.saturating_add(1))
+        .take(claimed_size.min(budget).saturating_add(1))
         .read_to_end(&mut data)
         .map_err(|source| PackageReadError::PartRead {
             part: part.to_string(),
             source,
         })?;
+    if data.len() as u64 > claimed_size {
+        return Err(PackageReadError::PartRead {
+            part: part.to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("inflates past the {claimed_size} bytes its ZIP entry declares"),
+            ),
+        });
+    }
     if data.len() as u64 > budget {
         if data.len() as u64 > limits.max_part_bytes {
             return Err(PackageReadError::OversizedPart {
