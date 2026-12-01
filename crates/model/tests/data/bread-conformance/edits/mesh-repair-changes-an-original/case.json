@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair also repairs the original of the hollow, a mesh no leaf shows.",
+  "editor": { "mesh_repair": true },
+  "allowed": false,
+  "rule": "A mesh repair changes only the meshes that leaves show: the original of a hollow belongs to the program that hollowed the model."
+}

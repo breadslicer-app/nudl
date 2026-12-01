@@ -11,6 +11,9 @@ use sha2::{Digest, Sha384};
 
 use super::*;
 
+#[path = "tests_bread_save.rs"]
+mod save;
+
 /// An axis-aligned box from the origin to `size`, faces wound outward.
 fn cube(size: [f32; 3], name: Option<&str>) -> Mesh {
     let vertices = (0..8)
@@ -64,8 +67,34 @@ fn linear(linear: [[f64; 3]; 3], t: [f64; 3]) -> Option<Transform> {
     Some(Transform { linear, translation: t })
 }
 
+/// The file's bytes. Paint that names no program goes in a `SURF` chunk
+/// of version 1, as the writers before spec v3 wrote it (the crate writes
+/// version 2 only).
 fn bytes(file: &BreadFile) -> Vec<u8> {
+    if file.surface.iter().any(|e| e.program.is_none()) {
+        let mut f = file.clone();
+        f.surface.clear();
+        let mut out = write_file(&f, Vec::new()).expect("a valid fixture");
+        out.extend(v1_surface_chunk(&file.surface));
+        return out;
+    }
     write_file(file, Vec::new()).expect("a valid fixture")
+}
+
+/// A `SURF` chunk of version 1 (no program per entry).
+pub(super) fn v1_surface_chunk(entries: &[SurfaceEntry]) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        p.extend_from_slice(&(e.leaf as u32).to_le_bytes());
+        p.push(e.kind);
+        p.extend_from_slice(&e.version.to_le_bytes());
+        p.extend_from_slice(&(e.document.len() as u32).to_le_bytes());
+        p.extend_from_slice(&e.document);
+    }
+    let mut w = BreadWriter::new(Vec::new()).unwrap();
+    w.chunk(bread_format::SURFACE_TAG, 1, &p).unwrap();
+    w.finish().unwrap().split_off(10)
 }
 
 fn open(file: &BreadFile) -> Result<BreadLoad, LoadError> {
@@ -104,7 +133,7 @@ fn mask(mesh: &Mesh, runs: &[(u32, u8)]) -> Vec<u8> {
 }
 
 fn surf(leaf: usize, kind: u8, document: Vec<u8>) -> SurfaceEntry {
-    SurfaceEntry { leaf, kind, version: 1, document }
+    SurfaceEntry { program: None, leaf, kind, version: 1, document }
 }
 
 fn size(o: &Object) -> [f64; 3] {
@@ -283,10 +312,10 @@ fn surface_paint_becomes_enforcers_and_blockers() {
     bad.surface = vec![
         surf(0, 1, mask(&other, &[(12, 255)])),
         surf(0, 2, mask(&m, &[(11, 255)])),
-        SurfaceEntry { leaf: 0, kind: 3, version: 1, document: mask(&m, &[(12, 255)]) },
+        SurfaceEntry { program: None, leaf: 0, kind: 3, version: 1, document: mask(&m, &[(12, 255)]) },
     ];
     assert!(!open(&bad).unwrap().objects[0].has_support_paint());
-    bad.surface = vec![SurfaceEntry { leaf: 0, kind: 1, version: 2, document: mask(&m, &[(12, 255)]) }];
+    bad.surface = vec![SurfaceEntry { program: None, leaf: 0, kind: 1, version: 2, document: mask(&m, &[(12, 255)]) }];
     assert!(!open(&bad).unwrap().objects[0].has_support_paint());
 }
 

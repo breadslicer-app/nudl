@@ -525,6 +525,12 @@ pub struct Project {
 ///
 /// As [`crate::load_objects_noted`].
 pub fn load_project(path: &Path, layout: &PlateLayout) -> Result<Project, crate::LoadError> {
+    if crate::bread::is_bread_file(path) {
+        // A `.bread` nudl saved with its places keeps its plates.
+        let loaded = crate::bread::load_bread(path, layout.centre(0))?;
+        let plates = if loaded.placed { loaded.plates } else { vec![PlateInfo::default()] };
+        return Ok(Project { objects: loaded.objects, plates, notes: loaded.notes, placed: loaded.placed });
+    }
     let file = if crate::is_project_file(path) { read_plates(path) } else { None };
     let file = match file {
         Some(f) if f.plates.len() > 1 || !f.parked.is_empty() => f,

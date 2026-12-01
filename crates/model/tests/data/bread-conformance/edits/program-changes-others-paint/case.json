@@ -1,0 +1,6 @@
+{
+  "description": "nudl changes the paint Breadslicer made.",
+  "editor": { "program": "nudl" },
+  "allowed": false,
+  "rule": "A program does not change or drop paint that another program owns."
+}

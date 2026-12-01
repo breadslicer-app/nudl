@@ -18,6 +18,7 @@
 //! support volumes, objects' settings and layer ranges).
 
 mod arrange;
+pub mod bread_scene;
 pub mod bread;
 #[cfg(not(target_os = "android"))]
 pub mod caliper;

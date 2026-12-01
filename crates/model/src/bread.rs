@@ -1,15 +1,19 @@
 //! `.bread` files (Breadslicer's mesh and scene format, `bread-format`
-//! crate, SPEC version 2) opened for filament printing.
+//! crate 0.6, SPEC version 3) opened for filament printing, and saved back
+//! ([`save_bread`]).
 //!
-//! A Breadslicer file is made for resin, so only what makes sense for
-//! filament is taken:
+//! Several programs share a `.bread` file (SPEC §7.4): the scene, the meshes
+//! leaves show, the metadata, roles and thumbnail belong to every program;
+//! `PROJ`, `SUPP`, `HOLW` and `SPRV` to Breadslicer; each `PROG`, `SURF` and
+//! `VOLM` entry to the program it names. nudl's program name is
+//! [`PROGRAM`] (`nudl`). What nudl takes:
 //!
 //! - **Model leaves** become [`Object`]s, one per leaf the scene's walk
 //!   reaches (SPEC §5.4: transforms composed in `f64`, a reference is one
 //!   more copy of its subtree), placed with their world transform and then
 //!   dropped onto the bed as every object is. Names come from the leaf's
 //!   META `title`, else its scene name, else the nearest named group's,
-//!   else the file name.
+//!   else the file name. Each keeps a [`BreadLink`] to its leaf, for saving.
 //! - **Resin supports and rafts are dropped:** the support leaves of `SUPP`
 //!   entries, leaves with a `ROLE` of supports or raft, and `SPRV` (not in
 //!   the scene). A file without a `ROLE` chunk tells them by their mesh's
@@ -18,38 +22,47 @@
 //! - **Hollowed models** (`HOLW`) print the solid original, placed with the
 //!   model leaf's transform; paint made on the hollow is dropped (it is not
 //!   the original's).
-//! - **Surface paint** (`SURF`): kind 1 ("supports must touch") becomes
-//!   support enforcer paint, kind 2 ("must not touch") blocker paint, whole
-//!   triangles each; kind 0 (detail) is ignored. A triangle is painted from
-//!   [`PAINT_THRESHOLD`] up (255 is fully painted; a soft brush's values in
-//!   between). Where both kinds cover a triangle the enforcer wins. An
-//!   entry whose triangle count or SHA-384 fingerprint does not match the
-//!   leaf's mesh is ignored, as SPEC §10.2 asks.
+//! - **Surface paint** (`SURF`): nudl's own entries and those that name no
+//!   program (chunk version 1) become support paint (kind 3 as it is, kinds
+//!   1 and 2 as enforcer and blocker from [`PAINT_THRESHOLD`] up, see
+//!   [`bread_doc::leaf_paint`]). Another program's paint is its own (a resin
+//!   slicer's is for resin): kept in the file, not used, and told. An entry
+//!   whose triangle count or SHA-384 fingerprint does not match the leaf's
+//!   mesh is ignored, as SPEC §10.2 asks.
+//! - **Volumes** (`VOLM`) of nudl's become the object's volumes: support
+//!   enforcers and blockers, and modifiers with their settings. A negative
+//!   volume is already cut out of the mesh its leaf shows (SPEC §14.1), which
+//!   is what prints; it stays in the file as it is. Another program's
+//!   volumes are kept, not used, and told.
+//! - **Program data** (`PROG`) of nudl's: the objects' filaments, settings
+//!   and layer ranges, and their places on nudl's plates with the plates
+//!   themselves ([`bread_doc`]).
 //! - `PROJ` (Breadslicer's resin settings) is skipped, and so are the
 //!   thumbnail and the application documents.
-//!
-//! What spec version 3 / crate 0.6 adds slots in here: subdivided paint
-//! (`SURF` kind 3) in [`leaf_paint`], the `VOLM` volumes into
-//! `Object::volumes` and the per-object support settings of nudl's private
-//! chunk into `Object::settings`, both in [`read_bread`] where each object
-//! is made.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bread_format::{BreadFile, Mesh, NodeKind, ROLE_RAFT, ROLE_SUPPORTS, Scene, SurfaceEntry, Transform};
+use bread_format::{BreadFile, Mesh, ROLE_RAFT, ROLE_SUPPORTS, SurfaceEntry, VolumeEntry};
 use nudl_paint::PaintData;
 use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
-use sha2::{Digest, Sha384};
 
+use crate::bread_scene::{Affine, Instance, apply, compose, determinant, invert, own_node, reach_counts, translation, walk};
 use crate::object::centre_group;
+use crate::plates::PlateInfo;
+use crate::volumes::{LayerRange, Settings, Volume, VolumeKind};
 use crate::{LoadError, Object};
 
-/// Surface paint values from this one up paint the triangle (0 is bare, 255
-/// fully painted): half way, so a soft brush's stroke counts where it is
-/// more painted than not.
-pub const PAINT_THRESHOLD: u8 = 128;
+#[path = "bread_doc.rs"]
+pub mod bread_doc;
+#[path = "bread_save.rs"]
+mod save;
+#[path = "bread_splice.rs"]
+mod splice;
+
+pub use bread_doc::{PAINT_THRESHOLD, PROGRAM};
+pub use save::{BreadSaveError, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
 
 /// The mesh names that made a leaf supports or a raft in Breadslicer files
 /// saved before the `ROLE` chunk (Breadslicer's `MeshRole::from_legacy_name`);
@@ -59,14 +72,10 @@ pub const LEGACY_SUPPORT_NAMES: [&str; 4] = ["Supports", "Supports (DragonFruit)
 /// The note for a file whose supports or rafts were left out.
 pub const SUPPORTS_SKIPPED: &str = "Resin supports and rafts in this file were skipped.";
 
-/// `SURF` kinds (SPEC §10.1).
-const KIND_ENFORCE: u8 = 1;
-const KIND_BLOCK: u8 = 2;
-
 /// Whole-triangle paint as Bambu's 3MF strings: an unsplit triangle in
 /// state 1 (enforcer) or 2 (blocker).
-const ENFORCER_STRING: &str = "4";
-const BLOCKER_STRING: &str = "8";
+pub const ENFORCER_STRING: &str = "4";
+pub const BLOCKER_STRING: &str = "8";
 
 /// True for a `.bread` file.
 #[must_use]
@@ -76,12 +85,70 @@ pub fn is_bread_file(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("bread"))
 }
 
+/// The `.bread` file objects were opened from: its bytes as read, which
+/// saving back starts from (everything nudl does not change is kept from
+/// them, SPEC §7.4).
+#[derive(Debug)]
+pub struct BreadOrigin {
+    /// Where it was read from (`None` for bytes alone).
+    pub path: Option<PathBuf>,
+    pub bytes: Vec<u8>,
+}
+
+/// Where an object stands in the `.bread` file it came from, and what it
+/// was when it came, so a save writes only what changed.
+#[derive(Clone, Debug)]
+pub struct BreadLink {
+    pub origin: Arc<BreadOrigin>,
+    /// Its leaf, and the walk's path to it from a root.
+    pub leaf: usize,
+    pub path: Vec<usize>,
+    /// The leaf's world transform as read.
+    pub world: Affine,
+    /// What was taken off the baked mesh to centre it (file space, mm).
+    pub centre: [f64; 3],
+    /// The leaf shows a hollow (`HOLW`): the object is its solid original.
+    pub hollow: bool,
+    /// The object's mesh as loaded (`centre` off the leaf's mesh placed
+    /// with `world`): a mesh edit since (a mirror) is measured against it.
+    pub mesh: Arc<IndexedMesh>,
+    /// The object's bed transform nudl's moves are measured from (see
+    /// [`Object::settle_bread`]).
+    pub bed: Affine,
+    /// Whether `bed` is final: the open has landed (and been arranged).
+    pub settled: bool,
+    /// The paint and volumes as read, to tell an edit from none.
+    pub paint: Arc<PaintData>,
+    pub volumes: Arc<Vec<Volume>>,
+}
+
+impl Object {
+    /// Takes the object's pose now as the one its `.bread` file has: what
+    /// opening did after reading (centring on the plate, the arrange of what
+    /// came in) is not an edit to save. Once per object; later calls do
+    /// nothing.
+    pub fn settle_bread(&mut self) {
+        if let Some(link) = &self.bread
+            && !link.settled
+        {
+            let mut l = (**link).clone();
+            l.bed = self.world_affine();
+            l.settled = true;
+            self.bread = Some(Arc::new(l));
+        }
+    }
+}
+
 /// What a `.bread` file gives: its objects, placed as [`crate::load_objects`]
-/// places a file's, and the notes to tell the user (English).
+/// places a file's, and the notes to tell the user (English). When nudl
+/// saved the file with its plates and every object's place still holds,
+/// `placed` is set: each object stands where nudl had it, on `plates`.
 #[derive(Clone, Debug, Default)]
 pub struct BreadLoad {
     pub objects: Vec<Object>,
     pub notes: Vec<String>,
+    pub plates: Vec<PlateInfo>,
+    pub placed: bool,
 }
 
 /// Loads the `.bread` file at `path` (see the module doc), its objects'
@@ -94,8 +161,8 @@ pub struct BreadLoad {
 pub fn load_bread(path: &Path, center: [f64; 2]) -> Result<BreadLoad, LoadError> {
     let err = |e: &dyn std::fmt::Display| LoadError(format!("{}: {e}", path.display()));
     let bytes = std::fs::read(path).map_err(|e| err(&e))?;
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
-    read_bread(&bytes, stem, center).map_err(|e| err(&e))
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_owned();
+    read_bread_owned(bytes, Some(path), &stem, center).map_err(|e| err(&e))
 }
 
 /// [`load_bread`] on a file's bytes; `stem` names unnamed objects.
@@ -104,6 +171,32 @@ pub fn load_bread(path: &Path, center: [f64; 2]) -> Result<BreadLoad, LoadError>
 ///
 /// As [`load_bread`], the message without the path.
 pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoad, LoadError> {
+    read_bread_owned(bytes.to_vec(), None, stem, center)
+}
+
+/// [`read_bread`] keeping `bytes` as the objects' origin, read from `path`.
+///
+/// # Errors
+///
+/// As [`load_bread`], the message without the path.
+pub fn read_bread_owned(bytes: Vec<u8>, path: Option<&Path>, stem: &str, center: [f64; 2]) -> Result<BreadLoad, LoadError> {
+    let file = read_checked(&bytes)?;
+    let origin = Arc::new(BreadOrigin { path: path.map(Path::to_path_buf), bytes });
+    let mut load = objects_of(&file, &origin, stem)?;
+    centre_group(&mut load.objects, center);
+    load.placed = restore_places(&file, &mut load);
+    for o in &mut load.objects {
+        if let Some(link) = &o.bread {
+            let mut l = (**link).clone();
+            l.bed = o.world_affine();
+            o.bread = Some(Arc::new(l));
+        }
+    }
+    Ok(load)
+}
+
+/// The file in `bytes`, checked for size before anything is decompressed.
+pub(crate) fn read_checked(bytes: &[u8]) -> Result<BreadFile, LoadError> {
     // What the chunks unpack to, from their headers, before anything is
     // decompressed (a file of a few MB can declare gigabytes).
     if let Some(n) = unpacked_size(&mut std::io::Cursor::new(bytes))
@@ -115,79 +208,186 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
             MAX_UNPACKED >> 30
         )));
     }
-    let file = bread_format::read_file(bytes).map_err(|e| LoadError(format!("not a readable .bread file: {e}")))?;
-    let scene = &file.scene;
-    let roles = leaf_roles(&file, has_chunk(bytes, *b"SUPP"));
-    let hollows: HashMap<usize, usize> = file.hollows.iter().map(|h| (h.model, h.original)).collect();
+    bread_format::read_file(bytes).map_err(|e| LoadError(format!("not a readable .bread file: {e}")))
+}
 
-    let titles: HashMap<usize, &str> = file
-        .metadata
-        .iter()
-        .filter(|e| e.key == "title")
-        .filter_map(|e| Some((e.node?, e.as_text()?.trim())))
-        .filter(|(_, t)| !t.is_empty())
-        .collect();
-    let instances = walk(scene, &titles);
-    let many = instances.iter().filter(|i| !roles.skipped.contains(&i.leaf)).count() > 1;
+/// What nudl reads about the leaves: what each is, and nudl's own data.
+pub(crate) struct Reading<'a> {
+    pub file: &'a BreadFile,
+    pub instances: Vec<Instance>,
+    pub counts: Vec<usize>,
+    pub skipped: HashSet<usize>,
+    pub any_supports: bool,
+    pub hollows: HashMap<usize, usize>,
+    /// nudl's object documents by node.
+    pub docs: HashMap<usize, bread_doc::ObjectDoc>,
+}
+
+impl<'a> Reading<'a> {
+    pub(crate) fn new(file: &'a BreadFile, bytes_have_supports: bool) -> Self {
+        let scene = &file.scene;
+        let roles = leaf_roles(file, bytes_have_supports);
+        let titles: HashMap<usize, &str> = file
+            .metadata
+            .iter()
+            .filter(|e| e.key == "title")
+            .filter_map(|e| Some((e.node?, e.as_text()?.trim())))
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
+        let instances = walk(scene, &titles);
+        let counts = reach_counts(scene.nodes.len(), &instances);
+        let docs = file
+            .program_data
+            .iter()
+            .filter(|e| e.program == PROGRAM)
+            .filter_map(|e| Some((e.node?, bread_doc::from_bytes::<bread_doc::ObjectDoc>(e.version, &e.document)?)))
+            .collect();
+        Self {
+            file,
+            instances,
+            counts,
+            skipped: roles.skipped,
+            any_supports: roles.any,
+            hollows: file.hollows.iter().map(|h| (h.model, h.original)).collect(),
+            docs,
+        }
+    }
+
+    /// The instances nudl prints, with the mesh each prints.
+    pub(crate) fn printed(&self) -> impl Iterator<Item = (&Instance, usize, &'a Mesh)> + '_ {
+        let scene = &self.file.scene;
+        self.instances.iter().filter(|i| !self.skipped.contains(&i.leaf)).filter_map(move |inst| {
+            let hollow = self.hollows.get(&inst.leaf).copied();
+            let index = hollow.or_else(|| crate::bread_scene::leaf_mesh_index(scene, inst.leaf))?;
+            let mesh = scene.meshes.get(index)?;
+            (!mesh.triangles.is_empty()).then_some((inst, index, mesh))
+        })
+    }
+
+    /// nudl's document about this copy of a leaf.
+    pub(crate) fn doc(&self, inst: &Instance) -> Option<&bread_doc::ObjectDoc> {
+        own_node(&inst.path, &self.counts).and_then(|n| self.docs.get(&n))
+    }
+}
+
+/// The objects of `file` (not yet centred on a plate) and the notes.
+fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result<BreadLoad, LoadError> {
+    let reading = Reading::new(file, has_chunk(&origin.bytes, *b"SUPP"));
+    let many = reading.printed().count() > 1;
     let mut fingerprints: HashMap<usize, [u8; 48]> = HashMap::new();
+    let mut fp = |index: usize, mesh: &Mesh| *fingerprints.entry(index).or_insert_with(|| fingerprint(mesh));
     let mut objects = Vec::new();
     let mut tilted = false;
     let mut dropped_paint = false;
-    for inst in &instances {
-        if roles.skipped.contains(&inst.leaf) {
-            continue;
-        }
-        let hollow = hollows.get(&inst.leaf).copied();
-        let Some(mesh_index) = hollow.or_else(|| leaf_mesh_index(scene, inst.leaf)) else { continue };
-        let Some(mesh) = scene.meshes.get(mesh_index) else { continue };
-        if mesh.triangles.is_empty() {
-            continue;
-        }
+    let mut stale: Vec<String> = Vec::new();
+    let mut foreign_paint: Vec<&str> = Vec::new();
+    let mut foreign_volumes: Vec<&str> = Vec::new();
+    for (inst, mesh_index, mesh) in reading.printed() {
+        let hollow = reading.hollows.contains_key(&inst.leaf);
         let entries: Vec<&SurfaceEntry> = file.surface.iter().filter(|e| e.leaf == inst.leaf).collect();
-        let paint = if hollow.is_some() {
-            dropped_paint |= entries.iter().any(|e| e.kind == KIND_ENFORCE || e.kind == KIND_BLOCK);
+        foreign_paint.extend(
+            entries
+                .iter()
+                .filter(|e| e.kind != bread_format::PAINT_DETAIL)
+                .filter_map(|e| e.program.as_deref())
+                .filter(|&p| p != PROGRAM),
+        );
+        let leaf_fp = fp(mesh_index, mesh);
+        let paint = if hollow {
+            dropped_paint |= entries.iter().any(|e| e.kind != bread_format::PAINT_DETAIL);
             PaintData::default()
         } else if entries.is_empty() {
             PaintData::default()
         } else {
-            let fp = *fingerprints.entry(mesh_index).or_insert_with(|| fingerprint(mesh));
-            leaf_paint(&entries, mesh.triangles.len(), &fp)
+            let p = bread_doc::leaf_paint(&entries, mesh, &leaf_fp);
+            if p.is_empty() && entries.iter().any(|e| e.program.as_deref() == Some(PROGRAM)) {
+                stale.push(inst.name.clone().unwrap_or_else(|| stem.to_owned()));
+            }
+            p
         };
         tilted |= is_tilted(&inst.world);
         let mut baked = bake(mesh, &inst.world);
         let repaired = crate::repair_for_slicing_keyed(&mut baked, !paint.is_empty());
+        // Paint is per face, in the leaf's corner order: the faces list the
+        // same triangles (a mirror's bake and a repair's flips re-list
+        // them), else a repair rebuilt them and the paint does not fit.
+        let faces: Vec<[u32; 3]> = baked.faces().iter().map(face_indices).collect();
+        let orders = bread_doc::corner_orders(mesh, baked.vertices().len(), &faces);
+        let paint = match &orders {
+            Some(o) if !paint.is_empty() => paint.relisted(|t| o[t as usize]),
+            _ => PaintData::default(),
+        };
         let (lo, hi) = crate::bounds(&baked);
-        let at = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0];
+        let centre = [0, 1, 2].map(|i| f64::from((lo[i] + hi[i]) / 2.0));
         let name = inst
             .name
             .clone()
             .unwrap_or_else(|| if many { format!("{stem} {}", objects.len() + 1) } else { stem.to_owned() });
-        let mut object = Object::new(name, baked, at);
-        // Paint is per face: a repair that changed the faces drops it.
-        object.support_paint = Arc::new(if repaired.as_ref().is_some_and(|r| r.rebuilt) { PaintData::default() } else { paint });
+        let mut object = Object::new(name, baked, [centre[0], centre[1]]);
+        object.support_paint = Arc::new(paint);
         object.repaired = repaired;
-        // Spec v3: the leaf's `VOLM` volumes go into `object.volumes`, and
-        // nudl's private per-object support settings into `object.settings`.
+        // The leaf's mesh to the object's: placed, then centred.
+        let to_object = compose(&translation(centre.map(|c| -c)), &inst.world);
+        let model_fp = bread_doc::hex(&leaf_fp);
+        let mut volumes = Vec::new();
+        for v in file.volumes.iter().filter(|v| v.model == inst.leaf) {
+            if v.program != PROGRAM {
+                if v.is_volume() && v.kind != bread_format::VOLUME_NEGATIVE {
+                    foreign_volumes.push(v.program.as_str());
+                }
+                continue;
+            }
+            if let Some(volume) = read_volume(v, file, &to_object) {
+                volumes.push(volume);
+            }
+        }
+        object.volumes = Arc::new(volumes);
+        if let Some(doc) = reading.doc(inst) {
+            let fits = doc.mesh.as_deref().is_none_or(|m| m == model_fp);
+            if let Some(f) = &doc.filaments
+                && (fits || f.len() == 1)
+                && f.first().is_some_and(|r| r.0 == 0)
+            {
+                object.filaments.clone_from(f);
+            }
+            if !fits && doc.filaments.as_ref().is_some_and(|f| f.len() > 1) {
+                stale.push(object.name.clone());
+            }
+            object.settings = Arc::new(doc.settings.clone());
+            object.layer_ranges = Arc::new(doc.layer_ranges.iter().map(LayerRange::from).collect());
+        }
+        object.bread = Some(Arc::new(BreadLink {
+            origin: Arc::clone(origin),
+            leaf: inst.leaf,
+            path: inst.path.clone(),
+            world: inst.world,
+            centre,
+            hollow,
+            mesh: Arc::clone(&object.mesh),
+            bed: object.world_affine(),
+            settled: false,
+            paint: Arc::clone(&object.support_paint),
+            volumes: Arc::clone(&object.volumes),
+        }));
         objects.push(object);
     }
     if objects.is_empty() {
-        let only_supports = instances.iter().any(|i| roles.skipped.contains(&i.leaf)) || roles.any;
+        let only_supports = reading.instances.iter().any(|i| reading.skipped.contains(&i.leaf)) || reading.any_supports;
         return Err(LoadError(if only_supports {
             "this .bread file holds only resin supports or rafts: no model to print".to_owned()
         } else {
             "this .bread file is empty: no model to print".to_owned()
         }));
     }
-    centre_group(&mut objects, center);
 
     let mut notes = Vec::new();
-    if let Some(credit) = credit(&file) {
+    if let Some(credit) = credit(file) {
         notes.push(credit);
     }
-    if roles.any {
+    if reading.any_supports {
         notes.push(SUPPORTS_SKIPPED.to_owned());
     }
-    if !hollows.is_empty() {
+    if !reading.hollows.is_empty() {
         notes.push("Hollowed models print solid, from their original mesh.".to_owned());
     }
     if dropped_paint {
@@ -196,7 +396,122 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
     if tilted {
         notes.push("The models were tilted for resin printing: Auto orient or Lay on face can lay them flat.".to_owned());
     }
-    Ok(BreadLoad { objects, notes })
+    for (what, programs) in [("support paint", foreign_paint), ("support and modifier volumes", foreign_volumes)] {
+        let mut programs: Vec<&str> = programs;
+        programs.sort_unstable();
+        programs.dedup();
+        if !programs.is_empty() {
+            notes.push(format!(
+                "The {what} {} made stays in the file for it: nudl does not print with it.",
+                programs.join(", ")
+            ));
+        }
+    }
+    stale.sort();
+    stale.dedup();
+    if !stale.is_empty() {
+        notes.push(format!(
+            "The mesh changed since nudl saved its data on it (repaired?): what fitted the old faces was left out ({}).",
+            stale.join(", ")
+        ));
+    }
+    Ok(BreadLoad { objects, notes, plates: Vec::new(), placed: false })
+}
+
+/// A volume of nudl's as the object's: its mesh in the object's frame.
+/// `None` for the kinds that are not nudl volumes (a negative volume is
+/// already cut out of what the leaf shows; the model before the cut).
+fn read_volume(v: &VolumeEntry, file: &BreadFile, to_object: &Affine) -> Option<Volume> {
+    let kind = match v.kind {
+        bread_format::VOLUME_SUPPORT_ENFORCER => VolumeKind::SupportEnforcer,
+        bread_format::VOLUME_SUPPORT_BLOCKER => VolumeKind::SupportBlocker,
+        bread_format::VOLUME_MODIFIER => VolumeKind::Modifier,
+        _ => return None,
+    };
+    // A modifier is its settings; the others need no document.
+    let settings: Settings = if kind == VolumeKind::Modifier {
+        bread_doc::from_bytes::<bread_doc::VolumeDoc>(v.version, &v.document)?.settings
+    } else {
+        Vec::new()
+    };
+    let mesh = file.scene.meshes.get(v.mesh)?;
+    // `bake` turns the faces when the whole transform mirrors.
+    let to = compose(to_object, &crate::bread_scene::affine(v.transform.as_ref()));
+    Some(Volume {
+        kind,
+        mesh: bake(mesh, &to),
+        settings: Arc::new(settings),
+        name: v.name.clone().unwrap_or_default(),
+    })
+}
+
+/// Places every object where nudl's saved place says, when the file has
+/// nudl's plates and every object's place still holds (the scene still
+/// puts its leaf where nudl saved it, on the same mesh). Returns whether it
+/// did.
+fn restore_places(file: &BreadFile, load: &mut BreadLoad) -> bool {
+    let Some(doc) = file
+        .program_data
+        .iter()
+        .find(|e| e.program == PROGRAM && e.node.is_none())
+        .and_then(|e| bread_doc::from_bytes::<bread_doc::FileDoc>(e.version, &e.document))
+    else {
+        return false;
+    };
+    if doc.plates.is_empty() {
+        return false;
+    }
+    let reading = Reading::new(file, false);
+    let mut placements = Vec::with_capacity(load.objects.len());
+    for o in &load.objects {
+        let Some(link) = &o.bread else { return false };
+        let Some(inst) = reading.instances.iter().find(|i| i.path == link.path) else { return false };
+        let Some(place) = reading.doc(inst).and_then(|d| d.place) else { return false };
+        if !crate::bread_scene::close(&place.leaf, &inst.world, 1e-9) {
+            return false;
+        }
+        let Some(placement) = placement_for(o, link, &place.bed) else { return false };
+        placements.push(placement);
+    }
+    for (o, p) in load.objects.iter_mut().zip(placements) {
+        o.placement = p;
+    }
+    load.plates = doc
+        .plates
+        .iter()
+        .map(|p| PlateInfo { name: p.name.clone(), locked: p.locked, settings: p.settings.clone() })
+        .collect();
+    true
+}
+
+/// The placement that puts the object's mesh where `bed` puts the leaf's
+/// (`bed`: leaf mesh to bed), when it is a turn and a scale along the
+/// object's axes.
+fn placement_for(o: &Object, link: &BreadLink, bed: &Affine) -> Option<crate::Placement> {
+    // object mesh p = world v - centre, so v = world⁻¹ (p + centre).
+    let to_leaf = compose(&invert(&link.world)?, &translation(link.centre));
+    let m = compose(bed, &to_leaf);
+    let lin = [0, 1, 2].map(|r| [m[r][0], m[r][1], m[r][2]]);
+    let scale = [0, 1, 2].map(|c| (lin[0][c] * lin[0][c] + lin[1][c] * lin[1][c] + lin[2][c] * lin[2][c]).sqrt());
+    if scale.iter().any(|s| !s.is_finite() || *s < 1e-9) {
+        return None;
+    }
+    let rotation = [0, 1, 2].map(|r| [0, 1, 2].map(|c| lin[r][c] / scale[c]));
+    // A turn: orthonormal, not a mirror.
+    let r4: Affine = [0, 1, 2].map(|r| [rotation[r][0], rotation[r][1], rotation[r][2], 0.0]);
+    if (determinant(&r4) - 1.0).abs() > 1e-6 {
+        return None;
+    }
+    // The footprint's centre where `m` puts the mesh.
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for v in o.mesh.vertices() {
+        let p = apply(&m, [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]);
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    Some(crate::Placement { rotation, scale, position: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0] })
 }
 
 /// The leaves that do not print, and whether the file had any supports or
@@ -226,20 +541,17 @@ fn leaf_roles(file: &BreadFile, has_supports_chunk: bool) -> Roles {
     Roles { skipped, any }
 }
 
-/// Whether `bytes`, a whole `.bread` file, holds a chunk tagged `tag` of any
-/// version (the crate skips a draft supports chunk without saying so). Reads
-/// the chunk headers only (SPEC §4.2).
 /// The most a `.bread` file's chunks may unpack to, in all: the 4 GiB a 3MF
 /// may (`nudl_zip::MAX_TOTAL`).
 pub const MAX_UNPACKED: u64 = nudl_zip::MAX_TOTAL;
 
 /// The container's header: `"BREAD\0\r\n"` and its version (u16).
-const CONTAINER_MAGIC: &[u8; 8] = b"BREAD\0\r\n";
+pub(crate) const CONTAINER_MAGIC: &[u8; 8] = b"BREAD\0\r\n";
 /// The container version whose chunk headers [`unpacked_size`] reads.
-const CONTAINER_VERSION: u16 = 1;
+pub(crate) const CONTAINER_VERSION: u16 = 1;
 /// A chunk's header: tag `[u8; 4]`, version u16, raw length u64, stored
 /// length u64, CRC-32 u32 (little-endian), then the stored bytes.
-const CHUNK_HEAD: u64 = 26;
+pub(crate) const CHUNK_HEAD: u64 = 26;
 
 /// What a `.bread` file's chunks unpack to, in all: the sum of their raw
 /// lengths, read from the chunk headers alone, skipping the stored bytes
@@ -250,8 +562,8 @@ const CHUNK_HEAD: u64 = 26;
 ///
 /// `bread-format` has no size cap nor a header API (0.5 and 0.6 alike):
 /// this reads the container layout of its `container.rs` and SPEC §4,
-/// which 0.6 keeps unchanged; a new container version is not measured
-/// (and `bread-format` itself refuses one it does not know).
+/// which 0.6 (spec v3) keeps unchanged; a new container version is not
+/// measured (and `bread-format` itself refuses one it does not know).
 pub fn unpacked_size(input: &mut (impl std::io::Read + std::io::Seek)) -> Option<u64> {
     use std::io::SeekFrom;
     let len = input.seek(SeekFrom::End(0)).ok()?;
@@ -275,50 +587,11 @@ pub fn unpacked_size(input: &mut (impl std::io::Read + std::io::Seek)) -> Option
     Some(total)
 }
 
+/// Whether `bytes`, a whole `.bread` file, holds a chunk tagged `tag` of any
+/// version (the crate skips a draft supports chunk without saying so). Reads
+/// the chunk headers only (SPEC §4.2).
 fn has_chunk(bytes: &[u8], tag: [u8; 4]) -> bool {
-    let mut at = 10usize;
-    while let Some(head) = bytes.get(at..at + 26) {
-        if head[..4] == tag {
-            return true;
-        }
-        let mut stored = [0u8; 8];
-        stored.copy_from_slice(&head[14..22]);
-        let Some(next) = usize::try_from(u64::from_le_bytes(stored)).ok().and_then(|n| (at + 26).checked_add(n)) else {
-            return false;
-        };
-        at = next;
-    }
-    false
-}
-
-/// An affine transform, row-major `[M | t]`.
-type Affine = [[f64; 4]; 3];
-
-const IDENTITY: Affine = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-
-fn affine(t: &Transform) -> Affine {
-    let mut a = IDENTITY;
-    for (r, row) in a.iter_mut().enumerate() {
-        row[..3].copy_from_slice(&t.linear[r]);
-        row[3] = t.translation[r];
-    }
-    a
-}
-
-/// `a ∘ b`: `b` first.
-fn compose(a: &Affine, b: &Affine) -> Affine {
-    let mut out = [[0.0; 4]; 3];
-    for r in 0..3 {
-        for c in 0..4 {
-            out[r][c] = (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0.0 };
-        }
-    }
-    out
-}
-
-fn determinant(a: &Affine) -> f64 {
-    a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    splice::raw_chunks(bytes).is_some_and(|chunks| chunks.iter().any(|c| c.tag == tag))
 }
 
 /// Whether the transform turns the mesh's Z axis away from up (more than
@@ -329,75 +602,21 @@ fn is_tilted(a: &Affine) -> bool {
     len > 0.0 && z[2] / len < 0.5f64.to_radians().cos()
 }
 
-/// One leaf as the scene shows it: the leaf's node, its world transform and
-/// the name it goes by.
-struct Instance {
-    leaf: usize,
-    world: Affine,
-    name: Option<String>,
+pub(crate) fn face_indices(t: &IndexedTriangle) -> [u32; 3] {
+    t.vertices.map(|i| u32::try_from(usize::from(i)).unwrap_or(u32::MAX))
 }
 
-/// The leaves the scene shows, in the walk's order (SPEC §5.4). `titles`
-/// are the nodes' META titles.
-fn walk(scene: &Scene, titles: &HashMap<usize, &str>) -> Vec<Instance> {
-    let mut out = Vec::new();
-    // Records name only earlier ones, so the depth is bounded by the node
-    // count; the stack keeps a deep scene off the call stack.
-    let mut stack: Vec<(usize, Affine, Option<String>)> =
-        scene.roots.iter().rev().map(|&r| (r, IDENTITY, None)).collect();
-    while let Some((index, parent, inherited)) = stack.pop() {
-        let Some(node) = scene.nodes.get(index) else { continue };
-        let world = node.transform.as_ref().map_or(parent, |t| compose(&parent, &affine(t)));
-        let name = node_name(scene, titles, index).or(inherited);
-        match &node.kind {
-            NodeKind::Group { children } => {
-                stack.extend(children.iter().rev().map(|&c| (c, world, name.clone())));
-            }
-            NodeKind::Reference { subtree } => {
-                if let Some(&root) = scene.subtrees.get(*subtree) {
-                    stack.push((root, world, name));
-                }
-            }
-            NodeKind::Leaf { .. } | NodeKind::SharedLeaf { .. } => out.push(Instance { leaf: index, world, name }),
-        }
-    }
-    out
-}
-
-/// A node's own name: its META title, else its name in the scene.
-fn node_name(scene: &Scene, titles: &HashMap<usize, &str>, index: usize) -> Option<String> {
-    if let Some(t) = titles.get(&index) {
-        return Some((*t).to_owned());
-    }
-    scene
-        .nodes
-        .get(index)?
-        .meta
-        .as_ref()?
-        .name
-        .as_ref()
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty())
-}
-
-fn leaf_mesh_index(scene: &Scene, leaf: usize) -> Option<usize> {
-    match scene.nodes.get(leaf)?.kind {
-        NodeKind::Leaf { mesh } => Some(mesh),
-        NodeKind::SharedLeaf { resource } => scene.mesh_resources.get(resource).copied(),
-        NodeKind::Group { .. } | NodeKind::Reference { .. } => None,
-    }
-}
-
-/// `mesh` in world space: positions in `f64`, rounded to `f32` at the end;
-/// a mirroring transform has each triangle's winding turned so it still
-/// faces out (the triangle order, which paint follows, is kept).
-fn bake(mesh: &Mesh, world: &Affine) -> IndexedMesh {
+/// `mesh` placed with `world`: positions in `f64`, rounded to `f32` at the
+/// end; a mirroring transform has each triangle's winding turned so it
+/// still faces out (`[a, c, b]`; the triangle order, which paint follows,
+/// is kept).
+pub(crate) fn bake(mesh: &Mesh, world: &Affine) -> IndexedMesh {
     let vertices = mesh
         .vertices
         .iter()
         .map(|v| {
-            let p = v.map(f64::from);
-            Vertex::new([0, 1, 2].map(|r| (world[r][0] * p[0] + world[r][1] * p[1] + world[r][2] * p[2] + world[r][3]) as f32))
+            let p = apply(world, v.map(f64::from));
+            Vertex::new(p.map(|c| c as f32))
         })
         .collect();
     let mirrored = determinant(world) < 0.0;
@@ -412,89 +631,9 @@ fn bake(mesh: &Mesh, world: &Affine) -> IndexedMesh {
 /// The SHA-384 fingerprint of a mesh (SPEC §10.1): vertex count as `u64`,
 /// each vertex's x, y, z bits, triangle count as `u64`, each triangle's
 /// indices; all little-endian.
-fn fingerprint(mesh: &Mesh) -> [u8; 48] {
-    let mut h = Sha384::new();
-    h.update((mesh.vertices.len() as u64).to_le_bytes());
-    let mut buf = Vec::with_capacity(12 * 4096);
-    for chunk in mesh.vertices.chunks(4096) {
-        buf.clear();
-        for v in chunk {
-            for c in v {
-                buf.extend_from_slice(&c.to_bits().to_le_bytes());
-            }
-        }
-        h.update(&buf);
-    }
-    h.update((mesh.triangles.len() as u64).to_le_bytes());
-    for chunk in mesh.triangles.chunks(4096) {
-        buf.clear();
-        for t in chunk {
-            for i in t {
-                buf.extend_from_slice(&i.to_le_bytes());
-            }
-        }
-        h.update(&buf);
-    }
-    h.finalize().into()
-}
-
-/// The support paint of one leaf from its `SURF` entries, on a mesh of
-/// `triangles` triangles whose fingerprint is `fp`. Entries of other kinds,
-/// of a newer document version, malformed or made on another mesh are
-/// left out.
-fn leaf_paint(entries: &[&SurfaceEntry], triangles: usize, fp: &[u8; 48]) -> PaintData {
-    // 0 bare, 1 enforcer, 2 blocker, per triangle.
-    let mut state = vec![0u8; triangles];
-    let mut painted = false;
-    for e in entries {
-        let set = match e.kind {
-            KIND_ENFORCE => 1,
-            KIND_BLOCK => 2,
-            // 0 is detail, for resin only. Spec v3's kind 3 (subdivided
-            // paint, Bambu's bitstream) goes here.
-            _ => continue,
-        };
-        if e.version != 1 {
-            continue;
-        }
-        let Some(values) = decode_mask(&e.document, triangles, fp) else { continue };
-        for (s, v) in state.iter_mut().zip(values) {
-            // The enforcer wins where both are painted.
-            if v >= PAINT_THRESHOLD && (*s == 0 || set == 1) {
-                *s = set;
-                painted = true;
-            }
-        }
-    }
-    if !painted {
-        return PaintData::default();
-    }
-    PaintData::from_strings(state.iter().enumerate().filter(|(_, s)| **s != 0).map(|(t, &s)| {
-        (u32::try_from(t).unwrap_or(u32::MAX), if s == 1 { ENFORCER_STRING } else { BLOCKER_STRING })
-    }))
-}
-
-/// A `SURF` document of version 1 (SPEC §10.1): one value per triangle, or
-/// `None` when it is malformed or made on another mesh.
-fn decode_mask(doc: &[u8], triangles: usize, fp: &[u8; 48]) -> Option<Vec<u8>> {
-    let u32_at = |at: usize| doc.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    if u32_at(0)? != triangles || doc.get(4..52)? != fp {
-        return None;
-    }
-    let runs = u32_at(52)?;
-    let body = doc.get(56..)?;
-    if body.len() != runs.checked_mul(5)? {
-        return None;
-    }
-    let mut out = Vec::with_capacity(triangles);
-    for run in body.as_chunks::<5>().0 {
-        let len = u32::from_le_bytes([run[0], run[1], run[2], run[3]]) as usize;
-        if len > triangles - out.len() {
-            return None;
-        }
-        out.resize(out.len() + len, run[4]);
-    }
-    (out.len() == triangles).then_some(out)
+#[must_use]
+pub fn fingerprint(mesh: &Mesh) -> [u8; 48] {
+    bread_format::mesh_fingerprint(mesh)
 }
 
 /// The file's credit from its META: title, designer, license and source.

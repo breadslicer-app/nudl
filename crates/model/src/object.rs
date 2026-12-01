@@ -84,6 +84,8 @@ pub struct Object {
     pub repaired: Option<crate::Repaired>,
     /// Its 3MF placed brim ears (printed as an outer brim).
     pub brim_ears: bool,
+    /// Where it stands in the `.bread` file it came from, for saving back.
+    pub bread: Option<Arc<crate::bread::BreadLink>>,
 }
 
 /// The mesh of an object in bed space, and its bounds.
@@ -121,6 +123,7 @@ impl Object {
             layer_ranges: Arc::default(),
             repaired: None,
             brim_ears: false,
+            bread: None,
         }
     }
 

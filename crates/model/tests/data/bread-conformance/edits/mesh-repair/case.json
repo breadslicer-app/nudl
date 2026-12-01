@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair turns the model's triangle that faced the wrong way, and draws a new thumbnail.",
+  "editor": { "mesh_repair": true },
+  "allowed": true,
+  "rule": null
+}

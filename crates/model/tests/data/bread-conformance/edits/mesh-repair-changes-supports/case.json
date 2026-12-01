@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair changes one byte of the supports document.",
+  "editor": { "mesh_repair": true },
+  "allowed": false,
+  "rule": "A mesh repair changes only the meshes that leaves show and the thumbnail, and keeps every other chunk as it was read."
+}

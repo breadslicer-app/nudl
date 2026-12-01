@@ -1,0 +1,6 @@
+{
+  "description": "nudl moves the model's leaf and gives the file a title.",
+  "editor": { "program": "nudl" },
+  "allowed": true,
+  "rule": null
+}

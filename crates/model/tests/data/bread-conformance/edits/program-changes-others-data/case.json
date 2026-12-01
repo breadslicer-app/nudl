@@ -1,0 +1,6 @@
+{
+  "description": "Breadslicer drops nudl's settings for the whole file.",
+  "editor": { "program": "breadslicer" },
+  "allowed": false,
+  "rule": "A program does not change or drop program data entries that another program owns."
+}

@@ -905,12 +905,13 @@ dependencies = [
 
 [[package]]
 name = "bread-format"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c431964e1da55aba9e03cfa0403a1312ad1e91910ab3174cd145f342cea3803"
+checksum = "088ecc633d6beb22795dccedc0a5b910779804f3d07abec912db953c0e50ce5c"
 dependencies = [
  "crc32fast",
  "meshopt",
+ "sha2 0.10.9",
  "zstd",
 ]
 
@@ -4740,6 +4741,7 @@ dependencies = [
  "sc-mesh-formats",
  "sc-scene",
  "sc-sl1cer",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "zip",

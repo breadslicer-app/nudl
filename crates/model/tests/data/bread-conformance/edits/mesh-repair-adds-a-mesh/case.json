@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair splits a loose part off the model into a mesh of its own.",
+  "editor": { "mesh_repair": true },
+  "allowed": false,
+  "rule": "A mesh repair works on each mesh alone, and does not join, split, add or remove meshes."
+}

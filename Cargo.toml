@@ -38,8 +38,8 @@ nudl-zip = { path = "crates/zip" }
 
 any_ascii = "0.3.3"
 anyhow = "1.0.102"
-# Breadslicer's .bread files (spec v2), Apache-2.0.
-bread-format = "0.5"
+# Breadslicer's .bread files (spec v3), Apache-2.0.
+bread-format = "0.6"
 clipper2-rust = "1.2.0"
 crc32fast = "1.5.0"
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }

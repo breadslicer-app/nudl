@@ -1,0 +1,6 @@
+{
+  "description": "nudl changes the supports document, which belongs to Breadslicer.",
+  "editor": { "program": "nudl" },
+  "allowed": false,
+  "rule": "A program does not change the project settings, the supports, the hollows or the support preview unless it is Breadslicer, which owns them."
+}

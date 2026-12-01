@@ -16,15 +16,17 @@ nudl-paint.workspace = true
 nudl-profile.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sc-mesh-core.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true
 sc-sl1cer.workspace = true
-sha2.workspace = true
 nudl-zip.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+# The tests' own SHA-384 mesh fingerprint, written apart from the crate's.
+sha2.workspace = true
 # The pack bench's picture.
 png = "0.18"

@@ -1,0 +1,6 @@
+{
+  "description": "nudl changes its settings for the whole file and repaints its support paint.",
+  "editor": { "program": "nudl" },
+  "allowed": true,
+  "rule": null
+}

@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair drops the private chunk it does not know.",
+  "editor": { "mesh_repair": true },
+  "allowed": false,
+  "rule": "A mesh repair keeps every other chunk as it was read."
+}

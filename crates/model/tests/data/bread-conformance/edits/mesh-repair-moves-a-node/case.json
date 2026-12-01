@@ -1,0 +1,6 @@
+{
+  "description": "A mesh repair also moves the model's leaf.",
+  "editor": { "mesh_repair": true },
+  "allowed": false,
+  "rule": "A mesh repair keeps the scene as it was read."
+}

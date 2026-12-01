@@ -1,0 +1,6 @@
+{
+  "description": "nudl drops the private chunk it does not know, without removing or renumbering any node or mesh.",
+  "editor": { "program": "nudl" },
+  "allowed": false,
+  "rule": "A program drops a chunk it does not know only when it removes or renumbers nodes or meshes."
+}

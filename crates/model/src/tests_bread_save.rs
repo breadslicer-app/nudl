@@ -1,0 +1,508 @@
+//! Saving `.bread` files back (SPEC §7.4): fixtures written with the
+//! crate's writer, edited as the app edits objects, saved, checked chunk by
+//! chunk and read back.
+
+use bread_format::{
+    BREADSLICER, Chunk, ChunkTag, Editor, PaintNode, ProgramEntry, Remap, SupportPreview, VolumeEntry, check_edit,
+    check_edit_remapped, read_file,
+};
+
+use super::*;
+use crate::bread::save::{BreadSaveError, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
+use crate::bread::splice::raw_chunks;
+use crate::plates::PlateInfo;
+
+/// A file several programs share: two models (A with Breadslicer's
+/// supports, B with nudl's paint and enforcer), a raft, Breadslicer's
+/// settings, supports, preview and paint, a thumbnail, metadata and a
+/// private chunk. Nodes: 0 A, 1 A's supports, 2 the raft, 3 B. Meshes: 0 A,
+/// 1 the supports' (empty), 2 the raft, 3 B, 4 B's enforcer.
+fn shared_file() -> BreadFile {
+    let a = cube([10.0, 10.0, 10.0], Some("a"));
+    let b = cube([5.0, 6.0, 7.0], Some("b"));
+    let enforcer = cube([2.0, 2.0, 2.0], None);
+    let b_fp: [u8; 48] = spec_fingerprint(&b).try_into().unwrap();
+    let tree = PaintNode::Split { special: 1, children: vec![PaintNode::Leaf(1), PaintNode::Leaf(0), PaintNode::Leaf(2), PaintNode::Leaf(0)] };
+    let b_paint = bread_format::encode_paint(&bread_format::PaintDocument::Trees(bread_format::PaintTrees {
+        triangle_count: 12,
+        fingerprint: b_fp,
+        triangles: vec![
+            bread_format::PaintedTriangle { triangle: 2, tree },
+            bread_format::PaintedTriangle { triangle: 5, tree: PaintNode::Leaf(1) },
+        ],
+    }))
+    .unwrap();
+    BreadFile {
+        scene: Scene {
+            meshes: vec![a.clone(), empty_mesh("Supports"), cube([30.0, 30.0, 1.0], Some("Raft")), b, enforcer],
+            nodes: vec![
+                leaf(0, Some("A"), moved([5.0, 0.0, 2.0])),
+                leaf(1, Some("A supports"), None),
+                leaf(2, Some("raft"), moved([-5.0, -5.0, 0.0])),
+                leaf(3, Some("B"), linear([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [40.0, 3.0, 2.0])),
+            ],
+            roots: vec![0, 1, 2, 3],
+            ..Scene::default()
+        },
+        settings: Some(b"printer = \"resin\"".to_vec()),
+        supports: vec![SupportEntry { model: 0, support: 1, generator: "df".into(), version: 3, document: b"tips".to_vec() }],
+        support_previews: vec![SupportPreview { leaf: 1, mesh: cube([1.0, 1.0, 4.0], None) }],
+        thumbnail: Some(b"\x89PNG not checked".to_vec()),
+        roles: vec![RoleEntry { leaf: 2, role: ROLE_RAFT }],
+        metadata: vec![
+            MetadataEntry { node: None, key: "title".into(), value: b"Shared".to_vec() },
+            MetadataEntry { node: Some(3), key: "breadslicer.note".into(), value: b"b".to_vec() },
+        ],
+        surface: vec![
+            SurfaceEntry { program: Some(BREADSLICER.into()), leaf: 0, kind: 2, version: 1, document: mask(&a, &[(4, 255), (8, 0)]) },
+            SurfaceEntry { program: Some("nudl".into()), leaf: 3, kind: 3, version: 2, document: b_paint },
+        ],
+        volumes: vec![VolumeEntry {
+            model: 3,
+            kind: bread_format::VOLUME_SUPPORT_ENFORCER,
+            mesh: 4,
+            name: Some("chin".into()),
+            transform: moved([1.0, 1.0, 1.0]),
+            program: "nudl".into(),
+            version: 1,
+            document: b"{}".to_vec(),
+        }],
+        program_data: vec![ProgramEntry { program: BREADSLICER.into(), node: Some(0), version: 2, document: b"exposure".to_vec() }],
+        other_chunks: vec![Chunk { tag: ChunkTag(*b"abcd"), version: 7, payload: b"private".to_vec() }],
+        ..BreadFile::default()
+    }
+}
+
+/// A cube as an object's mesh, centred on the origin.
+fn ix_cube(size: f32) -> IndexedMesh {
+    let m = cube([size; 3], None);
+    IndexedMesh::new(
+        None,
+        m.vertices.iter().map(|v| Vertex::new(v.map(|c| c - size / 2.0))).collect(),
+        m.triangles.iter().map(|&t| IndexedTriangle::from_raw_indices(t)).collect(),
+    )
+}
+
+fn load(bytes: Vec<u8>) -> BreadLoad {
+    let mut l = read_bread_owned(bytes, None, "shared", [128.0, 128.0]).expect("it opens");
+    for o in &mut l.objects {
+        o.settle_bread();
+    }
+    l
+}
+
+fn origin_of(objects: &[Object]) -> Option<Arc<BreadOrigin>> {
+    objects.iter().find_map(|o| o.bread.as_ref().map(|b| Arc::clone(&b.origin)))
+}
+
+fn save_with(objects: &[Object], plates: &[PlateInfo]) -> Result<SavedBread, BreadSaveError> {
+    let origin = origin_of(objects);
+    save_bread_bytes(&SaveInput { objects, plates, origin: origin.as_ref() })
+}
+
+fn save(objects: &[Object]) -> Vec<u8> {
+    save_with(objects, &[PlateInfo::default()]).expect("it saves").bytes
+}
+
+/// The raw bytes of every chunk tagged `tag`.
+fn raw(bytes: &[u8], tag: &[u8; 4]) -> Vec<Vec<u8>> {
+    raw_chunks(bytes).unwrap().iter().filter(|c| &c.tag == tag).map(|c| bytes[c.start..c.end].to_vec()).collect()
+}
+
+fn by_name<'a>(objects: &'a mut [Object], name: &str) -> &'a mut Object {
+    objects.iter_mut().find(|o| o.name == name).expect("the object")
+}
+
+#[test]
+fn saving_unchanged_gives_the_very_same_bytes() {
+    let original = bytes(&shared_file());
+    let l = load(original.clone());
+    assert_eq!(l.objects.len(), 2, "A and B; the supports and the raft do not print");
+    assert_eq!(save(&l.objects), original);
+    // So does a file another writer compressed otherwise: nothing is
+    // encoded again.
+    let mut odd = original.clone();
+    let chunks = raw_chunks(&odd).unwrap();
+    let last = chunks.last().unwrap();
+    assert_eq!(&last.tag, b"abcd");
+    odd.truncate(last.start);
+    let mut w = BreadWriter::new(Vec::new()).unwrap();
+    w.chunk(ChunkTag(*b"abcd"), 7, b"private").unwrap();
+    odd.extend(w.finish().unwrap().split_off(10));
+    let l = load(odd.clone());
+    assert_eq!(save(&l.objects), odd);
+}
+
+#[test]
+fn a_move_changes_the_leaf_and_nothing_else() {
+    let original = bytes(&shared_file());
+    let mut l = load(original.clone());
+    let b = by_name(&mut l.objects, "B");
+    b.placement.position[0] += 10.0;
+    b.placement.position[1] -= 4.0;
+    b.placement.rotate(&crate::rotation_from_euler_deg([0.0, 0.0, 90.0]));
+    let saved = save(&l.objects);
+    assert_ne!(saved, original);
+    for tag in [b"THMB", b"META", b"PROJ", b"SUPP", b"SPRV", b"SURF", b"ROLE", b"VOLM", b"MESH", b"abcd"] {
+        assert_eq!(raw(&saved, tag), raw(&original, tag), "{}", String::from_utf8_lossy(tag));
+    }
+    let before = read_file(original.as_slice()).unwrap();
+    let after = read_file(saved.as_slice()).unwrap();
+    check_edit(&before, &after, Editor::Program("nudl")).unwrap();
+    // nudl wrote its places beside Breadslicer's entry, which stays.
+    assert_eq!(after.program_data.iter().filter(|e| e.program == "breadslicer").collect::<Vec<_>>(), vec![&before.program_data[0]]);
+    assert!(after.program_data.iter().any(|e| e.program == "nudl" && e.node.is_none()));
+    // Only B's leaf moved: turned a quarter about its own centre and
+    // shifted by (10, -4) in the file's space.
+    for n in [0, 1, 2] {
+        assert_eq!(before.scene.nodes[n], after.scene.nodes[n]);
+    }
+    let w0 = crate::bread_scene::affine(before.scene.nodes[3].transform.as_ref());
+    let w1 = crate::bread_scene::affine(after.scene.nodes[3].transform.as_ref());
+    let centre = |w: &Affine| apply(w, [2.5, 3.0, 3.5]);
+    let (c0, c1) = (centre(&w0), centre(&w1));
+    assert!((c1[0] - c0[0] - 10.0).abs() < 1e-6 && (c1[1] - c0[1] + 4.0).abs() < 1e-6 && (c1[2] - c0[2]).abs() < 1e-6);
+    let x0 = [w0[0][0], w0[1][0]];
+    let x1 = [w1[0][0], w1[1][0]];
+    assert!((x1[0] + x0[1]).abs() < 1e-9 && (x1[1] - x0[0]).abs() < 1e-9, "{x0:?} {x1:?}");
+    // nudl reads back the same models.
+    let back = load(saved);
+    assert_eq!(back.objects.len(), 2);
+    assert_eq!(by_name(&mut load(original).objects, "B").support_paint, by_name(&mut back.objects.clone(), "B").support_paint);
+}
+
+#[test]
+fn paint_edits_are_nudls_own_entry() {
+    let original = bytes(&shared_file());
+    let mut l = load(original.clone());
+    let split = PaintNode::Split { special: 2, children: vec![PaintNode::Leaf(2), PaintNode::Leaf(1)] }.to_3mf().unwrap();
+    let a = by_name(&mut l.objects, "A");
+    a.support_paint = Arc::new(PaintData::from_strings([(1, "4"), (7, split.as_str())]));
+    let painted = a.support_paint.clone();
+    let b = by_name(&mut l.objects, "B");
+    b.support_paint = Arc::default();
+    let saved = save(&l.objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    // Breadslicer's paint is kept; nudl's is one kind 3 entry on A, none on B.
+    let mut kinds: Vec<(Option<&str>, usize, u8)> = after.surface.iter().map(|e| (e.program.as_deref(), e.leaf, e.kind)).collect();
+    kinds.sort();
+    assert_eq!(kinds, vec![(Some("breadslicer"), 0, 2), (Some("nudl"), 0, 3)]);
+    let before = read_file(original.as_slice()).unwrap();
+    assert_eq!(after.surface.iter().find(|e| e.program.as_deref() == Some("breadslicer")), before.surface.first());
+    for tag in [b"SCNE", b"PROJ", b"SUPP", b"SPRV", b"VOLM", b"MESH", b"abcd"] {
+        assert_eq!(raw(&saved, tag), raw(&original, tag), "{}", String::from_utf8_lossy(tag));
+    }
+    let back = load(saved);
+    assert_eq!(back.objects[0].support_paint, painted);
+    assert!(back.objects[1].support_paint.is_empty());
+}
+
+#[test]
+fn paint_of_version_1_gets_an_owner() {
+    let m = cube([10.0, 10.0, 10.0], None);
+    let mut file = BreadFile {
+        scene: Scene { meshes: vec![m.clone()], nodes: vec![leaf(0, None, None)], roots: vec![0], ..Scene::default() },
+        surface: vec![
+            surf(0, 0, mask(&m, &[(12, 255)])),
+            surf(0, 1, mask(&m, &[(2, 255), (10, 0)])),
+            surf(0, 2, mask(&m, &[(3, 0), (1, 255), (8, 0)])),
+        ],
+        ..BreadFile::default()
+    };
+    let expect: Vec<(u32, String)> = [(0, "4"), (1, "4"), (3, "8")].map(|(t, s)| (t, s.to_owned())).to_vec();
+    // Painter unknown: detail is Breadslicer's, the support paint nudl's.
+    let original = bytes(&file);
+    assert_eq!(raw(&original, b"SURF").len(), 1);
+    let l = load(original.clone());
+    assert_eq!(l.objects[0].support_paint.strings(), expect);
+    let saved = save(&l.objects);
+    let surf_chunk = raw_chunks(&saved).unwrap().into_iter().find(|c| &c.tag == b"SURF").unwrap();
+    assert_eq!(surf_chunk.version, 2);
+    let after = read_file(saved.as_slice()).unwrap();
+    let owners: Vec<(&str, u8)> = after.surface.iter().map(|e| (e.program.as_deref().unwrap(), e.kind)).collect();
+    assert_eq!(owners, vec![("breadslicer", 0), ("nudl", 1), ("nudl", 2)]);
+    let before = read_file(original.as_slice()).unwrap();
+    check_edit(&before, &after, Editor::Program("nudl")).unwrap();
+    assert_eq!(load(saved.clone()).objects[0].support_paint.strings(), expect);
+    // Saved again, it stays as it is.
+    assert_eq!(save(&load(saved.clone()).objects), saved);
+
+    // Written by Breadslicer: its paint is Breadslicer's, and nudl keeps
+    // what it prints with as its own.
+    file.metadata = vec![MetadataEntry { node: None, key: "generator".into(), value: b"Breadslicer 0.9".to_vec() }];
+    let original = bytes(&file);
+    let saved = save(&load(original.clone()).objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    let owners: Vec<(&str, u8)> = after.surface.iter().map(|e| (e.program.as_deref().unwrap(), e.kind)).collect();
+    assert_eq!(owners, vec![("breadslicer", 0), ("breadslicer", 1), ("breadslicer", 2), ("nudl", 3)]);
+    check_edit(&read_file(original.as_slice()).unwrap(), &after, Editor::Program("nudl")).unwrap();
+    assert_eq!(load(saved).objects[0].support_paint.strings(), expect);
+}
+
+#[test]
+fn deleting_renumbers_and_drops_what_nudl_cannot_renumber() {
+    let original = bytes(&shared_file());
+    let before = read_file(original.as_slice()).unwrap();
+
+    // B is the last node and its meshes the last ones: nothing else moves,
+    // so the private chunk stays.
+    let mut l = load(original.clone());
+    l.objects.retain(|o| o.name != "B");
+    let saved = save(&l.objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    assert_eq!(after.scene.nodes.len(), 3);
+    assert_eq!(after.scene.meshes.len(), 3);
+    assert!(after.volumes.is_empty() && after.surface.iter().all(|e| e.leaf == 0));
+    assert_eq!(raw(&saved, b"abcd"), raw(&original, b"abcd"));
+    let remap = Remap { nodes: vec![Some(0), Some(1), Some(2), None], meshes: vec![Some(0), Some(1), Some(2), None, None] };
+    check_edit_remapped(&before, &after, Editor::Program("nudl"), &remap).unwrap();
+    assert!(check_edit(&before, &after, Editor::Program("nudl")).is_err(), "not without the remap");
+
+    // A goes with its supports and their preview, Breadslicer's entries
+    // about it included; the rest is renumbered, the private chunk dropped.
+    let mut l = load(original.clone());
+    l.objects.retain(|o| o.name != "A");
+    let saved = save(&l.objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    assert_eq!(after.scene.nodes.len(), 2, "the raft and B");
+    assert!(after.supports.is_empty() && after.support_previews.is_empty());
+    assert!(after.program_data.is_empty(), "Breadslicer's entry was about A");
+    assert_eq!(after.roles, vec![RoleEntry { leaf: 0, role: ROLE_RAFT }]);
+    assert_eq!(after.metadata[1].node, Some(1));
+    assert_eq!(after.volumes[0].model, 1);
+    assert_eq!(after.volumes[0].mesh, 2);
+    assert!(raw(&saved, b"abcd").is_empty());
+    assert_eq!(raw(&saved, b"PROJ"), raw(&original, b"PROJ"));
+    let remap = Remap { nodes: vec![None, None, Some(0), Some(1)], meshes: vec![None, None, Some(0), Some(1), Some(2)] };
+    check_edit_remapped(&before, &after, Editor::Program("nudl"), &remap).unwrap();
+    let back = load(saved);
+    assert_eq!(back.objects.len(), 1);
+    assert_eq!(back.objects[0].volumes.len(), 1);
+}
+
+#[test]
+fn new_objects_and_copies_are_new_leaves() {
+    let original = bytes(&shared_file());
+    let mut l = load(original.clone());
+    let mut copy = by_name(&mut l.objects, "B").clone();
+    copy.name = "B copy".into();
+    copy.placement.position[0] += 40.0;
+    let mut new = Object::new("box".into(), ix_cube(8.0), [60.0, 60.0]);
+    new.set_filament(1);
+    l.objects.push(copy);
+    l.objects.push(new.clone());
+    let mut twin = new;
+    twin.placement.position[1] += 20.0;
+    twin.name = "box 2".into();
+    l.objects.push(twin);
+    let saved = save(&l.objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    assert_eq!(after.scene.nodes.len(), 7);
+    assert_eq!(after.scene.roots, vec![0, 1, 2, 3, 4, 5, 6]);
+    // The copy shows B's mesh; the two boxes share one new mesh.
+    assert_eq!(after.scene.nodes[4].kind, NodeKind::Leaf { mesh: 3 });
+    assert_eq!(after.scene.nodes[5].kind, NodeKind::Leaf { mesh: 5 });
+    assert_eq!(after.scene.nodes[6].kind, NodeKind::Leaf { mesh: 5 });
+    assert_eq!(after.scene.meshes.len(), 6);
+    // The copy has nudl's paint and enforcer too.
+    assert!(after.surface.iter().any(|e| e.leaf == 4 && e.program.as_deref() == Some("nudl")));
+    assert!(after.volumes.iter().any(|e| e.model == 4));
+    assert_eq!(raw(&saved, b"abcd"), raw(&original, b"abcd"));
+    for tag in [b"PROJ", b"SUPP", b"SPRV", b"ROLE", b"THMB", b"META"] {
+        assert_eq!(raw(&saved, tag), raw(&original, tag), "{}", String::from_utf8_lossy(tag));
+    }
+    let mut back = load(saved);
+    assert_eq!(back.objects.len(), 5);
+    assert_eq!(by_name(&mut back.objects, "box").filaments, vec![(0, 1)]);
+    assert_eq!(by_name(&mut back.objects, "B copy").volumes.len(), 1);
+    assert!(back.placed, "places are written with new objects");
+}
+
+#[test]
+fn a_new_file_holds_nudls_data() {
+    let mut o = Object::new("part".into(), ix_cube(10.0), [100.0, 100.0]);
+    o.support_paint = Arc::new(PaintData::from_strings([(0, "4"), (5, "8")]));
+    o.settings = Arc::new(vec![("wall_loops".into(), "4".into())]);
+    o.layer_ranges = Arc::new(vec![LayerRange { min_z: 1.0, max_z: 2.0, settings: vec![("sparse_infill_density".into(), "40%".into())] }]);
+    o.filaments = vec![(0, 2)];
+    o.volumes = Arc::new(vec![
+        Volume {
+            kind: VolumeKind::Modifier,
+            mesh: ix_cube(3.0),
+            settings: Arc::new(vec![("sparse_infill_density".into(), "80%".into())]),
+            name: "dense".into(),
+        },
+        Volume { kind: VolumeKind::SupportBlocker, mesh: ix_cube(2.0), settings: Arc::default(), name: String::new() },
+    ]);
+    let plates = [PlateInfo { name: "only".into(), ..PlateInfo::default() }];
+    let saved = save_bread_bytes(&SaveInput { objects: std::slice::from_ref(&o), plates: &plates, origin: None }).unwrap();
+    let file = read_file(saved.bytes.as_slice()).unwrap();
+    assert!(file.surface.iter().all(|e| e.program.as_deref() == Some("nudl")));
+    assert!(file.volumes.iter().all(|e| e.program == "nudl"));
+    assert!(file.program_data.iter().all(|e| e.program == "nudl"));
+    assert!(file.settings.is_none() && file.supports.is_empty() && file.other_chunks.is_empty());
+    let back = load(saved.bytes);
+    let b = &back.objects[0];
+    assert_eq!(b.support_paint, o.support_paint);
+    assert_eq!(b.settings, o.settings);
+    assert_eq!(b.layer_ranges, o.layer_ranges);
+    assert_eq!(b.filaments, o.filaments);
+    // Written in the spec's order, by kind (a modifier's order among
+    // modifiers is kept).
+    assert_eq!(b.volumes.len(), 2);
+    assert_eq!(b.volumes[0].kind, VolumeKind::SupportBlocker);
+    assert_eq!((b.volumes[1].kind, b.volumes[1].name.as_str(), b.volumes[1].settings.as_ref()), (VolumeKind::Modifier, "dense", o.volumes[0].settings.as_ref()));
+    assert!(back.placed);
+    assert_eq!(back.plates, plates);
+    assert!((b.placement.position[0] - 100.0).abs() < 1e-6 && (b.placement.position[1] - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_mirror_writes_a_mirroring_transform_and_paint_follows() {
+    let original = bytes(&shared_file());
+    let mut l = load(original.clone());
+    let b = by_name(&mut l.objects, "B");
+    // The app's mirror along the object's X: the mesh flipped, faces
+    // re-listed, paint with them.
+    let flipped = IndexedMesh::new(
+        None,
+        b.mesh.vertices().iter().map(|v| Vertex::new([-v[0], v[1], v[2]])).collect(),
+        b.mesh.faces().iter().map(|t| {
+            let [x, y, z] = face_indices(t);
+            IndexedTriangle::from_raw_indices([x, z, y])
+        }).collect(),
+    );
+    b.mesh = Arc::new(flipped);
+    b.support_paint = Arc::new(b.support_paint.with_reversed_winding());
+    let painted = b.support_paint.clone();
+    let volume_x = |o: &Object| o.volumes[0].mesh.vertices().iter().map(|v| v[0]).sum::<f32>();
+    b.volumes = Arc::new(b.volumes.iter().map(|v| Volume {
+        mesh: IndexedMesh::new(
+            None,
+            v.mesh.vertices().iter().map(|p| Vertex::new([-p[0], p[1], p[2]])).collect(),
+            v.mesh.faces().iter().map(|t| {
+                let [x, y, z] = face_indices(t);
+                IndexedTriangle::from_raw_indices([x, z, y])
+            }).collect(),
+        ),
+        ..v.clone()
+    }).collect());
+    let mirrored_x = volume_x(b);
+    let saved = save(&l.objects);
+    let after = read_file(saved.as_slice()).unwrap();
+    let w = crate::bread_scene::affine(after.scene.nodes[3].transform.as_ref());
+    assert!(determinant(&w) < 0.0);
+    // The volume says the same of the leaf's own mesh: kept as read. The
+    // paint too, though a mirrored 4-way split comes back named from
+    // another corner (Bambu's canonical form): the same pieces.
+    assert_eq!(raw(&saved, b"VOLM"), raw(&original, b"VOLM"));
+    let before = read_file(original.as_slice()).unwrap();
+    assert_eq!(after.surface[0], before.surface[0], "Breadslicer's");
+    let pieces = |f: &BreadFile| {
+        let e = f.surface.iter().find(|e| e.program.as_deref() == Some("nudl")).unwrap();
+        let bread_format::PaintDocument::Trees(t) = bread_format::decode_paint(e.version, &e.document).unwrap() else { panic!() };
+        let mut p: Vec<(u32, Vec<[u64; 9]>, u8)> = Vec::new();
+        for tri in t.triangles {
+            for piece in tri.tree.pieces() {
+                let mut c: Vec<[u64; 3]> = piece.corners.iter().map(|w| w.map(f64::to_bits)).collect();
+                c.sort_unstable();
+                let flat = [c[0], c[1], c[2]].concat().try_into().unwrap();
+                p.push((tri.triangle, vec![flat], piece.value));
+            }
+        }
+        p.sort();
+        p
+    };
+    assert_eq!(pieces(&after), pieces(&before));
+    let mut back = load(saved);
+    let b = by_name(&mut back.objects, "B");
+    assert_eq!(b.support_paint, painted);
+    assert!((volume_x(b) - mirrored_x).abs() < 1e-3);
+}
+
+#[test]
+fn places_and_plates_come_back() {
+    let original = bytes(&shared_file());
+    let mut l = load(original);
+    by_name(&mut l.objects, "B").placement.position = [330.0, 128.0];
+    let plates = [PlateInfo { name: "one".into(), ..PlateInfo::default() }, PlateInfo { name: "two".into(), locked: true, settings: vec![] }];
+    let saved = save_with(&l.objects, &plates).unwrap().bytes;
+    let back = load(saved.clone());
+    assert!(back.placed);
+    assert_eq!(back.plates, plates);
+    for (a, b) in l.objects.iter().zip(&back.objects) {
+        for k in 0..2 {
+            assert!((a.placement.position[k] - b.placement.position[k]).abs() < 1e-6, "{} {:?} {:?}", a.name, a.placement, b.placement);
+        }
+    }
+    // Opened again and saved unchanged: the same bytes.
+    assert_eq!(save_with(&back.objects, &plates).unwrap().bytes, saved);
+    // Another program moved B since: nudl's places no longer hold.
+    let mut file = read_file(saved.as_slice()).unwrap();
+    file.scene.nodes[3].transform = moved([1.0, 2.0, 3.0]);
+    assert!(!load(bytes(&file)).placed);
+}
+
+#[test]
+fn what_cannot_be_written_is_refused_or_told() {
+    let original = bytes(&shared_file());
+    let mut l = load(original);
+    let b = by_name(&mut l.objects, "B");
+    b.volumes = Arc::new(vec![Volume { kind: VolumeKind::Negative, mesh: ix_cube(1.0), settings: Arc::default(), name: String::new() }]);
+    assert!(matches!(save_with(&l.objects, &[]), Err(BreadSaveError::NegativeVolumes(n)) if n == ["B"]));
+
+    // Paint on a hollowed model is on its solid original: told, not written.
+    let mut file = shared_file();
+    file.scene.meshes.push(cube([10.0, 10.0, 10.0], Some("solid")));
+    file.hollows = vec![HollowEntry { model: 3, original: 5, generator: "df".into(), version: 1, document: Vec::new() }];
+    file.surface.retain(|e| e.leaf != 3);
+    let original = bytes(&file);
+    let mut l = load(original.clone());
+    by_name(&mut l.objects, "B").support_paint = Arc::new(PaintData::from_strings([(0, "4")]));
+    let saved = save_with(&l.objects, &[PlateInfo::default()]).unwrap();
+    assert_eq!(saved.notes, vec![SaveNote::PaintOnHollow("B".into())]);
+    assert_eq!(raw(&saved.bytes, b"SURF"), raw(&original, b"SURF"));
+}
+
+#[test]
+fn a_file_changed_on_disk_is_not_saved_over() {
+    let dir = std::env::temp_dir().join(format!("nudl-bread-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.bread");
+    std::fs::write(&path, bytes(&shared_file())).unwrap();
+    let mut l = load_bread(&path, [128.0, 128.0]).unwrap();
+    for o in &mut l.objects {
+        o.settle_bread();
+    }
+    l.objects[0].placement.position[0] += 5.0;
+    let origin = origin_of(&l.objects);
+    let input = SaveInput { objects: &l.objects, plates: &[], origin: origin.as_ref() };
+    save_bread(&input, &path).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), bytes(&shared_file()));
+    // Saved over by another program meanwhile: refused.
+    std::fs::write(&path, bytes(&shared_file())).unwrap();
+    let mut l = load_bread(&path, [128.0, 128.0]).unwrap();
+    let origin = origin_of(&l.objects);
+    let mut file = shared_file();
+    file.settings = Some(b"printer = \"other\"".to_vec());
+    std::fs::write(&path, bytes(&file)).unwrap();
+    l.objects[0].placement.position[0] += 5.0;
+    let input = SaveInput { objects: &l.objects, plates: &[], origin: origin.as_ref() };
+    assert!(matches!(save_bread(&input, &path), Err(BreadSaveError::ChangedOnDisk)));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes(&file));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_size_guard_reads_spec_v3_files() {
+    let original = bytes(&shared_file());
+    let chunks = raw_chunks(&original).unwrap();
+    let sum: u64 = chunks.iter().map(|c| u64::from_le_bytes(original[c.start + 6..c.start + 14].try_into().unwrap())).sum();
+    assert_eq!(unpacked_size(&mut std::io::Cursor::new(&original)), Some(sum));
+    assert!(chunks.iter().any(|c| &c.tag == b"VOLM") && chunks.iter().any(|c| &c.tag == b"PROG"));
+    let mut forged = original;
+    let volm = chunks.iter().find(|c| &c.tag == b"VOLM").unwrap();
+    forged[volm.start + 6..volm.start + 14].copy_from_slice(&(5u64 << 30).to_le_bytes());
+    let e = read_bread(&forged, "f", [0.0, 0.0]).unwrap_err();
+    assert!(e.0.contains("unpacks to 5 GB"), "{e}");
+}

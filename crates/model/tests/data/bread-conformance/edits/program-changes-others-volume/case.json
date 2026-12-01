@@ -1,0 +1,6 @@
+{
+  "description": "Breadslicer renames the support enforcer nudl made.",
+  "editor": { "program": "breadslicer" },
+  "allowed": false,
+  "rule": "A program does not change or drop a volume that another program owns."
+}
