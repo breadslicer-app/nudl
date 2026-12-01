@@ -91,9 +91,19 @@ impl App {
     pub(super) fn refresh_notices(&self) {
         let (rows, more, history, unread, timed) = {
             let n = self.notices.borrow();
-            let (shown, more) = n.visible();
+            // The phone: one notice, a band of the view; its details open
+            // the Messages sheet instead of the card.
+            let phone = self.ui.get_phone();
+            let (shown, more) = n.visible_at_most(if phone { crate::notices::MAX_VISIBLE_PHONE } else { crate::notices::MAX_VISIBLE });
             let now = std::time::SystemTime::now();
-            let rows: Vec<NoticeRow> = shown.iter().map(|x| capped(row(x, now), x)).collect();
+            let rows: Vec<NoticeRow> = shown
+                .iter()
+                .map(|x| {
+                    let mut r = capped(row(x, now), x);
+                    r.expanded &= !phone;
+                    r
+                })
+                .collect();
             let history: Vec<NoticeRow> = if self.ui.get_history_open() { n.history().map(|x| row(x, now)).collect() } else { Vec::new() };
             (rows, more, history, n.unread, n.timed())
         };
@@ -191,6 +201,13 @@ impl App {
                 next(self, 700);
             }
             1 => {
+                // The redo toast with what opening told (the phone's must
+                // not meet).
+                self.ui.set_hint(tr("Redone").into());
+                self.request_render();
+                next(self, 150);
+            }
+            2 => {
                 save(&name("notices-open.png"));
                 let told: Vec<String> = self.notices.borrow().history().map(Notice::title).collect();
                 eprintln!("[nudl-gui] notice shot: opening told {} notice(s): {told:?}", told.len());
@@ -218,7 +235,7 @@ impl App {
                 self.request_render();
                 next(self, 600);
             }
-            2 => {
+            3 => {
                 save(&name("notices-stack.png"));
                 self.ui.set_history_open(true);
                 self.notices.borrow_mut().unread = 0;

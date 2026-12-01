@@ -103,7 +103,9 @@ export component NoticeCard inherits Rectangle {
         x: root.text-x;
         y: root.pad - 2px + Math.max(0px, (root.close-size - 4px - self.height) / 2);
         width: root.width - root.text-x - root.right;
-        height: self.preferred-height;
+        // Two lines at most on the phone (all of it in Messages).
+        height: root.phone ? Math.min(self.preferred-height, 2.8 * Theme.font) : self.preferred-height;
+        overflow: elide;
         text: root.notice.title;
         font-size: root.phone ? Theme.font : Theme.font-sm;
         color: Theme.text;
@@ -166,7 +168,14 @@ export component NoticeStack inherits VerticalLayout {
         notice: r;
         phone: root.phone;
         dismiss => { root.dismiss(r.id); }
-        toggle => { root.toggle(r.id); }
+        // The phone's details are a sheet: the card stays a band.
+        toggle => {
+            if (root.phone) {
+                root.open-history();
+            } else {
+                root.toggle(r.id);
+            }
+        }
         hover(on) => { root.hover(on); }
     }
     if root.more > 0: HorizontalLayout {

@@ -43,8 +43,10 @@ impl Level {
     }
 }
 
-/// How many notices show at once; the stack tells how many more.
+/// How many notices show at once; the stack tells how many more. The
+/// phone shows one (a band of the 3D view, beside undo).
 pub(crate) const MAX_VISIBLE: usize = 3;
+pub(crate) const MAX_VISIBLE_PHONE: usize = 1;
 /// How many notices the history keeps.
 const HISTORY: usize = 200;
 
@@ -280,7 +282,12 @@ impl Notices {
 
     /// The notices to show (newest first) and how many more there are.
     pub(crate) fn visible(&self) -> (&[Notice], usize) {
-        let n = self.active.len().min(MAX_VISIBLE);
+        self.visible_at_most(MAX_VISIBLE)
+    }
+
+    /// [`Self::visible`], `max` at most.
+    pub(crate) fn visible_at_most(&self, max: usize) -> (&[Notice], usize) {
+        let n = self.active.len().min(max);
         (&self.active[..n], self.active.len() - n)
     }
 
@@ -374,6 +381,9 @@ mod tests {
         let (shown, more) = n.visible();
         assert_eq!(shown.len(), MAX_VISIBLE);
         assert_eq!(more, 2);
+        // The phone: the newest alone, the rest counted.
+        assert_eq!(n.visible_at_most(MAX_VISIBLE_PHONE).0.len(), 1);
+        assert_eq!(n.visible_at_most(MAX_VISIBLE_PHONE).1, 4);
         assert_eq!(shown[0].title(), "w3", "newest on top");
         // A gathered warning raises its level with what it gathers.
         n.gather("k", Level::Info, ("1 thing", "{} things"), "x".into(), t);
