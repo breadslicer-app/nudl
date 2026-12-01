@@ -93,10 +93,11 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
     let poll = slint::Timer::default();
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
         let Some(nudl) = weak.upgrade() else { return };
-        // Everything picked or shared at once opens as one batch.
-        let arrived = take_inbox(&inbox);
+        // Everything picked or shared at once opens as one batch, in place
+        // of the plate; what a crash left mid-pick is added to it instead.
+        let (arrived, replace) = take_inbox(&inbox);
         if !arrived.is_empty() {
-            nudl.open_many(arrived, true);
+            nudl.open_many(arrived, replace);
         }
         if let Ok(text) = std::fs::read_to_string(&ticket) {
             let _ = std::fs::remove_file(&ticket);
@@ -361,10 +362,12 @@ pub(crate) fn with_activity<R>(
 }
 
 /// The models waiting in the inbox (Java writes a file as `.name` and
-/// renames it when complete), moved to `files/models` so each opens once.
-fn take_inbox(inbox: &Path) -> Vec<PathBuf> {
+/// renames it when complete), moved to `files/models` so each opens once,
+/// and whether they open in place of the plate (not when a crash left them
+/// mid-pick: they are added to what is there).
+fn take_inbox(inbox: &Path) -> (Vec<PathBuf>, bool) {
     let Ok(dir) = std::fs::read_dir(inbox) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let all: Vec<PathBuf> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
     let hidden = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'));
@@ -374,23 +377,29 @@ fn take_inbox(inbox: &Path) -> Vec<PathBuf> {
         let age = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
         Some((name, age))
     });
-    if crate::platform::inbox_waits(entries) {
-        return Vec::new();
+    let state = crate::platform::inbox_state(entries, std::process::id());
+    if state.wait {
+        return (Vec::new(), true);
     }
+    for stale in &state.stale {
+        let _ = std::fs::remove_file(inbox.join(stale));
+    }
+    let replace = state.stale.is_empty();
     let mut names: Vec<PathBuf> = all.into_iter().filter(|p| !hidden(p)).collect();
     names.sort();
     let Some(models) = inbox.parent().map(|p| p.join("models")) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let _ = std::fs::create_dir_all(&models);
-    names
+    let taken = names
         .into_iter()
         .filter_map(|p| {
             let to = models.join(p.file_name()?);
             std::fs::rename(&p, &to).ok()?;
             Some(to)
         })
-        .collect()
+        .collect();
+    (taken, replace)
 }
 
 /// Unpacks the sample model from the APK when it is missing or changed.

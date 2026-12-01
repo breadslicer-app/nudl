@@ -169,39 +169,74 @@ pub(crate) fn on_dropped_files(window: &slint::Window, open: impl Fn(&Path) + 's
 #[cfg(target_os = "android")]
 pub(crate) fn on_dropped_files(_window: &slint::Window, _open: impl Fn(&Path) + 'static) {}
 
-/// Whether the phone's inbox (each entry's name and age) is still being
-/// filled: Java's `.batch` marker stands from before a pick's first copy to
-/// after its last (ten minutes at most: one left by a crash goes stale),
-/// and a file still copying is named `.<name>` (a minute at most). Opened
-/// before that, a pick of many files came in two batches, the second in
-/// place of the first.
+/// What the phone's inbox holds now (each entry's name and age).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Inbox {
+    /// A pick is still coming in: its mark (this process's) stands, or a
+    /// file is still copying (`.<name>`, a minute at most).
+    pub(crate) wait: bool,
+    /// Marks a crash left (another process's): to delete. The files they
+    /// came with open without replacing anything (they may be part of a
+    /// pick, and what is on the plate now is the user's work).
+    pub(crate) stale: Vec<String>,
+}
+
+/// The inbox as `pid` (this process) finds it. Java marks each pick
+/// `.batch-<pid>-<n>` from before its first copy to after its last,
+/// touching it after each file: a mark of this process stands as long as
+/// it is touched within ten minutes; another process's is a crash's.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn inbox_waits(entries: impl Iterator<Item = (String, std::time::Duration)>) -> bool {
-    entries.into_iter().any(|(name, age)| match name.as_str() {
-        ".batch" => age.as_secs() < 600,
-        n if n.starts_with('.') => age.as_secs() < 60,
-        _ => false,
-    })
+pub(crate) fn inbox_state(entries: impl Iterator<Item = (String, std::time::Duration)>, pid: u32) -> Inbox {
+    let mine = format!(".batch-{pid}-");
+    let mut inbox = Inbox { wait: false, stale: Vec::new() };
+    for (name, age) in entries {
+        if name.starts_with(".batch") {
+            if name.starts_with(&mine) && age.as_secs() < 600 {
+                inbox.wait = true;
+            } else {
+                inbox.stale.push(name);
+            }
+        } else if name.starts_with('.') && age.as_secs() < 60 {
+            inbox.wait = true;
+        }
+    }
+    inbox
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inbox_waits;
+    use super::{Inbox, inbox_state};
     use std::time::Duration;
+
+    fn e(v: &[(&str, u64)]) -> impl Iterator<Item = (String, Duration)> {
+        v.iter().map(|(n, a)| ((*n).to_owned(), Duration::from_secs(*a))).collect::<Vec<_>>().into_iter()
+    }
 
     #[test]
     fn the_inbox_waits_for_the_whole_pick() {
-        let e = |v: &[(&str, u64)]| v.iter().map(|(n, a)| ((*n).to_owned(), Duration::from_secs(*a))).collect::<Vec<_>>();
-        // Two files copied, the third not begun: the batch still stands.
-        assert!(inbox_waits(e(&[(".batch", 5), ("a.stl", 4), ("b.stl", 2)]).into_iter()));
+        let wait = |v: &[(&str, u64)]| inbox_state(e(v), 42).wait;
+        // Two files copied, the third not begun: the pick's mark stands.
+        assert!(wait(&[(".batch-42-1", 5), ("a.stl", 4), ("b.stl", 2)]));
+        // Two picks in a row: the first's mark gone, the second's stands.
+        assert!(wait(&[(".batch-42-2", 1), ("a.stl", 4)]));
         // A copy under way.
-        assert!(inbox_waits(e(&[("a.stl", 4), (".b.stl", 1)]).into_iter()));
+        assert!(wait(&[("a.stl", 4), (".b.stl", 1)]));
         // All in: open.
-        assert!(!inbox_waits(e(&[("a.stl", 4), ("b.stl", 2)]).into_iter()));
-        // A long batch of big files still waits after a minute; a marker
-        // stranded by a crash does not hold the inbox for good.
-        assert!(inbox_waits(e(&[(".batch", 120), ("a.stl", 100)]).into_iter()));
-        assert!(!inbox_waits(e(&[(".batch", 3600), ("a.stl", 3000)]).into_iter()));
-        assert!(!inbox_waits(e(&[(".b.stl", 120), ("a.stl", 100)]).into_iter()));
+        assert!(!wait(&[("a.stl", 4), ("b.stl", 2)]));
+        // A long pick, touched after each file, still waits.
+        assert!(wait(&[(".batch-42-3", 30), ("a.stl", 900)]));
+        assert!(!wait(&[(".b.stl", 120), ("a.stl", 100)]));
+    }
+
+    /// A crash mid-copy leaves its mark: it is stale at once for the next
+    /// process (no ten-minute trap), and its files open without replacing.
+    #[test]
+    fn a_mark_a_crash_left_is_stale() {
+        assert_eq!(
+            inbox_state(e(&[(".batch-7-1", 5), ("a.stl", 4)]), 42),
+            Inbox { wait: false, stale: vec![".batch-7-1".to_owned()] }
+        );
+        // This process's own, untouched for ten minutes: stale too.
+        assert_eq!(inbox_state(e(&[(".batch-42-1", 700)]), 42).stale.len(), 1);
     }
 }

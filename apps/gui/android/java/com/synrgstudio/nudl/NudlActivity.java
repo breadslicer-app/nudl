@@ -277,12 +277,17 @@ public class NudlActivity extends NativeActivity {
         return name;
     }
 
+    /** Numbers the picks of this process (each has its own inbox mark). */
+    private static final java.util.concurrent.atomic.AtomicInteger PICKS = new java.util.concurrent.atomic.AtomicInteger();
+
     /**
      * Copies what was picked or shared at once into files/inbox, off the UI
-     * thread, one file after another. files/inbox/.batch is there from
-     * before the first copy until after the last, so the Rust side, which
+     * thread, one file after another. A mark of its own,
+     * files/inbox/.batch-(pid)-(n), is there from before the first copy
+     * until after the last, touched after each file, so the Rust side, which
      * polls the inbox, opens them all as one batch (never the first files
-     * alone, then the rest in place of them).
+     * alone, then the rest in place of them), and two picks in a row never
+     * share one. A mark of another process is one a crash left.
      */
     private void copyToInbox(final java.util.List<Uri> uris) {
         if (uris.isEmpty()) {
@@ -290,7 +295,7 @@ public class NudlActivity extends NativeActivity {
         }
         final File inbox = new File(getFilesDir(), "inbox");
         inbox.mkdirs();
-        final File batch = new File(inbox, ".batch");
+        final File batch = new File(inbox, ".batch-" + android.os.Process.myPid() + "-" + PICKS.incrementAndGet());
         try {
             new FileOutputStream(batch).close();
         } catch (Exception e) {
@@ -312,6 +317,8 @@ public class NudlActivity extends NativeActivity {
                 if (!part.renameTo(new File(inbox, name))) {
                     Log.e(TAG, "cannot move " + part);
                 }
+                // Still under way: a long pick never looks stale.
+                batch.setLastModified(System.currentTimeMillis());
             }
             batch.delete();
         }, "nudl-inbox").start();
