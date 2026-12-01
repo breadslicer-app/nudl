@@ -8,7 +8,7 @@ use bread_format::{
 };
 
 use super::*;
-use crate::bread::save::{BreadSaveError, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
+use crate::bread::save::{BreadSaveError, Relinker, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
 use crate::bread::splice::raw_chunks;
 use crate::plates::PlateInfo;
 
@@ -441,6 +441,66 @@ fn places_and_plates_come_back() {
     let mut file = read_file(saved.as_slice()).unwrap();
     file.scene.nodes[3].transform = moved([1.0, 2.0, 3.0]);
     assert!(!load(bytes(&file)).placed);
+}
+
+#[test]
+fn saved_twice_the_second_save_starts_from_the_first() {
+    let original = bytes(&shared_file());
+    let mut l = load(original);
+    let b = by_name(&mut l.objects, "B");
+    b.placement.rotate(&crate::rotation_from_euler_deg([0.0, 0.0, 30.0]));
+    b.placement.position[0] += 7.0;
+    let mut copy = b.clone();
+    copy.name = "B copy".into();
+    copy.placement.position[1] += 30.0;
+    l.objects.push(copy);
+    let from = origin_of(&l.objects);
+    let first = save_with(&l.objects, &[PlateInfo::default()]).unwrap();
+    let origin = Arc::new(BreadOrigin { path: None, bytes: first.bytes.clone() });
+    let snapshot = l.objects.clone();
+    let relinker = Relinker::new(from.as_ref(), &snapshot, &first, &origin);
+    // An undo step from before the save: its B follows B's leaf.
+    let mut undo_step = load(bytes(&shared_file())).objects;
+    undo_step.retain(|o| o.name == "B");
+    let mut stale = undo_step.clone();
+    for o in &mut undo_step {
+        o.bread = o.bread.as_ref().map(|l| Arc::new(BreadLink { origin: Arc::clone(from.as_ref().unwrap()), ..(**l).clone() }));
+        relinker.relink(o);
+    }
+    assert!(undo_step[0].bread.as_ref().is_some_and(|l| Arc::ptr_eq(&l.origin, &origin) && l.leaf == 3));
+    // One of another file is left alone.
+    relinker.relink(&mut stale[0]);
+    assert!(stale[0].bread.as_ref().is_some_and(|l| !Arc::ptr_eq(&l.origin, &origin)));
+    assert!(relinker.relink_saved(&mut l.objects));
+    // Undone to B's pose before the save, saved again: B's leaf goes back.
+    let mut undone = l.objects.clone();
+    undone[1] = undo_step[0].clone();
+    let back = read_file(save(&undone).as_slice()).unwrap();
+    let orig = read_file(bytes(&shared_file()).as_slice()).unwrap();
+    let (w0, w1) = (crate::bread_scene::affine(orig.scene.nodes[3].transform.as_ref()), crate::bread_scene::affine(back.scene.nodes[3].transform.as_ref()));
+    assert!(crate::bread_scene::close(&w0, &w1, 1e-9), "{w0:?} {w1:?}");
+    // Saved again unchanged: the same bytes.
+    assert_eq!(save(&l.objects), first.bytes);
+    // Turned again: only the leaf of that object changes, from where the
+    // first save put it.
+    let b = by_name(&mut l.objects, "B");
+    b.placement.rotate(&crate::rotation_from_euler_deg([0.0, 0.0, 60.0]));
+    let second = save(&l.objects);
+    let (a, z) = (read_file(first.bytes.as_slice()).unwrap(), read_file(second.as_slice()).unwrap());
+    check_edit(&a, &z, Editor::Program("nudl")).unwrap();
+    assert_eq!(a.scene.nodes.len(), z.scene.nodes.len());
+    for (n, (x, y)) in a.scene.nodes.iter().zip(&z.scene.nodes).enumerate() {
+        assert_eq!(x == y, n != 3, "node {n}");
+    }
+    // Read back, every object stands where nudl had it.
+    let back = load(second);
+    for o in &l.objects {
+        let b = back.objects.iter().find(|b| b.name == o.name).unwrap();
+        let (p, q) = (o.world_bounds(), b.world_bounds());
+        for k in 0..3 {
+            assert!((p.0[k] - q.0[k]).abs() < 1e-4 && (p.1[k] - q.1[k]).abs() < 1e-4, "{}: {p:?} {q:?}", o.name);
+        }
+    }
 }
 
 #[test]

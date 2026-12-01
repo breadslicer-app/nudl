@@ -62,7 +62,7 @@ mod save;
 mod splice;
 
 pub use bread_doc::{PAINT_THRESHOLD, PROGRAM};
-pub use save::{BreadSaveError, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
+pub use save::{BreadSaveError, Relink, Relinker, SaveInput, SaveNote, SavedBread, save_bread, save_bread_bytes};
 
 /// The mesh names that made a leaf supports or a raft in Breadslicer files
 /// saved before the `ROLE` chunk (Breadslicer's `MeshRole::from_legacy_name`);
@@ -105,12 +105,13 @@ pub struct BreadLink {
     pub path: Vec<usize>,
     /// The leaf's world transform as read.
     pub world: Affine,
-    /// What was taken off the baked mesh to centre it (file space, mm).
-    pub centre: [f64; 3],
+    /// The leaf's mesh to `mesh`, the object's (placed with `world`, then
+    /// centred, when it was read).
+    pub to_object: Affine,
     /// The leaf shows a hollow (`HOLW`): the object is its solid original.
     pub hollow: bool,
-    /// The object's mesh as loaded (`centre` off the leaf's mesh placed
-    /// with `world`): a mesh edit since (a mirror) is measured against it.
+    /// The object's mesh when it was read or last saved: a mesh edit since
+    /// (a mirror) is measured against it.
     pub mesh: Arc<IndexedMesh>,
     /// The object's bed transform nudl's moves are measured from (see
     /// [`Object::settle_bread`]).
@@ -361,7 +362,7 @@ fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result
             leaf: inst.leaf,
             path: inst.path.clone(),
             world: inst.world,
-            centre,
+            to_object,
             hollow,
             mesh: Arc::clone(&object.mesh),
             bed: object.world_affine(),
@@ -488,8 +489,7 @@ fn restore_places(file: &BreadFile, load: &mut BreadLoad) -> bool {
 /// (`bed`: leaf mesh to bed), when it is a turn and a scale along the
 /// object's axes.
 fn placement_for(o: &Object, link: &BreadLink, bed: &Affine) -> Option<crate::Placement> {
-    // object mesh p = world v - centre, so v = world⁻¹ (p + centre).
-    let to_leaf = compose(&invert(&link.world)?, &translation(link.centre));
+    let to_leaf = invert(&link.to_object)?;
     let m = compose(bed, &to_leaf);
     let lin = [0, 1, 2].map(|r| [m[r][0], m[r][1], m[r][2]]);
     let scale = [0, 1, 2].map(|c| (lin[0][c] * lin[0][c] + lin[1][c] * lin[1][c] + lin[2][c] * lin[2][c]).sqrt());

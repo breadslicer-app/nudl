@@ -50,7 +50,7 @@ use sc_mesh_core::IndexedMesh;
 use super::bread_doc::{self, FileDoc, ObjectDoc, PROGRAM, PlaceDoc, PlateDoc, VolumeDoc};
 use super::{BreadLink, BreadOrigin, Reading, face_indices, fingerprint, read_checked};
 use crate::Object;
-use crate::bread_scene::{Affine, IDENTITY, apply, close, compose, fit, invert, own_node, translation};
+use crate::bread_scene::{Affine, IDENTITY, apply, close, compose, fit, invert, own_node};
 use crate::plates::PlateInfo;
 use crate::volumes::{Volume, VolumeKind};
 
@@ -79,12 +79,104 @@ pub enum SaveNote {
     SharedCopy(String),
 }
 
-/// A `.bread` written: its bytes, and what of nudl's it left out.
+/// A `.bread` written: its bytes, what of nudl's it left out, and where
+/// each object (in [`SaveInput::objects`]' order) stands in it.
 #[derive(Debug)]
 pub struct SavedBread {
     pub bytes: Vec<u8>,
     pub notes: Vec<SaveNote>,
+    pub relinks: Vec<Option<Relink>>,
 }
+
+/// Where a saved object stands in the file written: its link to that file
+/// once the save is done ([`relink`]).
+#[derive(Clone, Debug)]
+pub struct Relink {
+    pub leaf: usize,
+    pub path: Vec<usize>,
+    pub world: Affine,
+    pub to_object: Affine,
+    pub hollow: bool,
+}
+
+/// Points objects at the file a save wrote, so the next save starts from
+/// it: the objects saved by position ([`Self::relink_saved`]), any other
+/// (an undo step's) by the leaf it stood for ([`Self::relink`]).
+#[derive(Debug)]
+pub struct Relinker {
+    /// The file saved from (the project's), if any.
+    from: Option<Arc<BreadOrigin>>,
+    /// Each saved object's link to the file written.
+    links: Vec<Option<Arc<BreadLink>>>,
+    meshes: Vec<Arc<IndexedMesh>>,
+    /// The leaves of the file saved from, by their path there, to their link
+    /// in the file written.
+    by_path: HashMap<Vec<usize>, Arc<BreadLink>>,
+}
+
+impl Relinker {
+    /// `from`: the origin the save started from ([`SaveInput::origin`]);
+    /// `saved_objects`: what was saved; `origin`: the file written (its
+    /// bytes, and its path).
+    #[must_use]
+    pub fn new(from: Option<&Arc<BreadOrigin>>, saved_objects: &[Object], saved: &SavedBread, origin: &Arc<BreadOrigin>) -> Self {
+        let mut by_path = HashMap::new();
+        let links: Vec<Option<Arc<BreadLink>>> = saved_objects
+            .iter()
+            .zip(&saved.relinks)
+            .map(|(s, r)| {
+                let r = r.as_ref()?;
+                let link = Arc::new(BreadLink {
+                    origin: Arc::clone(origin),
+                    leaf: r.leaf,
+                    path: r.path.clone(),
+                    world: r.world,
+                    to_object: r.to_object,
+                    hollow: r.hollow,
+                    mesh: Arc::clone(&s.mesh),
+                    bed: s.world_affine(),
+                    settled: true,
+                    paint: Arc::clone(&s.support_paint),
+                    volumes: Arc::clone(&s.volumes),
+                });
+                // The object that kept its leaf (a copy of it is a new leaf).
+                if let (Some(old), Some(f)) = (&s.bread, from)
+                    && Arc::ptr_eq(&old.origin, f)
+                    && !by_path.contains_key(&old.path)
+                {
+                    by_path.insert(old.path.clone(), Arc::clone(&link));
+                }
+                Some(link)
+            })
+            .collect();
+        Self { from: from.cloned(), links, meshes: saved_objects.iter().map(|o| Arc::clone(&o.mesh)).collect(), by_path }
+    }
+
+    /// Links `objects`, the objects saved, to the file written. They must be
+    /// them still (the same number, the same meshes): else nothing changes
+    /// and it returns false. A move made since the save stays an edit.
+    pub fn relink_saved(&self, objects: &mut [Object]) -> bool {
+        if objects.len() != self.links.len() || objects.iter().zip(&self.meshes).any(|(o, m)| !Arc::ptr_eq(&o.mesh, m)) {
+            return false;
+        }
+        for (o, l) in objects.iter_mut().zip(&self.links) {
+            o.bread.clone_from(l);
+        }
+        true
+    }
+
+    /// Links an object of the file saved from to its leaf in the file
+    /// written; one whose leaf the save took out loses its link (it is new
+    /// to the file now). Other objects stay as they are.
+    pub fn relink(&self, o: &mut Object) {
+        if let (Some(l), Some(from)) = (&o.bread, &self.from)
+            && Arc::ptr_eq(&l.origin, from)
+        {
+            o.bread = self.by_path.get(&l.path).cloned();
+        }
+    }
+}
+
 
 /// Why a `.bread` file was not written.
 #[derive(Debug)]
@@ -134,7 +226,7 @@ impl std::error::Error for BreadSaveError {}
 /// # Errors
 ///
 /// See [`BreadSaveError`]; nothing is written then.
-pub fn save_bread(input: &SaveInput<'_>, path: &Path) -> Result<Vec<SaveNote>, BreadSaveError> {
+pub fn save_bread(input: &SaveInput<'_>, path: &Path) -> Result<SavedBread, BreadSaveError> {
     if let Some(origin) = input.origin
         && let Some(from) = &origin.path
         && same_file(from, path)
@@ -150,7 +242,7 @@ pub fn save_bread(input: &SaveInput<'_>, path: &Path) -> Result<Vec<SaveNote>, B
         let _ = std::fs::remove_file(&tmp);
         BreadSaveError::Io(e.to_string())
     })?;
-    Ok(saved.notes)
+    Ok(saved)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -172,7 +264,7 @@ pub fn save_bread_bytes(input: &SaveInput<'_>) -> Result<SavedBread, BreadSaveEr
     };
     let mut edit = Edit::new(&original, input)?;
     edit.apply()?;
-    let Edit { file: edited, remap, renumbered, notes, .. } = edit;
+    let Edit { file: edited, remap, renumbered, notes, relinks, .. } = edit;
     let bytes = match input.origin {
         Some(o) => super::splice::splice(&o.bytes, &original, &edited, &remap, !renumbered)
             .map_err(|e| BreadSaveError::Encode(e.to_string()))?,
@@ -186,7 +278,7 @@ pub fn save_bread_bytes(input: &SaveInput<'_>) -> Result<SavedBread, BreadSaveEr
     }
     bread_format::check_edit_remapped(&original, &back, Editor::Program(PROGRAM), &remap)
         .map_err(|v| BreadSaveError::Violation(v.iter().map(ToString::to_string).collect()))?;
-    Ok(SavedBread { bytes, notes })
+    Ok(SavedBread { bytes, notes, relinks })
 }
 
 /// An object as the save writes it: the leaf it keeps (`kept`, original
@@ -216,6 +308,7 @@ struct Edit<'a> {
     remap: Remap,
     renumbered: bool,
     notes: Vec<SaveNote>,
+    relinks: Vec<Option<Relink>>,
 }
 
 impl<'a> Edit<'a> {
@@ -227,6 +320,7 @@ impl<'a> Edit<'a> {
             remap: Remap::identity(original),
             renumbered: false,
             notes: Vec::new(),
+            relinks: Vec::new(),
         })
     }
 
@@ -347,7 +441,7 @@ impl<'a> Edit<'a> {
         let file_frame = written.iter().find_map(|w| {
             let l = w.link?;
             w.kept.as_ref()?;
-            Some(compose(&translation(l.centre), &invert(&l.bed)?))
+            Some(compose(&compose(&l.world, &invert(&l.to_object)?), &invert(&l.bed)?))
         });
         for w in &mut written {
             if let Some(path) = &w.kept {
@@ -396,6 +490,29 @@ impl<'a> Edit<'a> {
         if self.renumbered {
             self.file.other_chunks.clear();
         }
+        // Where each object stands now, for the next save.
+        let titles = HashMap::new();
+        let after = crate::bread_scene::walk(&self.file.scene, &titles);
+        self.relinks = written
+            .iter()
+            .map(|w| {
+                if w.leaf == usize::MAX {
+                    return None;
+                }
+                let path = match &w.kept {
+                    Some(old) => old.iter().filter_map(|&n| self.remap.nodes[n]).collect(),
+                    None => vec![w.leaf],
+                };
+                let world = after.iter().find(|i| i.path == path)?.world;
+                Some(Relink {
+                    leaf: w.leaf,
+                    path,
+                    world,
+                    to_object: w.to_object.unwrap_or(IDENTITY),
+                    hollow: w.kept.is_some() && w.link.is_some_and(|l| l.hollow),
+                })
+            })
+            .collect();
         Ok(())
     }
 
@@ -902,13 +1019,17 @@ fn pose(o: &Object, l: &BreadLink) -> Result<(Option<Affine>, Affine, bool), Bre
         }
         f
     };
-    let to_object = compose(&edit, &compose(&translation(l.centre.map(|c| -c)), &l.world));
+    let to_object = compose(&edit, &l.to_object);
     let now = o.world_affine();
     if now == l.bed && edit == IDENTITY {
         return Ok((Some(to_object), IDENTITY, false));
     }
-    let k = compose(&invert(&l.bed).ok_or_else(|| BreadSaveError::MeshChanged(o.name.clone()))?, &compose(&now, &edit));
-    let delta = compose(&translation(l.centre), &compose(&k, &translation(l.centre.map(|c| -c))));
+    let bad = || BreadSaveError::MeshChanged(o.name.clone());
+    // The object's change in its mesh's space (from where it stood once
+    // its file had opened), taken to the file's space: W L⁻¹ K L W⁻¹.
+    let k = compose(&invert(&l.bed).ok_or_else(bad)?, &compose(&now, &edit));
+    let file_of = compose(&l.world, &invert(&l.to_object).ok_or_else(bad)?);
+    let delta = compose(&file_of, &compose(&k, &invert(&file_of).ok_or_else(bad)?));
     let moved = !close(&delta, &IDENTITY, 1e-12);
     Ok((Some(to_object), if moved { delta } else { IDENTITY }, moved))
 }
