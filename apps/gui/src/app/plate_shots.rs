@@ -487,6 +487,15 @@ impl App {
             let st = self.st.borrow();
             st.arranging || !st.loads.idle() || st.objects.is_empty()
         };
+        // The pack under way, once: its progress and Cancel.
+        let first_look = self.shots.borrow().as_ref().is_some_and(|s| s.sub == 0);
+        if step == 2 && busy && self.ui.get_packing() && first_look {
+            save(&name("pack-progress.png"));
+            eprintln!("[nudl-gui] pack shot: under way: {:?}", self.ui.get_pack_progress().as_str());
+            if let Some(s) = self.shots.borrow_mut().as_mut() {
+                s.sub = 1;
+            }
+        }
         if busy {
             self.next_shot(Duration::from_millis(200));
             return;
