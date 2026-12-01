@@ -15,6 +15,11 @@
 ; `nudl bridge install` starts it again after; the uninstaller stops it and takes the Run value off while it still
 ; points here.
 ;
+; The app's "Open MakerWorld links in nudl" (apps/gui/src/link/registry.rs) writes HKCU\Software\Classes\bambustudio
+; (and keeps what it replaced under HKCU\Software\nudl\MakerWorldLinks): the uninstaller runs
+; `nudl-gui.exe --makerworld-links off`, which deletes nudl's key and puts back what it saved, and deletes the key
+; itself if it still runs nudl from here. Bambu Studio's own (machine) key is never touched.
+;
 ; The app's updater (apps/gui/src/update.rs) downloads nudl-<version>-windows-x64-setup.exe and runs it; it tells
 ; an installed copy from a portable one by unins000.exe beside nudl-gui.exe.
 
@@ -138,6 +143,22 @@ Filename: "{app}\{#GuiExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValue = 'nudl-bridge';
+  LinkKey = 'Software\Classes\bambustudio';
+
+// MakerWorld's links back to the app that had them (the app's "Open MakerWorld links in nudl" off): the app does
+// it, with what it saved; if it could not, nudl's key goes while it still runs nudl from this folder.
+procedure GiveLinksBack();
+var
+  Code: Integer;
+  Command: string;
+begin
+  if not Exec(ExpandConstant('{app}\{#GuiExe}'), '--makerworld-links off', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    Log(Format('nudl: "nudl-gui --makerworld-links off" failed (%d)', [Code]));
+  if RegQueryStringValue(HKEY_CURRENT_USER, LinkKey + '\shell\open\command', '', Command) and
+    (Pos(Uppercase(AddBackslash(ExpandConstant('{app}'))), Uppercase(Command)) > 0) then
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, LinkKey);
+  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\nudl');
+end;
 
 // Stops nudl's own background processes started from {app} (the bridge, a console `nudl bridge`), chosen by
 // path so a copy run from elsewhere keeps running. When the bridge that bridge.json names is one of them, it is
@@ -207,5 +228,6 @@ begin
     StopBridge();
     if RunPointsHere() then
       RegDeleteValue(HKEY_CURRENT_USER, RunKey, RunValue);
+    GiveLinksBack();
   end;
 end;
