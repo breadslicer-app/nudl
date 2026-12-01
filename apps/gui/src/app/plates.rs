@@ -804,17 +804,25 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.arranging = true;
             st.arrange_run += 1;
+            st.arrange_scope = Some(super::ArrangeScope::Orient);
             let objects: Vec<(usize, Object)> = on.iter().map(|&i| (i, st.objects[i].clone())).collect();
             (objects, (st.plate_gen, st.arrange_run, st.objects.len()))
         };
         self.ui.set_busy(true);
         let t = Instant::now();
+        let run = generation.1;
         std::thread::spawn(move || {
             use rayon::prelude::*;
+            // A panic turning one still answers: `arranging` set for good
+            // blocks undo, arrange and pack.
+            let mut answer = crate::guard::Answer::new(move || {
+                let _ = slint::invoke_from_event_loop(move || super::with_app(|app| app.arrange_failed(run)));
+            });
             let turned: Vec<(usize, nudl_model::Placement, Arc<nudl_model::WorldMesh>)> = objects
                 .into_par_iter()
                 .filter_map(|(i, mut o)| o.auto_orient(angle).then(|| (i, o.placement, Arc::new(o.world_mesh()))))
                 .collect();
+            answer.disarm();
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_app(|app| app.orient_plate_done(generation, before, &turned, t));
             });
@@ -830,10 +838,12 @@ impl App {
     ) {
         {
             let mut st = self.st.borrow_mut();
+            // A load took over (and said so): its arrange's result comes.
             if st.arrange_run != generation.1 {
                 return;
             }
             st.arranging = false;
+            st.arrange_scope = None;
         }
         let same = {
             let st = self.st.borrow();

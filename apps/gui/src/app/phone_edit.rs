@@ -50,6 +50,13 @@ pub(super) fn models_of(objects: &[Object], selection: &[usize]) -> Vec<usize> {
 /// tries to add to a bed of `bed_area` mm² where `taken` mm² are covered:
 /// Bambu's estimate for one template (`FillBedJob`'s `needed_items`), the
 /// templates grown by half the `gap` and taken in turn.
+/// A fill-bed worker's answer should it panic ([`App::fill_failed`]).
+fn fill_answer() -> crate::guard::Answer<impl FnOnce()> {
+    crate::guard::Answer::new(|| {
+        let _ = slint::invoke_from_event_loop(|| with_app(|app| app.fill_failed()));
+    })
+}
+
 pub(super) fn mix_count(templates: &[f64], taken: f64, bed_area: f64, gap: f64) -> usize {
     if templates.is_empty() {
         return 0;
@@ -306,8 +313,10 @@ impl App {
                 self.ui.set_busy(true);
                 let params = self.fill_params(lo, hi);
                 std::thread::spawn(move || {
+                    let mut answer = fill_answer();
                     // Bambu turns the final centring off here.
                     let placed = nudl_model::arrange_with(&items, &params, false);
+                    answer.disarm();
                     let _ = slint::invoke_from_event_loop(move || {
                         with_app(|app| {
                             app.fill_bed_arranged(sel, generation, count, &[(sel, origin)], &placed, &starts, t);
@@ -365,16 +374,34 @@ impl App {
         self.ui.set_busy(true);
         let params = self.fill_params(lo, hi);
         std::thread::spawn(move || {
+            let mut answer = fill_answer();
             let mut placed = nudl_model::arrange_with(&items, &params, false);
             // Back to the plate's order: the objects, then the copies (the
             // tower, fixed, dropped).
             let copies = placed.split_off(fixed_count);
             placed.truncate(count);
             placed.extend(copies);
+            answer.disarm();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| app.fill_bed_arranged(sel, generation, count, &templates, &placed, &starts, t));
             });
         });
+    }
+
+    /// The fill-bed arrange panicked: `filling` set for good would block
+    /// undo, arrange and every later fill.
+    fn fill_failed(self: &Rc<Self>) {
+        {
+            let mut st = self.st.borrow_mut();
+            if !st.filling {
+                return;
+            }
+            st.filling = false;
+            st.pending = None;
+        }
+        self.ui.set_busy(false);
+        self.notify_keyed("fill", crate::notices::Level::Error, tr("Filling the bed stopped unexpectedly: nothing was added."), Vec::new());
+        self.arrange_ended();
     }
 
     /// The fill-bed arrange is back: the instances move, the copies that

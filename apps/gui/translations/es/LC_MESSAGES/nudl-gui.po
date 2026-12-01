@@ -1514,10 +1514,6 @@ msgid "Every object is on a locked plate: nothing to pack."
 msgstr "Todos los objetos están en placas bloqueadas: no hay nada que acomodar."
 
 #: apps/gui/src/app/pack.rs
-msgid "Arranging stopped unexpectedly: nothing was moved."
-msgstr "El acomodo se detuvo inesperadamente: no se movió nada."
-
-#: apps/gui/src/app/pack.rs
 msgid "Packing into fewest plates… {}%"
 msgstr "Acomodando en menos placas… {}%"
 
@@ -1544,6 +1540,10 @@ msgstr "Rotación Z {}°"
 #: apps/gui/src/app/phone_edit.rs
 msgid "Filling the bed…"
 msgstr "Llenando la cama…"
+
+#: apps/gui/src/app/phone_edit.rs
+msgid "Filling the bed stopped unexpectedly: nothing was added."
+msgstr "El llenado de la cama se detuvo inesperadamente: no se agregó nada."
 
 #: apps/gui/src/app/phone_edit.rs
 msgid "The bed was not filled: the plate changed while arranging."
@@ -1632,10 +1632,6 @@ msgstr "Sus cambios de filamento por altura no se aplican con varios filamentos 
 #: apps/gui/src/app.rs
 msgid "{} color changes, pauses or G-code by height are not printed."
 msgstr "{} cambios de color, pausas o G-code por altura no se imprimen."
-
-#: apps/gui/src/app.rs
-msgid "The arrange stopped: files were opened meanwhile. Press A again to arrange."
-msgstr "El acomodo se detuvo: se abrieron archivos mientras tanto. Apretá A de nuevo para acomodar."
 
 #: apps/gui/src/app.rs
 msgid "All the selected objects are on a locked plate: they cannot be arranged."
@@ -1808,6 +1804,22 @@ msgstr "grietas cerradas: {}"
 #: apps/gui/src/app.rs
 msgid "separated touching parts: {}"
 msgstr "piezas en contacto separadas: {}"
+
+#: apps/gui/src/app.rs
+msgid "The arrange stopped: files were opened meanwhile. Press A again to arrange."
+msgstr "El acomodo se detuvo: se abrieron archivos mientras tanto. Apretá A de nuevo para acomodar."
+
+#: apps/gui/src/app.rs
+msgid "Orienting the plate stopped: files were opened meanwhile. Orient it again."
+msgstr "La orientación de la placa se detuvo: se abrieron archivos mientras tanto. Orientala de nuevo."
+
+#: apps/gui/src/app.rs
+msgid "Orienting stopped unexpectedly: nothing was turned."
+msgstr "La orientación se detuvo inesperadamente: no se giró nada."
+
+#: apps/gui/src/app.rs
+msgid "Arranging stopped unexpectedly: nothing was moved."
+msgstr "El acomodo se detuvo inesperadamente: no se movió nada."
 
 #: apps/gui/src/catalog.rs
 msgid "My printers"

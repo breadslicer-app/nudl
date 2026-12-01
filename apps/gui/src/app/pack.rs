@@ -200,17 +200,20 @@ impl App {
         if self.st.borrow().arrange_run != run {
             return;
         }
-        {
+        let scope = {
             let mut st = self.st.borrow_mut();
             st.arranging = false;
             st.pending = None;
-        }
-        self.st.borrow_mut().pack_cancel = None;
-        self.st.borrow_mut().repack_again = false;
-        self.st.borrow_mut().arrange_scope = None;
+            // New objects it was placing are no longer waiting: the next
+            // load's arrange places only its own.
+            st.arranging_new = None;
+            st.pack_cancel = None;
+            st.repack_again = false;
+            st.arrange_scope.take()
+        };
         self.end_pack_ui();
         self.ui.set_busy(false);
-        self.notify(Level::Error, tr("Arranging stopped unexpectedly: nothing was moved."));
+        self.notify(Level::Error, super::failed_text(scope));
         self.arrange_ended();
     }
 

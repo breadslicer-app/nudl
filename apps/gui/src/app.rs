@@ -1321,10 +1321,10 @@ impl App {
         // would no longer fit the plate).
         let overtaken = {
             let st = self.st.borrow();
-            st.arranging && matches!(st.arrange_scope, Some(ArrangeScope::Plate | ArrangeScope::Selected))
+            if st.arranging { overtaken_text(st.arrange_scope) } else { None }
         };
-        if overtaken {
-            self.notify(Level::Info, tr("The arrange stopped: files were opened meanwhile. Press A again to arrange."));
+        if let Some(text) = overtaken {
+            self.notify(Level::Info, text);
         }
         // Not onto a locked plate (Bambu's arrange leaves it alone).
         let order: Vec<usize> = {
@@ -1506,7 +1506,7 @@ impl App {
                 ArrangeScope::Selected => fill(tr("Arranged {} selected object(s) around the others"), &[&moving]),
                 ArrangeScope::Plate => fill(tr("Arranged {} object(s)"), &[&moving]),
                 ArrangeScope::New if plates_now > plates_before => String::new(),
-                ArrangeScope::New => {
+                ArrangeScope::New | ArrangeScope::Orient => {
                     self.plate_changed();
                     return;
                 }
@@ -4508,6 +4508,29 @@ enum ArrangeScope {
     Selected,
     /// The active plate's objects.
     Plate,
+    /// The active plate's objects turned best side down ("Orient this
+    /// plate").
+    Orient,
+}
+
+/// What to tell when a load overtakes the arrange or orient in flight
+/// (`scope`): one the user asked for no longer applies; new objects' own
+/// go with the load's.
+fn overtaken_text(scope: Option<ArrangeScope>) -> Option<&'static str> {
+    match scope? {
+        ArrangeScope::Plate | ArrangeScope::Selected => Some(tr("The arrange stopped: files were opened meanwhile. Press A again to arrange.")),
+        ArrangeScope::Orient => Some(tr("Orienting the plate stopped: files were opened meanwhile. Orient it again.")),
+        ArrangeScope::New => None,
+    }
+}
+
+/// What to tell when the arrange or orient in flight (`scope`) failed.
+fn failed_text(scope: Option<ArrangeScope>) -> &'static str {
+    if scope == Some(ArrangeScope::Orient) {
+        tr("Orienting stopped unexpectedly: nothing was turned.")
+    } else {
+        tr("Arranging stopped unexpectedly: nothing was moved.")
+    }
 }
 
 /// What a load landing does with a pack in flight.
@@ -4840,6 +4863,19 @@ mod tests {
         assert_eq!(arrange_spacing(&raw), (24.0, 12.0));
         // A fill bed keeps the gap, not the margin.
         assert_eq!(fill_spacing(&raw), (24.0, 0.0));
+    }
+
+    /// A load overtaking a manual arrange or orient says so; one of new
+    /// objects goes on with the load's. A failed orient says what failed.
+    #[test]
+    fn what_a_load_overtakes_is_told() {
+        assert!(overtaken_text(Some(ArrangeScope::Plate)).is_some());
+        assert!(overtaken_text(Some(ArrangeScope::Selected)).is_some());
+        assert!(overtaken_text(Some(ArrangeScope::Orient)).is_some_and(|t| t.starts_with("Orienting")));
+        assert_eq!(overtaken_text(Some(ArrangeScope::New)), None);
+        assert_eq!(overtaken_text(None), None);
+        assert!(failed_text(Some(ArrangeScope::Orient)).starts_with("Orienting"));
+        assert!(failed_text(Some(ArrangeScope::Plate)).starts_with("Arranging"));
     }
 
     /// Files added during a pack join it; a project opened in its place is
