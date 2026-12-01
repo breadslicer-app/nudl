@@ -21,7 +21,10 @@ sigue a `file=`, pregunta "This file is not from a trusted site, do you want to 
   dice qué app recibe los links. Si nudl cambió de carpeta (actualización, reinstalación), al arrancar la clave
   vuelve a apuntar a este exe; si otra app la tomó después, se respeta y la opción queda apagada.
 - `nudl-gui "bambustudio://open?file=…"` (y `bambustudioopen://…`): las reglas de Bambu (`apps/gui/src/link.rs`),
-  pero los sitios de confianza se comparan con el host de la URL, no con el texto entero; solo http(s). La descarga
+  pero los sitios de confianza son nombres de dominio enteros comparados con el host de la URL, no un prefijo ni un
+  pedazo del texto: `makerworld.com`, `makerworld.com.cn`, `bblmw.com` y sus subdominios (`makerworld.evil.example`
+  o `makerworldfree.com` no pasan). Como en Bambu, cualquier bucket de `amazonaws.com` o `aliyuncs.com` es de
+  confianza: quien suba un 3MF a un bucket propio ahí lo baja sin pregunta. Solo http(s). La descarga
   usa el cliente HTTP de la app en un hilo (`link/fetch.rs`: 500 MB como Bambu, tiempos de espera), con progreso y
   Cancelar sobre la vista 3D, en `%LOCALAPPDATA%\nudl\downloads` con el nombre de `&name=`, `Content-Disposition` o
   la URL (limpio); después se abre como Archivo > Abrir, en lugar de la placa. Errores en avisos claros (sin

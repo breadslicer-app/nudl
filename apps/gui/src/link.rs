@@ -7,11 +7,13 @@
 //!   link decoded, then what follows `file=`.
 //! - macOS: `bambustudioopen://<URL-encoded download URL>` (taken too).
 //! - Trusted: MakerWorld's own hosts and the clouds its files sit on
-//!   (`makerworld…`, `public-cdn.bblmw.com`, `amazonaws.com`, `aliyuncs.com`);
-//!   anything else is asked first ("This file is not from a trusted site").
-//!   Bambu tests the start of the whole URL (or a substring for the clouds);
-//!   nudl tests the same names against the URL's host, so `https://evil.example/?x=amazonaws.com`
-//!   or `https://makerworld@evil.example/` are not trusted.
+//!   ([`TRUSTED_DOMAINS`]); anything else is asked first ("This file is not
+//!   from a trusted site"). Bambu tests the start of the whole URL
+//!   (`https://makerworld…`, `https://public-cdn.bblmw.com`) or a substring
+//!   for the clouds; nudl tests whole domain names against the URL's host, so
+//!   `https://evil.example/?x=amazonaws.com`, `https://makerworld@evil.example/`,
+//!   `makerworld.evil.example` and `makerworldfree.com` are not trusted. Any
+//!   bucket on `amazonaws.com` / `aliyuncs.com` is, as in Bambu.
 //! - The download URL may carry `&name=<file name>` (what Bambu saves it as);
 //!   else the server's `Content-Disposition`, else the URL's last path part.
 //!
@@ -205,12 +207,21 @@ pub(crate) fn host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// Bambu's trusted sites, applied to the host: `makerworld…`,
-/// `public-cdn.bblmw.com`, and the `amazonaws.com` / `aliyuncs.com` clouds.
+/// The domains whose hosts (the domain or any subdomain) are downloaded
+/// without asking: MakerWorld's own (`makerworld.com`, `makerworld.com.cn`),
+/// its CDN (`bblmw.com`: `public-cdn.`, `makerworld.`), and, as Bambu, the
+/// clouds its files sit on, where any bucket is trusted.
+pub(crate) const TRUSTED_DOMAINS: &[&str] = &["makerworld.com", "makerworld.com.cn", "bblmw.com", "amazonaws.com", "aliyuncs.com"];
+
+/// Bambu's trusted sites, applied to the URL's host as whole domain names
+/// ([`TRUSTED_DOMAINS`]): Bambu's `starts_with("https://makerworld")` would
+/// trust `makerworld.evil.example` or `makerworldfree.com`.
 pub(crate) fn is_trusted(url: &str) -> bool {
     let Some(host) = host(url) else { return false };
-    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
-    host.starts_with("makerworld") || host == "public-cdn.bblmw.com" || under("amazonaws.com") || under("aliyuncs.com")
+    let host = host.trim_end_matches('.');
+    TRUSTED_DOMAINS
+        .iter()
+        .any(|domain| host == *domain || host.strip_suffix(domain).is_some_and(|sub| sub.ends_with('.')))
 }
 
 /// The name a download is saved under: the link's `&name=`, else the
@@ -342,17 +353,26 @@ mod tests {
             "https://makerworld.com.cn/x.3mf",
             "https://makerworld.bblmw.com/x.3mf",
             "https://public-cdn.bblmw.com/x.3mf",
+            "https://www.makerworld.com/x.3mf",
+            "https://MakerWorld.COM./x.3mf",
             "https://bucket.s3.us-west-2.amazonaws.com/x.3mf",
             "https://bucket.oss-cn-shenzhen.aliyuncs.com/x.3mf",
         ] {
             assert!(is_trusted(url), "{url}");
         }
-        // Bambu's substring test would trust these; the host does not.
+        // Bambu's prefix and substring tests would trust these; whole domain
+        // names on the host do not.
         for url in [
             "https://evil.example/?x=amazonaws.com",
             "https://makerworld@evil.example/x.3mf",
+            "https://makerworld.evil.example/x.3mf",
+            "https://makerworldfree.com/x.3mf",
+            "https://makerworld.com.evil.example/x.3mf",
+            "https://evilmakerworld.com/x.3mf",
             "https://public-cdn.bblmw.com.evil.example/x.3mf",
+            "https://notbblmw.com/x.3mf",
             "https://evilamazonaws.com/x.3mf",
+            "https://amazonaws.com.evil.example/x.3mf",
             "http://127.0.0.1:8000/x.3mf",
             "https://example.com/makerworld/x.3mf",
         ] {
