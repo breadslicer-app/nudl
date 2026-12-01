@@ -47,6 +47,15 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
+/// Lets go of the app once its window has closed, so it ends (its window,
+/// GPU device and swapchain) while the process still runs. Left in [`APP`],
+/// it ended in the thread's destructors inside `ExitProcess`, after DXGI
+/// had begun shutting down: DXGI raised an exception there and the process
+/// exited with a stray code (2170, 122) instead of 0.
+pub(crate) fn release() -> Option<Rc<App>> {
+    APP.with(|a| a.borrow_mut().take())
+}
+
 /// Runs `f` with the app, on the UI thread.
 fn with_app(f: impl FnOnce(&Rc<App>)) {
     APP.with(|a| {

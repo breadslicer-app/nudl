@@ -284,10 +284,13 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
         app.open_many(open, true);
     }
     app.request_render();
-    app.ui().run()?;
-    if !shots && !phone {
+    let ran = app.ui().run();
+    if ran.is_ok() && !shots && !phone {
         let size = app.ui().window().size();
         app.remember_window((size.width, size.height));
     }
+    drop(app::release());
+    drop(app);
+    ran?;
     Ok(())
 }

@@ -15,11 +15,43 @@ fn main() {
     {
         attach_console();
         stay_known_to_the_bridge();
-        if let Err(e) = nudl_gui::run_desktop(std::env::args().skip(1)) {
-            eprintln!("nudl-gui: {e}");
-            std::process::exit(1);
+        let code = match nudl_gui::run_desktop(std::env::args().skip(1)) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("nudl-gui: {e}");
+                1
+            }
+        };
+        end(code);
+    }
+}
+
+/// Ends the process with `code`, all done (the window closed, the app
+/// dropped, what it saves written). On Windows without the UI thread's
+/// thread-local destructors: Slint keeps its backend there, with the wgpu
+/// instance nudl shares with it, and dropped inside `ExitProcess` (after
+/// DXGI has begun shutting down) its DX12 surface made DXGI raise an
+/// exception: the process exited with a stray code (2170, 122), not 0.
+/// Other threads end as `ExitProcess` would end them.
+#[cfg(not(target_os = "android"))]
+fn end(code: u32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(windows)]
+    {
+        // Safe: plain Win32 calls on this process; TerminateProcess on the
+        // current process does not return.
+        #[allow(unsafe_code)]
+        unsafe {
+            unsafe extern "system" {
+                fn GetCurrentProcess() -> isize;
+                fn TerminateProcess(process: isize, code: u32) -> i32;
+            }
+            TerminateProcess(GetCurrentProcess(), code);
         }
     }
+    std::process::exit(i32::try_from(code).unwrap_or(1))
 }
 
 /// The bridge lists who is connected (its tray panel's "Conectados
