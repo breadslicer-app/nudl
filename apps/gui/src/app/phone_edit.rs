@@ -594,6 +594,17 @@ impl App {
                 let cam = self.camera.borrow();
                 let phone = self.ui.get_phone();
                 let by_plate = st.by_plate(false);
+                // Every plate's floor on screen: a plate's tools go where
+                // they cover none.
+                let floors: Vec<Vec<(f32, f32)>> = (0..count)
+                    .map(|q| {
+                        let (lo, hi) = layout.rect(q);
+                        [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]
+                            .iter()
+                            .filter_map(|c| pick::project(&cam, Vec3::new(c[0] as f32, c[1] as f32, 0.0), w, h))
+                            .collect()
+                    })
+                    .collect();
                 let mut labels: Vec<crate::PlateLabel> = (0..count)
                     .filter_map(|p| {
                         let (lo, hi) = layout.rect(p);
@@ -607,13 +618,9 @@ impl App {
                         // they never cover what stands on it, when the plate
                         // is big enough on screen for them (desktop).
                         let corner = pick::project(&cam, Vec3::new(hi[0] as f32, hi[1] as f32, 0.0), w, h);
-                        let outline: Vec<(f32, f32)> = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]
-                            .iter()
-                            .filter_map(|c| pick::project(&cam, Vec3::new(c[0] as f32, c[1] as f32, 0.0), w, h))
-                            .collect();
-                        let tx = corner.map(|c| right_of(&outline, c.1, c.1 + TOOLS_HEIGHT).unwrap_or(c.0).max(c.0));
-                        let tools = !phone && room >= TOOLS_MIN_EDGE && corner.is_some_and(|c| c.1 + TOOLS_HEIGHT < h) && tx.is_some_and(|x| x + 30.0 < w);
-                        let (tx, ty) = (tx.unwrap_or(0.0), corner.map_or(0.0, |c| c.1));
+                        let spot = corner.and_then(|c| tools_spot(&floors, p, c, [w, h]));
+                        let tools = !phone && room >= TOOLS_MIN_EDGE && spot.is_some();
+                        let (tx, ty) = spot.unwrap_or((0.0, 0.0));
                         let info = &st.plates.list[p];
                         Some(crate::PlateLabel {
                             x,
@@ -739,6 +746,50 @@ mod label_tests {
 
 /// How tall the column of a plate's tools is on screen (four buttons), px.
 const TOOLS_HEIGHT: f32 = 100.0;
+/// How wide it is, px (a button and the gap before it).
+const TOOLS_WIDTH: f32 = 32.0;
+
+/// Where plate `p`'s tools column goes (its left x, less the 6 px the view
+/// adds, and its top), its top at the plate's back right `corner`: right
+/// of the plate, else left of it, wherever it covers no plate's floor
+/// (`floors`, every plate's outline on screen: in perspective the next
+/// plate's lies right beside); `None` where neither is clear or on screen.
+fn tools_spot(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: [f32; 2]) -> Option<(f32, f32)> {
+    let own = floors.get(p)?;
+    let (y0, y1) = (corner.1, corner.1 + TOOLS_HEIGHT);
+    if y1 >= screen[1] {
+        return None;
+    }
+    let right = right_of(own, y0, y1).unwrap_or(corner.0).max(corner.0);
+    let left = left_of(own, y0, y1).map(|x| x - TOOLS_WIDTH - 12.0);
+    [Some(right), left].into_iter().flatten().find(|&x| {
+        let rect = [(x + 6.0, y0), (x + TOOLS_WIDTH, y0), (x + TOOLS_WIDTH, y1), (x + 6.0, y1)];
+        x >= 0.0 && x + TOOLS_WIDTH < screen[0] && floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f))
+    }).map(|x| (x, y0))
+}
+
+/// The leftmost x of polygon `outline` between heights `y0` and `y1`.
+fn left_of(outline: &[(f32, f32)], y0: f32, y1: f32) -> Option<f32> {
+    let flipped: Vec<(f32, f32)> = outline.iter().map(|&(x, y)| (-x, y)).collect();
+    right_of(&flipped, y0, y1).map(|x| -x)
+}
+
+/// Whether two convex polygons overlap (no axis of their edges separates
+/// them).
+fn convex_overlap(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
+    let separated = |p: &[(f32, f32)], q: &[(f32, f32)]| {
+        (0..p.len()).any(|k| {
+            let (u, v) = (p[k], p[(k + 1) % p.len()]);
+            let axis = (v.1 - u.1, u.0 - v.0);
+            let span = |s: &[(f32, f32)]| {
+                s.iter().map(|&(x, y)| x * axis.0 + y * axis.1).fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)))
+            };
+            let ((a0, a1), (b0, b1)) = (span(p), span(q));
+            a1 <= b0 || b1 <= a0
+        })
+    };
+    !separated(a, b) && !separated(b, a)
+}
 
 /// The rightmost x of polygon `outline` (screen points, in order) between
 /// heights `y0` and `y1`; `None` when it lies wholly above or below.
@@ -762,7 +813,27 @@ fn right_of(outline: &[(f32, f32)], y0: f32, y1: f32) -> Option<f32> {
 
 #[cfg(test)]
 mod tools_tests {
-    use super::right_of;
+    use super::{convex_overlap, right_of, tools_spot};
+
+    /// In perspective plate 2 lies right beside plate 1: plate 1's tools go
+    /// where they cover neither (here, left of it).
+    #[test]
+    fn the_tools_never_cover_another_plates_floor() {
+        // Plate 1 and plate 2 just right of it, slanted as the view shows.
+        let p1 = vec![(100.0, 300.0), (300.0, 290.0), (340.0, 420.0), (120.0, 440.0)];
+        let p2 = vec![(310.0, 288.0), (500.0, 280.0), (540.0, 410.0), (345.0, 418.0)];
+        let floors = vec![p1.clone(), p2.clone()];
+        let (x, y) = tools_spot(&floors, 0, (300.0, 290.0), [800.0, 600.0]).expect("a clear spot");
+        let rect = [(x + 6.0, y), (x + 32.0, y), (x + 32.0, y + 100.0), (x + 6.0, y + 100.0)];
+        assert!(!convex_overlap(&rect, &p1) && !convex_overlap(&rect, &p2), "{x}");
+        assert!(x < 100.0, "left of plate 1: {x}");
+        // Alone, it sits right of the plate.
+        let (x, _) = tools_spot(&floors[..1], 0, (300.0, 290.0), [800.0, 600.0]).unwrap();
+        assert!(x >= 300.0);
+        // Nowhere clear: no tools.
+        let wide = vec![(0.0, 280.0), (800.0, 280.0), (800.0, 450.0), (0.0, 450.0)];
+        assert_eq!(tools_spot(&[p1, wide], 0, (300.0, 290.0), [800.0, 600.0]), None);
+    }
 
     /// A plate seen from the front right: its right edge leans out as it
     /// comes down. The tools go right of it all the way down.
