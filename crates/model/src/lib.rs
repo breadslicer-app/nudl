@@ -32,6 +32,7 @@ mod project;
 mod repair;
 mod vec3;
 pub mod volumes;
+mod zip_read;
 
 #[cfg(test)]
 mod tests;
@@ -94,15 +95,11 @@ pub fn is_project_file(path: &Path) -> bool {
 /// (`nudl_profile::unsupported`).
 #[must_use]
 pub fn brim_ear_objects(path: &Path) -> Vec<usize> {
-    use std::io::Read as _;
-    let mut text = String::new();
-    let read = std::fs::File::open(path)
+    let text = std::fs::File::open(path)
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
-        .and_then(|mut z| z.by_name("Metadata/brim_ear_points.txt").ok().and_then(|mut f| f.read_to_string(&mut text).ok()));
-    if read.is_none() {
-        return Vec::new();
-    }
+        .and_then(|mut z| zip_read::text(&mut z, "Metadata/brim_ear_points.txt", zip_read::MAX_TEXT));
+    let Some(text) = text else { return Vec::new() };
     // `object_id=N|x y z r [volume] ...` per object, after a version line.
     text.lines()
         .filter_map(|l| {

@@ -11,7 +11,6 @@
 //! (`key`, text value); the slicer applies only the region options.
 
 use std::collections::HashMap;
-use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -126,20 +125,13 @@ fn unescape(text: &str) -> String {
 pub fn read_3mf_settings(path: &Path) -> Option<Vec<ObjectSettings>> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
-    let mut text = String::new();
-    zip.by_name("Metadata/model_settings.config").ok()?.read_to_string(&mut text).ok()?;
+    let text = crate::zip_read::text(&mut zip, "Metadata/model_settings.config", crate::zip_read::MAX_TEXT)?;
     let mut by_id = parse_settings(&text);
-    let mut model = String::new();
-    zip.by_name("3D/3dmodel.model").ok()?.read_to_string(&mut model).ok()?;
+    let model = crate::zip_read::text(&mut zip, "3D/3dmodel.model", crate::zip_read::MAX_MODEL)?;
     let (resources, build) = model_objects(&model);
     // Layer ranges are keyed by the 1-based index of the object among the
     // model's objects (`bbs_3mf.cpp`: `m_layer_config_ranges.find(index + 1)`).
-    let mut ranges_text = String::new();
-    if zip
-        .by_name("Metadata/layer_config_ranges.xml")
-        .ok()
-        .is_some_and(|mut f| f.read_to_string(&mut ranges_text).is_ok())
-    {
+    if let Some(ranges_text) = crate::zip_read::text(&mut zip, "Metadata/layer_config_ranges.xml", crate::zip_read::MAX_TEXT) {
         for (index, ranges) in parse_layer_ranges(&ranges_text) {
             if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
                 by_id.entry(id.clone()).or_default().layer_ranges = ranges;

@@ -7,7 +7,6 @@
 //! slot or a different filament.
 
 use std::collections::HashMap;
-use std::io::Read as _;
 use std::path::Path;
 
 use quick_xml::events::Event;
@@ -43,11 +42,9 @@ fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
 pub fn read_3mf_filaments(path: &Path) -> Option<Vec<ObjectFilaments>> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
-    let mut text = String::new();
-    zip.by_name("Metadata/model_settings.config").ok()?.read_to_string(&mut text).ok()?;
+    let text = crate::zip_read::text(&mut zip, "Metadata/model_settings.config", crate::zip_read::MAX_TEXT)?;
     let by_id = parse_settings(&text);
-    let mut model = String::new();
-    zip.by_name("3D/3dmodel.model").ok()?.read_to_string(&mut model).ok()?;
+    let model = crate::zip_read::text(&mut zip, "3D/3dmodel.model", crate::zip_read::MAX_MODEL)?;
     let order = build_items(&model);
     Some(order.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect())
 }
@@ -147,13 +144,7 @@ pub fn read_3mf_colours(path: &Path) -> ColourInfo {
     let mut out = ColourInfo::default();
     let Ok(file) = std::fs::File::open(path) else { return out };
     let Ok(mut zip) = zip::ZipArchive::new(file) else { return out };
-    let mut text = String::new();
-    if zip
-        .by_name("Metadata/custom_gcode_per_layer.xml")
-        .ok()
-        .and_then(|mut f| f.read_to_string(&mut text).ok())
-        .is_some()
-    {
+    if let Some(text) = crate::zip_read::text(&mut zip, "Metadata/custom_gcode_per_layer.xml", crate::zip_read::MAX_TEXT) {
         parse_custom_gcodes(&text, &mut out);
     }
     // Painted triangles carry `paint_color` (Bambu's MMU segmentation).
@@ -163,9 +154,8 @@ pub fn read_3mf_colours(path: &Path) -> ColourInfo {
         .map(str::to_owned)
         .collect();
     for name in models {
-        let mut body = Vec::new();
-        if zip.by_name(&name).ok().and_then(|mut f| f.read_to_end(&mut body).ok()).is_some()
-            && body.windows(b"paint_color=".len()).any(|w| w == b"paint_color=")
+        if crate::zip_read::bytes(&mut zip, &name, crate::zip_read::MAX_MODEL)
+            .is_some_and(|body| body.windows(b"paint_color=".len()).any(|w| w == b"paint_color="))
         {
             out.painted = true;
             break;

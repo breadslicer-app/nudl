@@ -23,7 +23,6 @@
 //! The plates' names and settings are `Metadata/model_settings.config`'s
 //! `<plate>` blocks ([`read_plates`], [`plates_config`]).
 
-use std::io::Read as _;
 use std::path::Path;
 
 use quick_xml::events::Event;
@@ -351,10 +350,9 @@ pub struct FilePlates {
 pub fn read_plates(path: &Path) -> Option<FilePlates> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
-    let mut read = |name: &str| -> Option<String> {
-        let mut s = String::new();
-        zip.by_name(name).ok()?.read_to_string(&mut s).ok()?;
-        Some(s)
+    let mut read = |name: &str| {
+        let max = if name.ends_with(".model") { crate::zip_read::MAX_MODEL } else { crate::zip_read::MAX_TEXT };
+        crate::zip_read::text(&mut zip, name, max)
     };
     let config = read("Metadata/model_settings.config")?;
     let parsed = parse_plates(&config);
