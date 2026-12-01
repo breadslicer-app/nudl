@@ -9,7 +9,7 @@
 //! the plate's block, `model_settings.config` still lists every plate but
 //! only this one with its G-code.
 
-use std::io::{Cursor, Read as _, Write as _};
+use std::io::{Cursor, Write as _};
 
 /// The plates a package holds (`Metadata/plate_<n>.gcode`), in order.
 #[must_use]
@@ -53,6 +53,9 @@ pub fn single_plate(package: &[u8], plate: u32) -> Result<Vec<u8>, String> {
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::with_capacity(package.len())));
     let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let names: Vec<String> = src.file_names().map(str::to_owned).collect();
+    // The entries rewritten are read within nudl-zip's limits (they can
+    // inflate far past what they declare); the rest is copied raw.
+    let mut budget = nudl_zip::Budget::default();
     for name in names {
         if entry_plate(&name).is_some_and(|n| n != plate) {
             continue;
@@ -64,15 +67,16 @@ pub fn single_plate(package: &[u8], plate: u32) -> Result<Vec<u8>, String> {
             "Metadata/model_settings.config" => Some(model_settings),
             _ => None,
         };
-        let f = src.by_name(&name).map_err(|e| e.to_string())?;
         match rewrite {
             Some(edit) => {
-                let mut text = String::new();
-                { f }.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                let text = nudl_zip::text(&mut src, &name, nudl_zip::MAX_TEXT, &mut budget).map_err(|e| e.to_string())?;
                 out.start_file(name.as_str(), deflate).map_err(|e| e.to_string())?;
                 out.write_all(edit(&text, plate).as_bytes()).map_err(|e| e.to_string())?;
             }
-            None => out.raw_copy_file(f).map_err(|e| e.to_string())?,
+            None => {
+                let f = src.by_name(&name).map_err(|e| e.to_string())?;
+                out.raw_copy_file(f).map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
@@ -224,9 +228,26 @@ mod tests {
 
     fn read(bytes: &[u8], name: &str) -> Option<String> {
         let mut z = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-        let mut s = String::new();
-        z.by_name(name).ok()?.read_to_string(&mut s).ok()?;
-        Some(s)
+        nudl_zip::text(&mut z, name, nudl_zip::MAX_TEXT, &mut nudl_zip::Budget::default()).ok()
+    }
+
+    #[test]
+    fn a_rewritten_entry_past_the_limit_is_refused() {
+        // Two plates, model_settings.config 70 MB of spaces (deflated to kilobytes).
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in [
+            ("Metadata/plate_1.gcode", "G28".to_owned()),
+            ("Metadata/plate_2.gcode", "G28".to_owned()),
+            ("Metadata/model_settings.config", " ".repeat(70 << 20)),
+        ] {
+            w.start_file(name, deflate).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        let p = w.finish().unwrap().into_inner();
+        assert!(p.len() < 1 << 20);
+        let refused = single_plate(&p, 2).unwrap_err();
+        assert!(refused.contains("model_settings.config") && refused.contains("more than"), "{refused}");
     }
 
     #[test]

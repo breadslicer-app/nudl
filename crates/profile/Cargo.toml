@@ -12,4 +12,5 @@ workspace = true
 [dependencies]
 flate2.workspace = true
 serde_json.workspace = true
+nudl-zip.workspace = true
 zip.workspace = true

@@ -26,6 +26,7 @@ ring = { version = "0.17", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 # A plate out of a package of several (`plate.rs`, the client side).
+nudl-zip.workspace = true
 zip.workspace = true
 # The remote transport (#21): QUIC with NAT traversal and relays, keys as identities.
 iroh = { version = "1.5", default-features = false, features = ["tls-ring", "portmapper"], optional = true }

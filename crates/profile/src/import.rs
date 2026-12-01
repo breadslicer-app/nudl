@@ -13,7 +13,7 @@
 //! again replaces it. A preset named as a system profile, or inheriting a
 //! profile that is not a system one, is skipped (Bambu Studio's rules too).
 
-use std::io::{Cursor, Read as _};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -104,20 +104,27 @@ pub fn import_bytes(label: &str, bytes: &[u8], into: &Path, vendor: &VendorDir) 
             report.skipped.push((label.to_owned(), Skip::NotAPreset));
             return report;
         };
+        // Within nudl-zip's limits: a preset is kilobytes, and a bundle's
+        // entries can inflate far past what they declare.
+        let mut budget = nudl_zip::Budget::default();
         for i in 0..zip.len() {
-            let Ok(mut entry) = zip.by_index(i) else { continue };
+            let Ok(entry) = zip.by_index(i) else { continue };
             let path = entry.name().to_owned();
-            if entry.is_dir() || path.rsplit('/').next() == Some(BUNDLE_STRUCTURE) {
+            if entry.is_dir() || path.rsplit('/').next() == Some(BUNDLE_STRUCTURE) || !path.to_ascii_lowercase().ends_with(".json") {
                 continue;
             }
-            let mut text = Vec::new();
-            if entry.read_to_end(&mut text).is_err() {
-                report.skipped.push((path, Skip::Io("cannot unpack".into())));
-                continue;
-            }
-            if !path.to_ascii_lowercase().ends_with(".json") {
-                continue;
-            }
+            let declared = entry.size();
+            let text = match nudl_zip::read(entry, &path, declared, nudl_zip::MAX_TEXT, &mut budget) {
+                Ok(text) => text,
+                Err(nudl_zip::Error::TooBig(..)) => {
+                    report.skipped.push((path, Skip::Io("too big to unpack".into())));
+                    continue;
+                }
+                Err(_) => {
+                    report.skipped.push((path, Skip::Io("cannot unpack".into())));
+                    continue;
+                }
+            };
             import_one(&path, &text, into, vendor, &mut report);
         }
     } else {
@@ -320,6 +327,20 @@ mod tests {
         assert_eq!(m.str("printer_model"), Some("Bambu Lab A1 mini"));
         let f = vendor.flatten(Kind::Filament, "Mi PLA @A1M").unwrap();
         assert_eq!(f.str("nozzle_temperature"), Some("215"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_bundle_entry_past_the_limit_is_not_unpacked() {
+        let dir = temp("big");
+        let vendor = VendorDir::bundled().with_imported(dir.clone());
+        // 70 MB of spaces (deflated to kilobytes) beside a real preset.
+        let big = " ".repeat(70 << 20);
+        let bytes = zip_of(&[("process/huge.json", big), ("process/mi.json", process("Mi big test", "0.20mm Standard @BBL A1M"))]);
+        assert!(bytes.len() < 1 << 20);
+        let r = import_bytes("bundle.zip", &bytes, &dir, &vendor);
+        assert_eq!(r.imported, [(Kind::Process, "Mi big test".to_owned())]);
+        assert!(r.skipped.iter().any(|(p, s)| p == "process/huge.json" && matches!(s, Skip::Io(why) if why.contains("too big"))), "{r:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2 = "0.6"
+nudl-zip.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

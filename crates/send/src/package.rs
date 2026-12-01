@@ -1,7 +1,7 @@
 //! What the printer needs to know about a `.gcode.3mf`: which plate to
 //! print and on which bed.
 
-use std::io::{Cursor, Read as _};
+use std::io::Cursor;
 
 use crate::Error;
 
@@ -82,12 +82,10 @@ pub fn plate_info_of(package: &[u8], plate: Option<u32>) -> Result<PlateInfo, Er
     };
     let mut zip =
         zip::ZipArchive::new(Cursor::new(package)).map_err(|e| Error::Package(format!("not a 3MF package: {e}")))?;
-    let mut read = |name: &str| -> Option<String> {
-        let mut f = zip.by_name(name).ok()?;
-        let mut s = String::new();
-        f.read_to_string(&mut s).ok()?;
-        Some(s)
-    };
+    // Within nudl-zip's limits (a package's entries can inflate far past
+    // what they declare); these are small JSON and config entries.
+    let mut budget = nudl_zip::Budget::default();
+    let mut read = |name: &str| nudl_zip::text(&mut zip, name, nudl_zip::MAX_TEXT, &mut budget).ok();
     let json = read(&format!("Metadata/plate_{plate}.json")).and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
     let filament_ids = json
         .as_ref()
@@ -143,6 +141,18 @@ mod tests {
         assert_eq!(info.ams_mapping(), [0]);
         assert_eq!(info.gcode_md5.as_deref(), Some("ABC"));
         assert_eq!(info.printer_model, None);
+    }
+
+    #[test]
+    fn a_plate_json_past_the_limit_is_not_read() {
+        // 70 MB of spaces (deflated to kilobytes): not read, so the plate's
+        // defaults stand in, as for a missing json.
+        let big = format!("{{\"bed_type\":\"cool_plate\"{}}}", " ".repeat(70 << 20));
+        let p = package(&[("Metadata/plate_1.gcode", "G28"), ("Metadata/plate_1.json", &big)]);
+        assert!(p.len() < 1 << 20);
+        let info = plate_info(&p).unwrap();
+        assert_eq!(info.plate, 1);
+        assert_ne!(info.bed_type, "cool_plate");
     }
 
     /// A1 G-code is not sent to an A1 mini (nor the other way round); an

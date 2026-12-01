@@ -4595,6 +4595,7 @@ dependencies = [
  "iroh",
  "nudl-check",
  "nudl-send",
+ "nudl-zip",
  "png",
  "qrcodegen",
  "rcgen",
@@ -4753,6 +4754,7 @@ name = "nudl-profile"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "nudl-zip",
  "serde_json",
  "zip",
 ]
@@ -4763,6 +4765,7 @@ version = "0.1.0"
 dependencies = [
  "md-5",
  "nudl-profile",
+ "nudl-zip",
  "rcgen",
  "rustls",
  "rustls-webpki",
