@@ -7,7 +7,8 @@
   /html/<x.3mf>  a login page in place of the file
 
 python -I scripts/link_server.py <folder> <port>, then
-nudl-gui --screenshot <dir> --only link --link-answer yes "bambustudio://open?file=http%3A%2F%2F127.0.0.1%3A<port>%2Fm%2F<file>"
+nudl-gui --screenshot <dir> --only link --link-answer yes --link "bambustudio://open?file=http%3A%2F%2F127.0.0.1%3A<port>%2Fm%2F<file>"
+(a bare link must come alone: the test options go with --link in a screenshot run)
 """
 import http.server
 import os
