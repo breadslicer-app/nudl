@@ -16,7 +16,10 @@
 //! A mesh with no error Bambu sees ([`has_visible_errors`]) but that nudl's
 //! slicer still refuses (solids touching along edges it cannot separate on
 //! its own) is only prepared: nudl's quick repair, no Caliper, and nothing
-//! told ([`Repaired::quiet`]). Bambu Studio reports such files as sound.
+//! told ([`Repaired::quiet`]), when that loses nothing (no paint or
+//! filament hangs on faces it changes) and the mesh then slices. Otherwise
+//! it takes the usual way, and is told. Bambu Studio reports such files as
+//! sound.
 
 use sc_mesh_core::IndexedMesh;
 use sc_mesh_core::indexed_mesh::repair::repaired_copy;
@@ -132,12 +135,27 @@ impl std::fmt::Display for Repaired {
 /// `None` (and `mesh` as it was) for a sound mesh, an empty one, or one the
 /// repair cannot change.
 pub fn repair_for_slicing(mesh: &mut IndexedMesh) -> Option<Repaired> {
+    repair_for_slicing_keyed(mesh, false)
+}
+
+/// [`repair_for_slicing`] for a mesh whose faces carry data (`keyed`:
+/// painted supports, per-face filaments): a repair that changes its faces
+/// drops that, so it is never quiet.
+pub fn repair_for_slicing_keyed(mesh: &mut IndexedMesh, keyed: bool) -> Option<Repaired> {
     if mesh.faces().is_empty() || mesh.is_sliceable() {
         return None;
     }
     if !has_visible_errors(mesh) {
-        // Sound to Bambu: readied for the slicer, quickly and quietly.
-        return repair_here(mesh).map(|r| Repaired { quiet: true, ..r });
+        // Sound to Bambu: readied for the slicer, quickly and quietly, when
+        // that loses nothing and the mesh then slices.
+        let mut copy = mesh.clone();
+        if let Some(r) = repair_here(&mut copy)
+            && copy.is_sliceable()
+            && !(keyed && r.rebuilt)
+        {
+            *mesh = copy;
+            return Some(Repaired { quiet: true, ..r });
+        }
     }
     #[cfg(not(target_os = "android"))]
     if let Some(caliper) = crate::caliper::lookup()
@@ -152,8 +170,10 @@ pub fn repair_for_slicing(mesh: &mut IndexedMesh) -> Option<Repaired> {
 /// counts as errors: a vertex out of range or not a number, a degenerate
 /// face, an open edge, a face winding against its neighbour, or an edge of
 /// an odd number of faces (a face stored twice). An edge where 4, 6, ...
-/// faces meet (solids touching along it, as models exported in parts often
-/// have) is none: Bambu slices such a mesh as it is and reports 0 errors.
+/// faces meet, half of them walking it each way (solids touching along it,
+/// as models exported in parts often have), is none: Bambu slices such a
+/// mesh as it is and reports 0 errors. Faces that walk such an edge more one
+/// way than the other wind against each other: an error.
 #[must_use]
 pub fn has_visible_errors(mesh: &IndexedMesh) -> bool {
     if mesh.validate_vertices().is_err() {
@@ -162,9 +182,25 @@ pub fn has_visible_errors(mesh: &IndexedMesh) -> bool {
     let Ok(faces) = mesh.validated_faces() else { return true };
     match faces.validate_edge_manifold() {
         Ok(()) => false,
-        Err(errors) => errors
-            .iter()
-            .any(|e| !matches!(e, MeshEdgeManifoldError::NonManifoldEdge { face_indices, .. } if face_indices.len() % 2 == 0)),
+        Err(errors) => errors.iter().any(|e| match e {
+            MeshEdgeManifoldError::NonManifoldEdge { edge, face_indices } if face_indices.len() % 2 == 0 => {
+                let (u, v) = (usize::from(edge.0), usize::from(edge.1));
+                let mut ways = 0i64;
+                for &f in face_indices {
+                    let c = mesh.faces()[usize::from(f)].vertices.map(usize::from);
+                    for k in 0..3 {
+                        let (a, b) = (c[k], c[(k + 1) % 3]);
+                        if (a, b) == (u, v) {
+                            ways += 1;
+                        } else if (a, b) == (v, u) {
+                            ways -= 1;
+                        }
+                    }
+                }
+                ways != 0
+            }
+            _ => true,
+        }),
     }
 }
 

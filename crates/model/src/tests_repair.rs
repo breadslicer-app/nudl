@@ -193,3 +193,31 @@ fn a_mesh_sound_to_bambu_is_readied_quietly() {
     }
     assert!(!has_visible_errors(&indexed(&faces(Defect::None))));
 }
+
+/// Four faces on an edge, three walking it one way: they wind against each
+/// other, which Bambu counts (an even count alone is not sound).
+#[test]
+fn an_even_edge_whose_faces_walk_it_unevenly_is_an_error() {
+    let mut f = cube_faces();
+    let extra = f[3];
+    f.push(extra);
+    f.push(extra);
+    assert!(has_visible_errors(&indexed(&f)));
+}
+
+/// A quiet repair loses nothing: on a mesh whose faces carry paint, one
+/// that changes its faces takes the usual way and is told.
+#[test]
+fn a_repair_that_would_drop_paint_is_never_quiet() {
+    let mut f = cube_faces();
+    let extra = f[3];
+    f.push(extra);
+    f.push([extra[0], extra[2], extra[1]]);
+    let mut plain = indexed(&f);
+    let quiet = repair_for_slicing(&mut plain).expect("readied");
+    assert!(quiet.quiet && quiet.rebuilt);
+    let mut painted = indexed(&f);
+    let told = repair_for_slicing_keyed(&mut painted, true).expect("repaired");
+    assert!(!told.quiet, "{told:?}");
+    assert!(painted.is_sliceable());
+}

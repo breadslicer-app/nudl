@@ -49,7 +49,7 @@ pub use pack::{PackOutcome, PackSettings, Packed, pack, variant_count};
 pub use project::{
     ProjectMeta, SaveError, project_scene, save_project, save_project_meta, save_project_plates, write_project, write_project_meta, write_project_plates,
 };
-pub use repair::{Repaired, has_visible_errors, repair_for_slicing, repair_note};
+pub use repair::{Repaired, has_visible_errors, repair_for_slicing, repair_for_slicing_keyed, repair_note};
 
 /// Lets the repair on opening hand broken meshes to Caliper when it is
 /// installed (see [`caliper`]); off by default. Android has no Caliper.
@@ -258,8 +258,11 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     let mut ranges = Vec::new();
     // What the repair on opening changed, per object.
     let mut repaired: Vec<Option<Repaired>> = vec![None; groups.len()];
+    // Painted supports hang on the faces: a repair that changes them is
+    // never quiet.
+    let keyed = !paint.is_empty();
     let mut repair = |object: usize, m: &mut IndexedMesh| {
-        if let Some(r) = repair_for_slicing(m) {
+        if let Some(r) = repair_for_slicing_keyed(m, keyed) {
             match &mut repaired[object] {
                 Some(all) => all.add(&r),
                 none => *none = Some(r),

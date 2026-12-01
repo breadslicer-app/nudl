@@ -144,7 +144,7 @@ pub fn read_bread(bytes: &[u8], stem: &str, center: [f64; 2]) -> Result<BreadLoa
         };
         tilted |= is_tilted(&inst.world);
         let mut baked = bake(mesh, &inst.world);
-        let repaired = crate::repair_for_slicing(&mut baked);
+        let repaired = crate::repair_for_slicing_keyed(&mut baked, !paint.is_empty());
         let (lo, hi) = crate::bounds(&baked);
         let at = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0];
         let name = inst
