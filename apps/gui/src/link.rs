@@ -342,6 +342,23 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
     cleaned
 }
 
+/// The most a downloaded 3MF's entries may unpack to, as their sizes are
+/// declared: the mesh reader's own ceiling for a whole package (4 GiB).
+/// MakerWorld's biggest projects (500 MB packed, models deflating ~3-5x)
+/// stay under it; a zip bomb does not.
+pub(crate) const MAX_UNPACKED: u64 = 4 << 30;
+
+/// What the entries of the ZIP at `path` declare they unpack to; `None`
+/// when it is not a ZIP.
+pub(crate) fn unpacked_size(path: &std::path::Path) -> Option<u64> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        total = total.saturating_add(zip.by_index_raw(i).ok()?.size());
+    }
+    Some(total)
+}
+
 /// Whether downloaded bytes start as a model nudl opens: a 3MF is a ZIP;
 /// an STL, OBJ or `.bread` is taken as it is (the loader says if it is not).
 pub(crate) fn looks_like(name: &str, head: &[u8]) -> bool {

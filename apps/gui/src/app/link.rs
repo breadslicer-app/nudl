@@ -232,6 +232,10 @@ fn failure(fail: &Fail) -> (String, Vec<String>) {
         Fail::Status(code) => (fill(tr("Could not download the model: the site answered {}."), &[code]), again()),
         Fail::TooBig => (fill(tr("Could not download the model: it is bigger than {} MB."), &[&(link::MAX_BYTES / 1_048_576)]), Vec::new()),
         Fail::NotModel => (tr("Could not download the model: what came is not a model.").to_owned(), again()),
+        Fail::TooBigUnpacked(bytes) => (
+            fill(tr("Not opened: the 3MF unpacks to {} GB, more than nudl opens ({} GB)."), &[&(bytes >> 30), &(link::MAX_UNPACKED >> 30)]),
+            Vec::new(),
+        ),
         Fail::Disk(why) => (fill(tr("Could not save the downloaded model: {}"), &[why]), Vec::new()),
         Fail::Cancelled => (String::new(), Vec::new()),
         Fail::Redirected(to) => (fill(tr("Not downloaded: the site sent it on to {}, a site nudl does not trust."), &[to]), again()),

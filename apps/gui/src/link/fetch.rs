@@ -82,6 +82,9 @@ pub(crate) enum Fail {
     TooBig,
     /// What came is not a model (a web page, an empty file).
     NotModel,
+    /// A 3MF whose entries unpack to more than [`super::MAX_UNPACKED`]: the
+    /// bytes they declare.
+    TooBigUnpacked(u64),
     /// It could not be written: why.
     Disk(String),
     /// Cancel was pressed.
@@ -222,6 +225,16 @@ pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<Path
             return Err(Fail::NotModel);
         }
         file.flush().map_err(|e| Fail::Disk(e.to_string()))?;
+        drop(file);
+        // A 3MF is opened only if what it unpacks to is sane (a zip bomb is
+        // small to download); the readers stop at their own limits too.
+        if name.to_ascii_lowercase().ends_with(".3mf") {
+            match super::unpacked_size(&part) {
+                None => return Err(Fail::NotModel),
+                Some(n) if n > super::MAX_UNPACKED => return Err(Fail::TooBigUnpacked(n)),
+                Some(_) => {}
+            }
+        }
         Ok(())
     })();
     match outcome {
@@ -292,6 +305,42 @@ mod tests {
         format!("http://127.0.0.1:{port}")
     }
 
+    /// A ZIP of `entries` (name, bytes), deflated.
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            w.start_file(*name, options).unwrap();
+            w.write_all(body).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    fn tiny_3mf() -> Vec<u8> {
+        zip_of(&[("3D/3dmodel.model", b"<model/>")])
+    }
+
+    #[test]
+    fn a_zip_bomb_is_not_kept() {
+        // Two entries whose central directory says 3 GiB each (6 GiB in all).
+        let mut bomb = zip_of(&[("3D/3dmodel.model", b"<model/>"), ("3D/Objects/a.model", b"<model/>")]);
+        let mut at = 0;
+        while let Some(pos) = bomb[at..].windows(4).position(|w| w == b"PK\x01\x02") {
+            let pos = at + pos;
+            bomb[pos + 24..pos + 28].copy_from_slice(&(3u32 << 30).to_le_bytes());
+            at = pos + 4;
+        }
+        let base = serve(ok(&bomb, ""), bomb);
+        let dir = tmp("bomb");
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::TooBigUnpacked(6 << 30)));
+        assert!(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) == 0);
+        // A real one of 6 MB unpacked (zeros: a few KB packed) is fine.
+        let real = zip_of(&[("3D/3dmodel.model", &vec![0u8; 6 << 20])]);
+        let base = serve(ok(&real, ""), real);
+        assert!(fetch(&link(format!("{base}/b.3mf"), None), &dir, &Progress::default()).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn moved(to: &str) -> (String, Vec<u8>) {
         (format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new())
     }
@@ -299,7 +348,7 @@ mod tests {
     #[test]
     fn redirects_are_checked_hop_by_hop() {
         // On the accepted host: followed.
-        let body = b"PK\x03\x04 moved".to_vec();
+        let body = tiny_3mf();
         let base = serve_all(vec![moved("/second"), moved("third.3mf"), (ok(&body, ""), body.clone())]);
         let dir = tmp("hops");
         let path = fetch(&link(format!("{base}/first.3mf"), None), &dir, &Progress::default()).unwrap();
@@ -353,7 +402,7 @@ mod tests {
     #[test]
     fn a_late_download_is_deleted() {
         let dir = tmp("late");
-        let body = b"PK\x03\x04".to_vec();
+        let body = tiny_3mf();
         let base = serve(ok(&body, ""), body);
         let path = fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()).unwrap();
         assert!(path.exists());
@@ -396,7 +445,7 @@ mod tests {
 
     #[test]
     fn downloads_under_the_servers_name() {
-        let body = b"PK\x03\x04 a zip".to_vec();
+        let body = tiny_3mf();
         let base = serve(ok(&body, "Content-Disposition: attachment; filename=\"Boat (1).3mf\"\r\n"), body.clone());
         let dir = tmp("ok");
         let progress = Progress::default();
@@ -409,7 +458,7 @@ mod tests {
 
     #[test]
     fn the_links_name_wins() {
-        let body = b"PK\x03\x04".to_vec();
+        let body = tiny_3mf();
         let base = serve(ok(&body, "Content-Disposition: attachment; filename=\"server.3mf\"\r\n"), body);
         let dir = tmp("name");
         let path = fetch(&link(format!("{base}/a.3mf"), Some("From link.3mf")), &dir, &Progress::default()).unwrap();

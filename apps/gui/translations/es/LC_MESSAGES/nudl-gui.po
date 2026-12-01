@@ -1518,6 +1518,10 @@ msgid "Could not download the model: what came is not a model."
 msgstr "No se pudo descargar el modelo: lo que llegó no es un modelo."
 
 #: apps/gui/src/app/link.rs
+msgid "Not opened: the 3MF unpacks to {} GB, more than nudl opens ({} GB)."
+msgstr "No se abrió: el 3MF se descomprime a {} GB, más de lo que nudl abre ({} GB)."
+
+#: apps/gui/src/app/link.rs
 msgid "Could not save the downloaded model: {}"
 msgstr "No se pudo guardar el modelo descargado: {}"
 
