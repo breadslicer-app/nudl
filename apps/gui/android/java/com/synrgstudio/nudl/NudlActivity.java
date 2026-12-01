@@ -159,18 +159,16 @@ public class NudlActivity extends NativeActivity {
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null && "nudl".equals(intent.getData().getScheme())) {
             writePairTicket(intent.getData().toString());
         } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            copyToInbox(intent.getData());
+            copyToInbox(java.util.Collections.singletonList(intent.getData()));
         } else if (Intent.ACTION_SEND.equals(action)) {
             Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (uri != null) {
-                copyToInbox(uri);
+                copyToInbox(java.util.Collections.singletonList(uri));
             }
         } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             java.util.ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (uris != null) {
-                for (Uri uri : uris) {
-                    copyToInbox(uri);
-                }
+                copyToInbox(uris);
             }
         }
     }
@@ -228,13 +226,15 @@ public class NudlActivity extends NativeActivity {
             return;
         }
         ClipData clip = data.getClipData();
+        java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
         if (clip != null) {
             for (int i = 0; i < clip.getItemCount(); i++) {
-                copyToInbox(clip.getItemAt(i).getUri());
+                uris.add(clip.getItemAt(i).getUri());
             }
         } else if (data.getData() != null) {
-            copyToInbox(data.getData());
+            uris.add(data.getData());
         }
+        copyToInbox(uris);
     }
 
     /** The name the other app gives the file, made safe as a file name. */
@@ -277,24 +277,43 @@ public class NudlActivity extends NativeActivity {
         return name;
     }
 
-    /** Copies a model into files/inbox, off the UI thread. */
-    private void copyToInbox(final Uri uri) {
-        final String name = displayName(uri);
+    /**
+     * Copies what was picked or shared at once into files/inbox, off the UI
+     * thread, one file after another. files/inbox/.batch is there from
+     * before the first copy until after the last, so the Rust side, which
+     * polls the inbox, opens them all as one batch (never the first files
+     * alone, then the rest in place of them).
+     */
+    private void copyToInbox(final java.util.List<Uri> uris) {
+        if (uris.isEmpty()) {
+            return;
+        }
         final File inbox = new File(getFilesDir(), "inbox");
+        inbox.mkdirs();
+        final File batch = new File(inbox, ".batch");
+        try {
+            new FileOutputStream(batch).close();
+        } catch (Exception e) {
+            Log.e(TAG, "cannot mark the batch", e);
+        }
+        final java.util.ArrayList<Uri> all = new java.util.ArrayList<>(uris);
         new Thread(() -> {
-            inbox.mkdirs();
-            File part = new File(inbox, "." + name);
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 OutputStream out = new FileOutputStream(part)) {
-                copy(in, out);
-            } catch (Exception e) {
-                Log.e(TAG, "cannot copy " + uri, e);
-                part.delete();
-                return;
+            for (Uri uri : all) {
+                String name = displayName(uri);
+                File part = new File(inbox, "." + name);
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(part)) {
+                    copy(in, out);
+                } catch (Exception e) {
+                    Log.e(TAG, "cannot copy " + uri, e);
+                    part.delete();
+                    continue;
+                }
+                if (!part.renameTo(new File(inbox, name))) {
+                    Log.e(TAG, "cannot move " + part);
+                }
             }
-            if (!part.renameTo(new File(inbox, name))) {
-                Log.e(TAG, "cannot move " + part);
-            }
+            batch.delete();
         }, "nudl-inbox").start();
     }
 

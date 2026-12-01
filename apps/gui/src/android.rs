@@ -368,13 +368,13 @@ fn take_inbox(inbox: &Path) -> Vec<PathBuf> {
     };
     let all: Vec<PathBuf> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
     let hidden = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'));
-    // A file still being copied (a picker's batch comes one file after
-    // another): wait, so the batch opens as one (one left behind for a
-    // minute is a copy that failed).
-    let fresh = |p: &PathBuf| {
-        std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age.as_secs() < 60)
-    };
-    if all.iter().any(|p| hidden(p) && fresh(p)) {
+    // Java's pick or share still coming in: wait, so it opens as one batch.
+    let entries = all.iter().filter_map(|p| {
+        let name = p.file_name()?.to_str()?.to_owned();
+        let age = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+        Some((name, age))
+    });
+    if crate::platform::inbox_waits(entries) {
         return Vec::new();
     }
     let mut names: Vec<PathBuf> = all.into_iter().filter(|p| !hidden(p)).collect();

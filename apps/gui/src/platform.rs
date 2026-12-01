@@ -168,3 +168,40 @@ pub(crate) fn on_dropped_files(window: &slint::Window, open: impl Fn(&Path) + 's
 
 #[cfg(target_os = "android")]
 pub(crate) fn on_dropped_files(_window: &slint::Window, _open: impl Fn(&Path) + 'static) {}
+
+/// Whether the phone's inbox (each entry's name and age) is still being
+/// filled: Java's `.batch` marker stands from before a pick's first copy to
+/// after its last (ten minutes at most: one left by a crash goes stale),
+/// and a file still copying is named `.<name>` (a minute at most). Opened
+/// before that, a pick of many files came in two batches, the second in
+/// place of the first.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn inbox_waits(entries: impl Iterator<Item = (String, std::time::Duration)>) -> bool {
+    entries.into_iter().any(|(name, age)| match name.as_str() {
+        ".batch" => age.as_secs() < 600,
+        n if n.starts_with('.') => age.as_secs() < 60,
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inbox_waits;
+    use std::time::Duration;
+
+    #[test]
+    fn the_inbox_waits_for_the_whole_pick() {
+        let e = |v: &[(&str, u64)]| v.iter().map(|(n, a)| ((*n).to_owned(), Duration::from_secs(*a))).collect::<Vec<_>>();
+        // Two files copied, the third not begun: the batch still stands.
+        assert!(inbox_waits(e(&[(".batch", 5), ("a.stl", 4), ("b.stl", 2)]).into_iter()));
+        // A copy under way.
+        assert!(inbox_waits(e(&[("a.stl", 4), (".b.stl", 1)]).into_iter()));
+        // All in: open.
+        assert!(!inbox_waits(e(&[("a.stl", 4), ("b.stl", 2)]).into_iter()));
+        // A long batch of big files still waits after a minute; a marker
+        // stranded by a crash does not hold the inbox for good.
+        assert!(inbox_waits(e(&[(".batch", 120), ("a.stl", 100)]).into_iter()));
+        assert!(!inbox_waits(e(&[(".batch", 3600), ("a.stl", 3000)]).into_iter()));
+        assert!(!inbox_waits(e(&[(".b.stl", 120), ("a.stl", 100)]).into_iter()));
+    }
+}
