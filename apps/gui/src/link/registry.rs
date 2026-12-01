@@ -1,0 +1,344 @@
+//! Taking MakerWorld's links over from Bambu Studio on Windows, and giving
+//! them back.
+//!
+//! Bambu Studio's installer registers `bambustudio` for the machine
+//! (`HKLM\Software\Classes\bambustudio`: `URL Protocol` = "", and
+//! `shell\open\command` = `"…\bambu-studio.exe" "%1"`). The same key under
+//! `HKCU\Software\Classes` wins for this user, needs no administrator and
+//! leaves Bambu's alone: turning the option on writes it there, pointing at
+//! nudl, turning it off deletes it, so the machine's key (Bambu Studio)
+//! gets the links again. HKLM and Bambu's keys are never written.
+//!
+//! When another app already had its own `HKCU` key (OrcaSlicer's "associate
+//! MakerWorld links", or Bambu Studio itself), it is copied under nudl's
+//! state key first and copied back when the option goes off.
+//!
+//! The places are a parameter ([`Places`]) so tests run on a key of their
+//! own, never the real `bambustudio`.
+
+use std::path::{Path, PathBuf};
+
+use windows_registry::{CLASSES_ROOT, CURRENT_USER, Key, Value};
+
+/// Where the registration and nudl's state live, under `HKCU`.
+#[derive(Clone, Debug)]
+pub(crate) struct Places {
+    /// The user's classes: `Software\Classes`.
+    pub(crate) classes: String,
+    /// The scheme: `bambustudio`.
+    pub(crate) scheme: String,
+    /// nudl's own key: whether the option is on, and what it replaced.
+    pub(crate) state: String,
+    /// Fall back on the merged `HKEY_CLASSES_ROOT` view to tell who gets the
+    /// links when the user has no key (off in tests).
+    pub(crate) machine: bool,
+}
+
+impl Places {
+    /// The real ones.
+    pub(crate) fn real() -> Self {
+        Self {
+            classes: r"Software\Classes".into(),
+            scheme: "bambustudio".into(),
+            state: r"Software\nudl\MakerWorldLinks".into(),
+            machine: true,
+        }
+    }
+
+    fn key(&self) -> String {
+        format!(r"{}\{}", self.classes, self.scheme)
+    }
+
+    fn command(&self) -> String {
+        format!(r"{}\shell\open\command", self.key())
+    }
+
+    fn saved(&self) -> String {
+        format!(r"{}\Saved", self.state)
+    }
+}
+
+/// Who gets the links now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// This nudl.
+    ThisNudl,
+    /// Another copy of nudl (an older install, a portable copy).
+    OtherNudl(PathBuf),
+    /// Bambu Studio.
+    Bambu,
+    /// Another app (OrcaSlicer…): its exe.
+    Other(PathBuf),
+    /// Nobody.
+    Nobody,
+}
+
+/// The exe a `shell\open\command` runs: its first token, quoted or not.
+pub(crate) fn command_exe(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let exe = if let Some(rest) = command.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        command.split_whitespace().next()?
+    };
+    (!exe.is_empty()).then(|| PathBuf::from(exe))
+}
+
+/// Whether `exe` is a nudl app (`nudl-gui.exe`).
+fn is_nudl(exe: &Path) -> bool {
+    exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("nudl-gui.exe"))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    norm(a) == norm(b) || a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+/// The command the user's own key runs, if it has one.
+fn user_command(places: &Places) -> Option<String> {
+    CURRENT_USER.open(places.command()).ok()?.get_string("").ok()
+}
+
+/// Who gets the links now: the user's key first, then the machine's.
+pub(crate) fn owner(places: &Places, this_exe: &Path) -> Owner {
+    let command = user_command(places).or_else(|| {
+        places
+            .machine
+            .then(|| CLASSES_ROOT.open(format!(r"{}\shell\open\command", places.scheme)).ok()?.get_string("").ok())
+            .flatten()
+    });
+    let Some(exe) = command.as_deref().and_then(command_exe) else { return Owner::Nobody };
+    if is_nudl(&exe) {
+        if same_file(&exe, this_exe) { Owner::ThisNudl } else { Owner::OtherNudl(exe) }
+    } else if exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bambu-studio.exe")) {
+        Owner::Bambu
+    } else {
+        Owner::Other(exe)
+    }
+}
+
+/// Whether the option is on (nudl's state key says so).
+pub(crate) fn enabled(places: &Places) -> bool {
+    CURRENT_USER.open(&places.state).and_then(|k| k.get_u32("Enabled")).is_ok_and(|v| v == 1)
+}
+
+/// Turns the option on: the user's `bambustudio` key runs `exe` with the
+/// link. Another app's key there is saved first (once).
+///
+/// # Errors
+///
+/// When the registry refuses a write.
+pub(crate) fn enable(places: &Places, exe: &Path) -> windows_registry::Result<()> {
+    let key = places.key();
+    let had = user_command(places).or_else(|| CURRENT_USER.open(&key).ok().map(|_| String::new()));
+    let theirs = had.as_deref().is_some_and(|c| !command_exe(c).is_some_and(|e| is_nudl(&e)));
+    if theirs && CURRENT_USER.open(places.saved()).is_err() {
+        let from = CURRENT_USER.open(&key)?;
+        copy_tree(&from, &CURRENT_USER.create(places.saved())?)?;
+    }
+    if CURRENT_USER.open(&key).is_ok() {
+        CURRENT_USER.remove_tree(&key)?;
+    }
+    // Bambu's shape.
+    let root = CURRENT_USER.create(&key)?;
+    root.set_string("URL Protocol", "")?;
+    CURRENT_USER.create(places.command())?.set_string("", format!("\"{}\" \"%1\"", exe.display()))?;
+    CURRENT_USER.create(&places.state)?.set_u32("Enabled", 1)
+}
+
+/// Turns the option off: nudl's key goes (only while it is nudl's), and
+/// what it replaced comes back.
+///
+/// # Errors
+///
+/// When the registry refuses a write.
+pub(crate) fn disable(places: &Places) -> windows_registry::Result<()> {
+    let key = places.key();
+    if user_command(places).as_deref().and_then(command_exe).is_some_and(|e| is_nudl(&e)) {
+        CURRENT_USER.remove_tree(&key)?;
+    }
+    if let Ok(saved) = CURRENT_USER.open(places.saved()) {
+        // Only into an empty place: an app that took the links since keeps them.
+        if CURRENT_USER.open(&key).is_err() {
+            copy_tree(&saved, &CURRENT_USER.create(&key)?)?;
+        }
+        drop(saved);
+        CURRENT_USER.remove_tree(places.saved())?;
+    }
+    if CURRENT_USER.open(&places.state).is_ok() {
+        CURRENT_USER.remove_tree(&places.state)?;
+    }
+    // `Software\nudl` with nothing else in it goes too.
+    if let Some((parent, _)) = places.state.rsplit_once('\\')
+        && let Ok(key) = CURRENT_USER.open(parent)
+        && key.keys()?.next().is_none()
+        && key.values()?.next().is_none()
+    {
+        drop(key);
+        CURRENT_USER.remove_tree(parent)?;
+    }
+    Ok(())
+}
+
+/// On start, with the option on: the registration follows this exe when
+/// nudl moved (an update or a reinstall elsewhere) or the key went. When
+/// another app took the links since, it keeps them and the option is off.
+/// What happened, for the log.
+///
+/// # Errors
+///
+/// When the registry refuses a write.
+pub(crate) fn refresh(places: &Places, exe: &Path) -> windows_registry::Result<&'static str> {
+    if !enabled(places) {
+        return Ok("off");
+    }
+    let mine = Places { machine: false, ..places.clone() };
+    match owner(&mine, exe) {
+        Owner::ThisNudl => Ok("current"),
+        Owner::OtherNudl(_) | Owner::Nobody => enable(places, exe).map(|()| "pointed here"),
+        Owner::Bambu | Owner::Other(_) => {
+            // Another app's key now: keep it, and forget what nudl saved
+            // (it is older than what the user chose since).
+            if CURRENT_USER.open(&places.state).is_ok() {
+                CURRENT_USER.remove_tree(&places.state)?;
+            }
+            Ok("taken by another app: option off")
+        }
+    }
+}
+
+/// Copies `from`'s values and subkeys into `to`.
+fn copy_tree(from: &Key, to: &Key) -> windows_registry::Result<()> {
+    for (name, value) in from.values()? {
+        let value: Value = value;
+        to.set_value(&name, &value)?;
+    }
+    for name in from.keys()? {
+        copy_tree(&from.open(&name)?, &to.create(&name)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A place of the test's own, `HKCU\Software\nudl-test-<pid>-<name>`
+    /// (no shared parent), deleted after.
+    struct Sandbox(Places, String);
+
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            let root = format!(r"Software\nudl-test-{}-{name}", std::process::id());
+            let _ = CURRENT_USER.remove_tree(&root);
+            Self(
+                Places {
+                    classes: format!(r"{root}\Classes"),
+                    scheme: "bambustudio-test".into(),
+                    state: format!(r"{root}\State"),
+                    machine: false,
+                },
+                root,
+            )
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.1);
+        }
+    }
+
+    fn exe(path: &str) -> PathBuf {
+        PathBuf::from(path)
+    }
+
+    #[test]
+    fn on_and_off_with_nothing_before() {
+        let s = Sandbox::new("plain");
+        let p = &s.0;
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        assert_eq!(owner(p, &me), Owner::Nobody);
+        enable(p, &me).unwrap();
+        assert!(enabled(p));
+        assert_eq!(owner(p, &me), Owner::ThisNudl);
+        let key = CURRENT_USER.open(p.key()).unwrap();
+        assert_eq!(key.get_string("URL Protocol").unwrap(), "");
+        assert_eq!(user_command(p).unwrap(), r#""C:\Apps\nudl\nudl-gui.exe" "%1""#);
+        disable(p).unwrap();
+        assert!(!enabled(p));
+        assert!(CURRENT_USER.open(p.key()).is_err());
+        assert_eq!(owner(p, &me), Owner::Nobody);
+    }
+
+    #[test]
+    fn another_apps_user_key_is_saved_and_restored() {
+        let s = Sandbox::new("saved");
+        let p = &s.0;
+        // OrcaSlicer's (or Bambu's) own HKCU registration, with an extra value.
+        let theirs = CURRENT_USER.create(p.key()).unwrap();
+        theirs.set_string("URL Protocol", "").unwrap();
+        theirs.set_string("", "URL:Bambu Studio").unwrap();
+        CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Program Files\Bambu Studio\bambu-studio.exe" "%1""#).unwrap();
+        CURRENT_USER.create(format!(r"{}\DefaultIcon", p.key())).unwrap().set_string("", "bambu.ico").unwrap();
+        drop(theirs);
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        assert_eq!(owner(p, &me), Owner::Bambu);
+
+        enable(p, &me).unwrap();
+        assert_eq!(owner(p, &me), Owner::ThisNudl);
+        // nudl's key is Bambu's shape alone.
+        assert!(CURRENT_USER.open(format!(r"{}\DefaultIcon", p.key())).is_err());
+        // Enabling again (an update) does not save nudl's own key over theirs.
+        enable(p, &exe(r"D:\nudl2\nudl-gui.exe")).unwrap();
+
+        disable(p).unwrap();
+        assert_eq!(owner(p, &me), Owner::Bambu);
+        let back = CURRENT_USER.open(p.key()).unwrap();
+        assert_eq!(back.get_string("").unwrap(), "URL:Bambu Studio");
+        assert_eq!(back.get_string("URL Protocol").unwrap(), "");
+        assert_eq!(CURRENT_USER.open(format!(r"{}\DefaultIcon", p.key())).unwrap().get_string("").unwrap(), "bambu.ico");
+        assert!(CURRENT_USER.open(&p.state).is_err());
+    }
+
+    #[test]
+    fn off_leaves_a_key_another_app_wrote_since() {
+        let s = Sandbox::new("since");
+        let p = &s.0;
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        enable(p, &me).unwrap();
+        CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Orca\orca-slicer.exe" "%1""#).unwrap();
+        assert_eq!(owner(p, &me), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+        disable(p).unwrap();
+        assert_eq!(owner(p, &me), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+    }
+
+    #[test]
+    fn refresh_follows_the_exe() {
+        let s = Sandbox::new("refresh");
+        let p = &s.0;
+        let old = exe(r"C:\Old\nudl-gui.exe");
+        let new = exe(r"C:\New\nudl-gui.exe");
+        assert_eq!(refresh(p, &new).unwrap(), "off");
+        enable(p, &old).unwrap();
+        assert_eq!(owner(p, &new), Owner::OtherNudl(old.clone()));
+        assert_eq!(refresh(p, &new).unwrap(), "pointed here");
+        assert_eq!(owner(p, &new), Owner::ThisNudl);
+        assert_eq!(refresh(p, &new).unwrap(), "current");
+        // The key deleted by hand: written again.
+        CURRENT_USER.remove_tree(p.key()).unwrap();
+        assert_eq!(refresh(p, &new).unwrap(), "pointed here");
+        // Another app took it: it keeps it, the option goes off.
+        CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Orca\orca-slicer.exe" "%1""#).unwrap();
+        assert_eq!(refresh(p, &new).unwrap(), "taken by another app: option off");
+        assert!(!enabled(p));
+        assert_eq!(owner(p, &new), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+    }
+
+    #[test]
+    fn commands() {
+        assert_eq!(command_exe(r#""C:\Program Files\Bambu Studio\bambu-studio.exe"  "%1""#), Some(exe(r"C:\Program Files\Bambu Studio\bambu-studio.exe")));
+        assert_eq!(command_exe(r"C:\x\nudl-gui.exe %1"), Some(exe(r"C:\x\nudl-gui.exe")));
+        assert_eq!(command_exe("  "), None);
+    }
+}

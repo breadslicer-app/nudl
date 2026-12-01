@@ -17,6 +17,7 @@ mod guard;
 mod geometry;
 mod gizmo;
 mod i18n;
+mod link;
 mod notices;
 mod paint;
 #[cfg(not(target_os = "android"))]
@@ -179,6 +180,8 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
     scan::install(&ui);
     #[cfg(not(target_os = "android"))]
     pairing::install(&ui);
+    #[cfg(windows)]
+    link::install(&ui, launch.phone);
     let machine = catalog.used[0].first().and_then(|m| catalog.profile(nudl_profile::Kind::Machine, m).ok());
     let bed = machine.map(|m| m.points("printable_area")).unwrap_or_default();
     let renderer = render::Renderer::new(gpu.device.clone(), gpu.queue.clone(), &bed);
@@ -187,7 +190,9 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
 /// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
-/// [--only paint]] [--export <file.gcode.3mf>] [--lang en|es]`.
+/// [--only paint]] [--export <file.gcode.3mf>] [--lang en|es]
+/// [bambustudio://open?file=<url> [--link-answer yes|no]]
+/// [--makerworld-links on|off|status]`.
 ///
 /// `--set` changes an option as the Avanzado list does. With `--screenshot`
 /// the app opens the model, takes screenshots of the Lite panel, the
@@ -200,6 +205,41 @@ fn launch(gpu: &Gpu, launch: Launch) -> Result<Rc<app::App>, Box<dyn Error>> {
 /// its Impresoras tab with a bridge's ticket (implies `--phone`). `--export`
 /// slices the model as the app does (from the default profiles, whatever
 /// was saved), writes the package and quits.
+///
+/// A MakerWorld link (`bambustudio://open?file=…`, `bambustudioopen://…`;
+/// what Windows runs once "Open MakerWorld links in nudl" is on) downloads
+/// its model and opens it in place of the plate (`app/link.rs`); each link
+/// opens a window of its own, as a file opened from Explorer does.
+/// `--link-answer` answers the "not from a trusted site" question (tests;
+/// a screenshot run without it answers No). `--makerworld-links on|off|status`
+/// turns the option on or off (or tells who gets the links) and quits,
+/// with no window: the uninstaller runs `off`.
+/// `--makerworld-links on|off|status`, with no window.
+#[cfg(not(target_os = "android"))]
+fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
+    #[cfg(windows)]
+    {
+        let places = link::registry::Places::real();
+        let exe = std::env::current_exe()?;
+        match command {
+            "on" => link::registry::enable(&places, &exe)?,
+            "off" => link::registry::disable(&places)?,
+            "status" => {}
+            _ => return Err(format!("--makerworld-links takes on, off or status, got {command:?}").into()),
+        }
+        eprintln!(
+            "MakerWorld links: option {}, open in {:?}",
+            if link::registry::enabled(&places) { "on" } else { "off" },
+            link::registry::owner(&places, &exe)
+        );
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!("--makerworld-links {command}: Windows only").into())
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
@@ -221,6 +261,9 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     let mut export = None;
     let mut pair = None;
     let mut lang = None;
+    let mut link = None;
+    let mut link_answer = None;
+    let mut links_command = None;
     let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -233,6 +276,15 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
             }
             "--export" => export = args.next().map(PathBuf::from),
             "--lang" => lang = args.next(),
+            "--link-answer" => {
+                let a = args.next().unwrap_or_default();
+                link_answer = Some(match a.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err(format!("--link-answer takes yes or no, got {a:?}").into()),
+                });
+            }
+            "--makerworld-links" => links_command = Some(args.next().unwrap_or_default()),
             "--set" => {
                 let kv = args.next().unwrap_or_default();
                 let Some((k, v)) = kv.split_once('=') else {
@@ -252,17 +304,29 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
                     "priority" => 3,
                     "pack" => 4,
                     "notices" => 5,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack or notices, got {what:?}").into()),
+                    "link" => 6,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices or link, got {what:?}").into()),
                 };
             }
+            other if link::is_link(other) => link = Some(other.to_owned()),
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),
             other => return Err(format!("unknown option {other:?}").into()),
         }
     }
 
+    if let Some(command) = links_command {
+        return links_cli(&command);
+    }
+    let shots = screenshot.is_some() || export.is_some();
+    // The option on and nudl moved (an update, a reinstall): the links
+    // follow this exe. Never from a test run.
+    #[cfg(windows)]
+    if !shots && let Ok(exe) = std::env::current_exe() {
+        let done = link::registry::refresh(&link::registry::Places::real(), &exe);
+        eprintln!("[nudl-gui] MakerWorld links: {done:?}");
+    }
     let gpu = Gpu::new(started)?;
     gpu.select(Some("winit"))?;
-    let shots = screenshot.is_some() || export.is_some();
     let app = launch(
         &gpu,
         Launch {
@@ -282,6 +346,11 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     }
     if !open.is_empty() {
         app.open_many(open, true);
+    }
+    if let Some(link) = link {
+        // Once the window is up: the question, if any, comes over it.
+        let app2 = app.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || app2.open_link(&link, link_answer));
     }
     app.request_render();
     let ran = app.ui().run();

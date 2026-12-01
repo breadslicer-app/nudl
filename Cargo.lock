@@ -4715,6 +4715,7 @@ dependencies = [
  "slint-build",
  "ureq",
  "wgpu",
+ "windows-registry",
  "winresource",
  "zip",
  "zune-jpeg",

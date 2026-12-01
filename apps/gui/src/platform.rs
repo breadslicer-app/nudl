@@ -32,6 +32,24 @@ pub(crate) fn is_profile_file(path: &Path) -> bool {
         .is_some_and(|e| ["json", "bbscfg", "bbsflmt", "zip"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// Asks `question` with Yes and No (a warning box); true for Yes.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn ask_yes_no(question: &str) -> bool {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("nudl")
+        .set_description(question)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+/// The phone has no box to ask with: the answer is No.
+#[cfg(target_os = "android")]
+pub(crate) fn ask_yes_no(_question: &str) -> bool {
+    false
+}
+
 /// Asks for preset files to import. On Android the system picker opens and
 /// its files arrive later through the inbox (`App::open` imports them).
 #[cfg(not(target_os = "android"))]

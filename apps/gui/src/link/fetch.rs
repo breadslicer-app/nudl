@@ -1,0 +1,249 @@
+//! Downloading a link's file (Bambu's `Plater::import_model_id`, with the
+//! app's HTTP client): off the UI thread, a size cap, timeouts, Cancel,
+//! saved under the name the link or the server gives, checked to be a model.
+
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use super::{Link, MAX_BYTES, file_name, host, looks_like};
+
+/// How far a download is, read by the UI thread.
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    /// Bytes so far.
+    pub(crate) got: AtomicU64,
+    /// The size the server gave, 0 if none.
+    pub(crate) total: AtomicU64,
+    /// Set by Cancel; the download stops at its next read.
+    pub(crate) cancel: AtomicBool,
+}
+
+/// Why a download failed, said plainly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fail {
+    /// No answer: the host, and what the connection said.
+    Network(String, String),
+    /// The server answered with this HTTP status.
+    Status(u16),
+    /// Bigger than [`MAX_BYTES`].
+    TooBig,
+    /// What came is not a model (a web page, an empty file).
+    NotModel,
+    /// It could not be written: why.
+    Disk(String),
+    /// Cancel was pressed.
+    Cancelled,
+}
+
+/// Timeouts: connecting and the answer's first byte, then the whole body
+/// (a 500 MB file on a slow line still fits; Cancel stops it sooner).
+const CONNECT: Duration = Duration::from_secs(20);
+const ANSWER: Duration = Duration::from_secs(30);
+const BODY: Duration = Duration::from_secs(30 * 60);
+
+/// Downloads `link` into a new folder under `dir` and gives the file's
+/// path. A partial file is deleted.
+///
+/// # Errors
+///
+/// See [`Fail`].
+pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<PathBuf, Fail> {
+    let host = host(&link.url).unwrap_or_default();
+    let agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT))
+        .timeout_recv_response(Some(ANSWER))
+        .timeout_recv_body(Some(BODY))
+        .build()
+        .new_agent();
+    let mut answer = match agent.get(&link.url).header("User-Agent", format!("nudl/{}", env!("CARGO_PKG_VERSION"))).call() {
+        Ok(a) => a,
+        Err(ureq::Error::StatusCode(code)) => return Err(Fail::Status(code)),
+        Err(e) => return Err(Fail::Network(host, plain(&e))),
+    };
+    let disposition = answer.headers().get("content-disposition").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let total = answer
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    if total > MAX_BYTES {
+        return Err(Fail::TooBig);
+    }
+    progress.total.store(total, Ordering::Relaxed);
+    let name = file_name(link, disposition.as_deref());
+    let folder = dir.join(unique());
+    std::fs::create_dir_all(&folder).map_err(|e| Fail::Disk(e.to_string()))?;
+    let target = folder.join(&name);
+    let part = folder.join(format!("{name}.part"));
+    let outcome = (|| {
+        let mut file = std::fs::File::create(&part).map_err(|e| Fail::Disk(e.to_string()))?;
+        let mut reader = answer.body_mut().with_config().limit(MAX_BYTES + 1).reader();
+        let mut buffer = vec![0u8; 1 << 16];
+        let mut head = Vec::new();
+        let mut got = 0u64;
+        loop {
+            if progress.cancel.load(Ordering::SeqCst) {
+                return Err(Fail::Cancelled);
+            }
+            let n = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    return Err(if got >= MAX_BYTES { Fail::TooBig } else { Fail::Network(host.clone(), plain(&e)) });
+                }
+            };
+            got += n as u64;
+            if got > MAX_BYTES {
+                return Err(Fail::TooBig);
+            }
+            if head.len() < 512 {
+                head.extend_from_slice(&buffer[..n.min(512 - head.len())]);
+            }
+            file.write_all(&buffer[..n]).map_err(|e| Fail::Disk(e.to_string()))?;
+            progress.got.store(got, Ordering::Relaxed);
+        }
+        if total != 0 && got != total {
+            return Err(Fail::Network(host.clone(), format!("{got} of {total} bytes")));
+        }
+        if got == 0 || !looks_like(&name, &head) {
+            return Err(Fail::NotModel);
+        }
+        file.flush().map_err(|e| Fail::Disk(e.to_string()))?;
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => {
+            std::fs::rename(&part, &target).map_err(|e| Fail::Disk(e.to_string()))?;
+            Ok(target)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            Err(e)
+        }
+    }
+}
+
+/// An error as the user reads it (without ureq's `io: `).
+fn plain(e: &dyn std::fmt::Display) -> String {
+    let text = e.to_string();
+    text.strip_prefix("io: ").map_or_else(|| text.clone(), str::to_owned)
+}
+
+/// A folder name no other download takes (the file keeps its own name).
+fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    format!("{ms}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Deletes downloads older than a week (a model opened is in memory; its
+/// file is kept a while to be opened again).
+pub(crate) fn forget_old(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let week = Duration::from_secs(7 * 24 * 3600);
+    for entry in entries.flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > week);
+        if old && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead as _;
+    use std::net::TcpListener;
+
+    /// Serves one request with `answer` (head, body), on 127.0.0.1.
+    fn serve(head: String, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn ok(body: &[u8], extra: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len())
+    }
+
+    fn link(url: String, name: Option<&str>) -> Link {
+        Link { url, name: name.map(Into::into), trusted: false }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nudl-fetch-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn downloads_under_the_servers_name() {
+        let body = b"PK\x03\x04 a zip".to_vec();
+        let base = serve(ok(&body, "Content-Disposition: attachment; filename=\"Boat (1).3mf\"\r\n"), body.clone());
+        let dir = tmp("ok");
+        let progress = Progress::default();
+        let path = fetch(&link(format!("{base}/d/blob?x=1"), None), &dir, &progress).unwrap();
+        assert_eq!(path.file_name().unwrap(), "Boat (1).3mf");
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        assert_eq!(progress.got.load(Ordering::Relaxed), body.len() as u64);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_links_name_wins() {
+        let body = b"PK\x03\x04".to_vec();
+        let base = serve(ok(&body, "Content-Disposition: attachment; filename=\"server.3mf\"\r\n"), body);
+        let dir = tmp("name");
+        let path = fetch(&link(format!("{base}/a.3mf"), Some("From link.3mf")), &dir, &Progress::default()).unwrap();
+        assert_eq!(path.file_name().unwrap(), "From link.3mf");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn statuses_and_bad_content() {
+        let dir = tmp("bad");
+        for code in [403u16, 404, 500] {
+            let base = serve(format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new());
+            assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::Status(code)));
+        }
+        let page = b"<!DOCTYPE html><html>log in</html>".to_vec();
+        let base = serve(ok(&page, "Content-Type: text/html\r\n"), page);
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::NotModel));
+        let base = serve(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", MAX_BYTES + 1), Vec::new());
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::TooBig));
+        // Nothing left behind.
+        assert!(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nobody_there_and_cancel() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let dir = tmp("net");
+        assert!(matches!(
+            fetch(&link(format!("http://127.0.0.1:{port}/a.3mf"), None), &dir, &Progress::default()),
+            Err(Fail::Network(h, _)) if h == "127.0.0.1"
+        ));
+        let body = b"PK\x03\x04".repeat(1000);
+        let base = serve(ok(&body, ""), body);
+        let progress = Progress::default();
+        progress.cancel.store(true, Ordering::SeqCst);
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &progress), Err(Fail::Cancelled));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

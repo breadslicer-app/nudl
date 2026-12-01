@@ -71,6 +71,16 @@ export component SaveProjectPanel inherits Rectangle {
     }
 }
 
+// MakerWorld's "Open in Bambu Studio" opens in nudl (`apps/gui/src/link/registry.rs`):
+// desktop Windows only; who gets the links now under the switch.
+export global MakerWorld {
+    in property <bool> available;
+    in-out property <bool> on;
+    // "MakerWorld links open in …".
+    in property <string> owner;
+    callback toggled(bool);
+}
+
 export global Updater {
     // The button's (and the banner's) text; empty hides them.
     in property <string> label;
@@ -179,6 +189,17 @@ export component UpdateMenu inherits Rectangle {
                     text: Strings.bambu-compatible;
                     checked <=> Project.bambu;
                     toggled => { Project.bambu-toggled(self.checked); }
+                }
+                if MakerWorld.available: ScCheckBox {
+                    text: Strings.makerworld-links;
+                    checked <=> MakerWorld.on;
+                    toggled => { MakerWorld.toggled(self.checked); }
+                }
+                if MakerWorld.available: Text {
+                    text: MakerWorld.owner;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: Strings.language;

@@ -1,0 +1,427 @@
+//! MakerWorld's "Open in Bambu Studio" button: the link it starts, what it
+//! names and whether nudl downloads it without asking (Bambu Studio's rules,
+//! `GUI_App.cpp`: `on_init_inner`'s `bambustudio://open`, `MacOpenURL`,
+//! `sanitize_download_url`; `Plater::import_model_id`).
+//!
+//! - Windows: `bambustudio://open?file=<URL-encoded download URL>`, the whole
+//!   link decoded, then what follows `file=`.
+//! - macOS: `bambustudioopen://<URL-encoded download URL>` (taken too).
+//! - Trusted: MakerWorld's own hosts and the clouds its files sit on
+//!   (`makerworld…`, `public-cdn.bblmw.com`, `amazonaws.com`, `aliyuncs.com`);
+//!   anything else is asked first ("This file is not from a trusted site").
+//!   Bambu tests the start of the whole URL (or a substring for the clouds);
+//!   nudl tests the same names against the URL's host, so `https://evil.example/?x=amazonaws.com`
+//!   or `https://makerworld@evil.example/` are not trusted.
+//! - The download URL may carry `&name=<file name>` (what Bambu saves it as);
+//!   else the server's `Content-Disposition`, else the URL's last path part.
+//!
+//! The download and the open are `app/link.rs`; taking the links over from
+//! Bambu Studio on Windows is [`registry`].
+
+pub(crate) mod fetch;
+#[cfg(windows)]
+pub(crate) mod registry;
+
+/// The biggest file a link downloads (Bambu: "The maximum size of a 3mf file
+/// is 500mb").
+pub(crate) const MAX_BYTES: u64 = 500 * 1024 * 1024;
+
+/// What a link asks to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Link {
+    /// The file's http(s) URL, without Bambu's `&name=`.
+    pub(crate) url: String,
+    /// The file name the link gives (`&name=`), as it came.
+    pub(crate) name: Option<String>,
+    /// From a host Bambu trusts: downloaded without asking.
+    pub(crate) trusted: bool,
+}
+
+/// Why a link cannot be opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LinkError {
+    /// No `file=` (Windows) or nothing after the scheme (macOS).
+    NoFile,
+    /// The file is not an http(s) address.
+    NotWeb(String),
+}
+
+/// The settings menu's "Open MakerWorld links in nudl" (desktop Windows):
+/// its state is the registry's, and under it who gets the links now.
+#[cfg(windows)]
+pub(crate) fn install(ui: &crate::ui::MainWindow, phone: bool) {
+    use slint::ComponentHandle as _;
+    let g = ui.global::<crate::ui::MakerWorld>();
+    g.set_available(!phone);
+    if phone {
+        return;
+    }
+    show_owner(ui);
+    let weak = ui.as_weak();
+    g.on_toggled(move |on| {
+        let places = registry::Places::real();
+        let done = match std::env::current_exe() {
+            Ok(exe) if on => registry::enable(&places, &exe).map_err(|e| e.to_string()),
+            Ok(_) => registry::disable(&places).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        eprintln!("[nudl-gui] MakerWorld links {}: {done:?}", if on { "on" } else { "off" });
+        if let Err(e) = done {
+            crate::app::notify_global(crate::notices::Level::Error, &crate::i18n::fill(crate::i18n::tr("Could not change which app opens MakerWorld links: {}"), &[&e]));
+        }
+        if let Some(ui) = weak.upgrade() {
+            show_owner(&ui);
+        }
+    });
+}
+
+/// The switch and the line under it, from the registry.
+#[cfg(windows)]
+fn show_owner(ui: &crate::ui::MainWindow) {
+    use crate::i18n::{fill, tr};
+    use registry::Owner;
+    use slint::ComponentHandle as _;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let owner = registry::owner(&registry::Places::real(), &exe);
+    let name = match &owner {
+        Owner::ThisNudl => "nudl".to_owned(),
+        Owner::OtherNudl(path) => fill(tr("another copy of nudl ({})"), &[&path.display()]),
+        Owner::Bambu => "Bambu Studio".to_owned(),
+        Owner::Other(path) => path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned()),
+        Owner::Nobody => tr("no app").to_owned(),
+    };
+    let g = ui.global::<crate::ui::MakerWorld>();
+    g.set_on(owner == Owner::ThisNudl);
+    g.set_owner(fill(tr("MakerWorld links open in: {}"), &[&name]).into());
+}
+
+/// Whether a command-line argument is one of Bambu's links (not a file).
+pub(crate) fn is_link(arg: &str) -> bool {
+    starts_with_ignore_case(arg, "bambustudio://") || starts_with_ignore_case(arg, "bambustudioopen://")
+}
+
+/// The file a link asks to open.
+///
+/// # Errors
+///
+/// When it names no file, or not a web address.
+pub(crate) fn parse(arg: &str) -> Result<Link, LinkError> {
+    let candidates: Vec<String> = if starts_with_ignore_case(arg, "bambustudioopen://") {
+        // macOS: the rest is the encoded URL.
+        let rest = &arg["bambustudioopen://".len()..];
+        vec![url_decode(rest)]
+    } else {
+        // Windows: the whole link decoded, split at each `file=`; what came
+        // before the first one is not a file.
+        let decoded = url_decode(arg);
+        decoded.split("file=").skip(1).map(str::to_owned).collect()
+    };
+    // Bambu keeps the last one it accepts (in practice there is one).
+    let Some(raw) = candidates.into_iter().rev().find(|c| !c.is_empty()) else {
+        return Err(LinkError::NoFile);
+    };
+    let url = sanitize_download_url(&raw);
+    let (url, name) = match url.find("&name=") {
+        Some(at) => (url[..at].to_owned(), Some(url[at + "&name=".len()..].to_owned()).filter(|n| !n.is_empty())),
+        None => (url, None),
+    };
+    if !(starts_with_ignore_case(&url, "http://") || starts_with_ignore_case(&url, "https://")) || host(&url).is_none() {
+        return Err(LinkError::NotWeb(url));
+    }
+    let trusted = is_trusted(&url);
+    Ok(Link { url, name, trusted })
+}
+
+/// `curl_easy_unescape`, as Bambu's `Http::url_decode`: each `%XX` is its
+/// byte, nothing else changes (a `+` stays).
+pub(crate) fn url_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(h), Some(l)) = (bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b)))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Bambu's `sanitize_download_url`: removes every match of
+/// `\.\.[\/\\]|\.\.[\/\\][\/\\]|\.\/[\/\\]|\.[\/\\]`, left to right, the
+/// first alternative that matches winning (ECMAScript's alternation).
+pub(crate) fn sanitize_download_url(url: &str) -> String {
+    let sep = |c: Option<&u8>| matches!(c, Some(b'/' | b'\\'));
+    let b = url.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let cut = if b[i] != b'.' {
+            0
+        } else if b.get(i + 1) == Some(&b'.') && sep(b.get(i + 2)) {
+            // `..` + separator (the longer `..//` is never reached).
+            3
+        } else if b.get(i + 1) == Some(&b'/') && sep(b.get(i + 2)) {
+            3
+        } else if sep(b.get(i + 1)) {
+            2
+        } else {
+            0
+        };
+        if cut == 0 {
+            out.push(b[i]);
+            i += 1;
+        } else {
+            i += cut;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A URL's host, lower case, without user info or port.
+pub(crate) fn host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Bambu's trusted sites, applied to the host: `makerworld…`,
+/// `public-cdn.bblmw.com`, and the `amazonaws.com` / `aliyuncs.com` clouds.
+pub(crate) fn is_trusted(url: &str) -> bool {
+    let Some(host) = host(url) else { return false };
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    host.starts_with("makerworld") || host == "public-cdn.bblmw.com" || under("amazonaws.com") || under("aliyuncs.com")
+}
+
+/// The name a download is saved under: the link's `&name=`, else the
+/// server's `Content-Disposition`, else the URL's last path part; made safe
+/// for a Windows or Android file name, ending in `.3mf` when it has no
+/// model extension.
+pub(crate) fn file_name(link: &Link, content_disposition: Option<&str>) -> String {
+    let from_url = || {
+        let path = link.url.split(['?', '#']).next().unwrap_or("");
+        let path = path.split_once("://").map_or(path, |(_, p)| p);
+        let last = path.split_once('/').map_or("", |(_, p)| p).rsplit('/').next().unwrap_or("");
+        Some(url_decode(last)).filter(|n| !n.is_empty())
+    };
+    let raw = link
+        .name
+        .clone()
+        .or_else(|| content_disposition.and_then(disposition_name))
+        .or_else(from_url)
+        .unwrap_or_default();
+    let mut name = sanitize_file_name(&raw);
+    let known = [".3mf", ".stl", ".obj", ".bread"];
+    if !known.iter().any(|e| name.to_ascii_lowercase().ends_with(e)) {
+        name.push_str(".3mf");
+    }
+    name
+}
+
+/// The file name of a `Content-Disposition` header: RFC 6266's `filename*`
+/// (UTF-8, percent-encoded) before the plain `filename`.
+pub(crate) fn disposition_name(header: &str) -> Option<String> {
+    let mut plain = None;
+    for part in header.split(';').map(str::trim) {
+        let Some((key, value)) = part.split_once('=') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            // charset'language'value
+            let encoded = value.splitn(3, '\'').nth(2).unwrap_or(value);
+            let name = url_decode(encoded.trim_matches('"'));
+            if !name.is_empty() {
+                return Some(name);
+            }
+        } else if key == "filename" {
+            let name = value.trim_matches('"').to_owned();
+            if !name.is_empty() {
+                plain = Some(name);
+            }
+        }
+    }
+    plain
+}
+
+/// `name` as a file name: its last path part, without characters Windows
+/// refuses, not a device name, at most 120 characters; "model" when
+/// nothing is left.
+pub(crate) fn sanitize_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = last
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let mut cleaned = cleaned.trim().trim_matches('.').trim().to_owned();
+    if cleaned.chars().count() > 120 {
+        // Keep the extension.
+        let ext = cleaned.rfind('.').map(|at| cleaned[at..].to_owned()).filter(|e| e.len() <= 8).unwrap_or_default();
+        let keep: String = cleaned.chars().take(120 - ext.chars().count()).collect();
+        cleaned = format!("{keep}{ext}");
+    }
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if device {
+        cleaned.insert(0, '_');
+    }
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        cleaned.insert_str(0, "model");
+    }
+    cleaned
+}
+
+/// Whether downloaded bytes start as a model nudl opens: a 3MF is a ZIP;
+/// an STL, OBJ or `.bread` is taken as it is (the loader says if it is not).
+pub(crate) fn looks_like(name: &str, head: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".3mf") {
+        return head.starts_with(b"PK\x03\x04");
+    }
+    // A web page served in place of the file.
+    let text = String::from_utf8_lossy(&head[..head.len().min(256)]).to_ascii_lowercase();
+    !(text.trim_start().starts_with("<!doctype html") || text.trim_start().starts_with("<html"))
+}
+
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len() && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_link_from_makerworld() {
+        // The shape MakerWorld's button starts on Windows.
+        let link = parse(
+            "bambustudio://open?file=https%3A%2F%2Fmakerworld.bblmw.com%2Fmakerworld%2Fmodel%2FUS1a%2F83804%2Finstance%2Fbenchy.3mf%3Fat%3D1%26exp%3D2%26key%3Dab%2Bc%26name%3D3DBenchy%2520-%2520plate.3mf",
+        )
+        .unwrap();
+        assert_eq!(link.url, "https://makerworld.bblmw.com/makerworld/model/US1a/83804/instance/benchy.3mf?at=1&exp=2&key=ab+c");
+        // Decoded once with the link, once more as the name.
+        assert_eq!(link.name.as_deref(), Some("3DBenchy%20-%20plate.3mf"));
+        assert!(link.trusted);
+    }
+
+    #[test]
+    fn mac_link_is_taken_too() {
+        let link = parse("bambustudioopen://https%3A%2F%2Fpublic-cdn.bblmw.com%2Fm%2Fa.3mf").unwrap();
+        assert_eq!(link.url, "https://public-cdn.bblmw.com/m/a.3mf");
+        assert!(link.trusted);
+        assert!(is_link("BambuStudio://open?file=x"));
+        assert!(is_link("bambustudioopen://x"));
+        assert!(!is_link("C:\\models\\a.3mf"));
+    }
+
+    #[test]
+    fn bambu_trusted_sites() {
+        // GUI_App.cpp's list.
+        for url in [
+            "http://makerworld.com/x.3mf",
+            "https://makerworld.com.cn/x.3mf",
+            "https://makerworld.bblmw.com/x.3mf",
+            "https://public-cdn.bblmw.com/x.3mf",
+            "https://bucket.s3.us-west-2.amazonaws.com/x.3mf",
+            "https://bucket.oss-cn-shenzhen.aliyuncs.com/x.3mf",
+        ] {
+            assert!(is_trusted(url), "{url}");
+        }
+        // Bambu's substring test would trust these; the host does not.
+        for url in [
+            "https://evil.example/?x=amazonaws.com",
+            "https://makerworld@evil.example/x.3mf",
+            "https://public-cdn.bblmw.com.evil.example/x.3mf",
+            "https://evilamazonaws.com/x.3mf",
+            "http://127.0.0.1:8000/x.3mf",
+            "https://example.com/makerworld/x.3mf",
+        ] {
+            assert!(!is_trusted(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn untrusted_and_bad_links() {
+        let link = parse("bambustudio://open?file=http%3A%2F%2F127.0.0.1%3A8123%2Fx.3mf").unwrap();
+        assert!(!link.trusted);
+        assert_eq!(link.url, "http://127.0.0.1:8123/x.3mf");
+        assert_eq!(parse("bambustudio://open"), Err(LinkError::NoFile));
+        assert_eq!(parse("bambustudio://open?file="), Err(LinkError::NoFile));
+        assert!(matches!(parse("bambustudio://open?file=file%3A%2F%2F%2FC%3A%2Fa.3mf"), Err(LinkError::NotWeb(_))));
+        assert!(matches!(parse("bambustudio://open?file=ftp://makerworld.com/a.3mf"), Err(LinkError::NotWeb(_))));
+        assert!(matches!(parse("bambustudio://open?file=javascript:alert(1)"), Err(LinkError::NotWeb(_))));
+    }
+
+    #[test]
+    fn sanitize_as_bambu() {
+        // std::regex_replace with Bambu's pattern, by hand.
+        assert_eq!(sanitize_download_url("https://a.com/../../etc/x.3mf"), "https://a.com/etc/x.3mf");
+        assert_eq!(sanitize_download_url("https://a.com/..\\x.3mf"), "https://a.com/x.3mf");
+        assert_eq!(sanitize_download_url("https://a.com/.//x"), "https://a.com/x");
+        assert_eq!(sanitize_download_url("https://a.com/./x"), "https://a.com/x");
+        assert_eq!(sanitize_download_url("https://a.com/..//x"), "https://a.com//x");
+        assert_eq!(sanitize_download_url("https://makerworld.com/a.b/c.3mf?x=1"), "https://makerworld.com/a.b/c.3mf?x=1");
+    }
+
+    #[test]
+    fn decode_as_curl() {
+        assert_eq!(url_decode("a%20b+c%2"), "a b+c%2");
+        assert_eq!(url_decode("%E6%A8%A1%E5%9E%8B.3mf"), "模型.3mf");
+        assert_eq!(url_decode("%zz%4"), "%zz%4");
+    }
+
+    #[test]
+    fn names() {
+        let link = |url: &str, name: Option<&str>| Link { url: url.into(), name: name.map(Into::into), trusted: true };
+        assert_eq!(file_name(&link("https://a.com/x/My%20Boat.3mf?exp=1", None), None), "My Boat.3mf");
+        assert_eq!(file_name(&link("https://a.com/x/blob?exp=1", None), Some("attachment; filename=\"Cat.3mf\"")), "Cat.3mf");
+        assert_eq!(
+            file_name(&link("https://a.com/x/blob", None), Some("attachment; filename=\"a.3mf\"; filename*=UTF-8''%E7%8C%AB.3mf")),
+            "猫.3mf"
+        );
+        assert_eq!(file_name(&link("https://a.com/x/b.3mf", Some("..\\..\\Windows\\evil.3mf")), None), "evil.3mf");
+        assert_eq!(file_name(&link("https://a.com/x/b.3mf", Some("a:b*c?.3mf")), None), "a_b_c_.3mf");
+        assert_eq!(file_name(&link("https://a.com/", None), None), "model.3mf");
+        assert_eq!(file_name(&link("https://a.com/x/CON.3mf", None), None), "_CON.3mf");
+        assert_eq!(file_name(&link("https://a.com/x/part", None), None), "part.3mf");
+        let long = format!("{}.3mf", "x".repeat(300));
+        let n = file_name(&link("https://a.com/x", Some(&long)), None);
+        assert_eq!(n.chars().count(), 120);
+        assert!(n.ends_with(".3mf"));
+    }
+
+    #[test]
+    fn content_checks() {
+        assert!(looks_like("a.3mf", b"PK\x03\x04rest"));
+        assert!(!looks_like("a.3mf", b"<!DOCTYPE html><html>"));
+        assert!(!looks_like("a.stl", b"  <html><body>Forbidden"));
+        assert!(looks_like("a.stl", b"solid cube"));
+    }
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host("https://User@MakerWorld.com:443/x").as_deref(), Some("makerworld.com"));
+        assert_eq!(host("http://[::1]:80/x").as_deref(), Some("::1"));
+        assert_eq!(host("https:///x"), None);
+    }
+}

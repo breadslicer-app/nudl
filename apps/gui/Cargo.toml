@@ -45,6 +45,11 @@ zip.workspace = true
 # The printer's camera through the bridge (#24): its JPEG frames, decoded for Slint.
 zune-jpeg = "0.5"
 
+# MakerWorld's links taken over from Bambu Studio for this user (`src/link/registry.rs`);
+# already in the tree (iroh's `ipconfig`).
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 nudl-bridge.workspace = true
 nudl-send.workspace = true

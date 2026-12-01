@@ -1441,6 +1441,10 @@ msgstr "Esta copia de nudl no busca actualizaciones"
 msgid "Language"
 msgstr "Idioma"
 
+#: apps/gui/ui/strings.slint
+msgid "Open MakerWorld links in nudl"
+msgstr "Abrir los links de MakerWorld en nudl"
+
 #: apps/gui/src/app/history.rs
 msgid "Redone"
 msgstr "Rehecho"
@@ -1448,6 +1452,70 @@ msgstr "Rehecho"
 #: apps/gui/src/app/history.rs
 msgid "Undone"
 msgstr "Deshecho"
+
+#: apps/gui/src/app/link.rs
+msgid "Could not open the MakerWorld link: it names no file."
+msgstr "No se pudo abrir el link de MakerWorld: no nombra ningún archivo."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not open the MakerWorld link: {} is not a web address."
+msgstr "No se pudo abrir el link de MakerWorld: {} no es una dirección web."
+
+#: apps/gui/src/app/link.rs
+msgid "This file is not from a trusted site, do you want to open it anyway?\n\n{}"
+msgstr "Este archivo no viene de un sitio de confianza, ¿querés abrirlo igual?\n\n{}"
+
+#: apps/gui/src/app/link.rs
+msgid "Not opened: {} is not a site nudl trusts."
+msgstr "No se abrió: {} no es un sitio de confianza para nudl."
+
+#: apps/gui/src/app/link.rs
+msgid "A model is already downloading: wait for it or cancel it."
+msgstr "Ya se está descargando un modelo: esperalo o cancelalo."
+
+#: apps/gui/src/app/link.rs
+msgid "Downloading {}… {}%"
+msgstr "Descargando {}… {}%"
+
+#: apps/gui/src/app/link.rs
+msgid "Downloading {}… {} MB"
+msgstr "Descargando {}… {} MB"
+
+#: apps/gui/src/app/link.rs
+msgid "Download of {} cancelled."
+msgstr "Se canceló la descarga de {}."
+
+#: apps/gui/src/app/link.rs
+msgid "Open it again from MakerWorld, or download the 3MF from the page and open it."
+msgstr "Abrilo de nuevo desde MakerWorld, o descargá el 3MF de la página y abrilo."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: no connection to {} ({})."
+msgstr "No se pudo descargar el modelo: no hay conexión con {} ({})."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: the site refused it (403)."
+msgstr "No se pudo descargar el modelo: el sitio lo rechazó (403)."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: it is not there any more (404)."
+msgstr "No se pudo descargar el modelo: ya no está (404)."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: the site answered {}."
+msgstr "No se pudo descargar el modelo: el sitio respondió {}."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: it is bigger than {} MB."
+msgstr "No se pudo descargar el modelo: pesa más de {} MB."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: what came is not a model."
+msgstr "No se pudo descargar el modelo: lo que llegó no es un modelo."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not save the downloaded model: {}"
+msgstr "No se pudo guardar el modelo descargado: {}"
 
 #: apps/gui/src/app/notify.rs
 msgid "…and {} more (all in Messages)"
@@ -1828,6 +1896,22 @@ msgstr "Mis impresoras"
 #: apps/gui/src/catalog.rs
 msgid "there is no folder for the profiles"
 msgstr "no hay carpeta para los perfiles"
+
+#: apps/gui/src/link.rs
+msgid "Could not change which app opens MakerWorld links: {}"
+msgstr "No se pudo cambiar qué app abre los links de MakerWorld: {}"
+
+#: apps/gui/src/link.rs
+msgid "another copy of nudl ({})"
+msgstr "otra copia de nudl ({})"
+
+#: apps/gui/src/link.rs
+msgid "no app"
+msgstr "ninguna app"
+
+#: apps/gui/src/link.rs
+msgid "MakerWorld links open in: {}"
+msgstr "Los links de MakerWorld se abren en: {}"
 
 #: apps/gui/src/platform.rs
 msgid "Bambu Studio profiles"

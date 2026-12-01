@@ -307,7 +307,14 @@ export component NoticeBell inherits Rectangle {
     }
 }
 
-// A long task's progress with its Cancel (a pack into fewest plates).
+// A model a link downloads (`apps/gui/src/app/link.rs`): how far, and Cancel.
+export global Download {
+    // Empty: no download.
+    in property <string> text;
+    callback cancel();
+}
+
+// A long task's progress with its Cancel (a pack into fewest plates, a download).
 export component PackProgress inherits Rectangle {
     in property <string> text;
     in property <bool> phone;

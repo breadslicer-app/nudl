@@ -3,6 +3,7 @@
 mod box_select;
 mod gizmo_input;
 mod history;
+mod link;
 mod notify;
 pub(crate) use notify::notify_global;
 mod open;
@@ -330,6 +331,8 @@ struct Shots {
     only_pack: bool,
     /// `--only notices`: what opening tells, and a stack of every level.
     only_notices: bool,
+    /// `--only link`: what a MakerWorld link opened (or told).
+    only_link: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -357,6 +360,8 @@ const PRIORITY_SHOTS: u32 = 200;
 const PACK_SHOTS: u32 = 300;
 /// The first step of `--only notices`.
 const NOTICE_SHOTS: u32 = 400;
+/// The first step of `--only link`.
+const LINK_SHOTS: u32 = 500;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -509,6 +514,7 @@ impl App {
                 only_priority: only == 3,
                 only_pack: only == 4,
                 only_notices: only == 5,
+                only_link: only == 6,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -3696,6 +3702,9 @@ impl App {
                 if s.only_notices {
                     s.step = NOTICE_SHOTS;
                 }
+                if s.only_link {
+                    s.step = LINK_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -3785,20 +3794,16 @@ impl App {
         });
     }
 
-    fn shot_step(self: &Rc<Self>) {
-        let Some((dir, step, sub, shot_layer, only_paint)) =
-            self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.sub, s.layer, s.only_paint))
-        else {
-            return;
-        };
-        let save = |name: &str| match self.ui.window().take_snapshot() {
+    /// Saves the window as `dir/name` (PNG).
+    fn save_shot(&self, dir: &Path, name: &str) {
+        match self.ui.window().take_snapshot() {
             Ok(buf) => {
                 let img = nudl_gcode::thumbnail::Image {
                     width: buf.width(),
                     height: buf.height(),
                     rgba: buf.as_bytes().to_vec(),
                 };
-                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::create_dir_all(dir);
                 let path = dir.join(name);
                 match std::fs::write(&path, nudl_gcode::thumbnail::encode_png(&img)) {
                     Ok(()) => eprintln!("[nudl-gui] screenshot {}", path.display()),
@@ -3806,8 +3811,49 @@ impl App {
                 }
             }
             Err(e) => eprintln!("[nudl-gui] snapshot failed: {e}"),
+        }
+    }
+
+    /// `--only link`: once the link's model is on the plate (or what it
+    /// told is shown), `link.png` with the notices, then quits.
+    fn link_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        if step == 0 {
+            let busy = {
+                let st = self.st.borrow();
+                st.arranging || !st.loads.idle()
+            };
+            if let Some(s) = self.shots.borrow_mut().as_mut()
+                && !busy
+            {
+                s.step += 1;
+            }
+            self.frame_plates(true);
+            self.request_render();
+            self.next_shot(Duration::from_millis(if busy { 200 } else { 1200 }));
+            return;
+        }
+        let (objects, plates) = {
+            let st = self.st.borrow();
+            (st.objects.len(), st.plates.count())
         };
+        let told: Vec<String> = self.notices.borrow().history().map(crate::notices::Notice::title).collect();
+        eprintln!("[nudl-gui] link shot: {objects} object(s) on {plates} plate(s); told {told:?}");
+        save("link.png");
+        let _ = slint::quit_event_loop();
+    }
+
+    fn shot_step(self: &Rc<Self>) {
+        let Some((dir, step, sub, shot_layer, only_paint)) =
+            self.shots.borrow().as_ref().map(|s| (s.dir.clone(), s.step, s.sub, s.layer, s.only_paint))
+        else {
+            return;
+        };
+        let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= LINK_SHOTS {
+            self.link_shot(step - LINK_SHOTS, &save);
+            return;
+        }
         if step >= NOTICE_SHOTS {
             self.notice_shot(step - NOTICE_SHOTS, &save);
             return;
