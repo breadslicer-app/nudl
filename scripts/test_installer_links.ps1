@@ -1,8 +1,9 @@
 # Tries the uninstaller's MakerWorld-links fallback (packaging/windows/nudl.iss `LinksOffByHand`) for real, without
 # touching an installed nudl or the real `bambustudio` keys: a test build of the installer with its own name, AppId
 # and registry keys (HKCU\Software\nudl-iss-test), whose nudl-gui.exe is a stand-in that fails, so the uninstaller
-# falls back on doing it by hand. Three cases: another app's key saved (it must come back and nudl's state go),
-# another nudl that still exists (left alone), and a nudl that is gone (its key goes).
+# falls back on doing it by hand. Three cases: another app's key saved (it must come back and nudl's state go; nudl's
+# key in today's `--makerworld-link` form), another nudl that still exists (left alone), and a nudl that is gone (its
+# key, in the older `"<exe>" "%1"` form, goes).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test_installer_links.ps1
 #
@@ -73,7 +74,8 @@ try {
     $orca = '"C:\Orca\orca-slicer.exe" "%1"'
     $log = Invoke-Cycle 'saved' {
         param($dir)
-        Set-Command "$classes\bambustudio" ('"' + (Join-Path $dir 'nudl-gui.exe') + '" "%1"')
+        # Today's form, with the marker.
+        Set-Command "$classes\bambustudio" ('"' + (Join-Path $dir 'nudl-gui.exe') + '" --makerworld-link "%1"')
         Set-Command "$nudlKey\MakerWorldLinks\Saved" $orca
         Set-ItemProperty "$hk\$nudlKey\MakerWorldLinks\Saved" -Name '(default)' -Value 'URL:OrcaSlicer'
         New-Item -Force "$hk\$nudlKey\MakerWorldLinks\Saved\DefaultIcon" | Out-Null
@@ -106,6 +108,7 @@ try {
     # 3. A nudl that is gone has them, nothing saved: its key goes.
     $log = Invoke-Cycle 'gone' {
         param($dir)
+        # An older nudl's form, without the marker.
         Set-Command "$classes\bambustudio" '"C:\gone-nudl-folder\nudl-gui.exe" "%1"'
         Set-ItemProperty (New-Item -Force "$hk\$nudlKey\MakerWorldLinks").PSPath -Name 'Enabled' -Value 1 -Type DWord
     }

@@ -197,7 +197,9 @@ end;
 
 // What `nudl-gui --makerworld-links off` does (apps/gui/src/link/registry.rs `disable`), for when it could not
 // run: another nudl that still exists keeps the links and its setting; else nudl's key goes (it runs nudl from
-// here or a nudl that is gone), what it replaced comes back into the empty place, and nudl's state goes.
+// here or a nudl that is gone), what it replaced comes back into the empty place, and nudl's state goes. nudl's key
+// is told by its exe, nudl-gui.exe, in both of nudl's forms: `"<exe>" --makerworld-link "%1"` and the older
+// `"<exe>" "%1"`.
 procedure LinksOffByHand();
 var
   Command, Exe: string;

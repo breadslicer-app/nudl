@@ -176,11 +176,19 @@ pub(crate) fn enable(places: &Places, exe: &Path) -> windows_registry::Result<()
     if CURRENT_USER.open(&key).is_ok() {
         CURRENT_USER.remove_tree(&key)?;
     }
-    // Bambu's shape.
+    // Bambu's shape, with the marker before the link.
     let root = CURRENT_USER.create(&key)?;
     root.set_string("URL Protocol", "")?;
-    CURRENT_USER.create(places.command())?.set_string("", format!("\"{}\" \"%1\"", exe.display()))?;
+    CURRENT_USER.create(places.command())?.set_string("", command_for(exe))?;
     CURRENT_USER.create(&places.state)?.set_u32("Enabled", 1)
+}
+
+/// The command nudl registers: `"<exe>" --makerworld-link "%1"`. The marker
+/// makes the app take exactly one link and nothing else (`parse_args`), so a
+/// link holding quotes cannot add options. Older nudl wrote `"<exe>" "%1"`;
+/// both are nudl's (their exe is `nudl-gui.exe`).
+pub(crate) fn command_for(exe: &Path) -> String {
+    format!("\"{}\" {} \"%1\"", exe.display(), super::MARKER)
 }
 
 /// Turns the option off for `exe`: the key goes while it runs `exe` or a
@@ -227,7 +235,9 @@ pub(crate) fn disable(places: &Places, exe: &Path) -> windows_registry::Result<(
 /// the key went. Another nudl that still exists (an install, a portable
 /// copy, a dev build) keeps the links: the last copy started does not take
 /// them. When another app took the links since, it keeps them and the
-/// option is off. What happened, for the log.
+/// option is off. This exe's own key from an older nudl (`"<exe>" "%1"`,
+/// without `--makerworld-link`) is written again in today's form. What
+/// happened, for the log.
 ///
 /// # Errors
 ///
@@ -237,6 +247,9 @@ pub(crate) fn refresh(places: &Places, exe: &Path) -> windows_registry::Result<&
         return Ok("off");
     }
     match registered(places, exe) {
+        Owner::ThisNudl if user_command(places).as_deref() != Some(command_for(exe).as_str()) => {
+            enable(places, exe).map(|()| "rewritten with --makerworld-link")
+        }
         Owner::ThisNudl => Ok("current"),
         Owner::OtherNudl(other) if other.exists() => Ok("another copy of nudl has them"),
         Owner::OtherNudl(_) | Owner::Nobody => enable(places, exe).map(|()| "pointed here"),
@@ -309,7 +322,7 @@ mod tests {
         assert_eq!(owner(p, &me), Owner::ThisNudl);
         let key = CURRENT_USER.open(p.key()).unwrap();
         assert_eq!(key.get_string("URL Protocol").unwrap(), "");
-        assert_eq!(user_command(p).unwrap(), r#""C:\Apps\nudl\nudl-gui.exe" "%1""#);
+        assert_eq!(user_command(p).unwrap(), r#""C:\Apps\nudl\nudl-gui.exe" --makerworld-link "%1""#);
         disable(p, &me).unwrap();
         assert!(!enabled(p));
         assert!(CURRENT_USER.open(p.key()).is_err());
@@ -461,5 +474,28 @@ mod tests {
         assert_eq!(command_exe(r#""C:\Program Files\Bambu Studio\bambu-studio.exe"  "%1""#), Some(exe(r"C:\Program Files\Bambu Studio\bambu-studio.exe")));
         assert_eq!(command_exe(r"C:\x\nudl-gui.exe %1"), Some(exe(r"C:\x\nudl-gui.exe")));
         assert_eq!(command_exe("  "), None);
+        // Both of nudl's forms name nudl-gui.exe.
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        assert_eq!(command_for(&me), r#""C:\Apps\nudl\nudl-gui.exe" --makerworld-link "%1""#);
+        assert_eq!(command_exe(&command_for(&me)), Some(me.clone()));
+        assert_eq!(command_exe(r#""C:\Apps\nudl\nudl-gui.exe" "%1""#), Some(me));
+    }
+
+    #[test]
+    fn an_older_registration_is_written_again_with_the_marker() {
+        let s = Sandbox::new("marker");
+        let p = &s.0;
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        enable(p, &me).unwrap();
+        // What nudl before the marker wrote.
+        CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Apps\nudl\nudl-gui.exe" "%1""#).unwrap();
+        assert_eq!(registered(p, &me), Owner::ThisNudl);
+        assert_eq!(refresh(p, &me).unwrap(), "rewritten with --makerworld-link");
+        assert_eq!(user_command(p).unwrap(), command_for(&me));
+        assert_eq!(refresh(p, &me).unwrap(), "current");
+        // "off" knows the old form as nudl's too.
+        CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Apps\nudl\nudl-gui.exe" "%1""#).unwrap();
+        disable(p, &me).unwrap();
+        assert!(CURRENT_USER.open(p.key()).is_err());
     }
 }
