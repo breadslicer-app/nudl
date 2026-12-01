@@ -17,8 +17,9 @@
 ;
 ; The app's "Open MakerWorld links in nudl" (apps/gui/src/link/registry.rs) writes HKCU\Software\Classes\bambustudio
 ; (and keeps what it replaced under HKCU\Software\nudl\MakerWorldLinks): the uninstaller runs
-; `nudl-gui.exe --makerworld-links off`, which deletes nudl's key and puts back what it saved, and deletes the key
-; itself if it still runs nudl from here. Bambu Studio's own (machine) key is never touched.
+; `nudl-gui.exe --makerworld-links off`, which deletes nudl's key and puts back what it saved; when it cannot run,
+; `LinksOffByHand` does the same (scripts/test_installer_links.ps1 tries it). Bambu Studio's own (machine) key is
+; never touched.
 ;
 ; The app's updater (apps/gui/src/update.rs) downloads nudl-<version>-windows-x64-setup.exe and runs it; it tells
 ; an installed copy from a portable one by unins000.exe beside nudl-gui.exe.
@@ -36,7 +37,24 @@
   #define OutputDir "."
 #endif
 
-#define AppName "nudl"
+; A test build (scripts/test_installer_links.ps1) gives its own name, AppId and registry keys, so it never takes the
+; place of an installed nudl (uninstall entry, Start-menu shortcut) nor touches the real MakerWorld link keys.
+#ifndef AppName
+  #define AppName "nudl"
+#endif
+#ifndef AppIdValue
+  #define AppIdValue "{{8DB4F70B-279E-40DE-B5A0-DF9AA9B9E9DF}"
+#endif
+; Where "Open MakerWorld links in nudl" writes (apps/gui/src/link/registry.rs `Places::real`), under HKCU.
+#ifndef LinkClasses
+  #define LinkClasses "Software\Classes"
+#endif
+#ifndef LinkScheme
+  #define LinkScheme "bambustudio"
+#endif
+#ifndef NudlKey
+  #define NudlKey "Software\nudl"
+#endif
 #define GuiExe "nudl-gui.exe"
 #define CliExe "nudl.exe"
 #define BridgeExe "nudl-bridge.exe"
@@ -45,7 +63,7 @@
 
 [Setup]
 ; `{{` is a literal `{`.
-AppId={{8DB4F70B-279E-40DE-B5A0-DF9AA9B9E9DF}
+AppId={#AppIdValue}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -132,9 +150,11 @@ Root: HKA; Subkey: "Software\Classes\{#ProgId3mf}\shell\open\command"; ValueType
 Root: HKA; Subkey: "Software\Classes\.3mf\OpenWithProgids"; ValueType: string; \
     ValueName: "{#ProgId3mf}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
 
+#ifndef LinkTest
 [UninstallDelete]
 ; Installers the updater downloaded.
 Type: filesandordirs; Name: "{localappdata}\nudl\updates"
+#endif
 
 [Run]
 Filename: "{app}\{#GuiExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
@@ -143,21 +163,81 @@ Filename: "{app}\{#GuiExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValue = 'nudl-bridge';
-  LinkKey = 'Software\Classes\bambustudio';
+  LinkKey = '{#LinkClasses}\{#LinkScheme}';
+  StateKey = '{#NudlKey}\MakerWorldLinks';
+  SavedKey = '{#NudlKey}\MakerWorldLinks\Saved';
+
+// The exe a shell\open\command runs: quoted, or up to the first space.
+function CommandExe(Command: string): string;
+var
+  At: Integer;
+begin
+  Command := Trim(Command);
+  if (Length(Command) > 0) and (Command[1] = '"') then
+  begin
+    Delete(Command, 1, 1);
+    At := Pos('"', Command);
+  end
+  else
+    At := Pos(' ', Command);
+  if At > 0 then
+    Result := Copy(Command, 1, At - 1)
+  else
+    Result := Command;
+end;
+
+// Copies the string value Name from key From to key Into, when From has it.
+procedure CopyValue(From, Into, Name: string);
+var
+  Value: string;
+begin
+  if RegQueryStringValue(HKEY_CURRENT_USER, From, Name, Value) then
+    RegWriteStringValue(HKEY_CURRENT_USER, Into, Name, Value);
+end;
+
+// What `nudl-gui --makerworld-links off` does (apps/gui/src/link/registry.rs `disable`), for when it could not
+// run: another nudl that still exists keeps the links and its setting; else nudl's key goes (it runs nudl from
+// here or a nudl that is gone), what it replaced comes back into the empty place, and nudl's state goes.
+procedure LinksOffByHand();
+var
+  Command, Exe: string;
+begin
+  if RegQueryStringValue(HKEY_CURRENT_USER, LinkKey + '\shell\open\command', '', Command) then
+  begin
+    Exe := CommandExe(Command);
+    if CompareText(ExtractFileName(Exe), '{#GuiExe}') = 0 then
+    begin
+      if (Pos(Uppercase(AddBackslash(ExpandConstant('{app}'))), Uppercase(Exe)) = 0) and FileExists(Exe) then
+      begin
+        Log('nudl: MakerWorld links run another nudl that exists: left to it');
+        exit;
+      end;
+      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, LinkKey);
+    end;
+  end;
+  if RegKeyExists(HKEY_CURRENT_USER, SavedKey) and not RegKeyExists(HKEY_CURRENT_USER, LinkKey) then
+  begin
+    CopyValue(SavedKey, LinkKey, '');
+    CopyValue(SavedKey, LinkKey, 'URL Protocol');
+    CopyValue(SavedKey + '\DefaultIcon', LinkKey + '\DefaultIcon', '');
+    CopyValue(SavedKey + '\shell\open\command', LinkKey + '\shell\open\command', '');
+    Log('nudl: MakerWorld links given back to the app saved before');
+  end;
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, StateKey);
+end;
 
 // MakerWorld's links back to the app that had them (the app's "Open MakerWorld links in nudl" off): the app does
-// it, with what it saved; if it could not, nudl's key goes while it still runs nudl from this folder.
+// it, with all it saved; if it could not run, LinksOffByHand does the same.
 procedure GiveLinksBack();
 var
   Code: Integer;
-  Command: string;
 begin
   if not Exec(ExpandConstant('{app}\{#GuiExe}'), '--makerworld-links off', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    Log(Format('nudl: "nudl-gui --makerworld-links off" failed (%d)', [Code]));
-  if RegQueryStringValue(HKEY_CURRENT_USER, LinkKey + '\shell\open\command', '', Command) and
-    (Pos(Uppercase(AddBackslash(ExpandConstant('{app}'))), Uppercase(Command)) > 0) then
-    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, LinkKey);
-  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\nudl');
+  begin
+    Log(Format('nudl: "nudl-gui --makerworld-links off" failed (%d): by hand', [Code]));
+    LinksOffByHand();
+  end;
+  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, '{#NudlKey}');
 end;
 
 // Stops nudl's own background processes started from {app} (the bridge, a console `nudl bridge`), chosen by
