@@ -1225,6 +1225,13 @@ impl App {
         arrange_spacing(&self.effective()).1
     }
 
+    /// A fill bed's bed (`lo`..`hi`) and gap: the arrange's gap, no margin
+    /// at the bed's edge ([`fill_spacing`]).
+    pub(super) fn fill_params(&self, lo: [f64; 2], hi: [f64; 2]) -> ArrangeParams {
+        let (gap, edge) = fill_spacing(&self.effective());
+        arrange_params(lo, hi, gap, edge)
+    }
+
     /// The arrange's bed and gap on plate `p`.
     fn plate_params(&self, p: usize) -> ArrangeParams {
         let (lo, hi) = self.st.borrow().layout().rect(p);
@@ -4474,6 +4481,14 @@ fn arrange_spacing(raw: &RawConfig) -> (f64, f64) {
     if raw.str("support_type").is_some_and(|t| t.starts_with("tree")) { (24.0, 12.0) } else { (12.0, 3.0) }
 }
 
+/// A fill bed's gap and margin at the bed's edge: Bambu's `FillBedJob`
+/// shrinks the bed (`get_shrink_bedpts`) before the supports' room is
+/// known, by the per-object skirt alone (`get_real_skirt_dist`), and nudl
+/// prints one skirt round everything (no `skirt_per_object`): no margin.
+fn fill_spacing(raw: &RawConfig) -> (f64, f64) {
+    (arrange_spacing(raw).0, 0.0)
+}
+
 /// The arrange's bed and gap.
 fn arrange_params(lo: [f64; 2], hi: [f64; 2], gap: f64, edge: f64) -> ArrangeParams {
     ArrangeParams {
@@ -4823,6 +4838,8 @@ mod tests {
         assert_eq!(arrange_spacing(&raw), (12.0, 3.0));
         raw.set_text("support_type", "tree(auto)");
         assert_eq!(arrange_spacing(&raw), (24.0, 12.0));
+        // A fill bed keeps the gap, not the margin.
+        assert_eq!(fill_spacing(&raw), (24.0, 0.0));
     }
 
     /// Files added during a pack join it; a project opened in its place is

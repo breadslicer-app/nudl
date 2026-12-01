@@ -16,7 +16,7 @@ use glam::Vec3;
 use nudl_model::{ArrangeItem, FillPlan, Object, Placed};
 use slint::SharedString;
 
-use super::{App, arrange_params, with_app};
+use super::{App, with_app};
 use crate::gizmo::axis::Axis;
 use crate::gizmo::drag::HandleHit;
 use crate::i18n::{fill, tr};
@@ -248,7 +248,7 @@ impl App {
                 .map(|i| st.objects[i].footprint())
                 .chain(self.tower_item(&st).map(|t| t.footprint))
                 .collect();
-            (group, nudl_model::plan_fill_bed(&mine, &others, &arrange_params(lo, hi, self.arrange_gap(), self.arrange_edge())))
+            (group, nudl_model::plan_fill_bed(&mine, &others, &self.fill_params(lo, hi)))
         };
         self.paint_leave();
         self.paint_forget_history();
@@ -304,7 +304,7 @@ impl App {
                 };
                 self.notify_keyed("fill", crate::notices::Level::Info, tr("Filling the bed…"), Vec::new());
                 self.ui.set_busy(true);
-                let params = arrange_params(lo, hi, self.arrange_gap(), self.arrange_edge());
+                let params = self.fill_params(lo, hi);
                 std::thread::spawn(move || {
                     // Bambu turns the final centring off here.
                     let placed = nudl_model::arrange_with(&items, &params, false);
@@ -363,7 +363,7 @@ impl App {
         let fixed_count = items.len() - templates.len();
         self.notify_keyed("fill", crate::notices::Level::Info, tr("Filling the bed…"), Vec::new());
         self.ui.set_busy(true);
-        let params = arrange_params(lo, hi, self.arrange_gap(), self.arrange_edge());
+        let params = self.fill_params(lo, hi);
         std::thread::spawn(move || {
             let mut placed = nudl_model::arrange_with(&items, &params, false);
             // Back to the plate's order: the objects, then the copies (the
