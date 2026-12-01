@@ -227,7 +227,12 @@ fn failure(fail: &Fail) -> (String, Vec<String>) {
     let again = || vec![tr("Open it again from MakerWorld, or download the 3MF from the page and open it.").to_owned()];
     match fail {
         Fail::Network(host, why) => (fill(tr("Could not download the model: no connection to {} ({})."), &[host, why]), Vec::new()),
-        Fail::Status(403) => (tr("Could not download the model: the site refused it (403).").to_owned(), again()),
+        // MakerWorld's download links are signed for 5 minutes (exp = at +
+        // 300): a 403 is almost always one that expired.
+        Fail::Status(403) => (
+            tr("Could not download the model: the link has expired (403).").to_owned(),
+            vec![tr("MakerWorld's links last 5 minutes: click \"Open in Bambu Studio\" on the model's page again.").to_owned()],
+        ),
         Fail::Status(404) => (tr("Could not download the model: it is not there any more (404).").to_owned(), again()),
         Fail::Status(code) => (fill(tr("Could not download the model: the site answered {}."), &[code]), again()),
         Fail::TooBig => (fill(tr("Could not download the model: it is bigger than {} MB."), &[&(link::MAX_BYTES / 1_048_576)]), Vec::new()),
@@ -241,5 +246,19 @@ fn failure(fail: &Fail) -> (String, Vec<String>) {
         Fail::Redirected(to) => (fill(tr("Not downloaded: the site sent it on to {}, a site nudl does not trust."), &[to]), again()),
         Fail::Downgraded => (tr("Not downloaded: the site sent it on to an unencrypted (http) address.").to_owned(), again()),
         Fail::TooManyRedirects => (tr("Could not download the model: the site sent it on too many times.").to_owned(), again()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_link_says_to_click_again() {
+        let (title, details) = failure(&Fail::Status(403));
+        assert!(title.contains("expired"), "{title}");
+        assert!(details.iter().any(|d| d.contains("5 minutes") && d.contains("Open in Bambu Studio")), "{details:?}");
+        // Other statuses keep their plain reason.
+        assert!(failure(&Fail::Status(404)).0.contains("404"));
     }
 }

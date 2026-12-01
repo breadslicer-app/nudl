@@ -1498,8 +1498,12 @@ msgid "Could not download the model: no connection to {} ({})."
 msgstr "No se pudo descargar el modelo: no hay conexión con {} ({})."
 
 #: apps/gui/src/app/link.rs
-msgid "Could not download the model: the site refused it (403)."
-msgstr "No se pudo descargar el modelo: el sitio lo rechazó (403)."
+msgid "Could not download the model: the link has expired (403)."
+msgstr "No se pudo descargar el modelo: el link venció (403)."
+
+#: apps/gui/src/app/link.rs
+msgid "MakerWorld's links last 5 minutes: click \"Open in Bambu Studio\" on the model's page again."
+msgstr "Los links de MakerWorld duran 5 minutos: hacé clic otra vez en \"Abrir en Bambu Studio\" en la página del modelo."
 
 #: apps/gui/src/app/link.rs
 msgid "Could not download the model: it is not there any more (404)."

@@ -485,6 +485,29 @@ mod tests {
     }
 
     #[test]
+    fn the_link_makerworld_really_sends() {
+        // What the browser launched for "Open in Bambu Studio" on a model page
+        // (2026-12), with placeholders for the signature's key and uid. The
+        // download URL is pre-signed (at, exp = at + 300 s, key, uid, version):
+        // a plain GET within 5 minutes, no cookies.
+        let link = parse(
+            "bambustudio://open?file=https%3A%2F%2Fmakerworld.bblmw.com%2Fmakerworld%2Fmodel%2FUS67b09634ec3d78%2F1041534705%2Finstance%2F07e8713d-0a4a-4b72-9fe2-766208c444e2.3mf%3Fat%3D1796161626%26exp%3D1796161926%26key%3D0123abcd0123abcd%26uid%3D1%26version%3Dv1%26name%3Dgable-box-square.3mf",
+        )
+        .unwrap();
+        // Trusted (makerworld.bblmw.com is under bblmw.com): no question.
+        assert!(link.trusted);
+        // The signed URL as it came, its query whole; Bambu leaves `&name=` out.
+        assert_eq!(
+            link.url,
+            "https://makerworld.bblmw.com/makerworld/model/US67b09634ec3d78/1041534705/instance/07e8713d-0a4a-4b72-9fe2-766208c444e2.3mf?at=1796161626&exp=1796161926&key=0123abcd0123abcd&uid=1&version=v1"
+        );
+        assert_eq!(link.name.as_deref(), Some("gable-box-square.3mf"));
+        assert_eq!(file_name(&link, None), "gable-box-square.3mf");
+        // As Windows starts it: the marker and the link, nothing else.
+        assert!(has_url_scheme(&link.url));
+    }
+
+    #[test]
     fn mac_link_is_taken_too() {
         let link = parse("bambustudioopen://https%3A%2F%2Fpublic-cdn.bblmw.com%2Fm%2Fa.3mf").unwrap();
         assert_eq!(link.url, "https://public-cdn.bblmw.com/m/a.3mf");
