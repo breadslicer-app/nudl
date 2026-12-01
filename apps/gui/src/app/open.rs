@@ -105,11 +105,18 @@ impl Batch {
                     m.notes.extend(p.notes);
                     // Several files: each goes where there is room.
                     m.placed = false;
-                    if m.colours.is_none() {
-                        m.colours = p.colours;
-                    }
+                    m.colours = merge_colours(m.colours.take(), p.colours);
                 }
             }
+        }
+        if files > 1
+            && let Some(c) = merged.as_mut().and_then(|m| m.colours.as_mut())
+        {
+            // A file's filament changes by height are for the whole plate:
+            // with other files' objects on it, none applies (told as not
+            // printed).
+            c.other += c.tool_changes.len();
+            c.tool_changes.clear();
         }
         if let (Some(m), Some(first)) = (merged, first) {
             let paths_with_objects: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
@@ -124,6 +131,21 @@ impl Batch {
 /// that file's error.
 fn open_guarded(path: &Path, open: impl FnOnce() -> Result<Opened, String>) -> Result<Opened, String> {
     crate::guard::catch(open).unwrap_or_else(|e| Err(fill(tr("{}: nudl could not read it ({})"), &[&file_name(path), &e])))
+}
+
+/// Two files' colours as one: painted if either is, every item by height
+/// not printed counted, the filament changes by height of both.
+fn merge_colours(a: Option<nudl_model::filaments::ColourInfo>, b: Option<nudl_model::filaments::ColourInfo>) -> Option<nudl_model::filaments::ColourInfo> {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            a.painted |= b.painted;
+            a.other += b.other;
+            a.multi_as_single &= b.multi_as_single;
+            a.tool_changes.extend(b.tool_changes);
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -354,6 +376,21 @@ mod tests {
         assert_eq!(batch.errors.len(), 1);
         assert!(batch.errors[0].contains("bad.stl") && batch.errors[0].contains("index out of bounds"), "{:?}", batch.errors);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Several 3MFs opened at once: what each asks for is told (the second
+    /// file's painted colours and pauses were lost).
+    #[test]
+    fn several_projects_tell_what_each_asks_for() {
+        use nudl_model::filaments::ColourInfo;
+        let a = ColourInfo { tool_changes: vec![(2.0, 2)], multi_as_single: true, other: 1, painted: false };
+        let b = ColourInfo { tool_changes: vec![(5.0, 3)], multi_as_single: true, other: 2, painted: true };
+        let m = merge_colours(Some(a.clone()), Some(b)).unwrap();
+        assert!(m.painted);
+        assert_eq!(m.other, 3);
+        assert_eq!(m.tool_changes.len(), 2);
+        assert_eq!(merge_colours(None, Some(a.clone())), Some(a.clone()));
+        assert_eq!(merge_colours(Some(a.clone()), None), Some(a));
     }
 
     #[test]
