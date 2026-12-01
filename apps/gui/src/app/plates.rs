@@ -610,7 +610,7 @@ impl App {
     /// (Bambu's add plate), and the view shows it.
     pub(super) fn add_plate(self: &Rc<Self>) {
         if self.st.borrow().plates.count() >= MAX_PLATES {
-            self.set_note(fill(tr("A project has at most {} plates."), &[&MAX_PLATES]));
+            self.notify(crate::notices::Level::Warning, &fill(tr("A project has at most {} plates."), &[&MAX_PLATES]));
             return;
         }
         self.checkpoint();
@@ -745,7 +745,7 @@ impl App {
     pub(super) fn refuse_locked(&self, p: usize) -> bool {
         let locked = self.st.borrow().plates.list.get(p).is_some_and(|i| i.locked);
         if locked {
-            self.set_note(fill(tr("Plate {} is locked: unlock it to arrange or orient it."), &[&(p + 1)]));
+            self.notify(crate::notices::Level::Info, &fill(tr("Plate {} is locked: unlock it to arrange or orient it."), &[&(p + 1)]));
         }
         locked
     }
@@ -841,12 +841,12 @@ impl App {
         };
         eprintln!("[nudl-gui] orient plate: {} turned in {:.0} ms (background)", turned.len(), t.elapsed().as_secs_f64() * 1000.0);
         if !same {
-            self.set_note(tr("Not oriented: the plate changed meanwhile.").into());
+            self.notify(crate::notices::Level::Info, tr("Not oriented: the plate changed meanwhile."));
             self.arrange_ended();
             return;
         }
         if turned.is_empty() {
-            self.set_note(tr("It was already in the best orientation.").into());
+            self.notify(crate::notices::Level::Info, tr("It was already in the best orientation."));
             self.arrange_ended();
             return;
         }

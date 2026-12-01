@@ -3,6 +3,8 @@
 mod box_select;
 mod gizmo_input;
 mod history;
+mod notify;
+pub(crate) use notify::notify_global;
 mod open;
 mod pack;
 mod paint_mode;
@@ -28,6 +30,7 @@ use crate::camera::OrbitCamera;
 use crate::catalog::{Catalog, KINDS};
 use crate::geometry::{FLAG_OTHER_PLATE, FLAG_OUTSIDE, FLAG_SELECTED};
 use crate::i18n::{fill, tr};
+use crate::notices::Level;
 use crate::paint::{Brush, Geometry, History};
 use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
@@ -239,7 +242,6 @@ struct State {
     sliced_package: Option<Arc<Vec<u8>>>,
     /// The layers of the toolpaths shown.
     layer_z: Vec<f64>,
-    note: String,
     printers: Vec<SavedPrinter>,
     /// Printers found on the LAN that are not saved yet (no access code).
     found: Vec<SavedPrinter>,
@@ -290,9 +292,6 @@ struct State {
     export_all_pending: bool,
     /// "Export this plate" waits for the plate shown's slice.
     export_plate_pending: bool,
-    /// The note the shown plate's slice brought (`show_told`), so the next
-    /// plate shown can take it away.
-    plate_note: String,
     /// Where "Export all" writes, without asking (`--screenshot`).
     export_all_path: Option<PathBuf>,
 }
@@ -312,6 +311,8 @@ struct Shots {
     only_priority: bool,
     /// `--only pack`: what was opened, packed into fewest plates.
     only_pack: bool,
+    /// `--only notices`: what opening tells, and a stack of every level.
+    only_notices: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -337,6 +338,8 @@ const PLATE_SHOTS: u32 = 100;
 const PRIORITY_SHOTS: u32 = 200;
 /// The first step of `--only pack`.
 const PACK_SHOTS: u32 = 300;
+/// The first step of `--only notices`.
+const NOTICE_SHOTS: u32 = 400;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -357,6 +360,10 @@ pub(crate) struct App {
     kick_timer: slint::Timer,
     /// Shows a pack's progress.
     pack_timer: slint::Timer,
+    /// What the app told the user (`crate::notices`).
+    notices: RefCell<crate::notices::Notices>,
+    /// Closes the notices whose time is up.
+    notice_timer: slint::Timer,
     render_pending: Cell<bool>,
     started: Instant,
     shots: RefCell<Option<Shots>>,
@@ -434,7 +441,6 @@ impl App {
                 drag: None,
                 sliced_package: None,
                 layer_z: Vec::new(),
-                note: String::new(),
                 printer: (!printers.is_empty()).then_some(0),
                 printers,
                 found: Vec::new(),
@@ -459,7 +465,6 @@ impl App {
                 project: None,
                 export_all_pending: false,
                 export_plate_pending: false,
-                plate_note: String::new(),
                 export_all_path: None,
             }),
             catalog: RefCell::new(catalog),
@@ -471,6 +476,8 @@ impl App {
             anim_timer: slint::Timer::default(),
             kick_timer: slint::Timer::default(),
             pack_timer: slint::Timer::default(),
+            notices: RefCell::new(crate::notices::Notices::default()),
+            notice_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -481,6 +488,7 @@ impl App {
                 only_plates: only == 2,
                 only_priority: only == 3,
                 only_pack: only == 4,
+                only_notices: only == 5,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -607,11 +615,12 @@ impl App {
         cb!(on_slice_plate, |app| app.slice_active());
         cb!(on_slice_all, |app| app.slice_all());
         cb!(on_export_all, |app| app.export_all());
+        self.install_notices();
         cb!(on_export_cancel, |app| {
             if std::mem::take(&mut app.st.borrow_mut().export_all_pending) {
                 app.st.borrow_mut().export_all_path = None;
                 app.show_export_waiting();
-                app.set_note(tr("Export all plates was cancelled.").into());
+                app.notify(Level::Info, tr("Export all plates was cancelled."));
             }
         });
         cb!(on_send_plate_picked, |app, index: i32| {
@@ -683,10 +692,6 @@ impl App {
                 }
             });
         }
-        cb!(on_dismiss_note, |app| {
-            app.st.borrow_mut().note.clear();
-            app.ui.set_note(SharedString::new());
-        });
         cb!(on_slot_add, |app| app.slot_add());
         cb!(on_slot_remove, |app, i: i32| app.slot_remove(usize::try_from(i).unwrap_or(0)));
         cb!(on_slot_colour, |app, i: i32, c: i32| {
@@ -871,7 +876,7 @@ impl App {
             self.show_sliced_preview(0, first);
         }
         self.ui.set_show_paths(true);
-        self.set_note(self.ui.global::<crate::Strings>().get_sliced_note().to_string());
+        self.notify_keyed("sliced", Level::Info, &self.ui.global::<crate::Strings>().get_sliced_note(), Vec::new());
         self.maybe_start_screenshots();
         self.shot_slice_done();
         self.maybe_export();
@@ -982,10 +987,7 @@ impl App {
         self.ui.set_time_text(SharedString::new());
         self.ui.set_weight_text(SharedString::new());
         self.ui.set_layers_text(SharedString::new());
-        let sliced_note = self.ui.global::<crate::Strings>().get_sliced_note().to_string();
-        if self.st.borrow().note == sliced_note {
-            self.set_note(String::new());
-        }
+        self.forget_notice("sliced");
     }
 
     fn objects_loaded(self: &Rc<Self>, source: &open::Source, project: LoadedProject, replace: bool, load_ms: f64) {
@@ -1003,6 +1005,9 @@ impl App {
         // A model ends the sliced file: it starts a fresh plate.
         let replace = replace || self.st.borrow().sliced.is_some();
         if replace {
+            // The plate before goes: what was told of it, to the history.
+            self.notices.borrow_mut().dismiss_all();
+            self.refresh_notices();
             self.forget_scene_history();
             self.cancel_export_all();
         } else {
@@ -1042,24 +1047,18 @@ impl App {
         if replace {
             self.frame_plates(keep_plates);
         }
+        let strings = self.ui.global::<crate::Strings>();
         if source.project_file {
             // Read on the loading thread (a 20-Benchy project is 44 MB).
             let colours = colours.unwrap_or_default();
-            let mut note = String::from(tr("Only the 3MF's geometry was opened: your printer, filament and process did not change."));
             let count = self.st.borrow().plates.count();
-            if keep_plates && count > 1 {
-                note.push_str(&fill(tr(" Its {} plates came with their objects and names."), &[&count]));
-            }
+            let plates = if keep_plates && count > 1 { vec![fill(tr("Its {} plates came with their objects and names."), &[&count])] } else { Vec::new() };
+            self.notify_with(Level::Info, tr("Opened the 3MF's geometry only: your printer, filament and process stay as they were."), plates);
             if colours.painted {
-                note.push_str(tr(" It has painted colors: nudl does not print color painting yet; each object prints with its filament."));
-            }
-            if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
-                note.push(' ');
-                note.push_str(&self.ui.global::<crate::Strings>().get_paint_supports_loaded());
+                self.notify(Level::Warning, tr("Its painted colors do not print: nudl prints each object with its filament."));
             }
             if self.st.borrow().objects[first_new..].iter().any(Object::has_volumes) {
-                note.push(' ');
-                note.push_str(&self.ui.global::<crate::Strings>().get_volumes_loaded());
+                self.notify(Level::Info, &strings.get_volumes_loaded());
             }
             let object_only = {
                 let st = self.st.borrow();
@@ -1068,55 +1067,55 @@ impl App {
                 )
             };
             for (name, keys) in &object_only {
-                note.push_str(&fill(
-                    tr(" {}: its own settings ({}) do not apply (nudl slices the plate with one set; region settings do)."),
-                    &[name, &keys.join(", ")],
-                ));
+                self.gather(
+                    "object-settings",
+                    Level::Warning,
+                    (
+                        tr("1 object has settings of its own that do not apply (nudl slices a plate with one set; region settings do)"),
+                        tr("{} objects have settings of their own that do not apply (nudl slices a plate with one set; region settings do)"),
+                    ),
+                    format!("{name}: {}", keys.join(", ")),
+                );
             }
             if !colours.tool_changes.is_empty() {
                 if colours.multi_as_single {
-                    note.push_str(&fill(
-                        tr(" It changes filament at {} heights: your filaments 1 to {} of FILAMENTS are used (with one, it prints in one color)."),
-                        &[&colours.tool_changes.len(), &colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)],
-                    ));
+                    self.notify(
+                        Level::Info,
+                        &fill(
+                            tr("It changes filament at {} heights: your filaments 1 to {} are used (with one, it prints in one color)."),
+                            &[&colours.tool_changes.len(), &colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)],
+                        ),
+                    );
                 } else {
-                    note.push_str(tr(" Its filament changes by height do not apply with several filaments per object."));
+                    self.notify(Level::Warning, tr("Its filament changes by height do not apply with several filaments per object."));
                 }
             }
             if colours.other > 0 {
-                note.push_str(&fill(tr(" {} color changes, pauses or G-code by height are not printed."), &[&colours.other]));
+                self.notify(Level::Warning, &fill(tr("{} color changes, pauses or G-code by height are not printed."), &[&colours.other]));
             }
             if replace {
                 self.st.borrow_mut().height_changes =
                     if colours.multi_as_single { colours.tool_changes } else { Vec::new() };
             }
-            self.set_note(note);
         } else if replace {
             self.st.borrow_mut().height_changes.clear();
         }
-        // What the loader left out (a .bread file's resin supports, for one).
-        if !notes.is_empty() {
-            let mut note = notes.join(" ");
-            if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
-                note.push(' ');
-                note.push_str(&self.ui.global::<crate::Strings>().get_paint_supports_loaded());
-            }
-            self.set_note(note);
+        if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
+            self.notify(Level::Info, &strings.get_paint_supports_loaded());
         }
-        // Meshes with errors were repaired as they loaded, as Bambu does.
-        let repaired: Vec<String> = self.st.borrow().objects[first_new..]
+        // What the loader left out (a .bread file's resin supports, for one).
+        for n in notes {
+            self.notify(Level::Warning, n);
+        }
+        // Meshes with errors Bambu would see were repaired as they loaded:
+        // one notice, its details naming them.
+        let repaired: Vec<(String, nudl_model::Repaired)> = self.st.borrow().objects[first_new..]
             .iter()
-            .filter_map(|o| o.repaired.as_ref().filter(|r| !r.quiet).map(|r| repair_text(&o.name, r)))
+            .filter_map(|o| o.repaired.clone().filter(|r| !r.quiet).map(|r| (o.name.clone(), r)))
             .collect();
-        if !repaired.is_empty() {
-            let mut note = if source.project_file || !notes.is_empty() { self.st.borrow().note.clone() } else { String::new() };
-            for r in repaired {
-                if !note.is_empty() {
-                    note.push(' ');
-                }
-                note.push_str(&r);
-            }
-            self.set_note(note);
+        for (name, r) in repaired {
+            let (one, many) = repaired_titles(r.caliper.as_deref());
+            self.gather("repaired", Level::Warning, (&one, &many), repair_item(&name, &r));
         }
         self.ui.set_show_paths(false);
         self.plate_changed();
@@ -1128,11 +1127,6 @@ impl App {
             self.st.borrow_mut().opened_at = None;
         }
         eprintln!("[nudl-gui] model in place on the UI thread in {:.0} ms", on_ui.elapsed().as_secs_f64() * 1000.0);
-    }
-
-    fn set_note(&self, note: String) {
-        self.ui.set_note(note.clone().into());
-        self.st.borrow_mut().note = note;
     }
 
     /// The active plate's printable area (its bounding rectangle, where it
@@ -1151,6 +1145,27 @@ impl App {
     fn all_on_bed(&self, from: usize) -> bool {
         let st = self.st.borrow();
         (from..st.objects.len()).all(|i| st.printable(i))
+    }
+
+    /// Says where a file went (success) or why it could not (error).
+    fn tell_saved(&self, saved: Result<String, String>) {
+        match saved {
+            Ok(text) => self.notify(Level::Success, &text),
+            Err(text) => self.notify(Level::Error, &text),
+        }
+    }
+
+    /// Tells which objects an arrange found no room for (in place of what
+    /// the last one told), by name.
+    pub(super) fn tell_no_room(&self, which: impl Iterator<Item = usize>) {
+        let names: Vec<String> = {
+            let st = self.st.borrow();
+            which.filter_map(|i| st.objects.get(i).map(|o| o.name.clone())).collect()
+        };
+        self.forget_notice("no-room");
+        for name in names {
+            self.gather("no-room", Level::Warning, no_room_titles(), name);
+        }
     }
 
     /// The gap every arrange keeps between objects: Bambu's "auto" spacing
@@ -1282,7 +1297,7 @@ impl App {
             (active, chosen)
         };
         let Some(chosen) = chosen else {
-            self.set_note(tr("All the selected objects are on a locked plate: they cannot be arranged.").into());
+            self.notify(Level::Info, tr("All the selected objects are on a locked plate: they cannot be arranged."));
             return;
         };
         if chosen.is_empty() {
@@ -1387,7 +1402,7 @@ impl App {
             if st.plate_gen != generation.0 || st.objects.len() != count {
                 drop(st);
                 self.ui.set_busy(false);
-                self.set_note(tr("Not arranged: the plate changed while arranging.").into());
+                self.notify(Level::Info, tr("Not arranged: the plate changed while arranging."));
                 self.arrange_ended();
                 return;
             }
@@ -1416,9 +1431,8 @@ impl App {
         if let Some(before) = before {
             self.record_step(before);
         }
-        if no_room > 0 {
-            self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&no_room]));
-        }
+        self.tell_no_room(placed.iter().take(count).enumerate().filter(|(_, p)| **p == OnPlate::NoRoom).map(|(i, _)| i));
+        let _ = no_room;
         let moved = self.slide_from(starts, None);
         if moved > 0 {
             let mut text = match scope {
@@ -1471,7 +1485,7 @@ impl App {
             }
         };
         let Some(which) = which else {
-            self.set_note(tr("All the selected objects are on a locked plate: they cannot be auto-oriented.").into());
+            self.notify(Level::Info, tr("All the selected objects are on a locked plate: they cannot be auto-oriented."));
             return;
         };
         let turned = {
@@ -1493,7 +1507,7 @@ impl App {
             self.record_step(before);
             self.plate_changed();
         } else {
-            self.set_note(tr("It was already in the best orientation.").into());
+            self.notify(Level::Info, tr("It was already in the best orientation."));
         }
     }
 
@@ -2118,13 +2132,13 @@ impl App {
     /// came in, what did not and why.
     fn import_profiles(self: &Rc<Self>, path: &Path) {
         let result = self.catalog.borrow_mut().import(path);
-        let note = match result {
-            Ok(report) => self.import_note(&report),
-            Err(e) => fill(tr("Could not import {}: {}"), &[&path.display(), &e]),
+        let (level, note) = match result {
+            Ok(report) => (Level::Success, self.import_note(&report)),
+            Err(e) => (Level::Error, fill(tr("Could not import {}: {}"), &[&path.display(), &e])),
         };
         eprintln!("[nudl-gui] import {}: {note}", path.display());
         self.refresh_profiles();
-        self.set_note(note);
+        self.notify(level, &note);
     }
 
     fn import_note(&self, report: &nudl_profile::import::ImportReport) -> String {
@@ -2174,7 +2188,7 @@ impl App {
     fn delete_imported(self: &Rc<Self>, name: &str) {
         let k = self.st.borrow().browse_kind;
         if let Err(e) = self.catalog.borrow_mut().delete_imported(KINDS[k], name) {
-            self.set_note(fill(tr("Could not delete {}: {}"), &[&name, &e]));
+            self.notify(Level::Error, &fill(tr("Could not delete {}: {}"), &[&name, &e]));
             return;
         }
         if self.st.borrow().names[k] == name {
@@ -2183,7 +2197,7 @@ impl App {
                 self.choose_profile(Some(k), &next);
             }
         }
-        self.set_note(self.ui.global::<crate::Strings>().get_import_deleted().to_string().replace("{}", name));
+        self.notify(Level::Success, &self.ui.global::<crate::Strings>().get_import_deleted().to_string().replace("{}", name));
         self.refresh_profiles();
         self.browse_filter("");
     }
@@ -2219,7 +2233,7 @@ impl App {
             (0..st.objects.len()).map(|i| st.plate_of(i)).collect()
         };
         if let Err(e) = self.load_profile(k, name) {
-            self.set_note(fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
+            self.notify(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
             self.refresh_profiles();
             return;
         }
@@ -2242,7 +2256,7 @@ impl App {
                 }
             }
             if !switched.is_empty() {
-                self.set_note(fill(tr("For {}: {}."), &[&name, &switched.join(tr(" and "))]));
+                self.notify_keyed("profiles", Level::Info, &fill(tr("For {}: {}."), &[&name, &switched.join(tr(" and "))]), Vec::new());
             }
             // A bed of another size (A1 <-> A1 mini): the objects keep their
             // place from their plate's centre (the plates move apart or
@@ -2631,28 +2645,25 @@ impl App {
     /// The notes the shown plate's slice brings (settings not applied,
     /// Bambu's warnings, painted supports with supports off...): they
     /// follow the plate shown, so another plate's notes go when it has none.
+    /// What the plate shown prints differently from what it was asked
+    /// (settings not applied, painted supports with supports off...): one
+    /// notice, the latest plate's.
     fn show_told(&self, told: &slicer::Told) {
+        let strings = self.ui.global::<crate::Strings>();
         let mut notes = told.notes.clone();
         if told.paint_supports_off {
-            notes.push(self.ui.global::<crate::Strings>().get_paint_supports_off().to_string());
+            notes.push(strings.get_paint_supports_off().to_string());
         }
         if told.volume_supports_off {
-            notes.push(self.ui.global::<crate::Strings>().get_volume_supports_off().to_string());
+            notes.push(strings.get_volume_supports_off().to_string());
         }
-        let manual = self.ui.global::<crate::Strings>().get_manual_unpainted().to_string();
         if told.manual_unpainted {
-            notes.push(manual);
-        } else if self.st.borrow().note == manual {
-            // Painted since: the note no longer holds.
-            self.st.borrow_mut().note.clear();
-            self.ui.set_note(SharedString::new());
+            notes.push(strings.get_manual_unpainted().to_string());
         }
-        let text = notes.join(" ");
-        let previous = std::mem::replace(&mut self.st.borrow_mut().plate_note, text.clone());
-        if !text.is_empty() {
-            self.set_note(text);
-        } else if !previous.is_empty() && self.st.borrow().note == previous {
-            self.set_note(String::new());
+        match notes.len() {
+            0 => self.forget_notice("plate-told"),
+            1 => self.notify_keyed("plate-told", Level::Warning, &notes[0], Vec::new()),
+            n => self.notify_keyed("plate-told", Level::Warning, &fill(tr("This plate prints {} things differently from its settings"), &[&n]), notes),
         }
     }
 
@@ -2818,9 +2829,7 @@ impl App {
         if picked == name {
             let text = self.ui.global::<crate::Strings>().get_printer_profile().to_string();
             let note = text.replacen("{}", p.model, 1).replacen("{}", &name, 1);
-            let more = self.st.borrow().note.clone();
-            let for_printer = tr("For {}: {}.").split("{}").next().unwrap_or_default();
-            self.set_note(if more.starts_with(for_printer) { format!("{note} {more}") } else { note });
+            self.notify(Level::Info, &note);
         }
     }
 
@@ -2877,8 +2886,8 @@ impl App {
 
     fn export(&self) {
         let Some((bytes, stem)) = self.current_output() else { return };
-        if let Some(note) = crate::platform::save_package(&bytes, &output_name(&bytes, &stem)) {
-            self.set_note(note);
+        if let Some(saved) = crate::platform::save_package(&bytes, &output_name(&bytes, &stem)) {
+            self.tell_saved(saved);
         }
     }
 
@@ -2941,7 +2950,7 @@ impl App {
         if was {
             self.st.borrow_mut().export_all_path = None;
             self.show_export_waiting();
-            self.set_note(tr("Export all plates was cancelled: another project was opened before its plates were sliced.").into());
+            self.notify(Level::Info, tr("Export all plates was cancelled: another project was opened before its plates were sliced."));
         }
     }
 
@@ -2976,7 +2985,7 @@ impl App {
         };
         let failed = statuses.iter().filter(|s| **s == plates::Status::Failed).count();
         if parts.iter().all(|p| p.2.is_none()) {
-            self.set_note(tr("Nothing to export: no plate has anything to print.").into());
+            self.notify(Level::Info, tr("Nothing to export: no plate has anything to print."));
             return;
         }
         let stem = project_stem(&self.st.borrow());
@@ -3006,14 +3015,14 @@ impl App {
                                 eprintln!("[nudl-gui] export all: wrote {} ({check:?}: passes, plates checked, errors)", path.display());
                             }
                             Some(match std::fs::write(&path, &bytes) {
-                                Ok(()) => fill(tr("Saved to {}"), &[&path.display()]),
-                                Err(e) => fill(tr("Could not save: {}"), &[&e]),
+                                Ok(()) => Ok(fill(tr("Saved to {}"), &[&path.display()])),
+                                Err(e) => Err(fill(tr("Could not save: {}"), &[&e])),
                             })
                         }
                         None => crate::platform::save_package(&bytes, &format!("{stem}.gcode.3mf")),
                     }
                 }
-                Err(e) => Some(fill(tr("Could not save: {}"), &[&e])),
+                Err(e) => Some(Err(fill(tr("Could not save: {}"), &[&e]))),
             }
         } else {
             let labels = plates::file_labels(&self.st.borrow().plates.list);
@@ -3023,25 +3032,25 @@ impl App {
                 .collect();
             match target.filter(|d| d.is_dir()) {
                 Some(dir) => Some(match files.iter().try_for_each(|(name, bytes)| std::fs::write(dir.join(name), &***bytes)) {
-                    Ok(()) => fill(tr("Saved to {}"), &[&dir.display()]),
-                    Err(e) => fill(tr("Could not save: {}"), &[&e]),
+                    Ok(()) => Ok(fill(tr("Saved to {}"), &[&dir.display()])),
+                    Err(e) => Err(fill(tr("Could not save: {}"), &[&e])),
                 }),
                 None => crate::platform::save_files(&files),
             }
         };
-        if let Some(mut note) = note {
+        if let Some(saved) = note {
+            self.tell_saved(saved);
             if failed > 0 {
-                note.push_str(&fill(tr(" {} plate(s) could not be sliced and were left out."), &[&failed]));
+                self.notify(Level::Warning, &fill(tr("{} plate(s) could not be sliced and were left out."), &[&failed]));
             }
-            self.set_note(note);
         }
     }
 
     /// Hands the package to another app (the phone's share sheet).
     fn share(&self) {
         let Some((bytes, stem)) = self.current_output() else { return };
-        if let Some(note) = crate::platform::share_package(&bytes, &output_name(&bytes, &stem)) {
-            self.set_note(note);
+        if let Some(shared) = crate::platform::share_package(&bytes, &output_name(&bytes, &stem)) {
+            self.tell_saved(shared);
         }
     }
 
@@ -3212,8 +3221,15 @@ impl App {
                             }
                             fill(tr("Sent in {} s: the print started."), &[&format!("{secs:.0}")])
                         }
-                        Err(e) => fill(tr("Could not send: {}"), &[&e]),
+                        Err(e) => {
+                            let text = fill(tr("Could not send: {}"), &[&e]);
+                            app.notify(Level::Error, &text);
+                            app.ui.set_send_status(text.into());
+                            app.poll_status();
+                            return;
+                        }
                     };
+                    app.notify(Level::Success, &text);
                     app.ui.set_send_status(text.into());
                     app.poll_status();
                 });
@@ -3596,6 +3612,9 @@ impl App {
                 if s.only_pack {
                     s.step = PACK_SHOTS;
                 }
+                if s.only_notices {
+                    s.step = NOTICE_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -3708,6 +3727,10 @@ impl App {
             Err(e) => eprintln!("[nudl-gui] snapshot failed: {e}"),
         };
         let mut wait = Duration::from_millis(500);
+        if step >= NOTICE_SHOTS {
+            self.notice_shot(step - NOTICE_SHOTS, &save);
+            return;
+        }
         if step >= PACK_SHOTS {
             self.pack_shot(step - PACK_SHOTS, &save);
             return;
@@ -4325,12 +4348,27 @@ fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64
     }
 }
 
-/// What the repair on opening changed in an object's mesh, for the note.
-fn repair_text(name: &str, r: &nudl_model::Repaired) -> String {
-    let mut done = Vec::new();
-    if let Some(version) = &r.caliper {
-        done.push(fill(tr("with Caliper {}"), &[version]));
+/// The "did not fit" notice's titles (one object, several).
+fn no_room_titles() -> (&'static str, &'static str) {
+    (
+        tr("1 object did not fit on any plate: it stays where it was (in yellow)"),
+        tr("{} objects did not fit on any plate: they stay where they were (in yellow)"),
+    )
+}
+
+/// The "Repaired" notice's titles, one model and several (`{}`: how many),
+/// with the Caliper version that repaired them.
+fn repaired_titles(caliper: Option<&str>) -> (String, String) {
+    match caliper {
+        Some(v) => (fill(tr("Repaired 1 model (Caliper {})"), &[&v]), fill(tr("Repaired {} models (Caliper {})"), &[&"{}", &v])),
+        None => (tr("Repaired 1 model").to_owned(), tr("Repaired {} models").to_owned()),
     }
+}
+
+/// What the repair on opening changed in an object's mesh: its line in the
+/// "Repaired" notice's details.
+fn repair_item(name: &str, r: &nudl_model::Repaired) -> String {
+    let mut done = Vec::new();
     if r.flipped_faces > 0 {
         done.push(fill(tr("flipped faces: {}"), &[&r.flipped_faces]));
     }
@@ -4346,7 +4384,7 @@ fn repair_text(name: &str, r: &nudl_model::Repaired) -> String {
     if r.edges_split > 0 {
         done.push(fill(tr("separated touching parts: {}"), &[&r.edges_split]));
     }
-    fill(tr("{}: its mesh had errors, repaired on opening ({})."), &[&name, &done.join(", ")])
+    if done.is_empty() { name.to_owned() } else { format!("{name}: {}", done.join(", ")) }
 }
 
 /// The arrange's bed and gap.
@@ -4569,7 +4607,7 @@ impl App {
         let raw = match self.catalog.borrow().profile(KINDS[2], &name) {
             Ok(r) => r,
             Err(e) => {
-                self.set_note(fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
+                self.notify(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
                 return;
             }
         };

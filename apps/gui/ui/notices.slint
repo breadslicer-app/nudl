@@ -1,0 +1,297 @@
+// The app's notices (src/notices.rs): a stack over the 3D view, newest on
+// top, each in its level's look; and the history the bell opens.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { Icon } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+// One notice. `level`: 0 info, 1 success, 2 warning, 3 error.
+export struct NoticeRow {
+    id: int,
+    level: int,
+    title: string,
+    // Its detail lines (what a gathered notice lists), one per line.
+    details: string,
+    expanded: bool,
+    // When it came (the history).
+    when: string,
+}
+
+// nudl's own marks (the kit stays as Breadslicer has it).
+export global NoticeMark {
+    out property <string> bell: "M6 16.5 L6 11 C6 7.5 8.5 5 12 5 C15.5 5 18 7.5 18 11 L18 16.5 L19.5 18 L4.5 18 Z M10 20.5 L14 20.5";
+}
+
+// A level's mark and colour.
+global NoticeLook {
+    public pure function icon(level: int) -> string {
+        return level == 3 ? Icons.error : level == 2 ? Icons.warning : level == 1 ? Icons.check : Icons.info;
+    }
+    public pure function color(level: int) -> brush {
+        return level == 3 ? Theme.danger : level == 2 ? Theme.warning : level == 1 ? Theme.success : Theme.text-soft;
+    }
+}
+
+// A small text button ("Details", "Clear").
+component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: Theme.font-xs;
+    callback clicked();
+    width: label.preferred-width + 10px;
+    min-height: 20px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    label := Text {
+        x: 5px;
+        text: root.text;
+        font-size: root.font-size;
+        color: touch.has-hover ? Theme.text : Theme.text-muted;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One notice as a card: its level's mark and edge, the title (the outcome
+// first), "Details" when it lists more, a close button. Placed by hand:
+// a wrapped text in a row layout would ask for one line's height.
+export component NoticeCard inherits Rectangle {
+    in property <NoticeRow> notice;
+    // Sized for a finger.
+    in property <bool> phone;
+    callback dismiss();
+    callback toggle();
+    callback hover(bool);
+    property <length> pad: root.phone ? 10px : 8px;
+    property <length> close-size: root.phone ? 40px : 24px;
+    property <length> icon-size: root.phone ? 18px : 15px;
+    property <length> text-x: self.pad + 6px + self.icon-size + 8px;
+    property <bool> has-details: root.notice.details != "";
+    property <length> right: (root.has-details ? link.width + 4px : 0px) + root.close-size + 4px;
+    property <length> head: Math.max(title.height, root.close-size - 4px);
+    height: root.pad * 2 - 4px + root.head + (root.notice.expanded && root.has-details ? details.height + 6px : 0px);
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: root.notice.level >= 2 ? NoticeLook.color(root.notice.level) : Theme.border-strong;
+    border-radius: root.phone ? Theme.radius-lg : Theme.radius;
+    clip: true;
+    accessible-role: text;
+    accessible-label: root.notice.title;
+    // Over the card: the stack's time holds.
+    TouchArea {
+        changed has-hover => { root.hover(self.has-hover); }
+    }
+    Rectangle {
+        x: 0;
+        width: 3px;
+        background: NoticeLook.color(root.notice.level);
+    }
+    Icon {
+        x: root.pad + 6px;
+        y: root.pad - 2px + (root.close-size - 4px - self.height) / 2;
+        commands: NoticeLook.icon(root.notice.level);
+        size: root.icon-size;
+        color: NoticeLook.color(root.notice.level);
+    }
+    title := Text {
+        x: root.text-x;
+        y: root.pad - 2px + Math.max(0px, (root.close-size - 4px - self.height) / 2);
+        width: root.width - root.text-x - root.right;
+        height: self.preferred-height;
+        text: root.notice.title;
+        font-size: root.phone ? Theme.font : Theme.font-sm;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    link := LinkText {
+        visible: root.has-details;
+        x: root.width - root.close-size - 4px - self.width;
+        y: root.pad - 2px;
+        height: root.close-size - 4px;
+        text: root.notice.expanded ? Strings.notice-hide : Strings.notice-details;
+        font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+        clicked => { root.toggle(); }
+    }
+    Rectangle {
+        x: root.width - self.width - 4px;
+        y: root.pad - 2px;
+        width: root.close-size;
+        height: root.close-size - 4px;
+        border-radius: Theme.radius-sm;
+        background: close-touch.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: Strings.notice-close;
+        Icon {
+            commands: Icons.close;
+            size: root.phone ? 14px : 12px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            color: close-touch.has-hover ? Theme.text : Theme.text-muted;
+        }
+        close-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.dismiss(); }
+        }
+    }
+    details := Text {
+        visible: root.notice.expanded && root.has-details;
+        x: root.text-x;
+        y: root.pad - 2px + root.head + 6px;
+        width: root.width - root.text-x - 12px;
+        height: self.preferred-height;
+        text: root.notice.details;
+        font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+// The notices showing, newest on top, and how many more there are.
+export component NoticeStack inherits VerticalLayout {
+    in property <[NoticeRow]> rows;
+    in property <int> more;
+    in property <bool> phone;
+    callback dismiss(int);
+    callback toggle(int);
+    callback hover(bool);
+    callback open-history();
+    spacing: 6px;
+    for r in root.rows: NoticeCard {
+        notice: r;
+        phone: root.phone;
+        dismiss => { root.dismiss(r.id); }
+        toggle => { root.toggle(r.id); }
+        hover(on) => { root.hover(on); }
+    }
+    if root.more > 0: HorizontalLayout {
+        alignment: end;
+        LinkText {
+            text: Strings.notice-more(root.more);
+            font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+            height: root.phone ? 36px : 22px;
+            clicked => { root.open-history(); }
+        }
+    }
+}
+
+// The history: every notice told, newest first, with its details.
+export component NoticeHistory inherits Rectangle {
+    in property <[NoticeRow]> rows;
+    in property <bool> phone;
+    callback close();
+    callback clear();
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    border-radius: root.phone ? Theme.radius-lg : Theme.radius;
+    // Clicks stay here.
+    TouchArea { }
+    VerticalLayout {
+        padding: root.phone ? 12px : 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Strings.notices-title;
+                font-size: root.phone ? Theme.font : Theme.font-sm;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.rows.length > 0: LinkText {
+                text: Strings.notices-clear;
+                font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+                height: root.phone ? 36px : 22px;
+                clicked => { root.clear(); }
+            }
+            LinkText {
+                text: Strings.notice-close;
+                font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+                height: root.phone ? 36px : 22px;
+                clicked => { root.close(); }
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: Strings.notices-none;
+            font-size: Theme.font-sm;
+            color: Theme.text-muted;
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 8px;
+                for r in root.rows: HorizontalLayout {
+                    spacing: 8px;
+                    Icon {
+                        commands: NoticeLook.icon(r.level);
+                        size: 14px;
+                        y: 2px;
+                        color: NoticeLook.color(r.level);
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: r.title;
+                            font-size: root.phone ? Theme.font-sm : Theme.font-xs;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if r.details != "": Text {
+                            text: r.details;
+                            font-size: Theme.font-xs;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Text {
+                        text: r.when;
+                        font-size: Theme.font-xs;
+                        font-family: Theme.mono;
+                        color: Theme.text-faint;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The bell: opens the history; a dot while something came unseen.
+export component NoticeBell inherits Rectangle {
+    in property <int> unread;
+    in property <length> size: 24px;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: Strings.notices-title;
+    Icon {
+        commands: NoticeMark.bell;
+        size: root.size * 0.58;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: touch.has-hover ? Theme.text : Theme.text-muted;
+    }
+    if root.unread > 0: Rectangle {
+        x: parent.width - self.width - 2px;
+        y: 2px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

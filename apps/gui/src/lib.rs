@@ -16,6 +16,7 @@ mod fonts;
 mod geometry;
 mod gizmo;
 mod i18n;
+mod notices;
 mod paint;
 #[cfg(not(target_os = "android"))]
 mod pairing;
@@ -249,7 +250,8 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
                     "plates" => 2,
                     "priority" => 3,
                     "pack" => 4,
-                    _ => return Err(format!("--only takes paint, plates, priority or pack, got {what:?}").into()),
+                    "notices" => 5,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack or notices, got {what:?}").into()),
                 };
             }
             other if !other.starts_with('-') => open.push(PathBuf::from(other)),

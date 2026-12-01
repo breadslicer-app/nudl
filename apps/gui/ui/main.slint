@@ -14,10 +14,11 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
+import { NoticeBell, NoticeHistory, NoticeRow, NoticeStack } from "notices.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { NoticeRow, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -400,7 +401,13 @@ export component MainWindow inherits Window {
     // nothing can be set (opening a model leaves this).
     in property <bool> sliced-file;
     in property <string> model-name;
-    in property <string> note;
+    // The notices showing (newest first), how many more there are, what
+    // was told before (src/notices.rs); the history panel open.
+    in property <[NoticeRow]> notices;
+    in property <int> notices-more;
+    in property <[NoticeRow]> notice-history;
+    in property <int> notices-unread;
+    in-out property <bool> history-open;
     in property <string> hint;
     // "Export all plates" waiting: what for (empty: not waiting).
     in property <string> export-waiting;
@@ -603,7 +610,12 @@ export component MainWindow inherits Window {
     callback undo();
     callback redo();
     callback save-project();
-    callback dismiss-note();
+    callback notice-dismiss(int);
+    callback notice-toggle(int);
+    callback notices-hover(bool);
+    // The history opened (true) or closed.
+    callback history-shown(bool);
+    callback history-clear();
     callback object-clicked(int, bool, bool);
     callback slot-add();
     callback slot-remove(int);
@@ -2164,43 +2176,38 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // A note (for example: a 3MF opened as geometry only).
-                    if root.note != "": Rectangle {
+                    // The notices, newest on top (for example: models
+                    // repaired as they opened, a 3MF opened as geometry only).
+                    if root.notices.length > 0: NoticeStack {
                         // Clear of what sits at the top left: the paint panel,
                         // the preview's colour toggle.
                         property <length> left: root.paint-mode && !root.show-paths ? 296px
                             : root.show-paths && root.layer-count > 0 && root.slots.length > 1 ? 224px : 120px;
+                        width: Math.min(parent.width - self.left - 120px, 560px);
                         x: Math.max(self.left, (parent.width - self.width) / 2);
                         y: root.several-plates ? 48px : 12px;
-                        width: Math.min(parent.width - self.left - 120px, 640px);
-                        height: Math.max(36px, note-text.preferred-height + 16px);
-                        background: Theme.raised;
-                        border-width: 1px;
-                        border-color: Theme.border-strong;
-                        border-radius: Theme.radius;
-                        Icon {
-                            x: 10px;
-                            y: 10px;
-                            size: 16px;
-                            commands: Icons.info;
-                            color: Theme.text-soft;
+                        rows: root.notices;
+                        more: root.notices-more;
+                        dismiss(id) => { root.notice-dismiss(id); }
+                        toggle(id) => { root.notice-toggle(id); }
+                        hover(on) => { root.notices-hover(on); }
+                        open-history => {
+                            root.history-open = true;
+                            root.history-shown(true);
                         }
-                        note-text := Text {
-                            x: 34px;
-                            y: 8px;
-                            width: parent.width - 34px - 40px;
-                            text: root.note;
-                            font-size: Theme.font-sm;
-                            color: Theme.text-soft;
-                            wrap: word-wrap;
+                    }
+                    // What was told, from the bell.
+                    if root.history-open: NoticeHistory {
+                        width: Math.min(420px, parent.width - 24px);
+                        height: Math.min(440px, parent.height - 24px);
+                        x: parent.width - self.width - 12px;
+                        y: parent.height - self.height - 12px;
+                        rows: root.notice-history;
+                        close => {
+                            root.history-open = false;
+                            root.history-shown(false);
                         }
-                        IconButton {
-                            x: parent.width - self.width - 5px;
-                            y: 5px;
-                            icon: Icons.close;
-                            label: "×";
-                            clicked => { root.dismiss-note(); }
-                        }
+                        clear => { root.history-clear(); }
                     }
                 }
 
@@ -2633,6 +2640,15 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
+                    NoticeBell {
+                        y: (parent.height - self.height) / 2;
+                        size: 20px;
+                        unread: root.notices-unread;
+                        clicked => {
+                            root.history-open = !root.history-open;
+                            root.history-shown(root.history-open);
+                        }
+                    }
                     if root.printer-line != "": Text {
                         text: root.printer-line;
                         font-size: Theme.font-xs;
@@ -2742,6 +2758,15 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    NoticeBell {
+                        y: (parent.height - self.height) / 2;
+                        size: 40px;
+                        unread: root.notices-unread;
+                        clicked => {
+                            root.history-open = true;
+                            root.history-shown(true);
+                        }
                     }
                     if root.has-model: TapButton {
                         y: (parent.height - self.height) / 2;
@@ -3108,35 +3133,22 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // A note (a 3MF opened as geometry only, a file saved...),
-                // right of the undo column when it shows.
-                if root.note != "": Rectangle {
+                // The notices (a 3MF opened as geometry only, a file
+                // saved...), right of the undo column when it shows.
+                if root.notices.length > 0: NoticeStack {
                     property <bool> beside-undo: root.has-model && !root.show-paths && !root.sliced-file;
+                    phone: true;
                     x: self.beside-undo ? 60px : 10px;
                     y: 54px;
                     width: parent.width - self.x - 10px - (root.show-paths && root.layer-count > 0 ? 100px : 0px);
-                    height: Math.max(44px, phone-note.preferred-height + 20px);
-                    background: Theme.raised;
-                    border-width: 1px;
-                    border-color: Theme.border-strong;
-                    border-radius: Theme.radius-lg;
-                    phone-note := Text {
-                        x: 12px;
-                        y: 10px;
-                        width: parent.width - 12px - 52px;
-                        text: root.note;
-                        font-size: Theme.font;
-                        color: Theme.text-soft;
-                        wrap: word-wrap;
-                    }
-                    TapButton {
-                        x: parent.width - self.width - 2px;
-                        y: 0px;
-                        icon: Icons.close;
-                        label: "×";
-                        border-width: 0px;
-                        background: transparent;
-                        clicked => { root.dismiss-note(); }
+                    rows: root.notices;
+                    more: root.notices-more;
+                    dismiss(id) => { root.notice-dismiss(id); }
+                    toggle(id) => { root.notice-toggle(id); }
+                    hover(on) => { root.notices-hover(on); }
+                    open-history => {
+                        root.history-open = true;
+                        root.history-shown(true);
                     }
                 }
             }
@@ -3438,6 +3450,35 @@ export component MainWindow inherits Window {
                     root.phone-plate-sheet = false;
                     root.ask-save();
                 }
+            }
+        }
+
+        // What was told (the bell): a sheet from the bottom.
+        if root.phone && root.history-open: Rectangle {
+            width: root.width;
+            height: root.height;
+            Rectangle {
+                background: Theme.ground;
+                opacity: 0.55;
+                TouchArea {
+                    clicked => {
+                        root.history-open = false;
+                        root.history-shown(false);
+                    }
+                }
+            }
+            NoticeHistory {
+                phone: true;
+                x: 8px;
+                width: parent.width - 16px;
+                height: Math.min(parent.height * 0.7, 520px);
+                y: parent.height - self.height - root.safe-area-insets.bottom - 8px;
+                rows: root.notice-history;
+                close => {
+                    root.history-open = false;
+                    root.history-shown(false);
+                }
+                clear => { root.history-clear(); }
             }
         }
 

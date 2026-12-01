@@ -196,6 +196,16 @@ export global Strings {
     out property <string> plates-after: @tr("Later plates");
     out property <string> arrange-plates: @tr("Pack all into fewest plates");
     out property <string> pack-turn: @tr("Turn objects to fit more");
+    // Notices.
+    out property <string> notice-details: @tr("Details");
+    out property <string> notice-hide: @tr("Hide");
+    out property <string> notice-close: @tr("Close");
+    pure public function notice-more(count: int) -> string {
+        return @tr("+{} more", count);
+    }
+    out property <string> notices-title: @tr("Messages");
+    out property <string> notices-clear: @tr("Clear");
+    out property <string> notices-none: @tr("No messages yet.");
     out property <string> fit-plate: @tr("Fit this plate");
     out property <string> fit-all: @tr("Fit all plates");
     out property <string> slice-plate: @tr("Slice plate");

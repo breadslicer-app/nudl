@@ -64,10 +64,10 @@ pub(crate) fn pick_models() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// Saves the sliced package as `file_name`; the note to show, `None` when
-/// the user cancelled.
+/// Saves the sliced package as `file_name`: where it went, or why it could
+/// not; `None` when the user cancelled.
 #[cfg(not(target_os = "android"))]
-pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
+pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<Result<String, String>> {
     let dialog = if file_name.ends_with(".gcode") {
         rfd::FileDialog::new().add_filter("G-code", &["gcode"])
     } else {
@@ -75,54 +75,54 @@ pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
     };
     let path = dialog.set_file_name(file_name).save_file()?;
     Some(match std::fs::write(&path, bytes) {
-        Ok(()) => crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&path.display()]),
-        Err(e) => crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]),
+        Ok(()) => Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&path.display()])),
+        Err(e) => Err(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])),
     })
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<String> {
+pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<Result<String, String>> {
     Some(match crate::android::save_to_downloads(bytes, file_name) {
-        Ok(place) => crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place]),
-        Err(e) => crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]),
+        Ok(place) => Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place])),
+        Err(e) => Err(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])),
     })
 }
 
 /// Saves several outputs (another vendor's printer: a `.gcode` per plate)
 /// into a folder the user picks; the note to show, `None` when cancelled.
 #[cfg(not(target_os = "android"))]
-pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<String> {
+pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<Result<String, String>> {
     let dir = rfd::FileDialog::new().pick_folder()?;
     for (name, bytes) in files {
         if let Err(e) = std::fs::write(dir.join(name), &**bytes) {
-            return Some(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]));
+            return Some(Err(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])));
         }
     }
-    Some(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&dir.display()]))
+    Some(Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&dir.display()])))
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<String> {
+pub(crate) fn save_files(files: &[(String, std::sync::Arc<Vec<u8>>)]) -> Option<Result<String, String>> {
     let mut place = String::new();
     for (name, bytes) in files {
         match crate::android::save_to_downloads(bytes, name) {
             Ok(p) => place = p,
-            Err(e) => return Some(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])),
+            Err(e) => return Some(Err(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e]))),
         }
     }
-    Some(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place]))
+    Some(Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&place])))
 }
 
-/// Hands the package to another app (Android's share sheet); the note to
-/// show if that failed. The desktop saves it instead.
+/// Hands the package to another app (Android's share sheet): what to tell,
+/// `None` for nothing (shared, or cancelled). The desktop saves it instead.
 #[cfg(not(target_os = "android"))]
-pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
+pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<Result<String, String>> {
     save_package(bytes, file_name)
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<String> {
-    crate::android::share(bytes, file_name).err().map(|e| crate::i18n::fill(crate::i18n::tr("Could not share: {}"), &[&e]))
+pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<Result<String, String>> {
+    crate::android::share(bytes, file_name).err().map(|e| Err(crate::i18n::fill(crate::i18n::tr("Could not share: {}"), &[&e])))
 }
 
 /// Where to save a 3MF project named `file_name` (`filter` names the file

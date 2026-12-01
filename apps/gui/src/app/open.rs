@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{App, LoadedProject, Opened, open_file, with_app};
 use crate::i18n::{fill, tr};
+use crate::notices::Level;
 
 /// A batch asked for, waiting for its files or for those asked before it.
 pub(super) struct PendingLoad {
@@ -59,6 +60,9 @@ pub(super) struct Batch {
     sliced: Option<(PathBuf, Box<crate::sliced::SlicedFile>)>,
     /// What could not be opened, and why.
     errors: Vec<String>,
+    /// Sliced packages left out of a batch of models (a sliced file opens
+    /// alone).
+    left_out: Vec<String>,
 }
 
 impl Batch {
@@ -75,7 +79,7 @@ impl Batch {
                     if batch.sliced.is_none() {
                         batch.sliced = Some((path.clone(), f));
                     } else {
-                        batch.errors.push(fill(tr("{}: a sliced file opens alone."), &[&file_name(path)]));
+                        batch.left_out.push(file_name(path));
                     }
                 }
                 Err(e) => batch.errors.push(e),
@@ -84,7 +88,7 @@ impl Batch {
         if !models.is_empty()
             && let Some((path, _)) = batch.sliced.take()
         {
-            batch.errors.push(fill(tr("{}: a sliced file opens alone."), &[&file_name(&path)]));
+            batch.left_out.push(file_name(&path));
         }
         let files = models.len();
         let mut merged: Option<LoadedProject> = None;
@@ -210,33 +214,31 @@ impl App {
 
     /// Puts a loaded batch on the plate.
     fn land(self: &Rc<Self>, batch: Batch, replace: bool, ms: f64) {
-        let Batch { model, sliced, errors } = batch;
+        let Batch { model, sliced, errors, left_out } = batch;
         if model.is_some() || sliced.is_some() {
             self.ui.set_hint(slint::SharedString::new());
         }
         match (model, sliced) {
-            (Some((source, project)), _) => {
-                self.objects_loaded(&source, project, replace, ms);
-                if !errors.is_empty() {
-                    let mut note = self.st.borrow().note.clone();
-                    for e in &errors {
-                        if !note.is_empty() {
-                            note.push(' ');
-                        }
-                        note.push_str(&fill(tr("Could not open it: {}"), &[e]));
-                    }
-                    self.set_note(note);
-                }
-            }
+            (Some((source, project)), _) => self.objects_loaded(&source, project, replace, ms),
             (None, Some((path, file))) => self.sliced_loaded(&path, *file, ms),
             (None, None) => {
                 self.ui.set_hint(slint::SharedString::new());
                 if self.st.borrow().loads.idle() {
                     self.st.borrow_mut().opened_at = None;
                 }
-                let text: Vec<String> = errors.iter().map(|e| fill(tr("Could not open it: {}"), &[e])).collect();
-                self.set_note(text.join(" "));
             }
+        }
+        // One notice for what could not open, its details saying why.
+        for e in errors {
+            self.gather("open-failed", Level::Error, (tr("Could not open 1 file"), tr("Could not open {} files")), e);
+        }
+        for name in left_out {
+            self.gather(
+                "sliced-alone",
+                Level::Warning,
+                (tr("1 sliced file left out: a sliced file opens alone"), tr("{} sliced files left out: a sliced file opens alone")),
+                name,
+            );
         }
     }
 
@@ -300,7 +302,7 @@ mod tests {
         let opened: Vec<Result<Opened, String>> = paths.iter().map(|p| open_file(p, &layout, [128.0, 128.0])).collect();
         let batch = Batch::gather(&paths, opened);
         let (source, project) = batch.model.expect("models");
-        assert!(batch.errors.is_empty(), "{:?}", batch.errors);
+        assert!(batch.errors.is_empty() && batch.left_out.is_empty(), "{:?}", batch.errors);
         assert_eq!(source.files, 3);
         assert!(!project.placed, "several files are arranged");
         let got: Vec<&str> = project.objects.iter().map(|o| o.name.as_str()).collect();

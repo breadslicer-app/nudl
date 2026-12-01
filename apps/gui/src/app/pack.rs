@@ -16,6 +16,7 @@ use nudl_model::{Object, PackSettings, Placement, WorldMesh};
 
 use super::{App, with_app};
 use crate::i18n::{fill, tr};
+use crate::notices::Level;
 
 /// The angles an object may take when turning is on (every 5°).
 const TURNS: u32 = 72;
@@ -62,7 +63,7 @@ impl App {
         let movable: Vec<usize> = (0..st.objects.len()).filter(|&i| members[i].is_none_or(|p| !locked[p])).collect();
         if movable.is_empty() {
             drop(st);
-            self.set_note(tr("Every object is on a locked plate: nothing to pack.").into());
+            self.notify(Level::Info, tr("Every object is on a locked plate: nothing to pack."));
             return;
         }
         let layout = st.layout();
@@ -124,11 +125,11 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            let left_off = out.as_ref().map_or(0, |o| o.placed.iter().filter(|p| p.is_none()).count());
+            let left: Vec<usize> = out.as_ref().map_or_else(Vec::new, |o| movable.iter().zip(&o.placed).filter(|(_, p)| p.is_none()).map(|(&i, _)| i).collect());
             let report = out.map(|o| (o.plates, o.at_least, o.variants, o.footprints, o.search));
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| app.repack_done(generation, kept, &moved, &starts, left_off, before_plates, report, ms));
+                with_app(|app| app.repack_done(generation, kept, &moved, &starts, &left, before_plates, report, ms));
             });
         });
     }
@@ -163,7 +164,7 @@ impl App {
         kept: Vec<Option<usize>>,
         moved: &Moved,
         starts: &[[f64; 2]],
-        left_off: usize,
+        left: &[usize],
         before_plates: usize,
         report: Option<(usize, usize, usize, Duration, Duration)>,
         ms: f64,
@@ -180,7 +181,7 @@ impl App {
             if st.plate_gen != generation.0 || st.objects.len() != generation.2 {
                 drop(st);
                 self.ui.set_busy(false);
-                self.set_note(tr("Not arranged: the plate changed while arranging.").into());
+                self.notify(Level::Info, tr("Not arranged: the plate changed while arranging."));
                 self.arrange_ended();
                 return;
             }
@@ -188,9 +189,7 @@ impl App {
         let Some((plates, at_least, variants, footprints, search)) = report.filter(|_| !moved.is_empty()) else {
             // Nothing fits any plate: everything stays.
             self.ui.set_busy(false);
-            if left_off > 0 {
-                self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&left_off]));
-            }
+            self.tell_no_room(left.iter().copied());
             self.arrange_ended();
             return;
         };
@@ -235,9 +234,7 @@ impl App {
             self.record_step(before);
         }
         let now = self.st.borrow().plates.count();
-        if left_off > 0 {
-            self.set_note(fill(tr("{} object(s) do not fit on the bed: they stayed where they were (in yellow)."), &[&left_off]));
-        }
+        self.tell_no_room(left.iter().copied());
         self.slide_from(starts, None);
         self.ui.set_hint(fill(tr("Packed {} object(s) onto {} plate(s) (there were {})"), &[&moved.len(), &now, &before_plates]).into());
         self.clear_hint_later();

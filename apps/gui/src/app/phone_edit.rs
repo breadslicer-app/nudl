@@ -302,7 +302,7 @@ impl App {
                         .collect();
                     (items, st.objects.len(), st.objects[sel].placement.position, st.plate_gen)
                 };
-                self.set_note(tr("Filling the bed…").into());
+                self.notify_keyed("fill", crate::notices::Level::Info, tr("Filling the bed…"), Vec::new());
                 self.ui.set_busy(true);
                 let params = arrange_params(lo, hi, self.arrange_gap());
                 std::thread::spawn(move || {
@@ -361,7 +361,7 @@ impl App {
             (items, st.objects.len(), templates, st.plate_gen)
         };
         let fixed_count = items.len() - templates.len();
-        self.set_note(tr("Filling the bed…").into());
+        self.notify_keyed("fill", crate::notices::Level::Info, tr("Filling the bed…"), Vec::new());
         self.ui.set_busy(true);
         let params = arrange_params(lo, hi, self.arrange_gap());
         std::thread::spawn(move || {
@@ -398,7 +398,7 @@ impl App {
             if st.plate_gen != generation || st.objects.len() != count || sel >= count {
                 drop(st);
                 self.ui.set_busy(false);
-                self.set_note(tr("The bed was not filled: the plate changed while arranging.").into());
+                self.notify_keyed("fill", crate::notices::Level::Info, tr("The bed was not filled: the plate changed while arranging."), Vec::new());
                 return;
             }
             let models: Vec<(Object, [f64; 2])> = templates.iter().map(|&(m, at)| (st.objects[m].clone(), at)).collect();
@@ -454,9 +454,9 @@ impl App {
             self.record_step(before);
         }
         if added == 0 {
-            self.set_note(tr("No more copies fit on the bed.").into());
+            self.notify_keyed("fill", crate::notices::Level::Info, tr("No more copies fit on the bed."), Vec::new());
         } else {
-            self.set_note(fill(tr("Added {} copies to fill the bed."), &[&added]));
+            self.notify_keyed("fill", crate::notices::Level::Success, &fill(tr("Added {} copies to fill the bed."), &[&added]), Vec::new());
         }
         self.frame_plate();
         self.slide_from(starts, Some(from));

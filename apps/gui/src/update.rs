@@ -299,6 +299,14 @@ fn say(line: String) {
 }
 
 /// A text of `strings.slint`, said on the button.
+/// [`say_string`], and a notice at `level` (it stays in the history).
+fn say_notice(level: crate::notices::Level, pick: impl FnOnce(&Strings<'_>) -> slint::SharedString) {
+    if let Some(line) = with_ui(|ui| pick(&ui.global::<Strings>()).to_string()) {
+        crate::app::notify_global(level, &line);
+        say(line);
+    }
+}
+
 fn say_string(pick: impl FnOnce(&Strings<'_>) -> slint::SharedString) {
     if let Some(line) = with_ui(|ui| pick(&ui.global::<Strings>()).to_string()) {
         say(line);
@@ -337,7 +345,7 @@ fn check(asked: bool) {
                 }
             }
             Ok(None) if asked => say_string(|t| t.get_update_latest()),
-            Err(_) if asked => say_string(|t| t.get_update_unreachable()),
+            Err(_) if asked => say_notice(crate::notices::Level::Warning, |t| t.get_update_unreachable()),
             _ => {}
         });
     });
@@ -533,7 +541,7 @@ fn download(newer: Newer, setup: Setup) {
                     Ok(path) => set_stage(Stage::Ready(newer, path)),
                     Err(_) => {
                         set_stage(Stage::Offered(newer));
-                        say_string(|t| t.get_update_failed());
+                        say_notice(crate::notices::Level::Error, |t| t.get_update_failed());
                     }
                 }
             });
@@ -542,7 +550,7 @@ fn download(newer: Newer, setup: Setup) {
     if spawned.is_err() {
         STATE.with(|s| s.borrow_mut().timer = None);
         set_stage(Stage::Offered(newer));
-        say_string(|t| t.get_update_failed());
+        say_notice(crate::notices::Level::Error, |t| t.get_update_failed());
     }
 }
 

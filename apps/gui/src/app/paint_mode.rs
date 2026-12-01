@@ -691,14 +691,14 @@ impl App {
                             if let Some(note) = std::fs::read(&path).ok().and_then(|bytes| {
                                 crate::platform::share_package(&bytes, path.file_name().and_then(|n| n.to_str()).unwrap_or("project.3mf"))
                             }) {
-                                app.set_note(note);
+                                app.tell_saved(note);
                                 return;
                             }
-                            format!("{}{}", app.ui.global::<crate::Strings>().get_project_saved(), path.display())
+                            Ok(format!("{}{}", app.ui.global::<crate::Strings>().get_project_saved(), path.display()))
                         }
-                        Err(e) => format!("{}{e}", app.ui.global::<crate::Strings>().get_project_not_saved()),
+                        Err(e) => Err(format!("{}{e}", app.ui.global::<crate::Strings>().get_project_not_saved())),
                     };
-                    app.set_note(text);
+                    app.tell_saved(text);
                 });
             });
         });

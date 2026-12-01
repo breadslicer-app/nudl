@@ -1,0 +1,391 @@
+//! The app's messages: what it tells the user, how long it stays, and what
+//! it was (Bambu Studio's notification manager, `NotificationManager.cpp`,
+//! with the same levels and lifetimes, plus grouping and a history).
+//!
+//! - Levels look apart and live apart: info and success go after
+//!   [`Level::lifetime`] (5 s), a warning after 15 s, an error stays until
+//!   it is closed. While the pointer is over the stack, nothing goes.
+//! - A notice with a key gathers: the 10th "repaired" model makes one
+//!   notice "Repaired 10 models" whose details list them, never ten
+//!   sentences glued together. The same text again counts instead of
+//!   showing twice.
+//! - Separate notices stack, newest on top; past [`MAX_VISIBLE`] the stack
+//!   says how many more there are.
+//! - Every notice goes to the history when it goes, so closing one is safe:
+//!   the bell in the status bar opens it.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How a notice looks and how long it stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Level {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl Level {
+    /// How long a notice of this level shows, `None` until it is closed
+    /// (Bambu: errors 0 = until closed, short print info 5 s).
+    pub(crate) fn lifetime(self) -> Option<Duration> {
+        match self {
+            Level::Info | Level::Success => Some(Duration::from_secs(5)),
+            Level::Warning => Some(Duration::from_secs(15)),
+            Level::Error => None,
+        }
+    }
+
+    /// The level's number in the UI's `NoticeRow`.
+    pub(crate) fn index(self) -> i32 {
+        self as i32
+    }
+}
+
+/// How many notices show at once; the stack tells how many more.
+pub(crate) const MAX_VISIBLE: usize = 3;
+/// How many notices the history keeps.
+const HISTORY: usize = 200;
+
+/// One notice.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Notice {
+    pub(crate) id: u64,
+    pub(crate) level: Level,
+    /// Gathers notices of one kind (several models repaired, several
+    /// settings not applied); `None`: on its own.
+    pub(crate) key: Option<String>,
+    /// The title, with `{}` for how many items a gathered notice holds.
+    template: String,
+    /// A gathered notice's title while it holds one item.
+    one: String,
+    /// What a gathered notice lists, or the detail lines of one on its own.
+    pub(crate) items: Vec<String>,
+    /// How many times it came (the same text again).
+    pub(crate) count: usize,
+    /// Its details shown.
+    pub(crate) expanded: bool,
+    /// When it goes (`None`: when it is closed).
+    deadline: Option<Instant>,
+    /// When it first came, for the history.
+    pub(crate) at: std::time::SystemTime,
+}
+
+impl Notice {
+    /// The title shown.
+    pub(crate) fn title(&self) -> String {
+        let base = match (&self.key, self.items.len()) {
+            (Some(_), 1) if !self.one.is_empty() => self.one.clone(),
+            (Some(_), n) => self.template.replacen("{}", &n.to_string(), 1),
+            (None, _) => self.template.clone(),
+        };
+        if self.count > 1 { format!("{base} (×{})", self.count) } else { base }
+    }
+}
+
+/// The notices showing and the history.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    /// Newest first.
+    active: Vec<Notice>,
+    /// Newest first.
+    history: VecDeque<Notice>,
+    next: u64,
+    /// The pointer is over the stack since then: nothing goes.
+    paused: Option<Instant>,
+    /// Notices that came since the history was last looked at.
+    pub(crate) unread: usize,
+}
+
+impl Notices {
+    /// Tells `title` at `level`, with `details` (each a line shown under
+    /// it on demand). The same title at the same level, still showing,
+    /// counts once more and starts its time again. Returns its id.
+    pub(crate) fn push(&mut self, level: Level, title: &str, details: Vec<String>, now: Instant) -> u64 {
+        if let Some(n) = self.active.iter_mut().find(|n| n.key.is_none() && n.level == level && n.template == title) {
+            n.count += 1;
+            n.deadline = level.lifetime().map(|l| now + l);
+            let id = n.id;
+            self.raise(id);
+            return id;
+        }
+        self.insert(Notice {
+            id: 0,
+            level,
+            key: None,
+            template: title.to_owned(),
+            one: String::new(),
+            items: details,
+            count: 1,
+            expanded: false,
+            deadline: None,
+            at: std::time::SystemTime::now(),
+        }, now)
+    }
+
+    /// Adds `item` to the notice gathering `key` (one per kind while it
+    /// shows), titled `titles.0` while it holds one item, else `titles.1`
+    /// with `{}` for how many. The gathered notice takes the higher level of
+    /// the two.
+    pub(crate) fn gather(&mut self, key: &str, level: Level, titles: (&str, &str), item: String, now: Instant) -> u64 {
+        let (one, template) = titles;
+        if let Some(n) = self.active.iter_mut().find(|n| n.key.as_deref() == Some(key)) {
+            if !n.items.contains(&item) {
+                n.items.push(item);
+            }
+            n.level = n.level.max(level);
+            n.template = template.to_owned();
+            n.one = one.to_owned();
+            n.deadline = n.level.lifetime().map(|l| now + l);
+            let id = n.id;
+            self.raise(id);
+            return id;
+        }
+        self.insert(Notice {
+            id: 0,
+            level,
+            key: Some(key.to_owned()),
+            template: template.to_owned(),
+            one: one.to_owned(),
+            items: vec![item],
+            count: 1,
+            expanded: false,
+            deadline: None,
+            at: std::time::SystemTime::now(),
+        }, now)
+    }
+
+    /// Tells what `key` holds now: the notice of that kind, if one shows,
+    /// becomes `title` with `details`; else a new one comes. (A plate's
+    /// notes, the sliced file's: one at a time, the latest.)
+    pub(crate) fn replace(&mut self, key: &str, level: Level, title: &str, details: Vec<String>, now: Instant) -> u64 {
+        if let Some(n) = self.active.iter_mut().find(|n| n.key.as_deref() == Some(key)) {
+            n.level = level;
+            n.template = title.replace("{}", "{ }");
+            n.one.clear();
+            n.items = details;
+            n.count = 1;
+            n.deadline = level.lifetime().map(|l| now + l);
+            let id = n.id;
+            self.raise(id);
+            return id;
+        }
+        self.insert(Notice {
+            id: 0,
+            level,
+            key: Some(key.to_owned()),
+            // Not a count: no `{}` to fill.
+            template: title.replace("{}", "{ }"),
+            one: String::new(),
+            items: details,
+            count: 1,
+            expanded: false,
+            deadline: None,
+            at: std::time::SystemTime::now(),
+        }, now)
+    }
+
+    fn insert(&mut self, mut n: Notice, now: Instant) -> u64 {
+        self.next += 1;
+        n.id = self.next;
+        n.deadline = n.level.lifetime().map(|l| now + l);
+        self.unread += 1;
+        let id = n.id;
+        self.active.insert(0, n);
+        id
+    }
+
+    fn raise(&mut self, id: u64) {
+        if let Some(k) = self.active.iter().position(|n| n.id == id) {
+            let n = self.active.remove(k);
+            self.active.insert(0, n);
+        }
+    }
+
+    /// Closes notice `id` (into the history).
+    pub(crate) fn dismiss(&mut self, id: u64) -> bool {
+        let Some(k) = self.active.iter().position(|n| n.id == id) else { return false };
+        let n = self.active.remove(k);
+        self.remember(n);
+        true
+    }
+
+    /// Closes every notice of `key` (what it told no longer holds).
+    pub(crate) fn dismiss_key(&mut self, key: &str) -> bool {
+        let ids: Vec<u64> = self.active.iter().filter(|n| n.key.as_deref() == Some(key)).map(|n| n.id).collect();
+        let mut any = false;
+        for id in ids {
+            any |= self.dismiss(id);
+        }
+        any
+    }
+
+    /// Closes every notice showing.
+    pub(crate) fn dismiss_all(&mut self) {
+        for n in std::mem::take(&mut self.active) {
+            self.remember(n);
+        }
+    }
+
+    /// Shows or hides notice `id`'s details.
+    pub(crate) fn toggle(&mut self, id: u64) {
+        if let Some(n) = self.active.iter_mut().find(|n| n.id == id) {
+            n.expanded = !n.expanded;
+        }
+    }
+
+    fn remember(&mut self, mut n: Notice) {
+        n.expanded = false;
+        self.history.push_front(n);
+        self.history.truncate(HISTORY);
+    }
+
+    /// The pointer came over the stack (`true`) or left it: while it is
+    /// there, nothing goes; when it leaves, every notice's time left is what
+    /// it was when it came.
+    pub(crate) fn hover(&mut self, on: bool, now: Instant) {
+        match (on, self.paused) {
+            (true, None) => self.paused = Some(now),
+            (false, Some(since)) => {
+                let held = now.saturating_duration_since(since);
+                for n in &mut self.active {
+                    if let Some(d) = &mut n.deadline {
+                        *d += held;
+                    }
+                }
+                self.paused = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes the notices whose time is up (none while paused, and none
+    /// expanded: the user is reading it). Whether any went.
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        if self.paused.is_some() {
+            return false;
+        }
+        let gone: Vec<u64> = self.active.iter().filter(|n| !n.expanded && n.deadline.is_some_and(|d| d <= now)).map(|n| n.id).collect();
+        for &id in &gone {
+            self.dismiss(id);
+        }
+        !gone.is_empty()
+    }
+
+    /// Whether a notice still has to go on its own.
+    pub(crate) fn timed(&self) -> bool {
+        self.active.iter().any(|n| n.deadline.is_some())
+    }
+
+    /// The notices to show (newest first) and how many more there are.
+    pub(crate) fn visible(&self) -> (&[Notice], usize) {
+        let n = self.active.len().min(MAX_VISIBLE);
+        (&self.active[..n], self.active.len() - n)
+    }
+
+    /// Every notice showing, newest first.
+    #[cfg(test)]
+    pub(crate) fn active(&self) -> &[Notice] {
+        &self.active
+    }
+
+    /// What was told, newest first: the notices showing, then those gone.
+    pub(crate) fn history(&self) -> impl Iterator<Item = &Notice> {
+        self.active.iter().chain(self.history.iter())
+    }
+
+    pub(crate) fn clear_history(&mut self) {
+        self.history.clear();
+        self.unread = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_of_a_kind_make_one_notice_that_lists_them() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        for k in 0..10 {
+            n.gather("repaired", Level::Warning, ("Repaired 1 model", "Repaired {} models"), format!("obj_{k}"), t);
+            if k == 0 {
+                assert_eq!(n.visible().0[0].title(), "Repaired 1 model");
+            }
+        }
+        let (shown, more) = n.visible();
+        assert_eq!((shown.len(), more), (1, 0));
+        assert_eq!(shown[0].title(), "Repaired 10 models");
+        assert_eq!(shown[0].items.len(), 10);
+        // The same item again is not listed twice; another kind is its own.
+        n.gather("repaired", Level::Warning, ("Repaired 1 model", "Repaired {} models"), "obj_3".into(), t);
+        n.gather("no-room", Level::Warning, ("1 object did not fit", "{} objects did not fit"), "a".into(), t);
+        assert_eq!(n.visible().0.len(), 2);
+        assert_eq!(n.visible().0[1].items.len(), 10);
+        // The same text again counts.
+        n.push(Level::Info, "Saved", Vec::new(), t);
+        n.push(Level::Info, "Saved", Vec::new(), t);
+        assert_eq!(n.visible().0[0].title(), "Saved (×2)");
+    }
+
+    #[test]
+    fn levels_live_apart_and_hovering_holds_them() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        let info = n.push(Level::Info, "Saved", Vec::new(), t);
+        let warn = n.push(Level::Warning, "Not applied", Vec::new(), t);
+        let err = n.push(Level::Error, "Could not send", Vec::new(), t);
+        let s = Duration::from_secs;
+        assert!(!n.tick(t + s(4)));
+        // Over the stack from 4 s to 30 s: nothing goes meanwhile.
+        n.hover(true, t + s(4));
+        assert!(!n.tick(t + s(29)));
+        n.hover(false, t + s(30));
+        // The info had 1 s left when the pointer came: it goes at 31 s.
+        assert!(!n.tick(t + s(30) + Duration::from_millis(900)));
+        assert!(n.tick(t + s(31)));
+        let ids: Vec<u64> = n.active().iter().map(|x| x.id).collect();
+        assert_eq!(ids, vec![err, warn]);
+        // The warning had 11 s left: 41 s.
+        assert!(n.tick(t + s(41)));
+        // The error stays until it is closed.
+        assert!(!n.tick(t + s(3600)));
+        assert!(n.dismiss(err));
+        assert!(n.active().is_empty());
+        // Everything is in the history, newest first.
+        let titles: Vec<String> = n.history().map(Notice::title).collect();
+        assert_eq!(titles, vec!["Could not send", "Not applied", "Saved"]);
+        assert_eq!(n.history().next().map(|x| x.id), Some(err));
+        let _ = info;
+    }
+
+    #[test]
+    fn an_expanded_notice_waits_and_the_stack_shows_how_many_more() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        let first = n.push(Level::Info, "a", vec!["detail".into()], t);
+        n.toggle(first);
+        assert!(!n.tick(t + Duration::from_secs(60)), "read while open");
+        for k in 0..4 {
+            n.push(Level::Warning, &format!("w{k}"), Vec::new(), t);
+        }
+        let (shown, more) = n.visible();
+        assert_eq!(shown.len(), MAX_VISIBLE);
+        assert_eq!(more, 2);
+        assert_eq!(shown[0].title(), "w3", "newest on top");
+        // A gathered warning raises its level with what it gathers.
+        n.gather("k", Level::Info, ("1 thing", "{} things"), "x".into(), t);
+        n.gather("k", Level::Error, ("1 thing", "{} things"), "y".into(), t);
+        assert_eq!(n.visible().0[0].level, Level::Error);
+        assert!(n.dismiss_key("k"));
+        assert_eq!(n.unread, 6);
+        // A kept notice is replaced, not stacked.
+        n.replace("plate", Level::Warning, "2 notes", vec!["a".into(), "b".into()], t);
+        n.replace("plate", Level::Warning, "1 note", vec!["c".into()], t);
+        let plate: Vec<&Notice> = n.active().iter().filter(|x| x.key.as_deref() == Some("plate")).collect();
+        assert_eq!(plate.len(), 1);
+        assert_eq!((plate[0].title(), plate[0].items.clone()), ("1 note".to_owned(), vec!["c".to_owned()]));
+    }
+}
