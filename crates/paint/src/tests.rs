@@ -176,6 +176,14 @@ fn reversed_winding_keeps_the_painted_area() {
     assert_eq!(key(&moved), key(&painted));
     // Twice is the identity.
     assert_eq!(data.with_reversed_winding().with_reversed_winding(), data);
+    assert_eq!(data.relisted(|_| [0, 2, 1]), data.with_reversed_winding());
+    // Any re-listing keeps the pieces, and its inverse brings the data back.
+    let turned: Vec<[u32; 3]> = f.iter().map(|t| [t[1], t[2], t[0]]).collect();
+    let mut third = TriangleSelector::new(&v, &turned);
+    let relisted = data.relisted(|_| [1, 2, 0]);
+    third.deserialize(&relisted);
+    assert_eq!(key(&third.get_facets(State::ENFORCER)), key(&painted));
+    assert_eq!(relisted.relisted(|_| [2, 0, 1]), data);
 }
 
 #[test]

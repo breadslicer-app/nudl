@@ -163,4 +163,28 @@ impl PaintData {
         }
         out
     }
+
+    /// The same painting with each triangle's corners listed in another
+    /// order: triangle `t`'s new corner `j` is its old corner
+    /// `order(t)[j]` (`[0, 1, 2]` keeps it; `[0, 2, 1]` is
+    /// [`Self::with_reversed_winding`]). Each tree is rebuilt by geometry.
+    #[must_use]
+    pub fn relisted(&self, order: impl Fn(u32) -> [usize; 3]) -> Self {
+        let old = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut out = Self::default();
+        for k in 0..self.triangles.len() {
+            let t = self.triangles[k].0;
+            let o = order(t);
+            let (start, end) = self.range(k);
+            out.triangles.push((t, out.bits.len() as u32));
+            if o == [0, 1, 2] {
+                out.bits.extend_from_slice(&self.bits[start..end]);
+                continue;
+            }
+            let mut ibit = start;
+            let node = decode(&self.bits, &mut ibit);
+            encode(&transfer(&node, old, o.map(|i| old[i % 3])), &mut out.bits);
+        }
+        out
+    }
 }
