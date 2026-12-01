@@ -85,7 +85,11 @@ fn show_owner(ui: &crate::ui::MainWindow) {
     use registry::Owner;
     use slint::ComponentHandle as _;
     let exe = std::env::current_exe().unwrap_or_default();
-    let owner = registry::owner(&registry::Places::real(), &exe);
+    let places = registry::Places::real();
+    // The switch: nudl's own key runs this exe. The line: who really gets
+    // them (Windows' default app choice outranks that key).
+    let mine = registry::registered(&places, &exe) == Owner::ThisNudl;
+    let owner = registry::owner(&places, &exe);
     let name = match &owner {
         Owner::ThisNudl => "nudl".to_owned(),
         Owner::OtherNudl(path) => fill(tr("another copy of nudl ({})"), &[&path.display()]),
@@ -94,8 +98,13 @@ fn show_owner(ui: &crate::ui::MainWindow) {
         Owner::Nobody => tr("no app").to_owned(),
     };
     let g = ui.global::<crate::ui::MakerWorld>();
-    g.set_on(owner == Owner::ThisNudl);
-    g.set_owner(fill(tr("MakerWorld links open in: {}"), &[&name]).into());
+    g.set_on(mine);
+    let line = if mine && owner != Owner::ThisNudl {
+        fill(tr("MakerWorld links open in: {} (the app chosen for them in Windows' Default apps comes first)"), &[&name])
+    } else {
+        fill(tr("MakerWorld links open in: {}"), &[&name])
+    };
+    g.set_owner(line.into());
 }
 
 /// Whether a command-line argument is one of Bambu's links (not a file).

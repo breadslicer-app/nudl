@@ -29,6 +29,9 @@ pub(crate) struct Places {
     pub(crate) scheme: String,
     /// nudl's own key: whether the option is on, and what it replaced.
     pub(crate) state: String,
+    /// Windows' per-scheme default app choice (`<this>\<scheme>\UserChoice`,
+    /// `ProgId`), which outranks the classes key; only ever read.
+    pub(crate) associations: String,
     /// Fall back on the merged `HKEY_CLASSES_ROOT` view to tell who gets the
     /// links when the user has no key (off in tests).
     pub(crate) machine: bool,
@@ -41,6 +44,7 @@ impl Places {
             classes: r"Software\Classes".into(),
             scheme: "bambustudio".into(),
             state: r"Software\nudl\MakerWorldLinks".into(),
+            associations: r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations".into(),
             machine: true,
         }
     }
@@ -99,15 +103,48 @@ fn user_command(places: &Places) -> Option<String> {
     CURRENT_USER.open(places.command()).ok()?.get_string("").ok()
 }
 
-/// Who gets the links now: the user's key first, then the machine's.
+/// The command of a ProgId (or a scheme's own key): the user's classes,
+/// then the machine's.
+fn class_command(places: &Places, class: &str) -> Option<String> {
+    CURRENT_USER
+        .open(format!(r"{}\{class}\shell\open\command", places.classes))
+        .ok()
+        .and_then(|k| k.get_string("").ok())
+        .or_else(|| {
+            places
+                .machine
+                .then(|| CLASSES_ROOT.open(format!(r"{class}\shell\open\command")).ok()?.get_string("").ok())
+                .flatten()
+        })
+}
+
+/// The command Windows' default app choice for the scheme runs, if the user
+/// made one (Settings > Default apps; a browser's "always open"): read only.
+fn user_choice_command(places: &Places) -> Option<String> {
+    let prog_id = CURRENT_USER
+        .open(format!(r"{}\{}\UserChoice", places.associations, places.scheme))
+        .ok()?
+        .get_string("ProgId")
+        .ok()
+        .filter(|p| !p.trim().is_empty())?;
+    class_command(places, &prog_id)
+}
+
+/// Who gets the links now: Windows' default app choice for the scheme
+/// first (it outranks the classes key), then the user's key, then the
+/// machine's.
 pub(crate) fn owner(places: &Places, this_exe: &Path) -> Owner {
-    let command = user_command(places).or_else(|| {
-        places
-            .machine
-            .then(|| CLASSES_ROOT.open(format!(r"{}\shell\open\command", places.scheme)).ok()?.get_string("").ok())
-            .flatten()
-    });
-    let Some(exe) = command.as_deref().and_then(command_exe) else { return Owner::Nobody };
+    let command = user_choice_command(places).or_else(|| class_command(places, &places.scheme));
+    owner_of(command.as_deref(), this_exe)
+}
+
+/// What the user's own key (the one nudl writes) runs, whatever outranks it.
+pub(crate) fn registered(places: &Places, this_exe: &Path) -> Owner {
+    owner_of(user_command(places).as_deref(), this_exe)
+}
+
+fn owner_of(command: Option<&str>, this_exe: &Path) -> Owner {
+    let Some(exe) = command.and_then(command_exe) else { return Owner::Nobody };
     if is_nudl(&exe) {
         if same_file(&exe, this_exe) { Owner::ThisNudl } else { Owner::OtherNudl(exe) }
     } else if exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bambu-studio.exe")) {
@@ -199,8 +236,7 @@ pub(crate) fn refresh(places: &Places, exe: &Path) -> windows_registry::Result<&
     if !enabled(places) {
         return Ok("off");
     }
-    let mine = Places { machine: false, ..places.clone() };
-    match owner(&mine, exe) {
+    match registered(places, exe) {
         Owner::ThisNudl => Ok("current"),
         Owner::OtherNudl(other) if other.exists() => Ok("another copy of nudl has them"),
         Owner::OtherNudl(_) | Owner::Nobody => enable(places, exe).map(|()| "pointed here"),
@@ -244,6 +280,7 @@ mod tests {
                     classes: format!(r"{root}\Classes"),
                     scheme: "bambustudio-test".into(),
                     state: format!(r"{root}\State"),
+                    associations: format!(r"{root}\UrlAssociations"),
                     machine: false,
                 },
                 root,
@@ -388,6 +425,35 @@ mod tests {
         assert_eq!(refresh(p, &new).unwrap(), "taken by another app: option off");
         assert!(!enabled(p));
         assert_eq!(owner(p, &new), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+    }
+
+    #[test]
+    fn windows_default_app_choice_comes_first() {
+        let s = Sandbox::new("choice");
+        let p = &s.0;
+        let me = exe(r"C:\Apps\nudl\nudl-gui.exe");
+        enable(p, &me).unwrap();
+        // The user picked OrcaSlicer for the scheme in Windows' Default apps.
+        CURRENT_USER
+            .create(format!(r"{}\Orca.Link\shell\open\command", p.classes))
+            .unwrap()
+            .set_string("", r#""C:\Orca\orca-slicer.exe" "%1""#)
+            .unwrap();
+        let choice = CURRENT_USER.create(format!(r"{}\{}\UserChoice", p.associations, p.scheme)).unwrap();
+        choice.set_string("ProgId", "Orca.Link").unwrap();
+        drop(choice);
+        assert_eq!(owner(p, &me), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+        // nudl's own key is still there, and the option stays on.
+        assert_eq!(registered(p, &me), Owner::ThisNudl);
+        assert_eq!(refresh(p, &me).unwrap(), "current");
+        // A choice naming the scheme's own key follows it; an empty one is ignored.
+        CURRENT_USER.create(format!(r"{}\{}\UserChoice", p.associations, p.scheme)).unwrap().set_string("ProgId", &p.scheme).unwrap();
+        assert_eq!(owner(p, &me), Owner::ThisNudl);
+        CURRENT_USER.create(format!(r"{}\{}\UserChoice", p.associations, p.scheme)).unwrap().set_string("ProgId", "").unwrap();
+        assert_eq!(owner(p, &me), Owner::ThisNudl);
+        // The choice is only read: off leaves it.
+        disable(p, &me).unwrap();
+        assert!(CURRENT_USER.open(format!(r"{}\{}\UserChoice", p.associations, p.scheme)).is_ok());
     }
 
     #[test]

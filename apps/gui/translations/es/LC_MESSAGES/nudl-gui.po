@@ -1922,6 +1922,10 @@ msgid "no app"
 msgstr "ninguna app"
 
 #: apps/gui/src/link.rs
+msgid "MakerWorld links open in: {} (the app chosen for them in Windows' Default apps comes first)"
+msgstr "Los links de MakerWorld se abren en: {} (la app elegida para ellos en Aplicaciones predeterminadas de Windows va primero)"
+
+#: apps/gui/src/link.rs
 msgid "MakerWorld links open in: {}"
 msgstr "Los links de MakerWorld se abren en: {}"
 
