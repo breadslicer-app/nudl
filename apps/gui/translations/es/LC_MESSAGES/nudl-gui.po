@@ -1474,20 +1474,24 @@ msgid "A model is already downloading: wait for it or cancel it."
 msgstr "Ya se está descargando un modelo: esperalo o cancelalo."
 
 #: apps/gui/src/app/link.rs
+msgid "Download of {} cancelled."
+msgstr "Se canceló la descarga de {}."
+
+#: apps/gui/src/app/link.rs
+msgid "Could not download the model: {} stopped sending it."
+msgstr "No se pudo descargar el modelo: {} dejó de enviarlo."
+
+#: apps/gui/src/app/link.rs
+msgid "Open it again from MakerWorld, or download the 3MF from the page and open it."
+msgstr "Abrilo de nuevo desde MakerWorld, o descargá el 3MF de la página y abrilo."
+
+#: apps/gui/src/app/link.rs
 msgid "Downloading {}… {}%"
 msgstr "Descargando {}… {}%"
 
 #: apps/gui/src/app/link.rs
 msgid "Downloading {}… {} MB"
 msgstr "Descargando {}… {} MB"
-
-#: apps/gui/src/app/link.rs
-msgid "Download of {} cancelled."
-msgstr "Se canceló la descarga de {}."
-
-#: apps/gui/src/app/link.rs
-msgid "Open it again from MakerWorld, or download the 3MF from the page and open it."
-msgstr "Abrilo de nuevo desde MakerWorld, o descargá el 3MF de la página y abrilo."
 
 #: apps/gui/src/app/link.rs
 msgid "Could not download the model: no connection to {} ({})."

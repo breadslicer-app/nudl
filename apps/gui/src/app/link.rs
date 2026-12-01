@@ -24,8 +24,11 @@ use crate::ui::Download;
 
 /// The download running.
 struct Running {
+    /// Which download: a result from another (one given up on) is dropped.
+    id: u64,
     progress: Arc<Progress>,
     name: String,
+    host: String,
     /// Shows the progress while it runs (stops when dropped).
     _timer: slint::Timer,
     /// The screenshot run took its `link-progress.png`.
@@ -34,6 +37,14 @@ struct Running {
 
 thread_local! {
     static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
+    static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Why a download is given up before it ends.
+#[derive(Clone, Copy, Debug)]
+enum GiveUp {
+    Cancelled,
+    Stalled,
 }
 
 /// Where downloads go: `%LOCALAPPDATA%\nudl\downloads` (the phone's files).
@@ -93,18 +104,16 @@ impl App {
         }
         let progress = Arc::new(Progress::default());
         let name = link::file_name(&link, None);
-        self.ui.global::<Download>().on_cancel(|| {
-            RUNNING.with(|r| {
-                if let Some(run) = r.borrow().as_ref() {
-                    run.progress.cancel.store(true, Ordering::SeqCst);
-                }
-            });
-        });
+        let host = link::host(&link.url).unwrap_or_default();
+        let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
+        // Cancel lets go at once: a read blocked on a silent server cannot
+        // be woken, so its thread's late result is dropped (`downloaded`).
+        self.ui.global::<Download>().on_cancel(|| super::with_app(|app| app.give_up(GiveUp::Cancelled)));
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), || {
             super::with_app(|app| app.show_download());
         });
-        RUNNING.with(|r| *r.borrow_mut() = Some(Running { progress: progress.clone(), name, _timer: timer, shot: false }));
+        RUNNING.with(|r| *r.borrow_mut() = Some(Running { id, progress: progress.clone(), name, host, _timer: timer, shot: false }));
         self.show_download();
         let dir = downloads_dir();
         let spawned = std::thread::Builder::new().name("link-download".into()).spawn(move || {
@@ -121,15 +130,38 @@ impl App {
                 started.elapsed().as_secs_f64() * 1000.0,
                 progress.got.load(Ordering::Relaxed)
             );
-            let _ = slint::invoke_from_event_loop(move || super::with_app(|app| app.downloaded(result)));
+            let _ = slint::invoke_from_event_loop(move || super::with_app(|app| app.downloaded(id, result)));
         });
         if spawned.is_err() {
-            self.downloaded(Err(Fail::Network(String::new(), "no thread".into())));
+            self.downloaded(id, Err(Fail::Network(String::new(), "no thread".into())));
         }
+    }
+
+    /// Lets the running download go now (Cancel, or nothing came for a
+    /// minute): the bar goes, the user is told, and whatever its thread
+    /// brings later is dropped.
+    fn give_up(self: &Rc<Self>, why: GiveUp) {
+        let Some(run) = RUNNING.with(|r| r.borrow_mut().take()) else { return };
+        run.progress.cancel.store(true, Ordering::SeqCst);
+        eprintln!("[nudl-gui] link: download {} given up ({why:?})", run.id);
+        self.ui.global::<Download>().set_text("".into());
+        match why {
+            GiveUp::Cancelled => self.notify(Level::Info, &fill(tr("Download of {} cancelled."), &[&run.name])),
+            GiveUp::Stalled => self.notify_with(
+                Level::Error,
+                &fill(tr("Could not download the model: {} stopped sending it."), &[&run.host]),
+                vec![tr("Open it again from MakerWorld, or download the 3MF from the page and open it.").to_owned()],
+            ),
+        }
+        self.link_ended();
     }
 
     /// The progress line over the 3D view.
     fn show_download(self: &Rc<Self>) {
+        if RUNNING.with(|r| r.borrow().as_ref().is_some_and(|run| run.progress.stalled())) {
+            self.give_up(GiveUp::Stalled);
+            return;
+        }
         let (text, shoot) = RUNNING.with(|r| {
             let mut r = r.borrow_mut();
             let Some(run) = r.as_mut() else { return (String::new(), false) };
@@ -152,7 +184,16 @@ impl App {
         }
     }
 
-    fn downloaded(self: &Rc<Self>, result: Result<PathBuf, Fail>) {
+    fn downloaded(self: &Rc<Self>, id: u64, result: Result<PathBuf, Fail>) {
+        let current = RUNNING.with(|r| r.borrow().as_ref().is_some_and(|run| run.id == id));
+        if !current {
+            // Given up on (Cancel, a stall): what it brought goes.
+            eprintln!("[nudl-gui] link: late result of download {id} dropped");
+            if let Ok(path) = result {
+                fetch::forget_download(&path);
+            }
+            return;
+        }
         let name = RUNNING.with(|r| r.borrow_mut().take()).map(|run| run.name).unwrap_or_default();
         self.ui.global::<Download>().set_text("".into());
         match result {

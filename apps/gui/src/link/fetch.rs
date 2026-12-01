@@ -5,19 +5,70 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Link, MAX_BYTES, file_name, host, looks_like};
 
 /// How far a download is, read by the UI thread.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Progress {
     /// Bytes so far.
     pub(crate) got: AtomicU64,
     /// The size the server gave, 0 if none.
     pub(crate) total: AtomicU64,
-    /// Set by Cancel; the download stops at its next read.
+    /// Set by Cancel (or a stall); the download stops at its next read,
+    /// and the UI has already let it go.
     pub(crate) cancel: AtomicBool,
+    started: Instant,
+    /// When something last came (the answer, a piece of the body), ms
+    /// after `started`.
+    last_ms: AtomicU64,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            got: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            started: Instant::now(),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Progress {
+    /// Something came from the server now.
+    fn touch(&self) {
+        self.last_ms.store(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// How long nothing has come.
+    pub(crate) fn idle(&self) -> Duration {
+        self.started.elapsed().saturating_sub(Duration::from_millis(self.last_ms.load(Ordering::Relaxed)))
+    }
+
+    /// Nothing came for [`stall_limit`]: the UI gives the download up (a
+    /// read blocked on a silent server cannot be woken; its thread ends
+    /// with the body timeout and its result is dropped).
+    pub(crate) fn stalled(&self) -> bool {
+        self.idle() > stall_limit()
+    }
+}
+
+/// How long a download may get nothing: 60 s (`NUDL_LINK_STALL_SECS`
+/// changes it, for tests).
+pub(crate) fn stall_limit() -> Duration {
+    let secs = std::env::var("NUDL_LINK_STALL_SECS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(60);
+    Duration::from_secs(secs.max(1))
+}
+
+/// Deletes what a download given up on brought, when it comes anyway (its
+/// folder of its own under the downloads folder).
+pub(crate) fn forget_download(path: &Path) {
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 /// Why a download failed, said plainly.
@@ -107,6 +158,7 @@ pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<Path
             Err(ureq::Error::StatusCode(code)) => return Err(Fail::Status(code)),
             Err(e) => return Err(Fail::Network(host, plain(&e))),
         };
+        progress.touch();
         if !answer.status().is_redirection() {
             break answer;
         }
@@ -161,6 +213,7 @@ pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<Path
             }
             file.write_all(&buffer[..n]).map_err(|e| Fail::Disk(e.to_string()))?;
             progress.got.store(got, Ordering::Relaxed);
+            progress.touch();
         }
         if total != 0 && got != total {
             return Err(Fail::Network(host.clone(), format!("{got} of {total} bytes")));
@@ -259,6 +312,53 @@ mod tests {
         // A loop: at most MAX_HOPS.
         let base = serve_all((0..=MAX_HOPS).map(|_| moved("/again")).collect());
         assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::TooManyRedirects));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_silent_server_shows_as_idle() {
+        // The answer and 10 bytes, then nothing for 1.5 s (of 1000 promised).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nPK\x03\x04012345");
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let progress = std::sync::Arc::new(Progress::default());
+        let dir = tmp("stall");
+        let running = {
+            let (progress, dir) = (progress.clone(), dir.clone());
+            std::thread::spawn(move || fetch(&link(format!("http://127.0.0.1:{port}/a.3mf"), None), &dir, &progress))
+        };
+        std::thread::sleep(Duration::from_millis(700));
+        // The read is blocked: what the UI sees is the bytes so far and the
+        // time nothing came.
+        assert_eq!(progress.got.load(Ordering::Relaxed), 10);
+        assert!(progress.idle() >= Duration::from_millis(400), "{:?}", progress.idle());
+        assert!(!progress.stalled(), "the limit is a minute");
+        assert_eq!(stall_limit(), Duration::from_secs(60));
+        // Given up: when the read ends, nothing is kept.
+        progress.cancel.store(true, Ordering::SeqCst);
+        assert!(running.join().unwrap().is_err());
+        assert!(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_late_download_is_deleted() {
+        let dir = tmp("late");
+        let body = b"PK\x03\x04".to_vec();
+        let base = serve(ok(&body, ""), body);
+        let path = fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()).unwrap();
+        assert!(path.exists());
+        forget_download(&path);
+        assert!(!path.exists() && !path.parent().unwrap().exists() && dir.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

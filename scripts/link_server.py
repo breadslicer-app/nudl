@@ -3,6 +3,7 @@
 
   /m/<file>      the file, in 64 KB pieces every 20 ms (progress shows)
   /cd/<file>     the same with a Content-Disposition name
+  /stall/<file>  64 KB of the file, then nothing for 10 minutes
   /403 /404      those statuses
   /html/<x.3mf>  a login page in place of the file
 
@@ -36,6 +37,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if len(parts) == 2 and parts[0] == 'stall':
+            # The answer and 64 KB of the file, then silence (the app gives up after NUDL_LINK_STALL_SECS).
+            data = open(os.path.join(ROOT, os.path.basename(parts[1])), 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[:65536])
+            self.wfile.flush()
+            time.sleep(600)
             return
         if len(parts) == 2 and parts[0] in ('m', 'cd'):
             name = os.path.basename(parts[1])
