@@ -2589,10 +2589,13 @@ impl App {
             })
         });
         // Its notes come with it (a kept slice's too). A plate whose slice
-        // is not there yet (slicing) keeps what was told until it comes.
+        // is not there yet (slicing) keeps what was told until it comes; one
+        // with nothing to print has none.
         let told = key.and_then(|k| self.st.borrow().plates.results.get(&k).map(|r| r.out.told.clone()));
-        if let Some(told) = told {
-            self.show_told(&told);
+        match (key, told) {
+            (_, Some(told)) => self.show_told(&told),
+            (None, None) => self.forget_notice("plate-told"),
+            (Some(_), None) => {}
         }
         let Some((time_s, grams, changes, slot_grams, layers, ok, finding, layer_z, tower, package, number)) = shown else {
             self.renderer.borrow_mut().clear_paths();

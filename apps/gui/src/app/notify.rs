@@ -71,7 +71,7 @@ impl App {
         let w = with.clone();
         self.ui.on_notice_dismiss(move |id| {
             w(&|app| {
-                app.notices.borrow_mut().dismiss(u64::try_from(id).unwrap_or(0));
+                app.notices.borrow_mut().close(u64::try_from(id).unwrap_or(0));
                 app.refresh_notices();
             });
         });
@@ -124,10 +124,11 @@ impl App {
         };
         let same = self.ui.get_notices().row_count() == rows.len()
             && (0..rows.len()).all(|k| self.ui.get_notices().row_data(k).is_some_and(|r| r == rows[k]));
-        if !same || rows.is_empty() {
-            // A stack built again (or gone) is under no pointer until the
-            // pointer moves: what held the time lets go (else a stack closed
-            // by its last × kept every later notice for good).
+        if rows.is_empty() {
+            // The stack goes: no hover-exit will come (else a stack closed by
+            // its last × kept every later notice for good). While it stays,
+            // its hover area stays too and tells when the pointer leaves:
+            // cards changing under the pointer do not let go of the hold.
             self.notices.borrow_mut().hover(false, Instant::now());
         }
         if !same {

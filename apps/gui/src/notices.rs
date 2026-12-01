@@ -101,10 +101,15 @@ pub(crate) struct Notices {
     paused: Option<Instant>,
     /// Notices that came since the history was last looked at.
     pub(crate) unread: usize,
-    /// What each kept notice ([`Notices::replace`]) last said: the same
-    /// again changes nothing (no unread, no history, not back once closed).
-    said: std::collections::HashMap<String, (Level, String, Vec<String>)>,
+    /// What each kept notice ([`Notices::replace`]) last said.
+    said: std::collections::HashMap<String, Content>,
+    /// What the user closed (×) of each kept notice: the same again stays
+    /// closed, until it says something else or another project comes.
+    closed: std::collections::HashMap<String, Content>,
 }
+
+/// What a kept notice says: its level, title and details.
+type Content = (Level, String, Vec<String>);
 
 impl Notices {
     /// Tells `title` at `level`, with `details` (each a line shown under
@@ -177,11 +182,31 @@ impl Notices {
     /// last, said again, changes nothing. `sticky`: it stays until closed
     /// or forgotten (what still holds, as a plate printing differently).
     pub(crate) fn replace(&mut self, key: &str, level: Level, title: &str, details: Vec<String>, sticky: bool, now: Instant) -> u64 {
-        let content = (level, title.to_owned(), details.clone());
-        if self.said.get(key) == Some(&content) {
-            return self.active.iter().find(|n| n.key.as_deref() == Some(key)).map_or(0, |n| n.id);
+        let content: Content = (level, title.to_owned(), details.clone());
+        let showing = self.active.iter().find(|n| n.key.as_deref() == Some(key)).map(|n| n.id);
+        // The user closed this very thing: it stays closed.
+        if self.closed.get(key) == Some(&content) {
+            return 0;
+        }
+        let same = self.said.get(key) == Some(&content);
+        // Still showing: nothing new.
+        if same && let Some(id) = showing {
+            return id;
+        }
+        // Gone, but still true (a plate with notes shown again): it comes
+        // back from the history as it was, not as news.
+        if same
+            && sticky
+            && let Some(k) = self.history.iter().position(|n| n.key.as_deref() == Some(key))
+            && let Some(mut n) = self.history.remove(k)
+        {
+            n.deadline = None;
+            let id = n.id;
+            self.active.insert(0, n);
+            return id;
         }
         self.said.insert(key.to_owned(), content);
+        self.closed.remove(key);
         let deadline = if sticky { None } else { level.lifetime().map(|l| now + l) };
         if let Some(n) = self.active.iter_mut().find(|n| n.key.as_deref() == Some(key)) {
             n.level = level;
@@ -231,6 +256,18 @@ impl Notices {
         }
     }
 
+    /// The user closes notice `id` (×): into the history; a kept notice
+    /// saying the same again stays closed.
+    pub(crate) fn close(&mut self, id: u64) -> bool {
+        if let Some(n) = self.active.iter().find(|n| n.id == id)
+            && let Some(key) = n.key.clone()
+            && let Some(content) = self.said.get(&key).cloned()
+        {
+            self.closed.insert(key, content);
+        }
+        self.dismiss(id)
+    }
+
     /// Closes notice `id` (into the history).
     pub(crate) fn dismiss(&mut self, id: u64) -> bool {
         let Some(k) = self.active.iter().position(|n| n.id == id) else { return false };
@@ -239,10 +276,9 @@ impl Notices {
         true
     }
 
-    /// Closes every notice of `key` (what it told no longer holds): told
-    /// again, it is news.
+    /// Closes every notice of `key` (what it told no longer holds, for now:
+    /// told again as it was, a sticky one comes back as it was).
     pub(crate) fn dismiss_key(&mut self, key: &str) -> bool {
-        self.said.remove(key);
         let ids: Vec<u64> = self.active.iter().filter(|n| n.key.as_deref() == Some(key)).map(|n| n.id).collect();
         let mut any = false;
         for id in ids {
@@ -260,6 +296,7 @@ impl Notices {
             self.remember(n);
         }
         self.said.clear();
+        self.closed.clear();
     }
 
     /// Whether the pointer is held over the stack.
@@ -453,11 +490,36 @@ mod tests {
         assert_eq!(n.unread, 1);
         assert_eq!(n.history().count(), 1);
         assert!(!n.tick(t + Duration::from_secs(3600)), "sticky");
-        n.dismiss(id);
+        // Another plate with no notes, then this one again: it comes back as
+        // it was, no unread, one history entry (every switch added one).
+        for _ in 0..5 {
+            n.dismiss_key("plate-told");
+            assert!(n.visible().0.is_empty());
+            assert_eq!(n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t), id);
+        }
+        assert_eq!(n.unread, 1);
+        assert_eq!(n.history().count(), 1);
+        // Closed by the user: the same stays closed, something else is news.
+        n.close(id);
         n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t);
         assert!(n.visible().0.is_empty(), "closed stays closed");
-        n.dismiss_key("plate-told");
-        n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t);
+        n.replace("plate-told", Level::Warning, "Fuzzy skin is not applied", Vec::new(), true, t);
+        assert_eq!(n.visible().0.len(), 1);
+        assert_eq!(n.unread, 2);
+    }
+
+    /// A timed kept notice (a profile switched) that has gone says the
+    /// same again later: shown again (it was suppressed for good).
+    #[test]
+    fn a_timed_kept_notice_comes_again_once_gone() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        n.replace("profiles", Level::Info, "For A1: PLA", Vec::new(), false, t);
+        // Repeated while showing: nothing new.
+        n.replace("profiles", Level::Info, "For A1: PLA", Vec::new(), false, t);
+        assert_eq!(n.unread, 1);
+        assert!(n.tick(t + Duration::from_secs(6)));
+        n.replace("profiles", Level::Info, "For A1: PLA", Vec::new(), false, t + Duration::from_secs(60));
         assert_eq!(n.visible().0.len(), 1);
         assert_eq!(n.unread, 2);
     }
@@ -485,7 +547,7 @@ mod tests {
         let t = Instant::now();
         let id = n.push(Level::Info, "Saved", Vec::new(), t);
         n.hover(true, t);
-        n.dismiss(id);
+        n.close(id);
         assert!(n.paused());
         // What refresh_notices does with an empty or rebuilt stack.
         n.hover(false, t + Duration::from_secs(1));
