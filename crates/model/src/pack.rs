@@ -184,7 +184,13 @@ pub fn pack(meshes: &[&IndexedMesh], settings: &PackSettings, cancel: &AtomicBoo
     }
     let empty = Plate::new(grid, &settings.obstacles, cell);
     let room = i64::from(grid[0]) * i64::from(grid[1]) - empty.area;
-    let total: i64 = footprints.iter().filter(|f| fits_empty(f, &empty)).map(|f| f.least).sum();
+    // What goes on no plate (by its size, or round the obstacles) needs none.
+    let mut fits: HashMap<*const Footprint, bool> = HashMap::new();
+    let total: i64 = footprints
+        .iter()
+        .filter(|f| *fits.entry(Arc::as_ptr(f)).or_insert_with(|| fits_empty(f, &empty) && empty.best(f, Aim::Low(0.0), &f.distinct).is_some()))
+        .map(|f| f.least)
+        .sum();
     let room = room.max(1);
     let at_least = usize::try_from((total + room - 1) / room).unwrap_or(1).max(1);
 
@@ -1041,12 +1047,19 @@ fn run(fps: &[Arc<Footprint>], variant: &Variant, empty: &Plate, max_plates: usi
             full.insert((p, Arc::as_ptr(fp)));
         }
         if put.is_none() && plates.len() < max_plates {
-            if plates.len() + 1 > bound {
-                return None;
-            }
-            let plate = empty.clone();
-            if let Some((a, at, _)) = plate.best(fp, variant.aim, angles) {
-                plates.push(plate);
+            // On a plate of its own, at the variant's angles, else at any
+            // (an aligned pair may both be too long where another angle
+            // fits). One that fits no empty plate (its size, or the
+            // obstacles) stays where it is in every variant: it never makes
+            // this one need more plates than another.
+            let fresh = empty.best(fp, variant.aim, angles).or_else(|| {
+                if angles == fp.distinct.as_slice() { None } else { empty.best(fp, variant.aim, &fp.distinct) }
+            });
+            if let Some((a, at, _)) = fresh {
+                if plates.len() + 1 > bound {
+                    return None;
+                }
+                plates.push(empty.clone());
                 put = Some((plates.len() - 1, a, at));
             }
         }
@@ -1236,6 +1249,36 @@ mod tests {
         assert!(out.at_least <= out.plates);
         assert!(out.placed[9].is_none(), "bigger than a plate");
         assert!(out.placed[..9].iter().all(Option::is_some));
+    }
+
+    /// An object that fits no empty plate (here, a square that the plate
+    /// holds but not around its tower) comes last in every variant (its
+    /// shadow is the biggest): a variant that already has as many plates
+    /// as the best so far still ends, rather than stop as if it needed one
+    /// more.
+    #[test]
+    fn what_fits_no_plate_does_not_stop_a_variant() {
+        let cell = 0.5;
+        let turns = 4_u32;
+        let angles: Vec<f64> = (0..turns).map(|k| std::f64::consts::TAU * f64::from(k) / f64::from(turns)).collect();
+        let grid = [512, 512];
+        let reach = (2.0 + std::f64::consts::SQRT_2 * cell) / cell;
+        let mut outlines: Vec<Vec<[f64; 2]>> = (0..4).map(|_| rect(100.0, 100.0)).collect();
+        outlines.push(rect(200.0, 200.0));
+        let meshes: Vec<IndexedMesh> = outlines.iter().map(|o| prism(o, 2.0)).collect();
+        let fps: Vec<Arc<Footprint>> = meshes.iter().map(|m| Arc::new(footprint(m, &angles, cell, reach, grid))).collect();
+        // A tower in the middle: the four small squares go round it, the
+        // big one fits the plate by size, nowhere by place.
+        let tower = vec![[118.0, 118.0], [138.0, 118.0], [138.0, 138.0], [118.0, 138.0]];
+        let empty = Plate::new(grid, &[tower], cell);
+        assert!(fits_empty(&fps[4], &empty), "by its size it fits");
+        for align in [None, Some(0)] {
+            let variant = Variant { order: vec![0, 1, 2, 3, 4], aim: Aim::Low(0.0), align };
+            let got = run(&fps, &variant, &empty, 8, 1, &AtomicBool::new(false)).expect("one plate is as good as the best");
+            assert_eq!(got.plates, 1);
+            assert!(got.spots[..4].iter().all(Option::is_some));
+            assert!(got.spots[4].is_none());
+        }
     }
 
     #[test]
