@@ -4728,6 +4728,7 @@ dependencies = [
  "nudl-geom",
  "nudl-paint",
  "nudl-profile",
+ "png",
  "quick-xml 0.41.0",
  "rayon",
  "sc-mesh-core",

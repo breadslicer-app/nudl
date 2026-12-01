@@ -23,3 +23,7 @@ sc-scene.workspace = true
 sc-sl1cer.workspace = true
 sha2.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+# The pack bench's picture.
+png = "0.18"
