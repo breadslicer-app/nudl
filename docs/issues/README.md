@@ -86,6 +86,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#77](077-importar-step-amf-colores-de-obj-y-svg.md) Importar STEP, AMF, colores de OBJ y SVG (depende de #69)
 - [#78](078-ajustes-descripciones-y-presets-propios.md) Ajustes: nombres y descripciones, comparar y guardar presets
 - [#80](080-granja-camas-con-impresora-y-perfil.md) Modo Granja: cada cama con su impresora y su perfil, solo escritorio (depende de #74, #76, #28)
+- [#82](082-abrir-links-de-makerworld.md) Abrir en nudl el botón "Abrir en Bambu Studio" de MakerWorld
 
 ## Probar `nudl send` en Solo LAN
 
