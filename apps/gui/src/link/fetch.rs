@@ -229,10 +229,21 @@ pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<Path
         drop(file);
         // A 3MF is opened only if what it unpacks to is sane (a zip bomb is
         // small to download); the readers stop at their own limits too.
-        if name.to_ascii_lowercase().ends_with(".3mf") {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".3mf") {
             match super::unpacked_size(&part) {
                 None => return Err(Fail::NotModel),
                 Some(n) if n > super::MAX_UNPACKED => return Err(Fail::TooBigUnpacked(n)),
+                Some(_) => {}
+            }
+        }
+        // A .bread: its chunks' raw lengths, from their headers (what
+        // bread-format holds each chunk's decompression to).
+        if lower.ends_with(".bread") {
+            let measured = std::fs::File::open(&part).ok().and_then(|mut f| nudl_model::bread::unpacked_size(&mut f));
+            match measured {
+                None => return Err(Fail::NotModel),
+                Some(n) if n > nudl_model::bread::MAX_UNPACKED => return Err(Fail::TooBigUnpacked(n)),
                 Some(_) => {}
             }
         }
@@ -319,6 +330,36 @@ mod tests {
 
     fn tiny_3mf() -> Vec<u8> {
         zip_of(&[("3D/3dmodel.model", b"<model/>")])
+    }
+
+    #[test]
+    fn a_bread_that_declares_too_much_is_not_kept() {
+        // The container header, then one chunk whose raw length says 5 GiB
+        // (its 4 stored bytes are never decompressed).
+        let bread = |raw: u64| {
+            let mut b = b"BREAD\0\r\n".to_vec();
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(b"MESH");
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&raw.to_le_bytes());
+            b.extend_from_slice(&4u64.to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(b"zstd");
+            b
+        };
+        let dir = tmp("bread");
+        let big = bread(5 << 30);
+        let base = serve(ok(&big, ""), big);
+        assert_eq!(fetch(&link(format!("{base}/a.bread"), None), &dir, &Progress::default()), Err(Fail::TooBigUnpacked(5 << 30)));
+        // Not a .bread at all: not kept either.
+        let junk = b"not a bread file".to_vec();
+        let base = serve(ok(&junk, ""), junk);
+        assert_eq!(fetch(&link(format!("{base}/b.bread"), None), &dir, &Progress::default()), Err(Fail::NotModel));
+        // Within the limit: kept (the loader judges the rest).
+        let small = bread(1000);
+        let base = serve(ok(&small, ""), small);
+        assert!(fetch(&link(format!("{base}/c.bread"), None), &dir, &Progress::default()).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
