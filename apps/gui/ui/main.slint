@@ -11,7 +11,8 @@ import {
 } from "kit/controls.slint";
 import { Language, Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton, ViewChip } from "phone.slint";
-import { MakerWorld, Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
+import { MakerWorld, Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton } from "update.slint";
+import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { Download, NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
@@ -368,6 +369,11 @@ export component MainWindow inherits Window {
     in-out property <bool> phone-plate-sheet;
     // How far the settings panel's page is scrolled (the screenshot run sets it).
     in-out property <length> phone-page-y;
+    // How far the phone's page scrolls (0 when it fits): the screenshot run
+    // shows its end.
+    in-out property <length> phone-page-span;
+    // How much of it shows at once.
+    in-out property <length> phone-page-view;
     // The selected object's copies, itself included.
     in property <int> copies: 1;
     // The gizmo shows (drawn in the 3D view), the phone's gizmo tool
@@ -685,14 +691,14 @@ export component MainWindow inherits Window {
         phone-save-popup.close();
     }
 
-    /// Opens the top bar's settings menu (for the screenshot run).
+    /// Opens Settings (the top bar's gear; also the screenshot run).
     public function show-settings() {
-        settings-menu.show-menu();
+        settings-popup.show();
     }
 
     /// Closes the popups (for the screenshot run).
     public function close-popups() {
-        settings-menu.close-menu();
+        settings-popup.close();
         browse-popup.close();
         printer-popup.close();
         pair-popup.close();
@@ -883,6 +889,39 @@ export component MainWindow inherits Window {
     }
 
     // The printer: saved and found printers, adding one, sending.
+    // Settings: a dialog over the dimmed window; the backdrop, the close
+    // button and Escape close it.
+    settings-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        Rectangle {
+            background: #00000099;
+            TouchArea {
+                clicked => { settings-popup.close(); }
+            }
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        settings-popup.close();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            SettingsPanel {
+                width: min(520px, root.width - 32px);
+                height: min(self.preferred-height, root.height - 64px);
+                x: (parent.width - self.width) / 2;
+                y: max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
+                close => { settings-popup.close(); }
+            }
+        }
+    }
+
     printer-popup := PopupWindow {
         x: root.width - Theme.inspector-width - 448px;
         y: Theme.topbar-height + 8px;
@@ -1308,8 +1347,9 @@ export component MainWindow inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                         }
-                        settings-menu := UpdateMenu {
+                        SettingsButton {
                             y: (parent.height - self.height) / 2;
+                            clicked => { settings-popup.show(); }
                         }
                     }
                 }
@@ -3239,6 +3279,11 @@ export component MainWindow inherits Window {
                         width: parent.width;
                         height: Math.max(0px, parent.height - 70px);
                         content-height: page.preferred-height;
+                        changed content-height => { root.phone-page-span = Math.max(0px, self.content-height - self.height); }
+                        changed height => {
+                            root.phone-page-span = Math.max(0px, self.content-height - self.height);
+                            root.phone-page-view = self.height;
+                        }
                         page := VerticalLayout {
                             width: parent.width;
                             padding: 12px;
@@ -3335,7 +3380,7 @@ export component MainWindow inherits Window {
                                 value: Strings.import-profiles;
                                 clicked => { root.import-profiles(); }
                             }
-                            if root.phone-tab == 1: UpdateRows {}
+                            if root.phone-tab == 1: PhoneSettings {}
 
                             // Issue #24: the printers of the PC's bridge (`ui/remote.slint`).
                             if root.phone-tab == 2: PhonePrinters {

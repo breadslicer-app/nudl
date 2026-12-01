@@ -1,12 +1,12 @@
 // The updater's face (`apps/gui/src/update.rs` drives it): a small button in
-// the desktop's top bar and a banner on the phone while a newer version is
-// out, "Check for updates" and the switch that turns the check off; beside
-// them, the language (`apps/gui/src/i18n.rs`).
+// the desktop's top bar and a banner on the phone, shown only while a newer
+// version is out; the save panel; and the globals the settings
+// (`settings.slint`) show.
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
 import { ButtonKind, Icon, ScButton, ScCheckBox, Segmented } from "kit/controls.slint";
-import { Language, Strings } from "strings.slint";
+import { Strings } from "strings.slint";
 import { SwitchRow } from "phone.slint";
 
 // How projects are saved: as 3MF ("Bambu Studio compatible", a switch in
@@ -150,102 +150,6 @@ export component UpdateButton inherits Rectangle {
     }
 }
 
-// The top bar's settings: check by hand, turn the check off, the language.
-export component UpdateMenu inherits Rectangle {
-    width: 26px;
-    height: 26px;
-    border-radius: Theme.radius;
-    background: touch.has-hover ? Theme.hover : transparent;
-    accessible-role: button;
-    accessible-label: Strings.settings-title;
-    accessible-action-default => { menu.show(); }
-
-    // For the screenshot run.
-    public function show-menu() {
-        menu.show();
-    }
-
-    public function close-menu() {
-        menu.close();
-    }
-    Icon {
-        commands: Icons.rotate;
-        size: 16px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        color: Theme.text-muted;
-    }
-    touch := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { menu.show(); }
-    }
-    menu := PopupWindow {
-        x: parent.width - self.width;
-        y: parent.height + 6px;
-        width: 260px;
-        close-policy: PopupClosePolicy.close-on-click-outside;
-        Rectangle {
-            background: Theme.raised;
-            border-color: Theme.border-strong;
-            border-width: 1px;
-            border-radius: Theme.radius-lg;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                Text {
-                    text: Strings.settings-title;
-                    font-weight: 600;
-                    color: Theme.text;
-                }
-                Text {
-                    text: Strings.update-version + " " + Updater.version;
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                }
-                ScButton {
-                    text: Strings.update-check;
-                    icon: Icons.rotate;
-                    clicked => {
-                        Updater.check();
-                        menu.close();
-                    }
-                }
-                ScCheckBox {
-                    text: Strings.update-auto;
-                    checked <=> Updater.auto;
-                    toggled => { Updater.auto-toggled(self.checked); }
-                }
-                ScCheckBox {
-                    text: Strings.bambu-compatible;
-                    checked <=> Project.bambu;
-                    toggled => { Project.bambu-toggled(self.checked); }
-                }
-                if MakerWorld.available: ScCheckBox {
-                    text: Strings.makerworld-links;
-                    checked <=> MakerWorld.on;
-                    toggled => { MakerWorld.toggled(self.checked); }
-                }
-                if MakerWorld.available: Text {
-                    text: MakerWorld.owner;
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: Strings.language;
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                }
-                Segmented {
-                    options: Language.names;
-                    current: Language.current;
-                    picked(i) => { Language.picked(i); }
-                }
-            }
-        }
-    }
-}
-
 // The phone's banner, over the top of the 3D view.
 export component UpdateBanner inherits Rectangle {
     height: 44px;
@@ -277,85 +181,5 @@ export component UpdateBanner inherits Rectangle {
     }
     touch := TouchArea {
         clicked => { Updater.clicked(); }
-    }
-}
-
-// The phone's rows: check now (with the version running), the switch and the language.
-export component UpdateRows inherits VerticalLayout {
-    spacing: 8px;
-    Rectangle {
-        height: 56px;
-        border-radius: Theme.radius-lg;
-        background: check-touch.pressed ? Theme.hover : Theme.card;
-        border-width: 1px;
-        border-color: Theme.border;
-        accessible-role: button;
-        accessible-label: Strings.update-check;
-        accessible-action-default => { Updater.check(); }
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 12px;
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                horizontal-stretch: 1;
-                Text {
-                    text: Strings.update-check;
-                    font-size: Theme.font-lg;
-                    color: Theme.text-soft;
-                }
-                Text {
-                    text: Strings.update-version + " " + Updater.version;
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                }
-            }
-            Icon {
-                commands: Icons.rotate;
-                size: 20px;
-                y: (parent.height - self.height) / 2;
-                color: Theme.text-muted;
-            }
-        }
-        check-touch := TouchArea {
-            clicked => { Updater.check(); }
-        }
-    }
-    SwitchRow {
-        label: Strings.update-auto;
-        checked <=> Updater.auto;
-        toggled(on) => { Updater.auto-toggled(on); }
-    }
-    SwitchRow {
-        label: Strings.bambu-compatible;
-        checked <=> Project.bambu;
-        toggled(on) => { Project.bambu-toggled(on); }
-    }
-    Rectangle {
-        height: 56px;
-        border-radius: Theme.radius-lg;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.border;
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 12px;
-            spacing: 12px;
-            Text {
-                text: Strings.language;
-                font-size: Theme.font-lg;
-                color: Theme.text-soft;
-                vertical-alignment: center;
-            }
-            Segmented {
-                y: (parent.height - self.height) / 2;
-                height: 36px;
-                horizontal-stretch: 1;
-                options: Language.names;
-                current: Language.current;
-                picked(i) => { Language.picked(i); }
-            }
-        }
     }
 }

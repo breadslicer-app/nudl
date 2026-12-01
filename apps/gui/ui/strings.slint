@@ -370,10 +370,20 @@ export global Strings {
     out property <string> update-failed: @tr("The download failed: try again");
     out property <string> update-no-start: @tr("Could not open the installer");
     out property <string> update-off: @tr("This copy of nudl does not check for updates");
-    // The language (`src/i18n.rs`): the top bar's settings menu, the phone's Profiles tab.
+    // Settings (`ui/settings.slint`): the top bar's gear, the end of the
+    // phone's Profiles tab. Each setting has a line saying what it does.
     out property <string> settings-title: @tr("Settings");
+    // The phone's heading for them (its Settings tab is the print's).
+    out property <string> settings-app: @tr("App settings");
+    out property <string> settings-project: @tr("Projects");
+    out property <string> settings-makerworld: @tr("MakerWorld");
+    out property <string> update-check-note: @tr("Looks for a newer nudl and offers to download and install it.");
+    out property <string> update-auto-note: @tr("A few seconds after nudl opens. Nothing is downloaded until you say so.");
+    // The language (`src/i18n.rs`).
     out property <string> language: @tr("Language");
+    out property <string> language-note: @tr("The language of nudl's menus, panels and messages.");
     out property <string> makerworld-links: @tr("Open MakerWorld links in nudl");
+    out property <string> makerworld-note: @tr("MakerWorld's \"Open in Bambu Studio\" button opens the model in nudl instead.");
 }
 
 // The language picker (`src/i18n.rs` fills `names`, each in its own language).

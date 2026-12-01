@@ -296,7 +296,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "pack" => 4,
                     "notices" => 5,
                     "link" => 6,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices or link, got {what:?}")),
+                    "settings" => 7,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link or settings, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),

@@ -1,5 +1,5 @@
 //! A MakerWorld link given to the app (`nudl-gui "bambustudio://open?file=…"`,
-//! what Windows runs once the settings menu's "Open MakerWorld links in
+//! what Windows runs once Settings' "Open MakerWorld links in
 //! nudl" is on): asked first when the site is not trusted, downloaded off
 //! the UI thread with its progress and Cancel over the 3D view, then opened
 //! as File > Open does, in place of the plate (as Bambu Studio). The 3MF's

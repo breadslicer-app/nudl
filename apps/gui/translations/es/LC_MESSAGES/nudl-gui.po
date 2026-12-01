@@ -1446,12 +1446,40 @@ msgid "This copy of nudl does not check for updates"
 msgstr "Esta copia de nudl no busca actualizaciones"
 
 #: apps/gui/ui/strings.slint
+msgid "App settings"
+msgstr "Ajustes de la app"
+
+#: apps/gui/ui/strings.slint
+msgid "Projects"
+msgstr "Proyectos"
+
+#: apps/gui/ui/strings.slint
+msgid "MakerWorld"
+msgstr "MakerWorld"
+
+#: apps/gui/ui/strings.slint
+msgid "Looks for a newer nudl and offers to download and install it."
+msgstr "Busca una versión más nueva de nudl y ofrece descargarla e instalarla."
+
+#: apps/gui/ui/strings.slint
+msgid "A few seconds after nudl opens. Nothing is downloaded until you say so."
+msgstr "Unos segundos después de abrir nudl. No se descarga nada hasta que lo pidas."
+
+#: apps/gui/ui/strings.slint
 msgid "Language"
 msgstr "Idioma"
 
 #: apps/gui/ui/strings.slint
+msgid "The language of nudl's menus, panels and messages."
+msgstr "El idioma de los menús, paneles y mensajes de nudl."
+
+#: apps/gui/ui/strings.slint
 msgid "Open MakerWorld links in nudl"
 msgstr "Abrir los links de MakerWorld en nudl"
+
+#: apps/gui/ui/strings.slint
+msgid "MakerWorld's \"Open in Bambu Studio\" button opens the model in nudl instead."
+msgstr "El botón \"Abrir en Bambu Studio\" de MakerWorld abre el modelo en nudl."
 
 #: apps/gui/src/app/bread_save.rs
 msgid "Project saved to {}"

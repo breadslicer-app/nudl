@@ -49,7 +49,7 @@ pub(crate) enum LinkError {
     NotWeb(String),
 }
 
-/// The settings menu's "Open MakerWorld links in nudl" (desktop Windows):
+/// Settings' "Open MakerWorld links in nudl" (desktop Windows):
 /// its state is the registry's, and under it who gets the links now.
 #[cfg(windows)]
 pub(crate) fn install(ui: &crate::ui::MainWindow, phone: bool) {

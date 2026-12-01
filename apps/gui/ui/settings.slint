@@ -1,0 +1,307 @@
+// nudl's settings: what the app does, apart from printing (`apps/gui/src`
+// drives the globals in `update.slint`): updates, how projects are saved,
+// MakerWorld's links (desktop Windows only) and the language. The desktop
+// opens them from the top bar's gear as a dialog (`SettingsPanel`); the
+// phone shows the same sections at the end of its Profiles tab
+// (`PhoneSettings`), without what is Windows-only. Each setting says in a
+// line what it does.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { Icon, ScButton, ScCheckBox, Segmented, ToolTipState } from "kit/controls.slint";
+import { Language, Strings } from "strings.slint";
+import { SwitchRow } from "phone.slint";
+import { MakerWorld, Project, Updater } from "update.slint";
+import { NudlIcons } from "icons.slint";
+
+// The top bar's gear: opens Settings.
+export component SettingsButton inherits Rectangle {
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: Strings.settings-title;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        commands: NudlIcons.gear;
+        size: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        color: touch.has-hover ? Theme.text : Theme.text-muted;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            ToolTipState.text = "";
+            root.clicked();
+        }
+        changed has-hover => {
+            if self.has-hover {
+                ToolTipState.text = Strings.settings-title;
+                ToolTipState.button-right = root.absolute-position.x + root.width;
+                ToolTipState.button-top = root.absolute-position.y;
+                ToolTipState.button-height = root.height;
+            } else {
+                ToolTipState.text = "";
+            }
+        }
+    }
+}
+
+// A section's title over a rule.
+component Heading inherits VerticalLayout {
+    in property <string> text;
+    spacing: 6px;
+    Text {
+        text: root.text;
+        font-size: Theme.font;
+        font-weight: 600;
+        color: Theme.text;
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+// What a setting does, in a line under it.
+component Note inherits Text {
+    font-size: Theme.font-sm;
+    color: Theme.text-muted;
+    wrap: word-wrap;
+}
+
+// A switch with what it does under it, the line in step with its label.
+component Switch inherits VerticalLayout {
+    in property <string> text;
+    in property <string> note;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    spacing: 2px;
+    ScCheckBox {
+        text: root.text;
+        checked <=> root.checked;
+        toggled => { root.toggled(self.checked); }
+    }
+    HorizontalLayout {
+        padding-left: 22px;
+        Note { text: root.note; }
+    }
+}
+
+// The desktop's Settings dialog.
+export component SettingsPanel inherits Rectangle {
+    callback close();
+    background: Theme.raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+    // A click on the card is not one on the backdrop behind it.
+    TouchArea { }
+    VerticalLayout {
+        padding: 20px;
+        // Wrapped notes under-ask for their height: room below the last.
+        padding-bottom: 28px;
+        spacing: 18px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Strings.settings-title;
+                font-size: Theme.font-lg;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: Theme.radius;
+                background: close-touch.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: Strings.close;
+                accessible-action-default => { root.close(); }
+                Icon {
+                    commands: Icons.close;
+                    size: 16px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    color: Theme.text-muted;
+                }
+                close-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            Heading { text: Strings.update-title; }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: Strings.update-version + " " + Updater.version;
+                        color: Theme.text;
+                    }
+                    Note { text: Strings.update-check-note; }
+                }
+                ScButton {
+                    y: (parent.height - self.height) / 2;
+                    text: Strings.update-check;
+                    clicked => { Updater.check(); }
+                }
+            }
+            Switch {
+                text: Strings.update-auto;
+                note: Strings.update-auto-note;
+                checked <=> Updater.auto;
+                toggled(on) => { Updater.auto-toggled(on); }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            Heading { text: Strings.settings-project; }
+            Switch {
+                text: Strings.bambu-compatible;
+                note: Project.bambu ? Strings.bambu-compatible-on : Strings.bambu-compatible-off;
+                checked <=> Project.bambu;
+                toggled(on) => { Project.bambu-toggled(on); }
+            }
+        }
+
+        if MakerWorld.available: VerticalLayout {
+            spacing: 10px;
+            Heading { text: Strings.settings-makerworld; }
+            Switch {
+                text: Strings.makerworld-links;
+                note: Strings.makerworld-note;
+                checked <=> MakerWorld.on;
+                toggled(on) => { MakerWorld.toggled(on); }
+            }
+            HorizontalLayout {
+                padding-left: 22px;
+                Note { text: MakerWorld.owner; }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            Heading { text: Strings.language; }
+            Segmented {
+                options: Language.names;
+                current: Language.current;
+                picked(i) => { Language.picked(i); }
+            }
+            Note { text: Strings.language-note; }
+        }
+    }
+}
+
+// A phone section's title.
+component PhoneHeading inherits Text {
+    font-size: Theme.font-lg;
+    font-weight: 600;
+    color: Theme.text;
+}
+
+// What a phone row does, under it.
+component PhoneNote inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 12px;
+    padding-right: 12px;
+    Note { text: root.text; }
+}
+
+// The phone's settings, at the end of the Profiles tab: the desktop
+// dialog's sections but MakerWorld's links (Windows only).
+export component PhoneSettings inherits VerticalLayout {
+    spacing: 8px;
+    padding-top: 12px;
+    // The phone's Settings tab is the print's: these are the app's.
+    Text {
+        text: Strings.settings-app;
+        font-size: Theme.font-lg;
+        font-weight: 600;
+        color: Theme.text-muted;
+    }
+
+    PhoneHeading { text: Strings.update-title; }
+    Rectangle {
+        height: 56px;
+        border-radius: Theme.radius-lg;
+        background: check-touch.pressed ? Theme.hover : Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: button;
+        accessible-label: Strings.update-check;
+        accessible-action-default => { Updater.check(); }
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: Strings.update-check;
+                    font-size: Theme.font-lg;
+                    color: Theme.text-soft;
+                }
+                Text {
+                    text: Strings.update-version + " " + Updater.version;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                }
+            }
+        }
+        check-touch := TouchArea {
+            clicked => { Updater.check(); }
+        }
+    }
+    PhoneNote { text: Strings.update-check-note; }
+    SwitchRow {
+        label: Strings.update-auto;
+        checked <=> Updater.auto;
+        toggled(on) => { Updater.auto-toggled(on); }
+    }
+    PhoneNote { text: Strings.update-auto-note; }
+
+    PhoneHeading { text: Strings.settings-project; }
+    SwitchRow {
+        label: Strings.bambu-compatible;
+        checked <=> Project.bambu;
+        toggled(on) => { Project.bambu-toggled(on); }
+    }
+    PhoneNote { text: Project.bambu ? Strings.bambu-compatible-on : Strings.bambu-compatible-off; }
+
+    PhoneHeading { text: Strings.language; }
+    Rectangle {
+        height: 56px;
+        border-radius: Theme.radius-lg;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            Segmented {
+                y: (parent.height - self.height) / 2;
+                height: 36px;
+                horizontal-stretch: 1;
+                options: Language.names;
+                current: Language.current;
+                picked(i) => { Language.picked(i); }
+            }
+        }
+    }
+    PhoneNote { text: Strings.language-note; }
+}

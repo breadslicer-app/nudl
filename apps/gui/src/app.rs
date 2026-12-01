@@ -337,6 +337,9 @@ struct Shots {
     only_notices: bool,
     /// `--only link`: what a MakerWorld link opened (or told).
     only_link: bool,
+    /// `--only settings`: Settings (the desktop's dialog, the phone's
+    /// section of the Profiles tab).
+    only_settings: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -366,6 +369,8 @@ const PACK_SHOTS: u32 = 300;
 const NOTICE_SHOTS: u32 = 400;
 /// The first step of `--only link`.
 const LINK_SHOTS: u32 = 500;
+/// The first step of `--only settings`.
+const SETTINGS_SHOTS: u32 = 600;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -520,6 +525,7 @@ impl App {
                 only_pack: only == 4,
                 only_notices: only == 5,
                 only_link: only == 6,
+                only_settings: only == 7,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -3734,6 +3740,9 @@ impl App {
                 if s.only_link {
                     s.step = LINK_SHOTS;
                 }
+                if s.only_settings {
+                    s.step = SETTINGS_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -3845,6 +3854,38 @@ impl App {
 
     /// `--only link`: once the link's model is on the plate (or what it
     /// told is shown), `link.png` with the notices, then quits.
+    /// `--only settings`: the desktop's Settings dialog (`settings.png`) or
+    /// the phone's Profiles tab scrolled to its settings, a page from the
+    /// end (`phone-settings.png`) and the end (`phone-settings-end.png`);
+    /// `--lang es` for Spanish.
+    fn settings_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        let phone = self.ui.get_phone();
+        let span = self.ui.get_phone_page_span();
+        match (phone, step) {
+            (false, 0) => self.ui.invoke_show_settings(),
+            (false, _) => {
+                save("settings.png");
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            (true, 0) => self.ui.set_phone_tab(1),
+            (true, 1) => self.ui.set_phone_page_y(-(span - self.ui.get_phone_page_view()).max(0.0)),
+            (true, 2) => {
+                save("phone-settings.png");
+                self.ui.set_phone_page_y(-span);
+            }
+            (true, _) => {
+                save("phone-settings-end.png");
+                let _ = slint::quit_event_loop();
+                return;
+            }
+        }
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.step += 1;
+        }
+        self.next_shot(Duration::from_millis(400));
+    }
+
     fn link_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
         if step == 0 {
             let busy = {
@@ -3879,6 +3920,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= SETTINGS_SHOTS {
+            self.settings_shot(step - SETTINGS_SHOTS, &save);
+            return;
+        }
         if step >= LINK_SHOTS {
             self.link_shot(step - LINK_SHOTS, &save);
             return;
