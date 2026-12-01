@@ -350,9 +350,10 @@ pub struct FilePlates {
 pub fn read_plates(path: &Path) -> Option<FilePlates> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut budget = nudl_zip::Budget::default();
     let mut read = |name: &str| {
-        let max = if name.ends_with(".model") { crate::zip_read::MAX_MODEL } else { crate::zip_read::MAX_TEXT };
-        crate::zip_read::text(&mut zip, name, max)
+        let max = if name.ends_with(".model") { nudl_zip::MAX_PART } else { nudl_zip::MAX_TEXT };
+        nudl_zip::text(&mut zip, name, max, &mut budget).ok()
     };
     let config = read("Metadata/model_settings.config")?;
     let parsed = parse_plates(&config);

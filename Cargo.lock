@@ -4729,6 +4729,7 @@ dependencies = [
  "nudl-geom",
  "nudl-paint",
  "nudl-profile",
+ "nudl-zip",
  "png",
  "quick-xml 0.41.0",
  "rayon",
@@ -4781,6 +4782,13 @@ dependencies = [
  "slint-build",
  "tray-icon",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nudl-zip"
+version = "0.1.0"
+dependencies = [
+ "zip",
 ]
 
 [[package]]

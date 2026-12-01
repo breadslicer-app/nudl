@@ -32,7 +32,6 @@ mod project;
 mod repair;
 mod vec3;
 pub mod volumes;
-mod zip_read;
 
 #[cfg(test)]
 mod tests;
@@ -98,7 +97,7 @@ pub fn brim_ear_objects(path: &Path) -> Vec<usize> {
     let text = std::fs::File::open(path)
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
-        .and_then(|mut z| zip_read::text(&mut z, "Metadata/brim_ear_points.txt", zip_read::MAX_TEXT));
+        .and_then(|mut z| nudl_zip::text(&mut z, "Metadata/brim_ear_points.txt", nudl_zip::MAX_TEXT, &mut nudl_zip::Budget::default()).ok());
     let Some(text) = text else { return Vec::new() };
     // `object_id=N|x y z r [volume] ...` per object, after a version line.
     text.lines()

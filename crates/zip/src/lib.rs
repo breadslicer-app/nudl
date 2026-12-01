@@ -1,0 +1,208 @@
+//! Bounded reads of ZIP entries: 3MF projects, `.gcode.3mf` packages, preset
+//! bundles. A file from the web (a MakerWorld link, a shared package) can
+//! declare tiny sizes and inflate to gigabytes, and `zip` does not hold
+//! Deflate output to the declared size, so:
+//!
+//! - an entry is read only up to its limit ([`MAX_TEXT`] for settings,
+//!   thumbnails and other small entries, [`MAX_PART`] for model parts and
+//!   plate G-code), cut with `take()` however much it inflates;
+//! - an archive's entries share a [`Budget`] (a running total, [`MAX_TOTAL`]
+//!   by default), so many entries under their own limit cannot add up;
+//! - buffers grow with what really came, never from the declared size.
+//!
+//! A declared size over the limit is refused before anything is read.
+
+use std::fmt;
+use std::io::{self, Read, Seek};
+
+use zip::ZipArchive;
+
+/// The most a settings, text or thumbnail entry is read to
+/// (`model_settings.config`, `project_settings.config`, `slice_info.config`,
+/// a preset `.json`, a plate `.png`): real ones are kilobytes to a few
+/// megabytes.
+pub const MAX_TEXT: u64 = 64 << 20;
+
+/// The most a model part (`3D/3dmodel.model`, `3D/Objects/*.model`) or a
+/// plate's G-code is read to: the mesh reader's (`sc-3mf`) limit per part.
+pub const MAX_PART: u64 = 2 << 30;
+
+/// The most an archive's entries are read to in all: the mesh reader's
+/// ceiling for a package.
+pub const MAX_TOTAL: u64 = 4 << 30;
+
+/// Why an entry was not read.
+#[derive(Debug)]
+pub enum Error {
+    /// No entry of that name (or index).
+    Missing(String),
+    /// The entry is bigger than it may be (as declared, or as it inflated):
+    /// its name and the limit it hit.
+    TooBig(String, u64),
+    /// It could not be read (a damaged deflate stream, a CRC error).
+    Io(String, io::Error),
+    /// A text entry that is not UTF-8.
+    NotText(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(name) => write!(f, "{name} is missing"),
+            Self::TooBig(name, limit) => write!(f, "{name} unpacks to more than {} MB", limit >> 20),
+            Self::Io(name, e) => write!(f, "{name}: {e}"),
+            Self::NotText(name) => write!(f, "{name} is not UTF-8 text"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What an archive's entries may still unpack to, in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    left: u64,
+}
+
+impl Budget {
+    /// `total` bytes in all.
+    #[must_use]
+    pub fn new(total: u64) -> Self {
+        Self { left: total }
+    }
+
+    /// What is left.
+    #[must_use]
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+}
+
+impl Default for Budget {
+    /// [`MAX_TOTAL`].
+    fn default() -> Self {
+        Self::new(MAX_TOTAL)
+    }
+}
+
+/// Reads `entry` (named `name`, declaring `declared` bytes) within `max` and
+/// what `budget` has left, and takes what it read from the budget.
+///
+/// # Errors
+///
+/// [`Error::TooBig`] when it declares or inflates past the limit,
+/// [`Error::Io`] when it cannot be read.
+pub fn read(mut entry: impl Read, name: &str, declared: u64, max: u64, budget: &mut Budget) -> Result<Vec<u8>, Error> {
+    let cap = max.min(budget.left);
+    if declared > cap {
+        return Err(Error::TooBig(name.to_owned(), cap));
+    }
+    let mut out = Vec::new();
+    (&mut entry).take(cap.saturating_add(1)).read_to_end(&mut out).map_err(|e| Error::Io(name.to_owned(), e))?;
+    if out.len() as u64 > cap {
+        return Err(Error::TooBig(name.to_owned(), cap));
+    }
+    budget.left -= out.len() as u64;
+    Ok(out)
+}
+
+/// Entry `name`'s bytes, within `max` and `budget`.
+///
+/// # Errors
+///
+/// [`Error::Missing`], or as [`read`].
+pub fn bytes<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, max: u64, budget: &mut Budget) -> Result<Vec<u8>, Error> {
+    let entry = zip.by_name(name).map_err(|_| Error::Missing(name.to_owned()))?;
+    let declared = entry.size();
+    read(entry, name, declared, max, budget)
+}
+
+/// Entry `name` as UTF-8 text, within `max` and `budget`.
+///
+/// # Errors
+///
+/// As [`bytes`], or [`Error::NotText`].
+pub fn text<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, max: u64, budget: &mut Budget) -> Result<String, Error> {
+    String::from_utf8(bytes(zip, name, max, budget)?).map_err(|_| Error::NotText(name.to_owned()))
+}
+
+/// Entry number `index`: its name and bytes, within `max` and `budget`.
+///
+/// # Errors
+///
+/// [`Error::Missing`] (with `#index`), or as [`read`].
+pub fn index_bytes<R: Read + Seek>(zip: &mut ZipArchive<R>, index: usize, max: u64, budget: &mut Budget) -> Result<(String, Vec<u8>), Error> {
+    let entry = zip.by_index(index).map_err(|_| Error::Missing(format!("#{index}")))?;
+    let name = entry.name().to_owned();
+    let declared = entry.size();
+    let data = read(entry, &name, declared, max, budget)?;
+    Ok((name, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write as _};
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            w.start_file(*name, options).unwrap();
+            w.write_all(body).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    fn open(bytes: Vec<u8>) -> ZipArchive<Cursor<Vec<u8>>> {
+        ZipArchive::new(Cursor::new(bytes)).unwrap()
+    }
+
+    /// `name`'s declared size set to `size` in the local and central headers.
+    fn lie(mut raw: Vec<u8>, name: &str, size: u32) -> Vec<u8> {
+        for (sig, size_at, name_len_at, name_at) in [(b"PK\x03\x04", 22, 26, 30), (b"PK\x01\x02", 24, 28, 46)] {
+            let mut at = 0;
+            while let Some(pos) = raw[at..].windows(4).position(|w| w == sig) {
+                let pos = at + pos;
+                let n = usize::from(u16::from_le_bytes([raw[pos + name_len_at], raw[pos + name_len_at + 1]]));
+                if &raw[pos + name_at..pos + name_at + n] == name.as_bytes() {
+                    raw[pos + size_at..pos + size_at + 4].copy_from_slice(&size.to_le_bytes());
+                }
+                at = pos + 4;
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn an_entry_stops_at_its_limit() {
+        let zeros = vec![0u8; 4 << 20];
+        let mut zip = open(zip_bytes(&[("Metadata/big.config", &zeros), ("Metadata/small.config", b"<config/>")]));
+        let mut budget = Budget::default();
+        assert_eq!(text(&mut zip, "Metadata/small.config", 64, &mut budget).unwrap(), "<config/>");
+        assert!(matches!(bytes(&mut zip, "Metadata/big.config", 1 << 20, &mut budget), Err(Error::TooBig(_, _))));
+        assert_eq!(bytes(&mut zip, "Metadata/big.config", 4 << 20, &mut budget).unwrap().len(), 4 << 20);
+        assert!(matches!(text(&mut zip, "Metadata/missing.config", 64, &mut budget), Err(Error::Missing(_))));
+        assert_eq!(budget.left(), MAX_TOTAL - 9 - (4 << 20));
+    }
+
+    #[test]
+    fn a_lying_size_is_still_cut() {
+        // The review's bomb, small: an entry that says 8 bytes and inflates to 4 MB.
+        let raw = lie(zip_bytes(&[("Metadata/project_settings.config", &vec![0u8; 4 << 20])]), "Metadata/project_settings.config", 8);
+        let mut zip = open(raw);
+        let got = bytes(&mut zip, "Metadata/project_settings.config", 1 << 20, &mut Budget::default());
+        assert!(matches!(got, Err(Error::TooBig(_, limit)) if limit == 1 << 20), "{got:?}");
+    }
+
+    #[test]
+    fn the_budget_is_shared_by_the_entries() {
+        let mb = vec![7u8; 1 << 20];
+        let mut zip = open(zip_bytes(&[("a", &mb), ("b", &mb), ("c", &mb)]));
+        let mut budget = Budget::new((2 << 20) + 10);
+        assert!(index_bytes(&mut zip, 0, MAX_PART, &mut budget).is_ok());
+        assert!(index_bytes(&mut zip, 1, MAX_PART, &mut budget).is_ok());
+        // Each is under its own limit; the third goes past what is left.
+        assert!(matches!(index_bytes(&mut zip, 2, MAX_PART, &mut budget), Err(Error::TooBig(_, 10))));
+    }
+}

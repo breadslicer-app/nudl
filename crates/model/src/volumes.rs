@@ -125,13 +125,14 @@ fn unescape(text: &str) -> String {
 pub fn read_3mf_settings(path: &Path) -> Option<Vec<ObjectSettings>> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
-    let text = crate::zip_read::text(&mut zip, "Metadata/model_settings.config", crate::zip_read::MAX_TEXT)?;
+    let mut budget = nudl_zip::Budget::default();
+    let text = nudl_zip::text(&mut zip, "Metadata/model_settings.config", nudl_zip::MAX_TEXT, &mut budget).ok()?;
     let mut by_id = parse_settings(&text);
-    let model = crate::zip_read::text(&mut zip, "3D/3dmodel.model", crate::zip_read::MAX_MODEL)?;
+    let model = nudl_zip::text(&mut zip, "3D/3dmodel.model", nudl_zip::MAX_PART, &mut budget).ok()?;
     let (resources, build) = model_objects(&model);
     // Layer ranges are keyed by the 1-based index of the object among the
     // model's objects (`bbs_3mf.cpp`: `m_layer_config_ranges.find(index + 1)`).
-    if let Some(ranges_text) = crate::zip_read::text(&mut zip, "Metadata/layer_config_ranges.xml", crate::zip_read::MAX_TEXT) {
+    if let Ok(ranges_text) = nudl_zip::text(&mut zip, "Metadata/layer_config_ranges.xml", nudl_zip::MAX_TEXT, &mut budget) {
         for (index, ranges) in parse_layer_ranges(&ranges_text) {
             if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
                 by_id.entry(id.clone()).or_default().layer_ranges = ranges;

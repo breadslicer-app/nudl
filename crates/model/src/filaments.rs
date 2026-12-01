@@ -42,9 +42,10 @@ fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
 pub fn read_3mf_filaments(path: &Path) -> Option<Vec<ObjectFilaments>> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
-    let text = crate::zip_read::text(&mut zip, "Metadata/model_settings.config", crate::zip_read::MAX_TEXT)?;
+    let mut budget = nudl_zip::Budget::default();
+    let text = nudl_zip::text(&mut zip, "Metadata/model_settings.config", nudl_zip::MAX_TEXT, &mut budget).ok()?;
     let by_id = parse_settings(&text);
-    let model = crate::zip_read::text(&mut zip, "3D/3dmodel.model", crate::zip_read::MAX_MODEL)?;
+    let model = nudl_zip::text(&mut zip, "3D/3dmodel.model", nudl_zip::MAX_PART, &mut budget).ok()?;
     let order = build_items(&model);
     Some(order.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect())
 }
@@ -144,7 +145,8 @@ pub fn read_3mf_colours(path: &Path) -> ColourInfo {
     let mut out = ColourInfo::default();
     let Ok(file) = std::fs::File::open(path) else { return out };
     let Ok(mut zip) = zip::ZipArchive::new(file) else { return out };
-    if let Some(text) = crate::zip_read::text(&mut zip, "Metadata/custom_gcode_per_layer.xml", crate::zip_read::MAX_TEXT) {
+    let mut budget = nudl_zip::Budget::default();
+    if let Ok(text) = nudl_zip::text(&mut zip, "Metadata/custom_gcode_per_layer.xml", nudl_zip::MAX_TEXT, &mut budget) {
         parse_custom_gcodes(&text, &mut out);
     }
     // Painted triangles carry `paint_color` (Bambu's MMU segmentation).
@@ -154,8 +156,8 @@ pub fn read_3mf_colours(path: &Path) -> ColourInfo {
         .map(str::to_owned)
         .collect();
     for name in models {
-        if crate::zip_read::bytes(&mut zip, &name, crate::zip_read::MAX_MODEL)
-            .is_some_and(|body| body.windows(b"paint_color=".len()).any(|w| w == b"paint_color="))
+        if nudl_zip::bytes(&mut zip, &name, nudl_zip::MAX_PART, &mut budget)
+            .is_ok_and(|body| body.windows(b"paint_color=".len()).any(|w| w == b"paint_color="))
         {
             out.painted = true;
             break;
