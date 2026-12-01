@@ -1139,14 +1139,26 @@ impl App {
         self.plate_changed();
         if arrange {
             let packing = self.st.borrow().pack_cancel.clone();
-            match packing {
+            match (load_during_pack(packing.is_some(), replace), packing) {
                 // A pack in flight would not know them: it stops, and packs
                 // again with them.
-                Some(stop) => {
+                (LoadAction::Repack, Some(stop)) => {
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.st.borrow_mut().repack_again = true;
                 }
-                None => self.arrange_new(first_new),
+                // Another project: the pack was the old one's; it stops,
+                // and the new one is arranged as any opened project.
+                (LoadAction::StopAndArrange, Some(stop)) => {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    {
+                        let mut st = self.st.borrow_mut();
+                        st.pack_cancel = None;
+                        st.repack_again = false;
+                    }
+                    self.end_pack_ui();
+                    self.arrange_new(first_new);
+                }
+                _ => self.arrange_new(first_new),
             }
         }
         // Nothing prints on the active plate: no first preview to time.
@@ -4474,6 +4486,26 @@ enum ArrangeScope {
     Plate,
 }
 
+/// What a load landing does with a pack in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadAction {
+    /// No pack: its objects are arranged.
+    Arrange,
+    /// Added to the plates: the pack stops and packs again with them.
+    Repack,
+    /// Another project in place of the plates: the old one's pack stops,
+    /// the new one is arranged (never packed unasked).
+    StopAndArrange,
+}
+
+fn load_during_pack(packing: bool, replace: bool) -> LoadAction {
+    match (packing, replace) {
+        (false, _) => LoadAction::Arrange,
+        (true, false) => LoadAction::Repack,
+        (true, true) => LoadAction::StopAndArrange,
+    }
+}
+
 /// The preview keys of an open sliced file's plates (plate keys are hashes
 /// of what plates hold: these stay clear of them).
 const SLICED_KEY: u64 = 0xF000_0000_0000_0000;
@@ -4782,5 +4814,15 @@ mod tests {
         assert_eq!(arrange_spacing(&raw), (12.0, 3.0));
         raw.set_text("support_type", "tree(auto)");
         assert_eq!(arrange_spacing(&raw), (24.0, 12.0));
+    }
+
+    /// Files added during a pack join it; a project opened in its place is
+    /// arranged, not packed (the pack was the old project's).
+    #[test]
+    fn a_new_project_during_a_pack_is_not_packed() {
+        assert_eq!(load_during_pack(false, true), LoadAction::Arrange);
+        assert_eq!(load_during_pack(false, false), LoadAction::Arrange);
+        assert_eq!(load_during_pack(true, false), LoadAction::Repack);
+        assert_eq!(load_during_pack(true, true), LoadAction::StopAndArrange);
     }
 }
