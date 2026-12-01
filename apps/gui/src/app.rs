@@ -217,6 +217,14 @@ struct State {
     /// The arrange of new objects in flight puts those from this index on:
     /// a load landing meanwhile arranges them with its own.
     arranging_new: Option<usize>,
+    /// What the arrange in flight arranges (a manual one a load overtakes
+    /// is told).
+    arrange_scope: Option<ArrangeScope>,
+    /// The pack in flight's stop flag (a newer load or Cancel sets it).
+    pack_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// A load landed during a pack: pack again, with its objects, once the
+    /// stopped one answers.
+    repack_again: bool,
     /// The files loading, in the order they were asked for.
     loads: open::Loads,
     lay_mode: bool,
@@ -425,6 +433,9 @@ impl App {
                 slice_held: false,
                 arrange_run: 0,
                 arranging_new: None,
+                arrange_scope: None,
+                pack_cancel: None,
+                repack_again: false,
                 loads: open::Loads::default(),
                 lay_mode: false,
                 names,
@@ -606,6 +617,7 @@ impl App {
         });
         cb!(on_arrange_plates, |app| app.repack());
         cb!(on_pack_turn_changed, |app, on: bool| app.set_pack_turn(on));
+        cb!(on_pack_cancel, |app| app.cancel_pack());
         cb!(on_plate_act, |app, index: i32, action: crate::PlateAction| {
             if let Ok(p) = usize::try_from(index) {
                 app.plate_act(p, action);
@@ -1010,7 +1022,10 @@ impl App {
             self.refresh_notices();
             self.forget_scene_history();
             self.cancel_export_all();
-        } else {
+        } else if !(self.st.borrow().arranging && self.st.borrow().arranging_new.is_some()) {
+            // A load landing while the last one's objects are still being
+            // arranged joins its undo step (undo never stops on objects not
+            // in their places yet).
             self.checkpoint();
         }
         self.leave_sliced();
@@ -1120,7 +1135,16 @@ impl App {
         self.ui.set_show_paths(false);
         self.plate_changed();
         if arrange {
-            self.arrange_new(first_new);
+            let packing = self.st.borrow().pack_cancel.clone();
+            match packing {
+                // A pack in flight would not know them: it stops, and packs
+                // again with them.
+                Some(stop) => {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.st.borrow_mut().repack_again = true;
+                }
+                None => self.arrange_new(first_new),
+            }
         }
         // Nothing prints on the active plate: no first preview to time.
         if self.active_key().is_none() && !self.st.borrow().arranging {
@@ -1174,17 +1198,21 @@ impl App {
     /// Bambu lets objects touch and nudl keeps 2 mm (their brims may still
     /// meet, as in Bambu).
     pub(super) fn arrange_gap(&self) -> f64 {
-        let raw = self.effective();
-        if !raw.bool_or("enable_support", false) {
-            return 2.0;
-        }
-        if raw.str("support_type").is_some_and(|t| t.starts_with("tree")) { 24.0 } else { 12.0 }
+        arrange_spacing(&self.effective()).0
+    }
+
+    /// The margin every arrange keeps from the bed's edge: Bambu shrinks the
+    /// bed by half the room supports take (`get_shrink_bedpts`:
+    /// `brim_skirt_distance / 2`), so their first layer stays on it: 3 mm
+    /// with normal supports, 12 with tree supports, none without.
+    pub(super) fn arrange_edge(&self) -> f64 {
+        arrange_spacing(&self.effective()).1
     }
 
     /// The arrange's bed and gap on plate `p`.
     fn plate_params(&self, p: usize) -> ArrangeParams {
         let (lo, hi) = self.st.borrow().layout().rect(p);
-        arrange_params(lo, hi, self.arrange_gap())
+        arrange_params(lo, hi, self.arrange_gap(), self.arrange_edge())
     }
 
     /// Every object as an arrange item: the `movable` ones go where the
@@ -1266,6 +1294,15 @@ impl App {
             _ => from,
         };
         self.st.borrow_mut().arranging_new = Some(from);
+        // An arrange the user asked for is overtaken: say so (its result
+        // would no longer fit the plate).
+        let overtaken = {
+            let st = self.st.borrow();
+            st.arranging && matches!(st.arrange_scope, Some(ArrangeScope::Plate | ArrangeScope::Selected))
+        };
+        if overtaken {
+            self.notify(Level::Info, tr("The arrange stopped: files were opened meanwhile. Press A again to arrange."));
+        }
         // Not onto a locked plate (Bambu's arrange leaves it alone).
         let order: Vec<usize> = {
             let st = self.st.borrow();
@@ -1328,6 +1365,7 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.arranging = true;
             st.arrange_run += 1;
+            st.arrange_scope = Some(scope);
             st.pending = before;
             let plate_of = st.members();
             (st.objects.clone(), plate_of, st.objects.len(), (st.plate_gen, st.arrange_run))
@@ -1404,6 +1442,7 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.arranging = false;
             st.arranging_new = None;
+            st.arrange_scope = None;
             if st.plate_gen != generation.0 || st.objects.len() != count {
                 drop(st);
                 self.ui.set_busy(false);
@@ -4392,13 +4431,27 @@ fn repair_item(name: &str, r: &nudl_model::Repaired) -> String {
     if done.is_empty() { name.to_owned() } else { format!("{name}: {}", done.join(", ")) }
 }
 
+/// Bambu's arrange spacing for supports: the gap between objects and the
+/// margin from the bed's edge, mm. Its `ArrangePolygon::brim_width` is 6 mm
+/// with normal supports, 24 with tree supports (twice the branch radius);
+/// each object grows by it (normal) or by half of it (tree,
+/// `update_selected_items_inflation`), and the bed shrinks by half of it
+/// (`get_shrink_bedpts`). Without supports Bambu lets objects touch; nudl
+/// keeps 2 mm, and no margin.
+fn arrange_spacing(raw: &RawConfig) -> (f64, f64) {
+    if !raw.bool_or("enable_support", false) {
+        return (2.0, 0.0);
+    }
+    if raw.str("support_type").is_some_and(|t| t.starts_with("tree")) { (24.0, 12.0) } else { (12.0, 3.0) }
+}
+
 /// The arrange's bed and gap.
-fn arrange_params(lo: [f64; 2], hi: [f64; 2], gap: f64) -> ArrangeParams {
+fn arrange_params(lo: [f64; 2], hi: [f64; 2], gap: f64, edge: f64) -> ArrangeParams {
     ArrangeParams {
         bed_min: lo,
         bed_max: hi,
         spacing: gap,
-        edge: 0.0,
+        edge,
     }
 }
 
@@ -4709,5 +4762,17 @@ mod tests {
             moved = moved || view_drag_started(from, (50.0 + k as f32, 50.0));
         }
         assert!(moved);
+    }
+
+    /// Bambu's spacing for supports: the gap and the bed's margin.
+    #[test]
+    fn supports_take_bambus_room_between_objects_and_at_the_edge() {
+        let mut raw = RawConfig::default();
+        assert_eq!(arrange_spacing(&raw), (2.0, 0.0));
+        raw.set_text("enable_support", "1");
+        raw.set_text("support_type", "normal(auto)");
+        assert_eq!(arrange_spacing(&raw), (12.0, 3.0));
+        raw.set_text("support_type", "tree(auto)");
+        assert_eq!(arrange_spacing(&raw), (24.0, 12.0));
     }
 }

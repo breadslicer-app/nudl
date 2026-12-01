@@ -304,3 +304,34 @@ export component NoticeBell inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+// A long task's progress with its Cancel (a pack into fewest plates).
+export component PackProgress inherits Rectangle {
+    in property <string> text;
+    in property <bool> phone;
+    callback cancel();
+    width: row.preferred-width;
+    height: root.phone ? 44px : 32px;
+    background: Theme.chrome;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    border-radius: root.phone ? Theme.radius-lg : Theme.radius;
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 4px;
+        spacing: 8px;
+        Text {
+            text: root.text;
+            font-size: root.phone ? Theme.font : Theme.font-sm;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+        LinkText {
+            y: (root.height - self.height) / 2;
+            height: root.height - 8px;
+            text: Strings.cancel;
+            font-size: root.phone ? Theme.font : Theme.font-sm;
+            clicked => { root.cancel(); }
+        }
+    }
+}

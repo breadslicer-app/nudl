@@ -14,7 +14,7 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton, UpdateMenu, UpdateRows } from "update.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
-import { NoticeBell, NoticeHistory, NoticeRow, NoticeStack } from "notices.slint";
+import { NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
@@ -649,6 +649,10 @@ export component MainWindow inherits Window {
     callback arrange-plates();
     // "Pack all into fewest plates" turns objects (saved).
     in-out property <bool> pack-turn: true;
+    // A pack running: how far, and Cancel.
+    in property <bool> packing;
+    in property <string> pack-progress;
+    callback pack-cancel();
     callback pack-turn-changed(bool);
     callback fit-view(bool);
     callback slice-plate();
@@ -2196,6 +2200,13 @@ export component MainWindow inherits Window {
                             root.history-shown(true);
                         }
                     }
+                    // A pack running: how far, and Cancel.
+                    if root.packing: PackProgress {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 56px;
+                        text: root.pack-progress;
+                        cancel => { root.pack-cancel(); }
+                    }
                     // What was told, from the bell.
                     if root.history-open: NoticeHistory {
                         width: Math.min(420px, parent.width - 24px);
@@ -3067,6 +3078,13 @@ export component MainWindow inherits Window {
 
                 // What the finger is doing (moving, turning, laying on a face,
                 // picking several).
+                if root.packing: PackProgress {
+                    phone: true;
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - (root.selected-index >= 0 ? 120px : 56px);
+                    text: root.pack-progress;
+                    cancel => { root.pack-cancel(); }
+                }
                 if (root.hint != "" || root.lay-mode || root.multi-mode) && !root.show-paths: Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: parent.height - self.height - (root.selected-index >= 0 ? 76px : 12px);
