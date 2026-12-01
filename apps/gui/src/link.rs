@@ -65,7 +65,7 @@ pub(crate) fn install(ui: &crate::ui::MainWindow, phone: bool) {
         let places = registry::Places::real();
         let done = match std::env::current_exe() {
             Ok(exe) if on => registry::enable(&places, &exe).map_err(|e| e.to_string()),
-            Ok(_) => registry::disable(&places).map_err(|e| e.to_string()),
+            Ok(exe) => registry::disable(&places, &exe).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         eprintln!("[nudl-gui] MakerWorld links {}: {done:?}", if on { "on" } else { "off" });

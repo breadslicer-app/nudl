@@ -146,15 +146,20 @@ pub(crate) fn enable(places: &Places, exe: &Path) -> windows_registry::Result<()
     CURRENT_USER.create(&places.state)?.set_u32("Enabled", 1)
 }
 
-/// Turns the option off: nudl's key goes (only while it is nudl's), and
-/// what it replaced comes back.
+/// Turns the option off for `exe`: the key goes while it runs `exe` or a
+/// nudl that is gone, and what it replaced comes back. Another nudl that
+/// still exists (an install, a portable copy) keeps the links and its
+/// setting: this copy changes nothing.
 ///
 /// # Errors
 ///
 /// When the registry refuses a write.
-pub(crate) fn disable(places: &Places) -> windows_registry::Result<()> {
+pub(crate) fn disable(places: &Places, exe: &Path) -> windows_registry::Result<()> {
     let key = places.key();
-    if user_command(places).as_deref().and_then(command_exe).is_some_and(|e| is_nudl(&e)) {
+    if let Some(registered) = user_command(places).as_deref().and_then(command_exe).filter(|e| is_nudl(e)) {
+        if !same_file(&registered, exe) && registered.exists() {
+            return Ok(());
+        }
         CURRENT_USER.remove_tree(&key)?;
     }
     if let Ok(saved) = CURRENT_USER.open(places.saved()) {
@@ -181,9 +186,11 @@ pub(crate) fn disable(places: &Places) -> windows_registry::Result<()> {
 }
 
 /// On start, with the option on: the registration follows this exe when
-/// nudl moved (an update or a reinstall elsewhere) or the key went. When
-/// another app took the links since, it keeps them and the option is off.
-/// What happened, for the log.
+/// the nudl it runs is gone (moved by an update, a reinstall elsewhere) or
+/// the key went. Another nudl that still exists (an install, a portable
+/// copy, a dev build) keeps the links: the last copy started does not take
+/// them. When another app took the links since, it keeps them and the
+/// option is off. What happened, for the log.
 ///
 /// # Errors
 ///
@@ -195,6 +202,7 @@ pub(crate) fn refresh(places: &Places, exe: &Path) -> windows_registry::Result<&
     let mine = Places { machine: false, ..places.clone() };
     match owner(&mine, exe) {
         Owner::ThisNudl => Ok("current"),
+        Owner::OtherNudl(other) if other.exists() => Ok("another copy of nudl has them"),
         Owner::OtherNudl(_) | Owner::Nobody => enable(places, exe).map(|()| "pointed here"),
         Owner::Bambu | Owner::Other(_) => {
             // Another app's key now: keep it, and forget what nudl saved
@@ -265,7 +273,7 @@ mod tests {
         let key = CURRENT_USER.open(p.key()).unwrap();
         assert_eq!(key.get_string("URL Protocol").unwrap(), "");
         assert_eq!(user_command(p).unwrap(), r#""C:\Apps\nudl\nudl-gui.exe" "%1""#);
-        disable(p).unwrap();
+        disable(p, &me).unwrap();
         assert!(!enabled(p));
         assert!(CURRENT_USER.open(p.key()).is_err());
         assert_eq!(owner(p, &me), Owner::Nobody);
@@ -292,7 +300,7 @@ mod tests {
         // Enabling again (an update) does not save nudl's own key over theirs.
         enable(p, &exe(r"D:\nudl2\nudl-gui.exe")).unwrap();
 
-        disable(p).unwrap();
+        disable(p, &me).unwrap();
         assert_eq!(owner(p, &me), Owner::Bambu);
         let back = CURRENT_USER.open(p.key()).unwrap();
         assert_eq!(back.get_string("").unwrap(), "URL:Bambu Studio");
@@ -309,17 +317,64 @@ mod tests {
         enable(p, &me).unwrap();
         CURRENT_USER.create(p.command()).unwrap().set_string("", r#""C:\Orca\orca-slicer.exe" "%1""#).unwrap();
         assert_eq!(owner(p, &me), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
-        disable(p).unwrap();
+        disable(p, &me).unwrap();
         assert_eq!(owner(p, &me), Owner::Other(exe(r"C:\Orca\orca-slicer.exe")));
+    }
+
+    /// A `nudl-gui.exe` that exists, in a temp folder of its own.
+    struct RealExe(PathBuf);
+
+    impl RealExe {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nudl-reg-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("nudl-gui.exe");
+            std::fs::write(&exe, b"MZ").unwrap();
+            Self(exe)
+        }
+    }
+
+    impl Drop for RealExe {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn another_nudl_that_exists_keeps_the_links() {
+        let s = Sandbox::new("other");
+        let p = &s.0;
+        // The installed nudl has the links; a portable copy or a dev build starts.
+        let installed = RealExe::new("installed");
+        let portable = exe(r"C:\Users\me\Downloads\nudl\nudl-gui.exe");
+        enable(p, &installed.0).unwrap();
+        assert_eq!(refresh(p, &portable).unwrap(), "another copy of nudl has them");
+        assert_eq!(owner(p, &portable), Owner::OtherNudl(installed.0.clone()));
+        // Its "off" (the CLI, an uninstaller of another copy) changes nothing.
+        disable(p, &portable).unwrap();
+        assert!(enabled(p));
+        assert_eq!(owner(p, &installed.0), Owner::ThisNudl);
+        // The installed copy's own "off" does.
+        disable(p, &installed.0).unwrap();
+        assert!(!enabled(p));
+        assert_eq!(owner(p, &installed.0), Owner::Nobody);
     }
 
     #[test]
     fn refresh_follows_the_exe() {
         let s = Sandbox::new("refresh");
         let p = &s.0;
-        let old = exe(r"C:\Old\nudl-gui.exe");
+        // The nudl the key runs still exists: it keeps the links.
+        let kept = RealExe::new("kept");
         let new = exe(r"C:\New\nudl-gui.exe");
         assert_eq!(refresh(p, &new).unwrap(), "off");
+        enable(p, &kept.0).unwrap();
+        assert_eq!(refresh(p, &new).unwrap(), "another copy of nudl has them");
+        assert_eq!(owner(p, &new), Owner::OtherNudl(kept.0.clone()));
+        // Gone (an update moved it): the links follow this exe.
+        let old = exe(r"C:\Old\nudl-gui.exe");
         enable(p, &old).unwrap();
         assert_eq!(owner(p, &new), Owner::OtherNudl(old.clone()));
         assert_eq!(refresh(p, &new).unwrap(), "pointed here");

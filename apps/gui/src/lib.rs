@@ -297,7 +297,7 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
         let exe = std::env::current_exe()?;
         match command {
             "on" => link::registry::enable(&places, &exe)?,
-            "off" => link::registry::disable(&places)?,
+            "off" => link::registry::disable(&places, &exe)?,
             "status" => {}
             _ => return Err(format!("--makerworld-links takes on, off or status, got {command:?}").into()),
         }
