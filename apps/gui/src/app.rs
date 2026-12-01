@@ -1018,7 +1018,7 @@ impl App {
         let replace = replace || self.st.borrow().sliced.is_some();
         if replace {
             // The plate before goes: what was told of it, to the history.
-            self.notices.borrow_mut().dismiss_all();
+            self.notices.borrow_mut().dismiss_project();
             self.refresh_notices();
             self.forget_scene_history();
             self.cancel_export_all();
@@ -1129,8 +1129,11 @@ impl App {
             .filter_map(|o| o.repaired.clone().filter(|r| !r.quiet).map(|r| (o.name.clone(), r)))
             .collect();
         for (name, r) in repaired {
+            // Caliper's repairs and nudl's own gather apart: the title names
+            // who repaired them.
             let (one, many) = repaired_titles(r.caliper.as_deref());
-            self.gather("repaired", Level::Warning, (&one, &many), repair_item(&name, &r));
+            let key = if r.caliper.is_some() { "repaired-caliper" } else { "repaired" };
+            self.gather(key, Level::Warning, (&one, &many), repair_item(&name, &r));
         }
         self.ui.set_show_paths(false);
         self.plate_changed();
@@ -1174,8 +1177,8 @@ impl App {
     /// Says where a file went (success) or why it could not (error).
     fn tell_saved(&self, saved: Result<String, String>) {
         match saved {
-            Ok(text) => self.notify(Level::Success, &text),
-            Err(text) => self.notify(Level::Error, &text),
+            Ok(text) => self.notify_lasting(Level::Success, &text),
+            Err(text) => self.notify_lasting(Level::Error, &text),
         }
     }
 
@@ -2182,7 +2185,7 @@ impl App {
         };
         eprintln!("[nudl-gui] import {}: {note}", path.display());
         self.refresh_profiles();
-        self.notify(level, &note);
+        self.notify_lasting(level, &note);
     }
 
     fn import_note(&self, report: &nudl_profile::import::ImportReport) -> String {
@@ -2232,7 +2235,7 @@ impl App {
     fn delete_imported(self: &Rc<Self>, name: &str) {
         let k = self.st.borrow().browse_kind;
         if let Err(e) = self.catalog.borrow_mut().delete_imported(KINDS[k], name) {
-            self.notify(Level::Error, &fill(tr("Could not delete {}: {}"), &[&name, &e]));
+            self.notify_lasting(Level::Error, &fill(tr("Could not delete {}: {}"), &[&name, &e]));
             return;
         }
         if self.st.borrow().names[k] == name {
@@ -2241,7 +2244,7 @@ impl App {
                 self.choose_profile(Some(k), &next);
             }
         }
-        self.notify(Level::Success, &self.ui.global::<crate::Strings>().get_import_deleted().to_string().replace("{}", name));
+        self.notify_lasting(Level::Success, &self.ui.global::<crate::Strings>().get_import_deleted().to_string().replace("{}", name));
         self.refresh_profiles();
         self.browse_filter("");
     }
@@ -2277,7 +2280,7 @@ impl App {
             (0..st.objects.len()).map(|i| st.plate_of(i)).collect()
         };
         if let Err(e) = self.load_profile(k, name) {
-            self.notify(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
+            self.notify_lasting(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
             self.refresh_profiles();
             return;
         }
@@ -2585,10 +2588,12 @@ impl App {
                 (o.time_s, o.grams, o.changes, o.slot_grams.clone(), o.layers, o.ok, o.finding.clone(), o.layer_z.clone(), o.tower, o.package.clone(), o.plate)
             })
         });
-        // Its notes come with it (a kept slice's too); a plate with none to
-        // show yet takes the last plate's away.
+        // Its notes come with it (a kept slice's too). A plate whose slice
+        // is not there yet (slicing) keeps what was told until it comes.
         let told = key.and_then(|k| self.st.borrow().plates.results.get(&k).map(|r| r.out.told.clone()));
-        self.show_told(&told.unwrap_or_default());
+        if let Some(told) = told {
+            self.show_told(&told);
+        }
         let Some((time_s, grams, changes, slot_grams, layers, ok, finding, layer_z, tower, package, number)) = shown else {
             self.renderer.borrow_mut().clear_paths();
             self.ui.set_layer_count(0);
@@ -2706,8 +2711,8 @@ impl App {
         }
         match notes.len() {
             0 => self.forget_notice("plate-told"),
-            1 => self.notify_keyed("plate-told", Level::Warning, &notes[0], Vec::new()),
-            n => self.notify_keyed("plate-told", Level::Warning, &fill(tr("This plate prints {} things differently from its settings"), &[&n]), notes),
+            1 => self.notify_sticky("plate-told", Level::Warning, &notes[0], Vec::new()),
+            n => self.notify_sticky("plate-told", Level::Warning, &fill(tr("This plate prints {} things differently from its settings"), &[&n]), notes),
         }
     }
 
@@ -3267,13 +3272,13 @@ impl App {
                         }
                         Err(e) => {
                             let text = fill(tr("Could not send: {}"), &[&e]);
-                            app.notify(Level::Error, &text);
+                            app.notify_lasting(Level::Error, &text);
                             app.ui.set_send_status(text.into());
                             app.poll_status();
                             return;
                         }
                     };
-                    app.notify(Level::Success, &text);
+                    app.notify_lasting(Level::Success, &text);
                     app.ui.set_send_status(text.into());
                     app.poll_status();
                 });
@@ -4665,7 +4670,7 @@ impl App {
         let raw = match self.catalog.borrow().profile(KINDS[2], &name) {
             Ok(r) => r,
             Err(e) => {
-                self.notify(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
+                self.notify_lasting(Level::Error, &fill(tr("Could not load the profile {}: {}"), &[&name, &e]));
                 return;
             }
         };

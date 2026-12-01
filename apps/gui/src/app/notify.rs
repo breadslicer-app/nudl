@@ -24,10 +24,25 @@ impl App {
         self.refresh_notices();
     }
 
-    /// Tells what `key` holds now, in place of what it told before.
+    /// Tells what `key` holds now, in place of what it told before (the
+    /// same again changes nothing).
     pub(crate) fn notify_keyed(&self, key: &str, level: Level, title: &str, details: Vec<String>) {
-        eprintln!("[nudl-gui] notice ({level:?}, {key}): {title}");
-        self.notices.borrow_mut().replace(key, level, title, details, Instant::now());
+        self.notices.borrow_mut().replace(key, level, title, details, false, Instant::now());
+        self.refresh_notices();
+    }
+
+    /// [`App::notify_keyed`] for what holds until it changes: it stays until
+    /// closed or forgotten.
+    pub(crate) fn notify_sticky(&self, key: &str, level: Level, title: &str, details: Vec<String>) {
+        self.notices.borrow_mut().replace(key, level, title, details, true, Instant::now());
+        self.refresh_notices();
+    }
+
+    /// Tells `title` at `level`, outliving the project (a send, an update,
+    /// a preset, a save).
+    pub(crate) fn notify_lasting(&self, level: Level, title: &str) {
+        eprintln!("[nudl-gui] notice ({level:?}): {title}");
+        self.notices.borrow_mut().push_with(level, title, Vec::new(), true, Instant::now());
         self.refresh_notices();
     }
 
@@ -109,6 +124,12 @@ impl App {
         };
         let same = self.ui.get_notices().row_count() == rows.len()
             && (0..rows.len()).all(|k| self.ui.get_notices().row_data(k).is_some_and(|r| r == rows[k]));
+        if !same || rows.is_empty() {
+            // A stack built again (or gone) is under no pointer until the
+            // pointer moves: what held the time lets go (else a stack closed
+            // by its last × kept every later notice for good).
+            self.notices.borrow_mut().hover(false, Instant::now());
+        }
         if !same {
             self.ui.set_notices(ModelRc::new(VecModel::from(rows)));
         }
@@ -170,7 +191,7 @@ fn row(n: &Notice, now: std::time::SystemTime) -> NoticeRow {
 /// Tells `title` at `level` from code without the app at hand (the
 /// updater).
 pub(crate) fn notify_global(level: Level, title: &str) {
-    super::with_app(|app| app.notify(level, title));
+    super::with_app(|app| app.notify_lasting(level, title));
 }
 
 impl App {
@@ -220,7 +241,7 @@ impl App {
                 }
                 let (one, many) = super::repaired_titles(Some("0.9.11"));
                 for n in &names {
-                    self.gather("repaired", Level::Warning, (&one, &many), n.clone());
+                    self.gather("repaired-caliper", Level::Warning, (&one, &many), n.clone());
                 }
                 let top = self.notices.borrow().visible().0.first().map(|n| n.id);
                 if let Some(id) = top {

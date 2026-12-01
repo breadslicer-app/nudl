@@ -67,7 +67,6 @@ export component NoticeCard inherits Rectangle {
     in property <bool> phone;
     callback dismiss();
     callback toggle();
-    callback hover(bool);
     property <length> pad: root.phone ? 10px : 8px;
     property <length> close-size: root.phone ? 40px : 24px;
     property <length> icon-size: root.phone ? 18px : 15px;
@@ -83,10 +82,6 @@ export component NoticeCard inherits Rectangle {
     clip: true;
     accessible-role: text;
     accessible-label: root.notice.title;
-    // Over the card: the stack's time holds.
-    TouchArea {
-        changed has-hover => { root.hover(self.has-hover); }
-    }
     Rectangle {
         x: 0;
         width: 3px;
@@ -154,8 +149,10 @@ export component NoticeCard inherits Rectangle {
     }
 }
 
-// The notices showing, newest on top, and how many more there are.
-export component NoticeStack inherits VerticalLayout {
+// The notices showing, newest on top, and how many more there are. One
+// hover area holds the whole stack's time (cards and the gaps between them:
+// no pause and resume as the pointer crosses from one to the next).
+export component NoticeStack inherits Rectangle {
     in property <[NoticeRow]> rows;
     in property <int> more;
     in property <bool> phone;
@@ -163,7 +160,11 @@ export component NoticeStack inherits VerticalLayout {
     callback toggle(int);
     callback hover(bool);
     callback open-history();
-    spacing: 6px;
+    height: list.preferred-height;
+    held := TouchArea {
+        changed has-hover => { root.hover(self.has-hover); }
+        list := VerticalLayout {
+            spacing: 6px;
     for r in root.rows: NoticeCard {
         notice: r;
         phone: root.phone;
@@ -176,7 +177,6 @@ export component NoticeStack inherits VerticalLayout {
                 root.toggle(r.id);
             }
         }
-        hover(on) => { root.hover(on); }
     }
     if root.more > 0: HorizontalLayout {
         alignment: end;
@@ -185,6 +185,8 @@ export component NoticeStack inherits VerticalLayout {
             font-size: root.phone ? Theme.font-sm : Theme.font-xs;
             height: root.phone ? 36px : 22px;
             clicked => { root.open-history(); }
+        }
+    }
         }
     }
 }

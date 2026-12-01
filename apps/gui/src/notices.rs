@@ -72,6 +72,9 @@ pub(crate) struct Notice {
     deadline: Option<Instant>,
     /// When it first came, for the history.
     pub(crate) at: std::time::SystemTime,
+    /// It outlives the project (a send, an update, a preset, a save): a
+    /// project opened in place of the plate does not close it.
+    pub(crate) lasting: bool,
 }
 
 impl Notice {
@@ -98,6 +101,9 @@ pub(crate) struct Notices {
     paused: Option<Instant>,
     /// Notices that came since the history was last looked at.
     pub(crate) unread: usize,
+    /// What each kept notice ([`Notices::replace`]) last said: the same
+    /// again changes nothing (no unread, no history, not back once closed).
+    said: std::collections::HashMap<String, (Level, String, Vec<String>)>,
 }
 
 impl Notices {
@@ -105,6 +111,11 @@ impl Notices {
     /// it on demand). The same title at the same level, still showing,
     /// counts once more and starts its time again. Returns its id.
     pub(crate) fn push(&mut self, level: Level, title: &str, details: Vec<String>, now: Instant) -> u64 {
+        self.push_with(level, title, details, false, now)
+    }
+
+    /// [`Notices::push`], `lasting` beyond the project (see [`Notice::lasting`]).
+    pub(crate) fn push_with(&mut self, level: Level, title: &str, details: Vec<String>, lasting: bool, now: Instant) -> u64 {
         if let Some(n) = self.active.iter_mut().find(|n| n.key.is_none() && n.level == level && n.template == title) {
             n.count += 1;
             n.deadline = level.lifetime().map(|l| now + l);
@@ -123,6 +134,7 @@ impl Notices {
             expanded: false,
             deadline: None,
             at: std::time::SystemTime::now(),
+            lasting,
         }, now)
     }
 
@@ -155,20 +167,29 @@ impl Notices {
             expanded: false,
             deadline: None,
             at: std::time::SystemTime::now(),
+            lasting: false,
         }, now)
     }
 
     /// Tells what `key` holds now: the notice of that kind, if one shows,
     /// becomes `title` with `details`; else a new one comes. (A plate's
-    /// notes, the sliced file's: one at a time, the latest.)
-    pub(crate) fn replace(&mut self, key: &str, level: Level, title: &str, details: Vec<String>, now: Instant) -> u64 {
+    /// notes, the sliced file's: one at a time, the latest.) What it said
+    /// last, said again, changes nothing. `sticky`: it stays until closed
+    /// or forgotten (what still holds, as a plate printing differently).
+    pub(crate) fn replace(&mut self, key: &str, level: Level, title: &str, details: Vec<String>, sticky: bool, now: Instant) -> u64 {
+        let content = (level, title.to_owned(), details.clone());
+        if self.said.get(key) == Some(&content) {
+            return self.active.iter().find(|n| n.key.as_deref() == Some(key)).map_or(0, |n| n.id);
+        }
+        self.said.insert(key.to_owned(), content);
+        let deadline = if sticky { None } else { level.lifetime().map(|l| now + l) };
         if let Some(n) = self.active.iter_mut().find(|n| n.key.as_deref() == Some(key)) {
             n.level = level;
             n.template = title.replace("{}", "{ }");
             n.one.clear();
             n.items = details;
             n.count = 1;
-            n.deadline = level.lifetime().map(|l| now + l);
+            n.deadline = deadline;
             let id = n.id;
             self.raise(id);
             return id;
@@ -185,7 +206,12 @@ impl Notices {
             expanded: false,
             deadline: None,
             at: std::time::SystemTime::now(),
-        }, now)
+            lasting: false,
+        }, now);
+        if sticky && let Some(n) = self.active.first_mut() {
+            n.deadline = None;
+        }
+        self.active.first().map_or(0, |n| n.id)
     }
 
     fn insert(&mut self, mut n: Notice, now: Instant) -> u64 {
@@ -213,8 +239,10 @@ impl Notices {
         true
     }
 
-    /// Closes every notice of `key` (what it told no longer holds).
+    /// Closes every notice of `key` (what it told no longer holds): told
+    /// again, it is news.
     pub(crate) fn dismiss_key(&mut self, key: &str) -> bool {
+        self.said.remove(key);
         let ids: Vec<u64> = self.active.iter().filter(|n| n.key.as_deref() == Some(key)).map(|n| n.id).collect();
         let mut any = false;
         for id in ids {
@@ -223,11 +251,21 @@ impl Notices {
         any
     }
 
-    /// Closes every notice showing.
-    pub(crate) fn dismiss_all(&mut self) {
-        for n in std::mem::take(&mut self.active) {
+    /// Closes every notice of the project showing (those not
+    /// [`Notice::lasting`]): another project takes the plate.
+    pub(crate) fn dismiss_project(&mut self) {
+        let (lasting, gone): (Vec<Notice>, Vec<Notice>) = std::mem::take(&mut self.active).into_iter().partition(|n| n.lasting);
+        self.active = lasting;
+        for n in gone {
             self.remember(n);
         }
+        self.said.clear();
+    }
+
+    /// Whether the pointer is held over the stack.
+    #[cfg(test)]
+    pub(crate) fn paused(&self) -> bool {
+        self.paused.is_some()
     }
 
     /// Shows or hides notice `id`'s details.
@@ -392,10 +430,67 @@ mod tests {
         assert!(n.dismiss_key("k"));
         assert_eq!(n.unread, 6);
         // A kept notice is replaced, not stacked.
-        n.replace("plate", Level::Warning, "2 notes", vec!["a".into(), "b".into()], t);
-        n.replace("plate", Level::Warning, "1 note", vec!["c".into()], t);
+        n.replace("plate", Level::Warning, "2 notes", vec!["a".into(), "b".into()], false, t);
+        n.replace("plate", Level::Warning, "1 note", vec!["c".into()], false, t);
         let plate: Vec<&Notice> = n.active().iter().filter(|x| x.key.as_deref() == Some("plate")).collect();
         assert_eq!(plate.len(), 1);
         assert_eq!((plate[0].title(), plate[0].items.clone()), ("1 note".to_owned(), vec!["c".to_owned()]));
+    }
+
+    /// A plate's notes told again (each edit slices it again) change
+    /// nothing: no unread, no history, and once closed they stay closed;
+    /// sticky, they never go on their own. Forgotten (the plate prints as
+    /// set), they are news when they come back.
+    #[test]
+    fn a_kept_notice_said_again_is_not_news() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        let id = n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t);
+        assert_eq!(n.unread, 1);
+        for k in 0..50 {
+            assert_eq!(n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t + Duration::from_secs(k)), id);
+        }
+        assert_eq!(n.unread, 1);
+        assert_eq!(n.history().count(), 1);
+        assert!(!n.tick(t + Duration::from_secs(3600)), "sticky");
+        n.dismiss(id);
+        n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t);
+        assert!(n.visible().0.is_empty(), "closed stays closed");
+        n.dismiss_key("plate-told");
+        n.replace("plate-told", Level::Warning, "Ironing is not applied", Vec::new(), true, t);
+        assert_eq!(n.visible().0.len(), 1);
+        assert_eq!(n.unread, 2);
+    }
+
+    /// Another project closes the old one's notices, not a failed send's.
+    #[test]
+    fn a_new_project_keeps_what_outlives_the_old_one() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        n.push(Level::Warning, "3 objects did not fit", Vec::new(), t);
+        n.push_with(Level::Error, "Could not send", Vec::new(), true, t);
+        n.dismiss_project();
+        let left: Vec<String> = n.visible().0.iter().map(Notice::title).collect();
+        assert_eq!(left, vec!["Could not send"]);
+        assert_eq!(n.history().count(), 2);
+    }
+
+    /// The pointer over the stack when its last notice is closed (×): the
+    /// stack goes, no hover-exit ever comes, and the app lets go of the
+    /// hold when the stack is gone or built again (`refresh_notices`): a
+    /// later info notice still goes on its own.
+    #[test]
+    fn closing_the_last_notice_under_the_pointer_lets_time_run_again() {
+        let mut n = Notices::default();
+        let t = Instant::now();
+        let id = n.push(Level::Info, "Saved", Vec::new(), t);
+        n.hover(true, t);
+        n.dismiss(id);
+        assert!(n.paused());
+        // What refresh_notices does with an empty or rebuilt stack.
+        n.hover(false, t + Duration::from_secs(1));
+        assert!(!n.paused());
+        n.push(Level::Info, "Saved again", Vec::new(), t + Duration::from_secs(2));
+        assert!(n.tick(t + Duration::from_secs(8)), "it goes after its 5 s");
     }
 }

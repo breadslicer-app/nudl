@@ -415,7 +415,7 @@ fn run_installer(newer: Newer, path: PathBuf) {
         Err(e) => {
             eprintln!("[nudl-gui] update: the installer did not start ({e})");
             set_stage(Stage::Ready(newer, path));
-            say_string(|t| t.get_update_no_start());
+            say_notice(crate::notices::Level::Error, |t| t.get_update_no_start());
         }
     }
 }
@@ -438,7 +438,7 @@ fn run_installer(newer: Newer, path: PathBuf) {
         Err(e) => {
             eprintln!("[nudl-gui] update: the installer did not open ({e})");
             set_stage(Stage::Ready(newer, path));
-            say_string(|t| t.get_update_no_start());
+            say_notice(crate::notices::Level::Error, |t| t.get_update_no_start());
         }
     }
 }
