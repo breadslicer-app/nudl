@@ -221,3 +221,53 @@ fn a_repair_that_would_drop_paint_is_never_quiet() {
     assert!(!told.quiet, "{told:?}");
     assert!(painted.is_sliceable());
 }
+
+/// A Bambu 3MF lists each object's filament in `model_settings.config`:
+/// that hangs on no face, so a mesh sound to Bambu stays a quiet repair
+/// (Caliper and a notice for every object of every Bambu project before).
+/// A part given as a triangle range does hang on faces.
+#[test]
+fn a_bambu_projects_filament_list_does_not_make_a_repair_loud() {
+    use std::io::Write as _;
+    let mut f = cube_faces();
+    let extra = f[3];
+    f.push(extra);
+    f.push([extra[0], extra[2], extra[1]]);
+    let write = |path: &Path, settings: &str| {
+        let vx: String = (0..8).map(corner).map(|[x, y, z]| format!("<vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>")).collect();
+        let tx: String = f.iter().map(|t| format!("<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>", t[0], t[1], t[2])).collect();
+        let model = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><object id=\"1\" type=\"model\"><mesh><vertices>{vx}</vertices><triangles>{tx}</triangles></mesh></object></resources><build><item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 128 128 0\"/></build></model>"
+        );
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("[Content_Types].xml", o).unwrap();
+        z.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>").unwrap();
+        z.start_file("_rels/.rels", o).unwrap();
+        z.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>").unwrap();
+        z.start_file("3D/3dmodel.model", o).unwrap();
+        z.write_all(model.as_bytes()).unwrap();
+        z.start_file("Metadata/model_settings.config", o).unwrap();
+        z.write_all(settings.as_bytes()).unwrap();
+        z.finish().unwrap();
+    };
+    let plain = temp("bambu-list.3mf");
+    write(&plain, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<config><object id=\"1\"><metadata key=\"name\" value=\"fin\"/><metadata key=\"extruder\" value=\"1\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"fin\"/></part></object></config>");
+    let objects = load_objects(&plain, [128.0, 128.0]).unwrap();
+    let r = objects[0].repaired.as_ref().expect("readied");
+    assert!(r.quiet, "{r:?}");
+    assert!(repair_notes(&objects).is_empty());
+    // A part given as a triangle range: faces carry its filament.
+    let ranged = temp("bambu-ranges.3mf");
+    write(&ranged, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<config><object id=\"1\"><metadata key=\"name\" value=\"fin\"/><metadata key=\"extruder\" value=\"1\"/><volume firstid=\"0\" lastid=\"13\"><metadata key=\"extruder\" value=\"2\"/></volume></object></config>");
+    let objects = load_objects(&ranged, [128.0, 128.0]).unwrap();
+    let r = objects[0].repaired.as_ref().expect("repaired");
+    assert!(!r.quiet, "faces carry a filament: {r:?}");
+    let _ = std::fs::remove_file(&plain);
+    let _ = std::fs::remove_file(&ranged);
+}

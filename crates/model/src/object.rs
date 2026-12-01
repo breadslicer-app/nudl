@@ -501,9 +501,11 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
             };
             let source = graph.mesh_at_leaf(leaf).map_err(|e| err(&e))?;
             let mut mesh = sc_scene::bake::bake_mesh_to_world(source, &world).map_err(|e| err(&e))?;
-            // Paint or per-face filaments hang on the faces: a repair that
-            // changes them is never quiet.
-            let keyed = !paint.is_empty() || file_filaments.as_ref().and_then(|f| f.get(i)).is_some();
+            // Paint or per-face filaments (a part given as a triangle range)
+            // hang on the faces: a repair that changes them is never quiet.
+            // A Bambu 3MF lists every object's filament: that alone is not.
+            let keyed = !paint.is_empty()
+                || file_filaments.as_ref().and_then(|f| f.get(i)).is_some_and(|f| f.parts.iter().any(|p| p.triangles.is_some()));
             if let Some(r) = crate::repair_for_slicing_keyed(&mut mesh, keyed) {
                 match &mut repaired {
                     Some(all) => all.add(&r),
