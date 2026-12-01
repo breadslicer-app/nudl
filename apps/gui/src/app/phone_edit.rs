@@ -780,7 +780,9 @@ const TOOLS_WIDTH: f32 = 32.0;
 /// adds, and its top), its top at the plate's back right `corner`: right
 /// of the plate, else left of it, wherever it covers no plate's floor
 /// (`floors`, every plate's outline on screen: in perspective the next
-/// plate's lies right beside); `None` where neither is clear or on screen.
+/// plate's lies right beside). Where neither is clear (a middle plate,
+/// its neighbours close on both sides), on its own floor just inside that
+/// corner: the tools are always there. `None` only off the screen.
 fn tools_spot(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: [f32; 2]) -> Option<(f32, f32)> {
     let own = floors.get(p)?;
     let (y0, y1) = (corner.1, corner.1 + TOOLS_HEIGHT);
@@ -789,10 +791,20 @@ fn tools_spot(floors: &[Vec<(f32, f32)>], p: usize, corner: (f32, f32), screen: 
     }
     let right = right_of(own, y0, y1).unwrap_or(corner.0).max(corner.0);
     let left = left_of(own, y0, y1).map(|x| x - TOOLS_WIDTH - 12.0);
-    [Some(right), left].into_iter().flatten().find(|&x| {
+    let on_screen = |x: f32| x >= 0.0 && x + TOOLS_WIDTH < screen[0];
+    let beside = [Some(right), left].into_iter().flatten().find(|&x| {
         let rect = [(x + 6.0, y0), (x + TOOLS_WIDTH, y0), (x + TOOLS_WIDTH, y1), (x + 6.0, y1)];
-        x >= 0.0 && x + TOOLS_WIDTH < screen[0] && floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f))
-    }).map(|x| (x, y0))
+        on_screen(x) && floors.iter().all(|f| f.len() < 3 || !convex_overlap(&rect, f))
+    });
+    if let Some(x) = beside {
+        return Some((x, y0));
+    }
+    // Inside: the buttons' right side 6 px left of the corner, their top
+    // 6 px below the back edge (in perspective the right edge leans out
+    // further down: the column stays on the floor).
+    let x = corner.0 - TOOLS_WIDTH - 6.0;
+    let y = y0 + 6.0;
+    (on_screen(x) && y + TOOLS_HEIGHT < screen[1]).then_some((x, y))
 }
 
 /// The leftmost x of polygon `outline` between heights `y0` and `y1`.
@@ -857,9 +869,24 @@ mod tools_tests {
         // Alone, it sits right of the plate.
         let (x, _) = tools_spot(&floors[..1], 0, (300.0, 290.0), [800.0, 600.0]).unwrap();
         assert!(x >= 300.0);
-        // Nowhere clear: no tools.
-        let wide = vec![(0.0, 280.0), (800.0, 280.0), (800.0, 450.0), (0.0, 450.0)];
-        assert_eq!(tools_spot(&[p1, wide], 0, (300.0, 290.0), [800.0, 600.0]), None);
+        // Off the screen: none.
+        assert_eq!(tools_spot(&floors, 0, (300.0, 550.0), [800.0, 600.0]), None);
+    }
+
+    /// A middle plate, its neighbours too close on both sides for the
+    /// column: the tools go on its own floor at the back right corner,
+    /// still clear of the others (at the default window, three plates, the
+    /// middle one had none).
+    #[test]
+    fn a_middle_plate_keeps_its_tools() {
+        let left = vec![(0.0, 300.0), (190.0, 296.0), (205.0, 430.0), (10.0, 436.0)];
+        let middle = vec![(200.0, 296.0), (400.0, 292.0), (420.0, 426.0), (215.0, 430.0)];
+        let right = vec![(410.0, 292.0), (600.0, 288.0), (630.0, 420.0), (430.0, 426.0)];
+        let floors = vec![left.clone(), middle.clone(), right.clone()];
+        let (x, y) = tools_spot(&floors, 1, (400.0, 292.0), [800.0, 600.0]).expect("always tools");
+        let rect = [(x + 6.0, y), (x + 32.0, y), (x + 32.0, y + 100.0), (x + 6.0, y + 100.0)];
+        assert!(!convex_overlap(&rect, &left) && !convex_overlap(&rect, &right), "{x}, {y}");
+        assert!(x + 32.0 <= 400.0 && x + 6.0 >= 200.0 && y > 292.0, "on its own floor: {x}, {y}");
     }
 
     /// A plate seen from the front right: its right edge leans out as it
