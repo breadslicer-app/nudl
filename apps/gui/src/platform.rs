@@ -143,18 +143,31 @@ pub(crate) fn share_package(bytes: &[u8], file_name: &str) -> Option<Result<Stri
     crate::android::share(bytes, file_name).err().map(|e| Err(crate::i18n::fill(crate::i18n::tr("Could not share: {}"), &[&e])))
 }
 
-/// Where to save a 3MF project named `file_name` (`filter` names the file
-/// type in the dialog). Android has no dialog: the app's projects folder.
+/// Where to save a project named `file_name`, as one of `kinds` (the name
+/// the dialog shows and the extension; the first is offered first). A name
+/// typed without one of their extensions gets the first's. Android has no
+/// dialog: the app's projects folder.
 #[cfg(not(target_os = "android"))]
-pub(crate) fn project_path(file_name: &str, filter: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter(filter, &["3mf"])
-        .set_file_name(file_name)
-        .save_file()
+pub(crate) fn project_path(file_name: &str, kinds: &[(&str, &str)]) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_file_name(file_name);
+    for (name, ext) in kinds {
+        dialog = dialog.add_filter(*name, &[*ext]);
+    }
+    let mut path = dialog.save_file()?;
+    let known = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| kinds.iter().any(|(_, k)| e.eq_ignore_ascii_case(k)));
+    if !known && let Some((_, ext)) = kinds.first() {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{ext}"));
+        path.set_file_name(name);
+    }
+    Some(path)
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn project_path(file_name: &str, _filter: &str) -> Option<PathBuf> {
+pub(crate) fn project_path(file_name: &str, _kinds: &[(&str, &str)]) -> Option<PathBuf> {
     let dir = data_dir()?.join("projects");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir.join(file_name))

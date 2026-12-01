@@ -613,6 +613,8 @@ export component MainWindow inherits Window {
     callback undo();
     callback redo();
     callback save-project();
+    // Back into the .bread file the project came from.
+    callback save-project-here();
     callback notice-dismiss(int);
     callback notice-toggle(int);
     callback notices-hover(bool);
@@ -749,6 +751,10 @@ export component MainWindow inherits Window {
                 save-popup.close();
                 root.save-project();
             }
+            save-here => {
+                save-popup.close();
+                root.save-project-here();
+            }
             cancel => { save-popup.close(); }
         }
     }
@@ -763,6 +769,10 @@ export component MainWindow inherits Window {
             save => {
                 phone-save-popup.close();
                 root.save-project();
+            }
+            save-here => {
+                phone-save-popup.close();
+                root.save-project-here();
             }
             cancel => { phone-save-popup.close(); }
         }

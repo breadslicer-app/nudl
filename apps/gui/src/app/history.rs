@@ -48,6 +48,11 @@ pub(super) struct SceneHistory {
 }
 
 impl SceneHistory {
+    /// The objects of every undo and redo step.
+    pub(super) fn objects_mut(&mut self) -> impl Iterator<Item = &mut Object> {
+        self.undo.iter_mut().chain(&mut self.redo).flat_map(|s| s.objects.iter_mut())
+    }
+
     /// An edit is about to change the plate from `before`: it can be undone,
     /// and what was undone can no longer be redone.
     pub(super) fn record(&mut self, before: Snapshot) {

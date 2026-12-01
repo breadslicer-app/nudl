@@ -211,6 +211,7 @@ impl App {
             st.repack_again = false;
             st.arrange_scope.take()
         };
+        self.settle_bread();
         self.end_pack_ui();
         self.ui.set_busy(false);
         self.notify(Level::Error, super::failed_text(scope));
@@ -325,6 +326,10 @@ impl App {
             for (i, placement, world) in moved {
                 st.objects[*i].placement = *placement;
                 st.world[*i] = world.clone();
+            }
+            // A load that landed during the pack is placed now.
+            for o in &mut st.objects {
+                o.settle_bread();
             }
             let active = st.plates.active;
             let old = std::mem::take(&mut st.plates.list);

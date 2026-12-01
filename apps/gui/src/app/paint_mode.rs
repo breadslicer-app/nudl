@@ -619,8 +619,9 @@ impl App {
         self.ui.set_can_redo(false);
     }
 
-    /// Saves the plate as a 3MF project (geometry and painted supports),
-    /// asking where.
+    /// Saves the plate as a project, asking where: a 3MF (geometry, painted
+    /// supports, volumes, plates) or a `.bread` file, as the save panel
+    /// says (the dialog offers both; the name's extension decides).
     pub(super) fn save_project(&self) {
         let (objects, stem) = {
             let st = self.st.borrow();
@@ -635,11 +636,21 @@ impl App {
                 .to_owned();
             (st.objects.clone(), stem)
         };
-        let filter = self.ui.global::<crate::Strings>().get_project_filter().to_string();
-        let Some(path) = crate::platform::project_path(&format!("{stem}.3mf"), &filter) else {
+        let strings = self.ui.global::<crate::Strings>();
+        let (mf, bread) = (strings.get_project_filter().to_string(), strings.get_bread_filter().to_string());
+        let kinds: [(&str, &str); 2] = if self.ui.global::<crate::ui::Project>().get_as_bread() {
+            [(&bread, "bread"), (&mf, "3mf")]
+        } else {
+            [(&mf, "3mf"), (&bread, "bread")]
+        };
+        let Some(path) = crate::platform::project_path(&format!("{stem}.{}", kinds[0].1), &kinds) else {
             return;
         };
-        self.write_project(objects, path);
+        if nudl_model::bread::is_bread_file(&path) {
+            self.write_bread(objects, path);
+        } else {
+            self.write_project(objects, path);
+        }
     }
 
     /// Writes the project with its plates in the background ("Bambu Studio

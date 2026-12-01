@@ -458,12 +458,24 @@ msgid "Support painting · Left: enforce · Right: block · Shift: erase · Alt+
 msgstr "Pintar soportes · Izquierdo: forzar · Derecho: bloquear · Shift: borrar · Alt+rueda: tamaño · Ctrl+Z / Ctrl+Y · Esc: salir"
 
 #: apps/gui/ui/strings.slint
-msgid "Save project (.3mf)"
-msgstr "Guardar proyecto (.3mf)"
+msgid "Save project (.3mf, .bread)"
+msgstr "Guardar proyecto (.3mf, .bread)"
 
 #: apps/gui/ui/strings.slint
 msgid "3MF project"
 msgstr "Proyecto 3MF"
+
+#: apps/gui/ui/strings.slint
+msgid ".bread file"
+msgstr "Archivo .bread"
+
+#: apps/gui/ui/strings.slint
+msgid "Save"
+msgstr "Guardar"
+
+#: apps/gui/ui/strings.slint
+msgid "Save as…"
+msgstr "Guardar como…"
 
 #: apps/gui/ui/strings.slint
 msgid "Bambu Studio compatible"
@@ -712,10 +724,6 @@ msgstr "Perfiles"
 #: apps/gui/ui/strings.slint
 msgid "Printers"
 msgstr "Impresoras"
-
-#: apps/gui/ui/strings.slint
-msgid "Save"
-msgstr "Guardar"
 
 #: apps/gui/ui/strings.slint
 msgid "Share"
@@ -1444,6 +1452,66 @@ msgstr "Idioma"
 #: apps/gui/ui/strings.slint
 msgid "Open MakerWorld links in nudl"
 msgstr "Abrir los links de MakerWorld en nudl"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "Project saved to {}"
+msgstr "Proyecto guardado en {}"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "Saves {} with your changes, keeping what other programs keep in it."
+msgstr "Guarda {} con tus cambios y conserva lo que otros programas guardan en él."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "A new .bread file with nudl's data: Breadslicer and other programs open its models."
+msgstr "Un archivo .bread nuevo con los datos de nudl: Breadslicer y otros programas abren sus modelos."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "the file changed on disk since nudl opened it (another program saved it?). Save as… keeps both."
+msgstr "el archivo cambió en el disco desde que nudl lo abrió (¿lo guardó otro programa?). Guardar como… conserva los dos."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "nudl cannot cut negative volumes into a .bread model yet ({}). Save the project as 3MF."
+msgstr "nudl todavía no puede recortar volúmenes negativos en un modelo .bread ({}). Guarda el proyecto como 3MF."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "copies that share one part of the file were moved apart or deleted one by one ({}): the file has one place for them all."
+msgstr "se movieron por separado o se borraron de a una copias que comparten una pieza del archivo ({}): el archivo tiene un solo lugar para todas."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "the mesh of {} changed beyond a move, turn or mirror."
+msgstr "la malla de {} cambió más allá de mover, girar o reflejar."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "saving would change data another program keeps in the file, so nothing was written. This is a bug in nudl: please report it."
+msgstr "guardar cambiaría datos que otro programa guarda en el archivo, así que no se escribió nada. Es un error de nudl: repórtalo, por favor."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "the .bread file it came from no longer reads ({})."
+msgstr "el archivo .bread del que viene ya no se puede leer ({})."
+
+#: apps/gui/src/app/bread_save.rs
+msgid "The support paint of 1 hollowed model was not saved: the file paints the hollow, nudl the solid original"
+msgstr "No se guardó la pintura de soportes de 1 modelo ahuecado: el archivo pinta el hueco y nudl el original macizo"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "The support paint of {} hollowed models was not saved: the file paints the hollow, nudl the solid original"
+msgstr "No se guardó la pintura de soportes de {} modelos ahuecados: el archivo pinta el hueco y nudl el original macizo"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "The support paint or filaments of 1 model were not saved: its mesh was rebuilt when it opened"
+msgstr "No se guardaron la pintura de soportes ni los filamentos de 1 modelo: su malla se reconstruyó al abrirlo"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "The support paint or filaments of {} models were not saved: their meshes were rebuilt when they opened"
+msgstr "No se guardaron la pintura de soportes ni los filamentos de {} modelos: sus mallas se reconstruyeron al abrirlos"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "1 copy shares a part of the file: it keeps the first copy's paint, volumes and settings"
+msgstr "1 copia comparte una pieza del archivo: se queda con la pintura, los volúmenes y los ajustes de la primera copia"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "{} copies share a part of the file: they keep the first copy's paint, volumes and settings"
+msgstr "{} copias comparten una pieza del archivo: se quedan con la pintura, los volúmenes y los ajustes de la primera copia"
 
 #: apps/gui/src/app/history.rs
 msgid "Redone"

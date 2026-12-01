@@ -1,6 +1,7 @@
 //! The window's state and every UI callback.
 
 mod box_select;
+mod bread_save;
 mod gizmo_input;
 mod history;
 mod link;
@@ -306,6 +307,9 @@ struct State {
     sliced_model: Option<String>,
     /// The project's name: the file it was opened from (its stem).
     project: Option<String>,
+    /// The `.bread` file the project was opened from: Save writes back
+    /// into it, keeping what other programs keep there.
+    bread: Option<Arc<nudl_model::bread::BreadOrigin>>,
     /// "Export all" waits for the plates to slice.
     export_all_pending: bool,
     /// "Export this plate" waits for the plate shown's slice.
@@ -488,6 +492,7 @@ impl App {
                 sliced_active: 0,
                 sliced_model: None,
                 project: None,
+                bread: None,
                 export_all_pending: false,
                 export_plate_pending: false,
                 export_all_path: None,
@@ -710,6 +715,7 @@ impl App {
         cb!(on_paint_undo, |app| app.paint_undo(false));
         cb!(on_paint_redo, |app| app.paint_undo(true));
         cb!(on_save_project, |app| app.save_project());
+        cb!(on_save_project_here, |app| app.save_project_here());
         {
             let weak = Rc::downgrade(self);
             self.ui.global::<crate::ui::Project>().on_bambu_toggled(move |on| {
@@ -1047,6 +1053,10 @@ impl App {
         // A project of several plates opened in place of the plate keeps
         // them, each object where it stood on its plate.
         let keep_plates = replace && placed && source.files == 1;
+        // A `.bread` opened alone is what Save writes back into.
+        let origin = (source.files == 1 && nudl_model::bread::is_bread_file(&source.first))
+            .then(|| objects.iter().find_map(|o| o.bread.as_ref().map(|l| Arc::clone(&l.origin))))
+            .flatten();
         let first_new;
         {
             let mut st = self.st.borrow_mut();
@@ -1060,9 +1070,11 @@ impl App {
                     st.plates.list = vec![p];
                 }
                 st.project = Some(source.name.clone());
+                st.bread = origin;
             } else if st.objects.is_empty() {
                 // Added to an empty plate: named as if opened.
                 st.project = Some(source.name.clone());
+                st.bread = origin;
             }
             first_new = st.objects.len();
             st.objects.extend(objects);
@@ -1175,7 +1187,10 @@ impl App {
                 }
                 _ => self.arrange_new(first_new),
             }
+        } else {
+            self.settle_bread();
         }
+        self.show_bread_origin(replace || first_new == 0);
         // Nothing prints on the active plate: no first preview to time.
         if self.active_key().is_none() && !self.st.borrow().arranging {
             self.st.borrow_mut().opened_at = None;
@@ -1202,6 +1217,14 @@ impl App {
     }
 
     /// Says where a file went (success) or why it could not (error).
+    /// Objects of a `.bread` file take where they stand now as where the
+    /// file has them (once their load has landed and been arranged).
+    pub(super) fn settle_bread(&self) {
+        for o in &mut self.st.borrow_mut().objects {
+            o.settle_bread();
+        }
+    }
+
     fn tell_saved(&self, saved: Result<String, String>) {
         match saved {
             Ok(text) => self.notify_lasting(Level::Success, &text),
@@ -1485,6 +1508,7 @@ impl App {
                 drop(st);
                 self.ui.set_busy(false);
                 self.notify(Level::Info, tr("Not arranged: the plate changed while arranging."));
+                self.settle_bread();
                 self.arrange_ended();
                 return;
             }
@@ -1497,6 +1521,11 @@ impl App {
             for (i, placement, world) in moved {
                 st.objects[*i].placement = *placement;
                 st.world[*i] = world.clone();
+            }
+            // What a load brought now stands where its file is taken to
+            // have it (`.bread`: later moves are edits to save).
+            for o in &mut st.objects {
+                o.settle_bread();
             }
             let last = placed.iter().take(count).filter_map(|p| if let OnPlate::Moved { plate, .. } = p { Some(*plate) } else { None }).max();
             while last.is_some_and(|l| st.plates.list.len() <= l) && st.plates.list.len() < MAX_PLATES {
@@ -4152,6 +4181,7 @@ impl App {
                 if !phone {
                     self.shot_export_all(&dir.join("plates.gcode.3mf"));
                     self.shot_save_plates(dir.join("plates.3mf"));
+                    self.shot_save_bread(&dir.join("plates.bread"));
                 }
             }
             6 => {
@@ -4159,6 +4189,15 @@ impl App {
                 // The save panel ("Bambu Studio compatible").
                 self.ui.invoke_ask_save();
                 save(if phone { "phone-save-project.png" } else { "save-project.png" });
+                // As .bread: a new file, or back into the one it came from.
+                let project = self.ui.global::<crate::ui::Project>();
+                let (was, from) = (project.get_as_bread(), project.get_from_bread());
+                project.set_as_bread(true);
+                save(if phone { "phone-save-project-bread.png" } else { "save-project-bread.png" });
+                project.set_from_bread(!phone);
+                save(if phone { "phone-save-project-bread-back.png" } else { "save-project-bread-back.png" });
+                project.set_as_bread(was);
+                project.set_from_bread(from);
                 self.ui.invoke_close_save();
                 // Export all's banner while it waits (its layout; the plates
                 // here are made up).
