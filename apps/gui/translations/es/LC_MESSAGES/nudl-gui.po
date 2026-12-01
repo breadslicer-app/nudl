@@ -1758,6 +1758,14 @@ msgid "{}: it has no part to slice."
 msgstr "{}: no tiene ninguna pieza para cortar."
 
 #: apps/gui/src/app.rs
+msgid "1 object fits on no plate: it is parked in front of the plates (in yellow)"
+msgstr "1 objeto no entra en ninguna placa: queda estacionado delante de las placas (en amarillo)"
+
+#: apps/gui/src/app.rs
+msgid "{} objects fit on no plate: they are parked in front of the plates (in yellow)"
+msgstr "{} objetos no entran en ninguna placa: quedan estacionados delante de las placas (en amarillo)"
+
+#: apps/gui/src/app.rs
 msgid "1 object did not fit on any plate: it stays where it was (in yellow)"
 msgstr "1 objeto no entró en ninguna placa: queda donde estaba (en amarillo)"
 

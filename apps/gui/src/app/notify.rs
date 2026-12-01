@@ -238,7 +238,7 @@ impl App {
                 self.notify(Level::Success, &fill(tr("Saved to {}"), &[&"C:\\Users\\me\\Desktop\\fan - Plate 1.gcode.3mf"]));
                 self.notify(Level::Error, &fill(tr("Could not send: {}"), &[&"the printer did not answer (192.168.1.10)"]));
                 for n in names.iter().skip(8) {
-                    self.gather("no-room", Level::Warning, super::no_room_titles(), n.clone());
+                    self.gather("no-room", Level::Warning, super::no_room_titles(false), n.clone());
                 }
                 let (one, many) = super::repaired_titles(Some("0.9.11"));
                 for n in &names {

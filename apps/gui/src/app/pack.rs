@@ -74,6 +74,12 @@ pub(super) fn parking(layout: &nudl_model::plates::PlateLayout, sizes: impl Iter
         .collect()
 }
 
+/// How many objects a pack placed on plates, of the `moved` (those it
+/// parked, `parked`, are moved too).
+fn packed_count(moved: usize, parked: usize) -> usize {
+    moved.saturating_sub(parked)
+}
+
 impl App {
     /// Packs every object not on a locked plate into as few plates as it
     /// takes (Shift+A).
@@ -290,7 +296,7 @@ impl App {
         let Some((plates, at_least, variants, footprints, search)) = report.filter(|_| !moved.is_empty()) else {
             // Nothing fits any plate: everything stays.
             self.ui.set_busy(false);
-            self.tell_no_room(left.iter().copied());
+            self.tell_no_room(left.iter().copied(), false);
             self.arrange_ended();
             return;
         };
@@ -326,7 +332,7 @@ impl App {
         }
         eprintln!(
             "[nudl-gui] pack {} object(s): {plates} plate(s) (at least {at_least}, {variants} variant(s); footprints {:.0} ms, search {:.0} ms), {} plate(s) in all, in {ms:.0} ms",
-            moved.len(),
+            packed_count(moved.len(), left.len()),
             footprints.as_secs_f64() * 1000.0,
             search.as_secs_f64() * 1000.0,
             self.st.borrow().plates.count(),
@@ -335,9 +341,10 @@ impl App {
             self.record_step(before);
         }
         let now = self.st.borrow().plates.count();
-        self.tell_no_room(left.iter().copied());
+        self.tell_no_room(left.iter().copied(), true);
         self.slide_from(starts, None);
-        self.ui.set_hint(fill(tr("Packed {} object(s) onto {} plate(s) (there were {})"), &[&moved.len(), &now, &before_plates]).into());
+        let packed = packed_count(moved.len(), left.len());
+        self.ui.set_hint(fill(tr("Packed {} object(s) onto {} plate(s) (there were {})"), &[&packed, &now, &before_plates]).into());
         self.clear_hint_later();
         self.frame_plates(true);
         self.plate_changed();
@@ -372,6 +379,13 @@ mod tests {
         assert_eq!(slots, vec![1, 2, 3]);
         // Nothing packed and nothing locked: one empty plate stays.
         assert_eq!(plates_after(&[false, false], 0).0, vec![None]);
+    }
+
+    /// "Packed N objects" counts what went on plates, not what was parked.
+    #[test]
+    fn parked_objects_are_not_counted_as_packed() {
+        assert_eq!(packed_count(14, 2), 12);
+        assert_eq!(packed_count(14, 0), 14);
     }
 
     /// What fits no plate is parked in front of the plates, never on one

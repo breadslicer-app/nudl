@@ -1195,15 +1195,16 @@ impl App {
     }
 
     /// Tells which objects an arrange found no room for (in place of what
-    /// the last one told), by name.
-    pub(super) fn tell_no_room(&self, which: impl Iterator<Item = usize>) {
+    /// the last one told), by name; `parked` when a pack put them in front
+    /// of the plates (an arrange leaves them where they were).
+    pub(super) fn tell_no_room(&self, which: impl Iterator<Item = usize>, parked: bool) {
         let names: Vec<String> = {
             let st = self.st.borrow();
             which.filter_map(|i| st.objects.get(i).map(|o| o.name.clone())).collect()
         };
         self.forget_notice("no-room");
         for name in names {
-            self.gather("no-room", Level::Warning, no_room_titles(), name);
+            self.gather("no-room", Level::Warning, no_room_titles(parked), name);
         }
     }
 
@@ -1490,7 +1491,7 @@ impl App {
         if let Some(before) = before {
             self.record_step(before);
         }
-        self.tell_no_room(placed.iter().take(count).enumerate().filter(|(_, p)| **p == OnPlate::NoRoom).map(|(i, _)| i));
+        self.tell_no_room(placed.iter().take(count).enumerate().filter(|(_, p)| **p == OnPlate::NoRoom).map(|(i, _)| i), false);
         let _ = no_room;
         let moved = self.slide_from(starts, None);
         if moved > 0 {
@@ -4412,12 +4413,20 @@ fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64
     }
 }
 
-/// The "did not fit" notice's titles (one object, several).
-fn no_room_titles() -> (&'static str, &'static str) {
-    (
-        tr("1 object did not fit on any plate: it stays where it was (in yellow)"),
-        tr("{} objects did not fit on any plate: they stay where they were (in yellow)"),
-    )
+/// The "did not fit" notice's titles (one object, several): left where
+/// they were (an arrange), or parked in front of the plates (a pack).
+fn no_room_titles(parked: bool) -> (&'static str, &'static str) {
+    if parked {
+        (
+            tr("1 object fits on no plate: it is parked in front of the plates (in yellow)"),
+            tr("{} objects fit on no plate: they are parked in front of the plates (in yellow)"),
+        )
+    } else {
+        (
+            tr("1 object did not fit on any plate: it stays where it was (in yellow)"),
+            tr("{} objects did not fit on any plate: they stay where they were (in yellow)"),
+        )
+    }
 }
 
 /// The "Repaired" notice's titles, one model and several (`{}`: how many),
