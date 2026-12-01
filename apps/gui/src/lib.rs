@@ -13,6 +13,7 @@ mod app;
 mod camera;
 mod catalog;
 mod fonts;
+mod guard;
 mod geometry;
 mod gizmo;
 mod i18n;

@@ -1338,8 +1338,12 @@ impl App {
         let params: Vec<ArrangeParams> = (0..MAX_PLATES).map(|p| self.plate_params(p)).collect();
         self.ui.set_busy(true);
         let t = Instant::now();
+        let run = generation.1;
         std::thread::spawn(move || {
             use rayon::prelude::*;
+            let mut answer = crate::guard::Answer::new(move || {
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.arrange_failed(run)));
+            });
             let mut objects = objects;
             // Bambu's align_to_y_axis on a bed slinger (the A1 is "i3").
             let turned: Vec<bool> =
@@ -1370,6 +1374,7 @@ impl App {
                     Some((i, o.placement, Arc::new(o.world_mesh())))
                 })
                 .collect();
+            answer.disarm();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| app.arrange_all_done(generation, count, &placed, &moved, &starts, scope, moving, t));
             });

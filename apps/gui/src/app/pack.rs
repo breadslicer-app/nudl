@@ -99,8 +99,14 @@ impl App {
         let total = nudl_model::variant_count(movable.len(), settings.turns);
         self.show_pack_progress(done.clone(), total, generation.1);
         let t = Instant::now();
+        let run = generation.1;
         std::thread::spawn(move || {
             use rayon::prelude::*;
+            // A panic here must still end the pack (else `arranging` stays set
+            // and undo, arrange and pack wait forever).
+            let mut answer = crate::guard::Answer::new(move || {
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.arrange_failed(run)));
+            });
             let meshes: Vec<&sc_mesh_core::IndexedMesh> = worlds.iter().map(|w| &w.mesh).collect();
             let out = nudl_model::pack(&meshes, &settings, &AtomicBool::new(false), &done);
             let (kept, slots) = plates_after(&locked, out.as_ref().map_or(0, |o| o.plates));
@@ -128,10 +134,29 @@ impl App {
             let left: Vec<usize> = out.as_ref().map_or_else(Vec::new, |o| movable.iter().zip(&o.placed).filter(|(_, p)| p.is_none()).map(|(&i, _)| i).collect());
             let report = out.map(|o| (o.plates, o.at_least, o.variants, o.footprints, o.search));
             let ms = t.elapsed().as_secs_f64() * 1000.0;
+            answer.disarm();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| app.repack_done(generation, kept, &moved, &starts, &left, before_plates, report, ms));
             });
         });
+    }
+
+    /// An arrange's or a pack's thread stopped before it answered (a
+    /// panic): nothing moved, and arranging, undo and pack work again.
+    pub(super) fn arrange_failed(self: &Rc<Self>, run: u64) {
+        if self.st.borrow().arrange_run != run {
+            return;
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            st.arranging = false;
+            st.pending = None;
+        }
+        self.pack_timer.stop();
+        self.ui.set_hint(slint::SharedString::new());
+        self.ui.set_busy(false);
+        self.notify(Level::Error, tr("Arranging stopped unexpectedly: nothing was moved."));
+        self.arrange_ended();
     }
 
     /// While a pack runs: after 300 ms, how far it is.

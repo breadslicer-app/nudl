@@ -1478,12 +1478,20 @@ msgid "Could not send: {}"
 msgstr "No se pudo enviar: {}"
 
 #: apps/gui/src/app/open.rs
+msgid "{}: nudl could not read it ({})"
+msgstr "{}: nudl no pudo leerlo ({})"
+
+#: apps/gui/src/app/open.rs
 msgid "{} models"
 msgstr "{} modelos"
 
 #: apps/gui/src/app/open.rs
 msgid "Opening {} files…"
 msgstr "Abriendo {} archivos…"
+
+#: apps/gui/src/app/open.rs
+msgid "Opening stopped unexpectedly."
+msgstr "La apertura se detuvo inesperadamente."
 
 #: apps/gui/src/app/open.rs
 msgid "Could not open 1 file"
@@ -1504,6 +1512,10 @@ msgstr "{} archivos laminados quedaron fuera: un archivo laminado se abre solo"
 #: apps/gui/src/app/pack.rs
 msgid "Every object is on a locked plate: nothing to pack."
 msgstr "Todos los objetos están en placas bloqueadas: no hay nada que acomodar."
+
+#: apps/gui/src/app/pack.rs
+msgid "Arranging stopped unexpectedly: nothing was moved."
+msgstr "El acomodo se detuvo inesperadamente: no se movió nada."
 
 #: apps/gui/src/app/pack.rs
 msgid "Packing into fewest plates… {}%"

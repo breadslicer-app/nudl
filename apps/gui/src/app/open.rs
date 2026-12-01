@@ -120,6 +120,12 @@ impl Batch {
     }
 }
 
+/// `open` for `path`, a panic in it (a mesh the loader trips on) becoming
+/// that file's error.
+fn open_guarded(path: &Path, open: impl FnOnce() -> Result<Opened, String>) -> Result<Opened, String> {
+    crate::guard::catch(open).unwrap_or_else(|e| Err(fill(tr("{}: nudl could not read it ({})"), &[&file_name(path), &e])))
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -184,9 +190,16 @@ impl App {
         }
         std::thread::spawn(move || {
             use rayon::prelude::*;
-            let opened: Vec<Result<Opened, String>> = models.par_iter().map(|p| open_file(p, &layout, center)).collect();
+            // Whatever happens here, the batch lands (else it would hold every
+            // later one in the queue).
+            let mut answer = crate::guard::Answer::new(move || {
+                let failed = Batch { errors: vec![tr("Opening stopped unexpectedly.").to_owned()], ..Batch::default() };
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.load_done(id, failed, 0.0)));
+            });
+            let opened: Vec<Result<Opened, String>> = models.par_iter().map(|p| open_guarded(p, || open_file(p, &layout, center))).collect();
             let batch = Batch::gather(&models, opened);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
+            answer.disarm();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| app.load_done(id, batch, ms));
             });
@@ -319,6 +332,27 @@ mod tests {
         let b = Batch::gather(&with_missing, opened);
         assert_eq!(b.model.expect("model").1.objects.len(), 1);
         assert_eq!(b.errors.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose loader panics is that file's error; the others land.
+    #[test]
+    fn a_panicking_loader_is_one_files_error() {
+        let layout = nudl_model::plates::PlateLayout::new([0.0, 0.0], [256.0, 256.0]);
+        let dir = std::env::temp_dir().join(format!("nudl-open-panic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.stl");
+        cube_stl(&good, 10.0);
+        let bad = dir.join("bad.stl");
+        let paths = vec![good.clone(), bad.clone()];
+        let opened: Vec<Result<Opened, String>> = paths
+            .iter()
+            .map(|p| open_guarded(p, || if p == &bad { panic!("index out of bounds") } else { open_file(p, &layout, [128.0, 128.0]) }))
+            .collect();
+        let batch = Batch::gather(&paths, opened);
+        assert_eq!(batch.model.expect("the good one").1.objects.len(), 1);
+        assert_eq!(batch.errors.len(), 1);
+        assert!(batch.errors[0].contains("bad.stl") && batch.errors[0].contains("index out of bounds"), "{:?}", batch.errors);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
