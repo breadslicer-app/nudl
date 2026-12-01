@@ -318,8 +318,10 @@ export global Download {
 export component PackProgress inherits Rectangle {
     in property <string> text;
     in property <bool> phone;
+    // Narrower than its text (a phone): the text is cut with an ellipsis, Cancel stays.
+    in property <length> widest: 100000px;
     callback cancel();
-    width: row.preferred-width;
+    width: Math.min(row.preferred-width, root.widest);
     height: root.phone ? 44px : 32px;
     background: Theme.chrome;
     border-width: 1px;
@@ -334,6 +336,8 @@ export component PackProgress inherits Rectangle {
             font-size: root.phone ? Theme.font : Theme.font-sm;
             color: Theme.text;
             vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
         }
         LinkText {
             y: (root.height - self.height) / 2;
