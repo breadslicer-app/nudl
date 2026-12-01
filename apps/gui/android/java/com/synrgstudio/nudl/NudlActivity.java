@@ -156,8 +156,11 @@ public class NudlActivity extends NativeActivity {
             return;
         }
         String action = intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null && "nudl".equals(intent.getData().getScheme())) {
+        String scheme = intent.getData() == null ? null : intent.getData().getScheme();
+        if (Intent.ACTION_VIEW.equals(action) && "nudl".equals(scheme)) {
             writePairTicket(intent.getData().toString());
+        } else if (Intent.ACTION_VIEW.equals(action) && ("bambustudio".equalsIgnoreCase(scheme) || "bambustudioopen".equalsIgnoreCase(scheme))) {
+            writeWhole("makerworld-link", intent.getData().toString());
         } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             copyToInbox(java.util.Collections.singletonList(intent.getData()));
         } else if (Intent.ACTION_SEND.equals(action)) {
@@ -185,6 +188,21 @@ public class NudlActivity extends NativeActivity {
         }
         if (!part.renameTo(new File(getFilesDir(), "pair-ticket"))) {
             Log.e(TAG, "cannot move the pairing link");
+        }
+    }
+
+    /** A MakerWorld link (bambustudio://open?file=...) for the Rust side: files/<name>, written whole. */
+    private void writeWhole(String name, String text) {
+        File part = new File(getFilesDir(), "." + name);
+        try (OutputStream out = new FileOutputStream(part)) {
+            out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "cannot keep the link", e);
+            part.delete();
+            return;
+        }
+        if (!part.renameTo(new File(getFilesDir(), name))) {
+            Log.e(TAG, "cannot move the link");
         }
     }
 

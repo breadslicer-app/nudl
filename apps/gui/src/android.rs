@@ -9,7 +9,8 @@
 //! provider over `files/share`). The PC's pairing QR, scanned with the
 //! system camera, opens the app with a `nudl://pair` link: Java writes it to
 //! `files/pair-ticket`, polled here like the inbox (`remote.rs` pairs). Try
-//! it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. "Leer QR" (`scan.rs`) is the app's own
+//! it with `adb shell am start -a android.intent.action.VIEW -d '<ticket>'`. A MakerWorld link
+//! (`bambustudio://open?file=…`) comes the same way through `files/makerworld-link` (`app/link.rs`). "Leer QR" (`scan.rs`) is the app's own
 //! camera view: `QrScanner.java` (Camera2) calls back into this library
 //! through native methods registered at start ([`register_scanner`]). `adb` can drop a model into the inbox of a
 //! debug build too: `adb push m.stl /data/local/tmp/ && adb shell run-as
@@ -89,6 +90,7 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
     // plate. A pairing link from the PC's QR code: the Impresoras tab pairs.
     let inbox = files.join("inbox");
     let ticket = files.join("pair-ticket");
+    let makerworld = files.join("makerworld-link");
     let weak = Rc::downgrade(&nudl);
     let poll = slint::Timer::default();
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
@@ -102,6 +104,12 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
         if let Ok(text) = std::fs::read_to_string(&ticket) {
             let _ = std::fs::remove_file(&ticket);
             crate::remote::ticket_arrived(&text);
+        }
+        // A MakerWorld link: downloaded and opened in place of the plate
+        // (an untrusted site is not asked on the phone: not opened).
+        if let Ok(text) = std::fs::read_to_string(&makerworld) {
+            let _ = std::fs::remove_file(&makerworld);
+            nudl.open_link(text.trim(), None);
         }
         // In front or not: the printer's camera streams only while seen.
         if let Ok(front) = with_activity(|env, activity| {

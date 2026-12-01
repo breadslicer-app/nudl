@@ -42,6 +42,15 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nudl" android:host="pair" />
             </intent-filter>
+            <!-- MakerWorld's "Open in Bambu Studio" (bambustudio://open?file=..., bambustudioopen://...): Java writes it to
+                 files/makerworld-link, the app downloads and opens it (`apps/gui/src/app/link.rs`). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bambustudio" />
+                <data android:scheme="bambustudioopen" />
+            </intent-filter>
             <!-- "Abrir con" and "Compartir" for STL, OBJ and 3MF, and Bambu Studio presets to import (.json; .bbscfg,
                  .bbsflmt and .zip are zips; file managers often say octet-stream). -->
             <intent-filter>
