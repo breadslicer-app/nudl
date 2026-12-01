@@ -35,6 +35,45 @@ pub(crate) enum Fail {
     Disk(String),
     /// Cancel was pressed.
     Cancelled,
+    /// A redirect led to a host that is not trusted (nor the one the user
+    /// accepted).
+    Redirected(String),
+    /// A redirect went from https to plain http.
+    Downgraded,
+    /// More than [`MAX_HOPS`] redirects.
+    TooManyRedirects,
+}
+
+/// The most redirects a download follows.
+pub(crate) const MAX_HOPS: usize = 5;
+
+/// Where a redirect from `current` to `location` leads, if it may be
+/// followed: an http(s) URL, never from https down to http, on a trusted
+/// host or the one the user accepted (`accepted`, the link's own host).
+///
+/// # Errors
+///
+/// [`Fail::Redirected`] (with the host, or the location when it has none)
+/// or [`Fail::Downgraded`].
+pub(crate) fn next_hop(current: &str, location: &str, accepted: &str) -> Result<String, Fail> {
+    // A backslash is a slash to browsers (`\\evil\x` = `//evil/x`): none taken.
+    if location.contains('\\') {
+        return Err(Fail::Redirected(location.to_owned()));
+    }
+    let next = super::resolve(current, location.trim()).ok_or_else(|| Fail::Redirected(location.to_owned()))?;
+    let lower = next.to_ascii_lowercase();
+    let web = lower.starts_with("http://") || lower.starts_with("https://");
+    let Some(host) = host(&next).filter(|_| web) else {
+        return Err(Fail::Redirected(location.to_owned()));
+    };
+    if current.to_ascii_lowercase().starts_with("https://") && lower.starts_with("http://") {
+        return Err(Fail::Downgraded);
+    }
+    if super::is_trusted(&next) || host == accepted {
+        Ok(next)
+    } else {
+        Err(Fail::Redirected(host))
+    }
 }
 
 /// Timeouts: connecting and the answer's first byte, then the whole body
@@ -50,18 +89,36 @@ const BODY: Duration = Duration::from_secs(30 * 60);
 ///
 /// See [`Fail`].
 pub(crate) fn fetch(link: &Link, dir: &Path, progress: &Progress) -> Result<PathBuf, Fail> {
-    let host = host(&link.url).unwrap_or_default();
+    let accepted = host(&link.url).unwrap_or_default();
+    // Redirects by hand: each one is checked as the link was (`next_hop`).
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT))
         .timeout_recv_response(Some(ANSWER))
         .timeout_recv_body(Some(BODY))
+        .max_redirects(0)
         .build()
         .new_agent();
-    let mut answer = match agent.get(&link.url).header("User-Agent", format!("nudl/{}", env!("CARGO_PKG_VERSION"))).call() {
-        Ok(a) => a,
-        Err(ureq::Error::StatusCode(code)) => return Err(Fail::Status(code)),
-        Err(e) => return Err(Fail::Network(host, plain(&e))),
+    let mut url = link.url.clone();
+    let mut hops = 0;
+    let mut answer = loop {
+        let host = host(&url).unwrap_or_default();
+        let answer = match agent.get(&url).header("User-Agent", format!("nudl/{}", env!("CARGO_PKG_VERSION"))).call() {
+            Ok(a) => a,
+            Err(ureq::Error::StatusCode(code)) => return Err(Fail::Status(code)),
+            Err(e) => return Err(Fail::Network(host, plain(&e))),
+        };
+        if !answer.status().is_redirection() {
+            break answer;
+        }
+        if hops == MAX_HOPS {
+            return Err(Fail::TooManyRedirects);
+        }
+        hops += 1;
+        let location = answer.headers().get("location").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        let Some(location) = location else { return Err(Fail::Status(answer.status().as_u16())) };
+        url = next_hop(&url, &location, &accepted)?;
     };
+    let host = accepted;
     let disposition = answer.headers().get("content-disposition").and_then(|v| v.to_str().ok()).map(str::to_owned);
     let total = answer
         .headers()
@@ -160,19 +217,67 @@ mod tests {
 
     /// Serves one request with `answer` (head, body), on 127.0.0.1.
     fn serve(head: String, body: Vec<u8>) -> String {
+        serve_all(vec![(head, body)])
+    }
+
+    /// Serves one request per answer, in turn (a connection each).
+    fn serve_all(answers: Vec<(String, Vec<u8>)>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                line.clear();
+            for (head, body) in answers {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
             }
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&body);
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    fn moved(to: &str) -> (String, Vec<u8>) {
+        (format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new())
+    }
+
+    #[test]
+    fn redirects_are_checked_hop_by_hop() {
+        // On the accepted host: followed.
+        let body = b"PK\x03\x04 moved".to_vec();
+        let base = serve_all(vec![moved("/second"), moved("third.3mf"), (ok(&body, ""), body.clone())]);
+        let dir = tmp("hops");
+        let path = fetch(&link(format!("{base}/first.3mf"), None), &dir, &Progress::default()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        // Elsewhere, not trusted: stopped before asking it anything.
+        let base = serve_all(vec![moved("http://evil.example/x.3mf")]);
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::Redirected("evil.example".into())));
+        let base = serve_all(vec![moved("file:///C:/Windows/win.ini")]);
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::Redirected("file:///C:/Windows/win.ini".into())));
+        // A loop: at most MAX_HOPS.
+        let base = serve_all((0..=MAX_HOPS).map(|_| moved("/again")).collect());
+        assert_eq!(fetch(&link(format!("{base}/a.3mf"), None), &dir, &Progress::default()), Err(Fail::TooManyRedirects));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hops_that_may_be_followed() {
+        let mw = "makerworld.com";
+        assert_eq!(next_hop("https://makerworld.com/a", "https://public-cdn.bblmw.com/b.3mf", mw).as_deref(), Ok("https://public-cdn.bblmw.com/b.3mf"));
+        assert_eq!(next_hop("https://makerworld.com/a", "/b.3mf", mw).as_deref(), Ok("https://makerworld.com/b.3mf"));
+        assert_eq!(next_hop("https://makerworld.com/a", "https://bucket.s3.amazonaws.com/b", mw).as_deref(), Ok("https://bucket.s3.amazonaws.com/b"));
+        // Never down to http, even on a trusted host.
+        assert_eq!(next_hop("https://makerworld.com/a", "http://makerworld.com/b.3mf", mw), Err(Fail::Downgraded));
+        assert_eq!(next_hop("https://makerworld.com/a", "//makerworld.com/b", mw).as_deref(), Ok("https://makerworld.com/b"));
+        // Untrusted hosts, other schemes.
+        assert_eq!(next_hop("https://makerworld.com/a", "https://makerworld.evil.example/b", mw), Err(Fail::Redirected("makerworld.evil.example".into())));
+        assert_eq!(next_hop("https://makerworld.com/a", "ftp://makerworld.com/b", mw), Err(Fail::Redirected("ftp://makerworld.com/b".into())));
+        assert_eq!(next_hop("https://makerworld.com/a", "\\\\evil\\share\\b.3mf", mw), Err(Fail::Redirected("\\\\evil\\share\\b.3mf".into())));
+        // An untrusted host the user accepted keeps to itself.
+        assert_eq!(next_hop("http://127.0.0.1:9/a", "/b", "127.0.0.1").as_deref(), Ok("http://127.0.0.1:9/b"));
+        assert_eq!(next_hop("http://127.0.0.1:9/a", "http://localhost:9/b", "127.0.0.1"), Err(Fail::Redirected("localhost".into())));
     }
 
     fn ok(body: &[u8], extra: &str) -> String {

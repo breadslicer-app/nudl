@@ -13,7 +13,8 @@
 //!   for the clouds; nudl tests whole domain names against the URL's host, so
 //!   `https://evil.example/?x=amazonaws.com`, `https://makerworld@evil.example/`,
 //!   `makerworld.evil.example` and `makerworldfree.com` are not trusted. Any
-//!   bucket on `amazonaws.com` / `aliyuncs.com` is, as in Bambu.
+//!   bucket on `amazonaws.com` / `aliyuncs.com` is, as in Bambu. Each
+//!   redirect is checked again, never down to http (`fetch::next_hop`).
 //! - The download URL may carry `&name=<file name>` (what Bambu saves it as);
 //!   else the server's `Content-Disposition`, else the URL's last path part.
 //!
@@ -192,6 +193,36 @@ pub(crate) fn sanitize_download_url(url: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A redirect's `Location` against the URL it came from (RFC 3986's forms
+/// a server sends: absolute, `//host/…`, `/path`, `?query`, a relative
+/// path); `None` when `base` is not absolute.
+pub(crate) fn resolve(base: &str, location: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    let has_scheme = location
+        .split_once(':')
+        .is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    if has_scheme {
+        return Some(location.to_owned());
+    }
+    if let Some(net) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{net}"));
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let origin = format!("{scheme}://{}", &rest[..authority_end]);
+    let path_and_more = &rest[authority_end..];
+    let path = path_and_more.split(['?', '#']).next().unwrap_or("");
+    Some(if location.starts_with('/') {
+        format!("{origin}{location}")
+    } else if location.starts_with('?') {
+        format!("{origin}{path}{location}")
+    } else if location.is_empty() || location.starts_with('#') {
+        base.to_owned()
+    } else {
+        let dir = path.rfind('/').map_or("/", |at| &path[..=at]);
+        format!("{origin}{dir}{location}")
+    })
 }
 
 /// A URL's host, lower case, without user info or port.
@@ -436,6 +467,20 @@ mod tests {
         assert!(!looks_like("a.3mf", b"<!DOCTYPE html><html>"));
         assert!(!looks_like("a.stl", b"  <html><body>Forbidden"));
         assert!(looks_like("a.stl", b"solid cube"));
+    }
+
+    #[test]
+    fn redirect_locations() {
+        let base = "https://a.com/d/e/f.3mf?x=1#t";
+        assert_eq!(resolve(base, "https://b.com/z").as_deref(), Some("https://b.com/z"));
+        assert_eq!(resolve(base, "//c.com/z").as_deref(), Some("https://c.com/z"));
+        assert_eq!(resolve(base, "/z?y=2").as_deref(), Some("https://a.com/z?y=2"));
+        assert_eq!(resolve(base, "?y=2").as_deref(), Some("https://a.com/d/e/f.3mf?y=2"));
+        assert_eq!(resolve(base, "g.3mf").as_deref(), Some("https://a.com/d/e/g.3mf"));
+        assert_eq!(resolve("https://a.com", "g.3mf").as_deref(), Some("https://a.com/g.3mf"));
+        assert_eq!(resolve(base, "file:///C:/x").as_deref(), Some("file:///C:/x"));
+        assert_eq!(resolve(base, "a.3mf?k=1:2").as_deref(), Some("https://a.com/d/e/a.3mf?k=1:2"));
+        assert_eq!(resolve("no-scheme", "x"), None);
     }
 
     #[test]

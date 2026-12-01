@@ -193,5 +193,8 @@ fn failure(fail: &Fail) -> (String, Vec<String>) {
         Fail::NotModel => (tr("Could not download the model: what came is not a model.").to_owned(), again()),
         Fail::Disk(why) => (fill(tr("Could not save the downloaded model: {}"), &[why]), Vec::new()),
         Fail::Cancelled => (String::new(), Vec::new()),
+        Fail::Redirected(to) => (fill(tr("Not downloaded: the site sent it on to {}, a site nudl does not trust."), &[to]), again()),
+        Fail::Downgraded => (tr("Not downloaded: the site sent it on to an unencrypted (http) address.").to_owned(), again()),
+        Fail::TooManyRedirects => (tr("Could not download the model: the site sent it on too many times.").to_owned(), again()),
     }
 }
