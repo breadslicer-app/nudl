@@ -20,8 +20,8 @@ use zip::ZipArchive;
 /// The most a settings, text or thumbnail entry is read to
 /// (`model_settings.config`, `project_settings.config`, `slice_info.config`,
 /// a preset `.json`, a plate `.png`): real ones are kilobytes to a few
-/// megabytes.
-pub const MAX_TEXT: u64 = 64 << 20;
+/// megabytes (Bambu's `project_settings.config` ~100-300 KB).
+pub const MAX_TEXT: u64 = 16 << 20;
 
 /// The most a model part (`3D/3dmodel.model`, `3D/Objects/*.model`) or a
 /// plate's G-code is read to: the mesh reader's (`sc-3mf`) limit per part.
@@ -97,8 +97,25 @@ pub fn read(mut entry: impl Read, name: &str, declared: u64, max: u64, budget: &
     if declared > cap {
         return Err(Error::TooBig(name.to_owned(), cap));
     }
-    let mut out = Vec::new();
-    (&mut entry).take(cap.saturating_add(1)).read_to_end(&mut out).map_err(|e| Error::Io(name.to_owned(), e))?;
+    // Grown by doubling, but never past the limit (`read_to_end` would
+    // double the buffer past the limit to see the one byte more).
+    let limit = usize::try_from(cap.saturating_add(1)).unwrap_or(usize::MAX);
+    let mut out: Vec<u8> = Vec::new();
+    let mut piece = vec![0u8; 64 << 10];
+    let mut reader = (&mut entry).take(cap.saturating_add(1));
+    loop {
+        let n = match reader.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::Io(name.to_owned(), e)),
+        };
+        if out.len() + n > out.capacity() {
+            let want = out.capacity().saturating_mul(2).max(64 << 10).min(limit).max(out.len() + n);
+            out.reserve_exact(want - out.len());
+        }
+        out.extend_from_slice(&piece[..n]);
+    }
     if out.len() as u64 > cap {
         return Err(Error::TooBig(name.to_owned(), cap));
     }
@@ -193,6 +210,18 @@ mod tests {
         let mut zip = open(raw);
         let got = bytes(&mut zip, "Metadata/project_settings.config", 1 << 20, &mut Budget::default());
         assert!(matches!(got, Err(Error::TooBig(_, limit)) if limit == 1 << 20), "{got:?}");
+    }
+
+    #[test]
+    fn the_buffer_never_grows_past_the_limit() {
+        // An entry exactly at the limit: read whole, its buffer no bigger
+        // than the limit and the one byte past it.
+        let max = (1 << 20) + 12_345;
+        let body = vec![3u8; usize::try_from(max).unwrap()];
+        let mut zip = open(zip_bytes(&[("a", &body)]));
+        let got = bytes(&mut zip, "a", max, &mut Budget::default()).unwrap();
+        assert_eq!(got.len() as u64, max);
+        assert!(got.capacity() as u64 <= max + 1, "{}", got.capacity());
     }
 
     #[test]

@@ -99,7 +99,7 @@ pub fn inspect_each(
     };
     let mut issues = Vec::new();
     // Everything but the plates' G-code, read within nudl-zip's limits (an
-    // entry can inflate far past the size it declares: 64 MiB for settings
+    // entry can inflate far past the size it declares: 16 MiB for settings
     // and thumbnails, 2 GiB for a model part, 4 GiB in all); the G-code is
     // read in turn below, one plate at a time within its own limit.
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();

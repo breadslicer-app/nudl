@@ -455,7 +455,7 @@ mod tests {
     fn a_lying_package_is_read_within_limits() {
         let bytes = lying_package();
         assert!(bytes.len() < 1 << 20);
-        // 80 MB is past the 64 MiB text limit: no names, nothing read past it.
+        // 80 MB is past the 16 MiB text limit: no names, nothing read past it.
         assert!(plate_names(&bytes).is_empty());
         assert_eq!(plate_gcode(&bytes, 1).as_deref(), Some("; CHANGE_LAYER\nG1 X1 Y1\n"));
         assert_eq!(plate_gcode(&bytes, 2), None);
