@@ -12,9 +12,15 @@
 //! When Caliper is installed and turned on ([`crate::use_caliper`]), it gets
 //! the mesh first, as in Breadslicer; its mesh is kept only if it slices,
 //! else nudl's own repair runs ([`crate::caliper`]).
+//!
+//! A mesh with no error Bambu sees ([`has_visible_errors`]) but that nudl's
+//! slicer still refuses (solids touching along edges it cannot separate on
+//! its own) is only prepared: nudl's quick repair, no Caliper, and nothing
+//! told ([`Repaired::quiet`]). Bambu Studio reports such files as sound.
 
 use sc_mesh_core::IndexedMesh;
 use sc_mesh_core::indexed_mesh::repair::repaired_copy;
+use sc_mesh_core::indexed_mesh::validated::MeshEdgeManifoldError;
 use sc_mesh_core::indexed_mesh::{MeshFix, RepairPasses};
 
 /// What the repair changed in an object's mesh (Bambu's
@@ -40,6 +46,9 @@ pub struct Repaired {
     /// reordered): what was keyed by face (painted supports,
     /// triangle-range filaments) no longer fits.
     pub rebuilt: bool,
+    /// The mesh had no error Bambu sees: it was only readied for nudl's
+    /// slicer, and the user is not told.
+    pub quiet: bool,
 }
 
 impl Repaired {
@@ -80,6 +89,7 @@ impl Repaired {
         self.vertices_welded += other.vertices_welded;
         self.edges_split += other.edges_split;
         self.rebuilt |= other.rebuilt;
+        self.quiet &= other.quiet;
         if self.caliper.is_none() {
             self.caliper.clone_from(&other.caliper);
         }
@@ -125,6 +135,10 @@ pub fn repair_for_slicing(mesh: &mut IndexedMesh) -> Option<Repaired> {
     if mesh.faces().is_empty() || mesh.is_sliceable() {
         return None;
     }
+    if !has_visible_errors(mesh) {
+        // Sound to Bambu: readied for the slicer, quickly and quietly.
+        return repair_here(mesh).map(|r| Repaired { quiet: true, ..r });
+    }
     #[cfg(not(target_os = "android"))]
     if let Some(caliper) = crate::caliper::lookup()
         && let Some(r) = repair_with_caliper(mesh, &caliper)
@@ -132,6 +146,26 @@ pub fn repair_for_slicing(mesh: &mut IndexedMesh) -> Option<Repaired> {
         return Some(r);
     }
     repair_here(mesh)
+}
+
+/// Whether `mesh`, as the file has it, has what Bambu Studio (admesh)
+/// counts as errors: a vertex out of range or not a number, a degenerate
+/// face, an open edge, a face winding against its neighbour, or an edge of
+/// an odd number of faces (a face stored twice). An edge where 4, 6, ...
+/// faces meet (solids touching along it, as models exported in parts often
+/// have) is none: Bambu slices such a mesh as it is and reports 0 errors.
+#[must_use]
+pub fn has_visible_errors(mesh: &IndexedMesh) -> bool {
+    if mesh.validate_vertices().is_err() {
+        return true;
+    }
+    let Ok(faces) = mesh.validated_faces() else { return true };
+    match faces.validate_edge_manifold() {
+        Ok(()) => false,
+        Err(errors) => errors
+            .iter()
+            .any(|e| !matches!(e, MeshEdgeManifoldError::NonManifoldEdge { face_indices, .. } if face_indices.len() % 2 == 0)),
+    }
 }
 
 /// Hands `mesh` to `caliper` and keeps its mesh only if it slices; `None`

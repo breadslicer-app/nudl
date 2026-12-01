@@ -502,7 +502,10 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
             let source = graph.mesh_at_leaf(leaf).map_err(|e| err(&e))?;
             let mut mesh = sc_scene::bake::bake_mesh_to_world(source, &world).map_err(|e| err(&e))?;
             if let Some(r) = crate::repair_for_slicing(&mut mesh) {
-                repaired.get_or_insert_with(crate::Repaired::default).add(&r);
+                match &mut repaired {
+                    Some(all) => all.add(&r),
+                    none => *none = Some(r),
+                }
             }
             if kind == VolumeKind::Part {
                 parts.push(mesh);
@@ -582,7 +585,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
 /// (English).
 #[must_use]
 pub fn repair_notes(objects: &[Object]) -> Vec<String> {
-    objects.iter().filter_map(|o| o.repaired.as_ref().map(|r| crate::repair_note(&o.name, r))).collect()
+    objects.iter().filter_map(|o| o.repaired.as_ref().filter(|r| !r.quiet).map(|r| crate::repair_note(&o.name, r))).collect()
 }
 
 /// Moves `objects` together so their footprint is centred on `center`.

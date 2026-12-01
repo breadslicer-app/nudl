@@ -49,7 +49,7 @@ pub use pack::{PackOutcome, PackSettings, Packed, pack, variant_count};
 pub use project::{
     ProjectMeta, SaveError, project_scene, save_project, save_project_meta, save_project_plates, write_project, write_project_meta, write_project_plates,
 };
-pub use repair::{Repaired, repair_for_slicing, repair_note};
+pub use repair::{Repaired, has_visible_errors, repair_for_slicing, repair_note};
 
 /// Lets the repair on opening hand broken meshes to Caliper when it is
 /// installed (see [`caliper`]); off by default. Android has no Caliper.
@@ -260,7 +260,10 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     let mut repaired: Vec<Option<Repaired>> = vec![None; groups.len()];
     let mut repair = |object: usize, m: &mut IndexedMesh| {
         if let Some(r) = repair_for_slicing(m) {
-            repaired[object].get_or_insert_with(Repaired::default).add(&r);
+            match &mut repaired[object] {
+                Some(all) => all.add(&r),
+                none => *none = Some(r),
+            }
         }
     };
     for (&leaf, &object) in leaves.iter().zip(&object_of_leaf) {
@@ -332,7 +335,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     if repaired.iter().flatten().any(|r| r.rebuilt) {
         paint = PaintData::default();
     }
-    let notes = names.iter().zip(&repaired).filter_map(|(n, r)| r.as_ref().map(|r| repair_note(n, r))).collect();
+    let notes = names.iter().zip(&repaired).filter_map(|(n, r)| r.as_ref().filter(|r| !r.quiet).map(|r| repair_note(n, r))).collect();
     let ears = if is_project_file(path) { brim_ear_objects(path) } else { Vec::new() };
     let object_only = settings.as_ref().map_or_else(Vec::new, |all| {
         volumes::object_only_settings(

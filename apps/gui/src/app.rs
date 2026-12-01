@@ -1106,7 +1106,7 @@ impl App {
         // Meshes with errors were repaired as they loaded, as Bambu does.
         let repaired: Vec<String> = self.st.borrow().objects[first_new..]
             .iter()
-            .filter_map(|o| o.repaired.as_ref().map(|r| repair_text(&o.name, r)))
+            .filter_map(|o| o.repaired.as_ref().filter(|r| !r.quiet).map(|r| repair_text(&o.name, r)))
             .collect();
         if !repaired.is_empty() {
             let mut note = if source.project_file || !notes.is_empty() { self.st.borrow().note.clone() } else { String::new() };

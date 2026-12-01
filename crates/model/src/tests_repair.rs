@@ -168,3 +168,28 @@ fn a_repair_note_says_what_changed() {
     assert_eq!(repair_note("cube", &r), "cube: the mesh had errors, repaired on opening: 1 face flipped, 2 holes filled (3 faces added)");
     assert_eq!(r.errors(), 3);
 }
+
+/// A mesh Bambu sees no error in, but nudl's slicer refuses as it is (edges
+/// where 4 faces meet that do not part into 2 solids), is readied quietly:
+/// no note, no Caliper. Each real defect is one Bambu sees.
+#[test]
+fn a_mesh_sound_to_bambu_is_readied_quietly() {
+    // Face 3 lies there twice more, both ways round: its edges have 4 faces.
+    let mut f = cube_faces();
+    let extra = f[3];
+    f.push(extra);
+    f.push([extra[0], extra[2], extra[1]]);
+    let mut mesh = indexed(&f);
+    assert!(!has_visible_errors(&mesh));
+    assert!(!mesh.is_sliceable(), "the slicer refuses it as it is");
+    let r = repair_for_slicing(&mut mesh).expect("readied");
+    assert!(r.quiet, "{r:?}");
+    assert!(mesh.is_sliceable());
+    let mut object = Object::new("fin".into(), indexed(&cube_faces()), [128.0, 128.0]);
+    object.repaired = Some(r);
+    assert!(repair_notes(&[object]).is_empty());
+    for d in [Defect::Flipped, Defect::Missing, Defect::Degenerate, Defect::Duplicate] {
+        assert!(has_visible_errors(&indexed(&faces(d))), "{d:?}");
+    }
+    assert!(!has_visible_errors(&indexed(&faces(Defect::None))));
+}
