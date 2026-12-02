@@ -923,7 +923,8 @@ pub struct PrintConfig {
     pub wipe_speed: f64,
     pub fuzzy_skin: FuzzySkinConfig,
     pub ironing: IroningConfig,
-    /// Bambu's `adaptive_layer_height` (it picks the hybrid tree support).
+    /// Bambu's `adaptive_layer_height` (it picks the hybrid tree support; the
+    /// engine sets it for an object whose layer ranges change its heights).
     pub adaptive_layer_height: bool,
     /// Layer heights follow the slope of the surface: nudl's reading of
     /// `adaptive_layer_height` on Bambu Lab's printers, whose processes never

@@ -127,6 +127,33 @@ fn profile_from_ranges(max_z: f64, cfg: &PrintConfig, ranges: &[LayerHeightRange
     profile
 }
 
+/// Whether the layer ranges leave the object's layers as without them
+/// (Bambu's `check_object_layers_fixed` over [`profile_from_ranges`]): the
+/// first layer, then `layer_height` all the way. When not, Bambu takes the
+/// object as one of variable layer heights (`has_variable_layer_heights`).
+pub(crate) fn ranges_keep_layers_fixed(max_z: f64, cfg: &PrintConfig, ranges: &[LayerHeightRange]) -> bool {
+    let p = profile_from_ranges(max_z, cfg, ranges);
+    let approx = |a: f64, b: f64| (a - b).abs() < EPSILON;
+    if p.len() != 2 && p.len() != 4 {
+        return false;
+    }
+    let fixed_1 = approx(p[0].1, p[1].1);
+    let fixed_2 = p.len() == 2 || (p[1].0 == p[2].0 && approx(p[2].1, p[3].1));
+    if !fixed_1 || !fixed_2 {
+        return false;
+    }
+    let first = cfg.first_layer_height;
+    if p[1].0 < 0.5 * first + EPSILON || !approx(p[1].1, first) {
+        return false;
+    }
+    let z_max = p[p.len() - 1].0;
+    let z_2nd = first + 0.5 * cfg.layer_height;
+    if z_2nd > z_max {
+        return true;
+    }
+    z_2nd >= p[p.len() - 2].0 + EPSILON && approx(p[p.len() - 1].1, cfg.layer_height)
+}
+
 /// The layers of an object with layer ranges of their own height: Bambu's
 /// `generate_object_layers` over [`profile_from_ranges`] (a running sum of
 /// heights, each read where the layer starts, interpolated between profile

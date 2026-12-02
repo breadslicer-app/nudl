@@ -644,6 +644,28 @@ fn layer_ranges_change_the_layers_as_bambus() {
     for (a, b) in plain.iter().zip(&ranged) {
         assert!((a.top - b.top).abs() < 1e-9 && (a.slice_z - b.slice_z).abs() < 1e-9);
     }
+    // Bambu's `check_object_layers_fixed`: only the first is variable.
+    assert!(!crate::layers::ranges_keep_layers_fixed(24.0, &cfg, &ranges));
+    assert!(crate::layers::ranges_keep_layers_fixed(24.0, &cfg, &same));
+    assert!(crate::layers::ranges_keep_layers_fixed(24.0, &cfg, &[]));
+}
+
+/// An object whose layer ranges change its heights has variable layer
+/// heights for Bambu: its default tree is the hybrid one (a first roof layer
+/// of its own), never the organic tree, which works with one height.
+#[test]
+fn layer_ranges_turn_the_default_tree_hybrid() {
+    let cfg = config_with(&[("enable_support", "1")]);
+    let none = crate::SupportFacets::default();
+    let vols = crate::Volumes::default();
+    let mesh = shelf();
+    let with = |ranges: &[crate::LayerHeightRange]| {
+        let group = crate::ObjectGroup { mesh: &mesh, objects: &[], paint: &none, volumes: &vols, cfg: &cfg, layer_ranges: ranges };
+        let print = crate::slice_groups(&[group], &cfg, crate::Cancel::NEVER).unwrap();
+        print.layers.iter().flat_map(|l| l.paths.iter()).any(|p| p.role == Role::SupportTransition)
+    };
+    assert!(with(&[crate::LayerHeightRange { min_z: 5.0, max_z: 9.0, height: 0.08 }]));
+    assert!(!with(&[crate::LayerHeightRange { min_z: 5.0, max_z: 9.0, height: cfg.layer_height }]));
 }
 
 #[test]

@@ -392,6 +392,17 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }
+    // Layer ranges that change the heights make the object one of variable
+    // layer heights for Bambu (`has_variable_layer_heights`), whose default
+    // tree is then the hybrid one: the organic tree works with one height
+    // (its branches started in mid-air past a 0.06 mm range).
+    let variable;
+    let cfg = if !layer_ranges.is_empty() && !cfg.adaptive_layer_height && !layers::ranges_keep_layers_fixed(max_z, cfg, layer_ranges) {
+        variable = PrintConfig { adaptive_layer_height: true, ..cfg.clone() };
+        &variable
+    } else {
+        cfg
+    };
     let regions = volumes::Regions::generate(mesh, volumes, cfg);
     // Seam visibility only needs the mesh: it runs beside slicing and the
     // walls.

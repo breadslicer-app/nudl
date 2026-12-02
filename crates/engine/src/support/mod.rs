@@ -113,7 +113,8 @@ pub(crate) enum Generator {
 /// Bambu's style resolution: grid/snug with a tree and tree styles with
 /// normal supports fall back to `default`; `default` with a tree is the
 /// organic tree, or the hybrid tree when the object has variable layer
-/// heights (`adaptive_layer_height`) or a soluble interface (no top Z gap).
+/// heights (`adaptive_layer_height`, which the engine also sets for layer
+/// ranges that change the heights) or a soluble interface (no top Z gap).
 #[must_use]
 pub(crate) fn generator(cfg: &PrintConfig) -> Generator {
     let tree = is_tree(cfg);
