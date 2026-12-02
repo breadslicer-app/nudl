@@ -26,6 +26,8 @@ mod bridge;
 // Shared with the app (`apps/gui/src/slicer.rs`), which reads what the CLI does not.
 #[allow(dead_code)]
 mod plate_job;
+#[cfg(test)]
+mod plate_job_tests;
 mod plates;
 mod printers;
 mod volumes;

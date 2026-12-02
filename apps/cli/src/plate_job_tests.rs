@@ -1,0 +1,367 @@
+//! The shared plate step (`plate_job.rs`) on plates whose objects have
+//! settings of their own (#60), checked on the G-code it writes: Z only
+//! rises and every extrusion is at its layer's Z, `; LAYER_HEIGHT:` is the
+//! step from the layer below and each object's own height where it prints,
+//! the plastic per mm matches the height it prints at, the prime tower's
+//! per Z step, no support inside another object, and `nudl check` passes.
+//! Each review finding of the per-object series is one of these tests.
+
+use std::sync::Arc;
+
+use nudl_gcode::WriterOptions;
+use nudl_model::{Object, WorldMesh};
+use nudl_profile::{BedType, RawConfig, Refusal};
+use sc_mesh_core::{IndexedMesh, IndexedTriangle, Vertex};
+
+use super::plate_job::{self, MultiJob, PlateInput, Stop};
+
+/// A box from `lo` to `hi`, mm, faces outward.
+fn cuboid(lo: [f32; 3], hi: [f32; 3]) -> IndexedMesh {
+    let v = |x: usize, y: usize, z: usize| Vertex::new([[lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]]);
+    let vertices = vec![v(0, 0, 0), v(1, 0, 0), v(1, 1, 0), v(0, 1, 0), v(0, 0, 1), v(1, 0, 1), v(1, 1, 1), v(0, 1, 1)];
+    let f = IndexedTriangle::from_raw_indices;
+    let faces = vec![
+        f([0, 3, 2]),
+        f([0, 2, 1]),
+        f([4, 5, 6]),
+        f([4, 6, 7]),
+        f([3, 7, 6]),
+        f([3, 6, 2]),
+        f([0, 1, 5]),
+        f([0, 5, 4]),
+        f([1, 2, 6]),
+        f([1, 6, 5]),
+        f([0, 4, 7]),
+        f([0, 7, 3]),
+    ];
+    IndexedMesh::new(None, vertices, faces)
+}
+
+/// A T: a 10 x 10 column 20 mm tall under a 10 x 40 slab 3 mm thick (both
+/// ends overhang 15 mm), along Y.
+fn shelf() -> IndexedMesh {
+    nudl_model::merge([&cuboid([-5.0, -5.0, 0.0], [5.0, 5.0, 20.0]), &cuboid([-5.0, -20.0, 20.0], [5.0, 20.0, 23.0])])
+}
+
+/// An object of `mesh` with its footprint centred on `at` and `settings`.
+fn object(name: &str, mesh: IndexedMesh, at: [f64; 2], settings: &[(&str, &str)]) -> Object {
+    let mut o = Object::new(name.to_owned(), mesh, at);
+    o.settings = Arc::new(settings.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+    o
+}
+
+fn raw(sets: &[(&str, &str)]) -> RawConfig {
+    let mut r = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+    for (k, v) in sets {
+        r.set_text(k, v);
+    }
+    r
+}
+
+/// Two filaments, each object on `slots[i]`.
+fn two_filaments(raw: &RawConfig, slots: &[usize]) -> MultiJob {
+    MultiJob {
+        slot_raws: vec![raw.clone(), raw.clone()],
+        flush: vec![0.0, 200.0, 200.0, 0.0],
+        runs: slots.iter().map(|&s| vec![(0, s)]).collect(),
+        colours: Vec::new(),
+        by_filament: false,
+        height_changes: Vec::new(),
+    }
+}
+
+/// The plate sliced and exported: its G-code and its package.
+fn run(objects: &[Object], raw: &RawConfig, multi: Option<&MultiJob>) -> Result<(String, Vec<u8>), Stop> {
+    let meshes: Vec<Arc<WorldMesh>> = objects.iter().map(|o| Arc::new(o.world_mesh())).collect();
+    let input = PlateInput { objects, meshes: &meshes, raw, bed: BedType::TexturedPei, multi, cancel: nudl_engine::Cancel::NEVER };
+    let sliced = plate_job::slice(&input)?;
+    let writer = WriterOptions { timelapse: false, end_lift: None, objects: Vec::new(), not_applied: Vec::new() };
+    let exported = plate_job::export(&input, &sliced, &writer, "test", nudl_gcode::Plate::FIRST).map_err(Stop::Failed)?;
+    Ok((String::from_utf8(exported.gcode.gcode.clone()).unwrap(), exported.package))
+}
+
+/// One extruding move: from, to, mm of filament, feature, line width and
+/// the height it prints at (the last `; LAYER_HEIGHT:`), layer Z, the Z it
+/// moved at.
+#[derive(Clone, Debug)]
+struct Move {
+    a: (f64, f64),
+    b: (f64, f64),
+    e: f64,
+    feature: String,
+    width: f64,
+    height: f64,
+    layer_z: f64,
+    z: f64,
+}
+
+/// A G-code's layers (Z, first marker) and extruding moves of the body.
+struct Facts {
+    layers: Vec<(f64, Option<f64>)>,
+    moves: Vec<Move>,
+}
+
+fn facts(gcode: &str) -> Facts {
+    let mut layers: Vec<(f64, Option<f64>)> = Vec::new();
+    let mut moves = Vec::new();
+    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+    let (mut feature, mut width, mut height) = (String::new(), 0.0, 0.0);
+    let mut body = false;
+    let word = |line: &str, k: char| line.split_whitespace().find_map(|w| w.strip_prefix(k).and_then(|v| v.parse::<f64>().ok()));
+    for line in gcode.lines() {
+        if let Some(c) = line.strip_prefix("; ") {
+            if c.starts_with("MACHINE_START_GCODE_END") {
+                body = true;
+            } else if c.starts_with("MACHINE_END_GCODE_START") {
+                body = false;
+            } else if let Some(v) = c.strip_prefix("Z_HEIGHT: ") {
+                layers.push((v.parse().unwrap(), None));
+            } else if let Some(v) = c.strip_prefix("LAYER_HEIGHT: ") {
+                height = v.parse().unwrap();
+                if let Some(l) = layers.last_mut()
+                    && l.1.is_none()
+                {
+                    l.1 = Some(height);
+                }
+            } else if let Some(v) = c.strip_prefix("FEATURE: ") {
+                v.clone_into(&mut feature);
+            } else if let Some(v) = c.strip_prefix("LINE_WIDTH: ") {
+                width = v.parse().unwrap();
+            }
+            continue;
+        }
+        let code = line.split(';').next().unwrap_or("");
+        if !(code.starts_with("G1 ") || code.starts_with("G2 ") || code.starts_with("G3 ")) {
+            continue;
+        }
+        let (nx, ny, nz) = (word(code, 'X').unwrap_or(x), word(code, 'Y').unwrap_or(y), word(code, 'Z').unwrap_or(z));
+        let e = word(code, 'E').unwrap_or(0.0);
+        if body && e > 0.0 && (nx - x).hypot(ny - y) > 0.0 && !layers.is_empty() {
+            moves.push(Move {
+                a: (x, y),
+                b: (nx, ny),
+                e,
+                feature: feature.clone(),
+                width,
+                height,
+                layer_z: layers.last().map_or(0.0, |l| l.0),
+                z: nz,
+            });
+        }
+        (x, y, z) = (nx, ny, nz);
+    }
+    Facts { layers, moves }
+}
+
+/// What every plate must give: Z only rises, every extrusion at its
+/// layer's Z, each layer's first marker the step from the layer below,
+/// walls' plastic per mm as for the height they print at, and `nudl check`
+/// passes.
+fn assert_sound(gcode: &str, package: &[u8]) -> Facts {
+    let f = facts(gcode);
+    assert!(!f.layers.is_empty());
+    let mut below = 0.0;
+    for &(z, first) in &f.layers {
+        assert!(z > below + 1e-6, "Z {z} after {below}");
+        let step = first.expect("every layer says its height");
+        assert!((step - (z - below)).abs() < 2e-3, "layer {z}: LAYER_HEIGHT {step}, step {}", z - below);
+        below = z;
+    }
+    for m in &f.moves {
+        assert!((m.z - m.layer_z).abs() < 2e-3, "extrudes at Z {} on the layer at {}", m.z, m.layer_z);
+    }
+    // Plastic per mm of walls: Slic3r's section at the marked height, over
+    // the 1.75 mm filament (flow ratio near 1).
+    let area = std::f64::consts::PI * 0.875 * 0.875;
+    for m in f.moves.iter().filter(|m| m.feature == "Inner wall") {
+        let len = (m.b.0 - m.a.0).hypot(m.b.1 - m.a.1);
+        if len < 2.0 {
+            continue;
+        }
+        let want = nudl_engine::mm3_per_mm(m.width, m.height) / area;
+        let ratio = m.e / len / want;
+        assert!((0.85..1.15).contains(&ratio), "inner wall at Z {}: E/mm {} for height {} ({ratio:.2} of it)", m.layer_z, m.e / len, m.height);
+    }
+    let report = nudl_check::check_bytes(package).unwrap();
+    assert!(report.passes(), "nudl check: {:?}", report.issues);
+    f
+}
+
+/// The layers an object's box (grown by 1 mm) has extrusions on.
+fn layers_in(f: &Facts, lo: (f64, f64), hi: (f64, f64)) -> usize {
+    let mut zs: Vec<i64> = f
+        .moves
+        .iter()
+        .filter(|m| (lo.0 - 1.0..=hi.0 + 1.0).contains(&m.b.0) && (lo.1 - 1.0..=hi.1 + 1.0).contains(&m.b.1) && !m.feature.contains("Brim"))
+        .map(|m| (m.layer_z * 1000.0).round() as i64)
+        .collect();
+    zs.sort_unstable();
+    zs.dedup();
+    zs.len()
+}
+
+#[test]
+fn objects_at_their_own_heights_print_by_z() {
+    // A 20 mm cube at 0.12, one at 0.28, one at the plate's 0.2.
+    let objects = [
+        object("fine", cuboid([0.0; 3], [20.0, 20.0, 20.0]), [80.0, 128.0], &[("layer_height", "0.12")]),
+        object("coarse", cuboid([0.0; 3], [20.0, 20.0, 20.0]), [128.0, 128.0], &[("layer_height", "0.28")]),
+        object("plain", cuboid([0.0; 3], [20.0, 20.0, 20.0]), [176.0, 128.0], &[]),
+    ];
+    let (gcode, package) = run(&objects, &raw(&[]), None).unwrap();
+    let f = assert_sound(&gcode, &package);
+    // Bambu's layers (generate_object_layers): 0.2, then the object's own.
+    assert_eq!(layers_in(&f, (70.0, 118.0), (90.0, 138.0)), 166);
+    assert_eq!(layers_in(&f, (118.0, 118.0), (138.0, 138.0)), 72);
+    assert_eq!(layers_in(&f, (166.0, 118.0), (186.0, 138.0)), 100);
+    // Each object's walls print at its own height, marked where it prints.
+    let fine: Vec<&Move> = f.moves.iter().filter(|m| m.b.0 < 100.0 && m.layer_z > 1.0).collect();
+    assert!(fine.iter().all(|m| (m.height - 0.12).abs() < 1e-6), "the fine cube printed at another height");
+    let coarse: Vec<&Move> = f.moves.iter().filter(|m| (110.0..150.0).contains(&m.b.0) && m.layer_z > 1.0).collect();
+    assert!(coarse.iter().all(|m| (m.height - 0.28).abs() < 1e-6));
+}
+
+#[test]
+fn a_setting_at_the_plates_value_changes_nothing() {
+    let plain = [
+        object("a", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [100.0, 128.0], &[]),
+        object("b", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+    ];
+    let mut same = plain.clone();
+    same[0].settings = Arc::new(vec![("layer_height".into(), "0.20".into()), ("enable_support".into(), "0".into())]);
+    same[1].settings = Arc::new(vec![("brim_type".into(), "auto_brim".into())]);
+    let r = raw(&[]);
+    assert_eq!(run(&plain, &r, None).unwrap().0, run(&same, &r, None).unwrap().0);
+}
+
+#[test]
+fn layer_heights_bambu_refuses_are_refused_naming_the_object() {
+    let r = raw(&[]);
+    for (h, nozzle) in [("0", false), ("-0.1", false), ("abc", false), ("0.9", true)] {
+        let objects = [
+            object("shelf", shelf(), [100.0, 128.0], &[("layer_height", h)]),
+            object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+        ];
+        match run(&objects, &r, None) {
+            Err(Stop::Refused(Refusal::ObjectLayerHeight { object, .. })) if !nozzle => assert_eq!(object, "shelf"),
+            Err(Stop::Refused(Refusal::ObjectLayerAboveNozzle { object, .. })) if nozzle => assert_eq!(object, "shelf"),
+            other => panic!("layer height {h}: {:?}", other.map(|_| ())),
+        }
+    }
+    // A layer range above the nozzle too; one below the printer's limits
+    // is warned about and sliced.
+    let ranged = |h: &str| {
+        let mut o = object("ranged", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [100.0, 128.0], &[]);
+        o.layer_ranges = Arc::new(vec![nudl_model::LayerRange { min_z: 2.0, max_z: 4.0, settings: vec![("layer_height".into(), h.into())] }]);
+        [o, object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[])]
+    };
+    assert!(matches!(run(&ranged("0.9"), &r, None), Err(Stop::Refused(Refusal::ObjectLayerAboveNozzle { .. }))));
+    let objects = ranged("0.05");
+    let meshes: Vec<Arc<WorldMesh>> = objects.iter().map(|o| Arc::new(o.world_mesh())).collect();
+    let input = PlateInput { objects: &objects, meshes: &meshes, raw: &r, bed: BedType::TexturedPei, multi: None, cancel: nudl_engine::Cancel::NEVER };
+    let sliced = plate_job::slice(&input).unwrap();
+    assert!(sliced.warnings.iter().any(|w| matches!(w, nudl_profile::PrintWarning::LayerHeightOutsideLimits { .. })));
+}
+
+#[test]
+fn an_object_that_prints_nothing_is_never_dropped() {
+    // 0.05 mm tall: the first layer's plane (0.1 mm) is above it.
+    let objects = [
+        object("wafer", cuboid([0.0; 3], [20.0, 20.0, 0.05]), [100.0, 128.0], &[("seam_position", "back")]),
+        object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+    ];
+    match run(&objects, &raw(&[]), None) {
+        Err(Stop::Refused(Refusal::ObjectsPrintNothing { objects })) => assert_eq!(objects, "wafer"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn support_keeps_out_of_another_objects_group() {
+    // A shelf whose slab hangs over a short block at its own layer height:
+    // the shelf's support must not print through the block.
+    let block = cuboid([-4.0, -4.0, 0.0], [4.0, 4.0, 10.0]);
+    for style in ["normal(auto)", "tree(auto)"] {
+        let objects = [
+            object("shelf", shelf(), [128.0, 128.0], &[]),
+            object("block", block.clone(), [128.0, 142.0], &[("layer_height", "0.12")]),
+        ];
+        let (gcode, package) = run(&objects, &raw(&[("enable_support", "1"), ("support_type", style)]), None).unwrap();
+        let f = assert_sound(&gcode, &package);
+        let inside: f64 = f
+            .moves
+            .iter()
+            .filter(|m| m.feature.starts_with("Support") && m.layer_z < 10.0)
+            .filter(|m| {
+                let p = ((m.a.0 + m.b.0) / 2.0, (m.a.1 + m.b.1) / 2.0);
+                (124.3..131.7).contains(&p.0) && (138.3..145.7).contains(&p.1)
+            })
+            .map(|m| (m.b.0 - m.a.0).hypot(m.b.1 - m.a.1))
+            .sum();
+        assert!(inside < 0.5, "{style}: {inside:.1} mm of support inside the block");
+        assert!(f.moves.iter().any(|m| m.feature.starts_with("Support")), "{style}: no support at all");
+    }
+}
+
+#[test]
+fn objects_crossing_are_not_ok_to_print() {
+    // Two cubes overlapping 6 mm, in two groups: Bambu's conflict check.
+    let objects = [
+        object("left", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [118.0, 128.0], &[]),
+        object("right", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [132.0, 128.0], &[("layer_height", "0.12")]),
+    ];
+    let (_, package) = run(&objects, &raw(&[]), None).unwrap();
+    let report = nudl_check::check_bytes(&package).unwrap();
+    assert!(!report.passes());
+    assert!(report.issues.iter().any(|i| i.code == "objects-collide"), "{:?}", report.issues);
+}
+
+#[test]
+fn a_prime_tower_needs_every_object_on_the_same_layers() {
+    let objects = [
+        object("fine", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [100.0, 128.0], &[("layer_height", "0.12")]),
+        object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+    ];
+    let r = raw(&[]);
+    // Bambu refuses it (its CLI returns -51 on obj-heights with two
+    // filaments)...
+    match run(&objects, &r, Some(&two_filaments(&r, &[0, 1]))) {
+        Err(Stop::Refused(Refusal::TowerLayerHeights { .. })) => {}
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // ...and slices it without the tower.
+    let off = raw(&[("enable_prime_tower", "0")]);
+    let (gcode, package) = run(&objects, &off, Some(&two_filaments(&off, &[0, 1]))).unwrap();
+    assert_sound(&gcode, &package);
+}
+
+#[test]
+fn the_prime_tower_prints_for_each_z_step() {
+    // Two filaments, the same layers, one object with supports of its own:
+    // the tower prints, as much plastic per mm as its Z step takes.
+    let objects = [
+        object("shelf", shelf(), [100.0, 128.0], &[("enable_support", "1")]),
+        object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+    ];
+    let r = raw(&[]);
+    let (gcode, package) = run(&objects, &r, Some(&two_filaments(&r, &[0, 1]))).unwrap();
+    let f = assert_sound(&gcode, &package);
+    let area = std::f64::consts::PI * 0.875 * 0.875;
+    let mut below = 0.0;
+    let mut seen = 0;
+    for &(z, _) in &f.layers {
+        let step = z - below;
+        below = z;
+        for m in f.moves.iter().filter(|m| m.feature == "Prime tower" && (m.layer_z - z).abs() < 1e-6 && z > 0.3) {
+            let len = (m.b.0 - m.a.0).hypot(m.b.1 - m.a.1);
+            if len < 2.0 {
+                continue;
+            }
+            seen += 1;
+            let want = nudl_engine::mm3_per_mm(m.width, step) / area;
+            let ratio = m.e / len / want;
+            assert!((0.6..1.4).contains(&ratio), "tower at Z {z}: E/mm {} for a step of {step} ({ratio:.2})", m.e / len);
+        }
+    }
+    assert!(seen > 0, "no prime tower printed");
+}
