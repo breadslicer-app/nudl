@@ -178,6 +178,14 @@ pub(crate) fn toolpath_mesh(
                     _ => path_color(path),
                 };
                 let half = (path.width as f32 * 0.5).max(0.05);
+                // Objects with their own layer height share a layer with
+                // the others (#60): each path is as thick as it prints. A
+                // bridge's thread is round (`width == height`): the layer's.
+                let bottom = if (path.height - layer.height).abs() > 1e-9 && (path.width - path.height).abs() > 1e-9 {
+                    (layer.print_z - path.height) as f32 + 0.01
+                } else {
+                    bottom
+                };
                 let pts = &path.points;
                 let n = pts.len();
                 if n < 2 {

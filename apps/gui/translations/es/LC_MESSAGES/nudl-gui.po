@@ -38,6 +38,26 @@ msgid "OBJECTS"
 msgstr "ESCENA"
 
 #: apps/gui/ui/strings.slint
+msgid "THIS OBJECT"
+msgstr "ESTE OBJETO"
+
+#: apps/gui/ui/strings.slint
+msgid "Prints with the plate's settings."
+msgstr "Se imprime con los ajustes de la placa."
+
+#: apps/gui/ui/strings.slint
+msgid "Add"
+msgstr "Agregar"
+
+#: apps/gui/ui/strings.slint
+msgid "Use the plate's setting"
+msgstr "Usar el ajuste de la placa"
+
+#: apps/gui/ui/strings.slint
+msgid "Has settings of its own"
+msgstr "Tiene ajustes propios"
+
+#: apps/gui/ui/strings.slint
 msgid "Open or drop a model (STL, OBJ or 3MF)."
 msgstr "Abrí o arrastrá un modelo (STL, OBJ o 3MF)."
 
@@ -1745,6 +1765,86 @@ msgstr "Guardado en {}"
 msgid "Could not send: {}"
 msgstr "No se pudo enviar: {}"
 
+#: apps/gui/src/app/object_settings.rs
+msgid "Layer height (mm)"
+msgstr "Altura de capa (mm)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Infill density"
+msgstr "Densidad de relleno"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Support type"
+msgstr "Tipo de soporte"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Brim width (mm)"
+msgstr "Ancho del borde (mm)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Brim gap (mm)"
+msgstr "Separación del borde (mm)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Wall generator"
+msgstr "Generador de paredes"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Seam position"
+msgstr "Posición de la costura"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Top layers"
+msgstr "Capas superiores"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Bottom layers"
+msgstr "Capas inferiores"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Support angle (°)"
+msgstr "Ángulo de soporte (°)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Supports on the plate only"
+msgstr "Soportes solo desde la placa"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Off"
+msgstr "No"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "On"
+msgstr "Sí"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Normal (auto)"
+msgstr "Normal (auto)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Tree (auto)"
+msgstr "Árbol (auto)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Normal (manual)"
+msgstr "Normal (manual)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Tree (manual)"
+msgstr "Árbol (manual)"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Not applied per object: nudl prints it with the plate's setting."
+msgstr "No se aplica por objeto: nudl lo imprime con el ajuste de la placa."
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Not an object setting: Bambu Studio ignores it too."
+msgstr "No es un ajuste de objeto: Bambu Studio también lo ignora."
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Layers {}–{} mm"
+msgstr "Capas {}–{} mm"
+
 #: apps/gui/src/app/open.rs
 msgid "{}: nudl could not read it ({})"
 msgstr "{}: nudl no pudo leerlo ({})"
@@ -1878,12 +1978,12 @@ msgid "Its painted colors do not print: nudl prints each object with its filamen
 msgstr "Sus colores pintados no se imprimen: nudl imprime cada objeto con su filamento."
 
 #: apps/gui/src/app.rs
-msgid "1 object has settings of its own that do not apply (nudl slices a plate with one set; region settings do)"
-msgstr "1 objeto tiene ajustes propios que no se aplican (nudl lamina una placa con un solo juego; los de región sí)"
+msgid "1 object has settings of its own that nudl prints with the plate's (its other settings apply)"
+msgstr "1 objeto tiene ajustes propios que nudl imprime con los de la placa (sus demás ajustes se aplican)"
 
 #: apps/gui/src/app.rs
-msgid "{} objects have settings of their own that do not apply (nudl slices a plate with one set; region settings do)"
-msgstr "{} objetos tienen ajustes propios que no se aplican (nudl lamina una placa con un solo juego; los de región sí)"
+msgid "{} objects have settings of their own that nudl prints with the plate's (their other settings apply)"
+msgstr "{} objetos tienen ajustes propios que nudl imprime con los de la placa (sus demás ajustes se aplican)"
 
 #: apps/gui/src/app.rs
 msgid "It changes filament at {} heights: your filaments 1 to {} are used (with one, it prints in one color)."

@@ -15,12 +15,13 @@ import { MakerWorld, Project, SaveProjectPanel, Updater, UpdateBanner, UpdateBut
 import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
+import { ObjectSetting, ObjectSettings } from "object_settings.slint";
 import { Download, NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
 import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Download, MakerWorld, NoticeRow, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -44,6 +45,8 @@ export struct ObjectRow {
     multi-part: bool,
     // Its plate (0-based; -1: on none).
     plate: int,
+    // It prints with settings of its own (#60).
+    own-settings: bool,
 }
 
 // A plate's name over the 3D view, at its back left corner.
@@ -323,6 +326,14 @@ component SceneObjectRow inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
         }
+        if root.o.own-settings: Icon {
+            commands: Icons.layers;
+            size: 13px;
+            y: (parent.height - self.height) / 2;
+            color: Theme.indicator;
+            accessible-role: image;
+            accessible-label: Strings.object-own-settings;
+        }
         if root.o.outside: Icon {
             commands: Icons.warning;
             size: 13px;
@@ -375,6 +386,9 @@ export component MainWindow inherits Window {
     in-out property <bool> phone-plate-sheet;
     // How far the settings panel's page is scrolled (the screenshot run sets it).
     in-out property <length> phone-page-y;
+    // Each change scrolls the phone's object sheet to its end (its own
+    // settings).
+    in property <int> object-sheet-end;
     // Settings is open (the screenshot run checks what closes it).
     out property <bool> settings-shown;
     // How far the phone's page scrolls (0 when it fits): the screenshot run
@@ -432,6 +446,13 @@ export component MainWindow inherits Window {
 
     // The plate.
     in property <[ObjectRow]> objects;
+    // The selected object's own settings, and what can be added.
+    in property <[ObjectSetting]> object-settings;
+    in property <[string]> object-settings-addable;
+    callback object-setting-edited(string, string);
+    callback object-setting-picked(string, int);
+    callback object-setting-removed(string);
+    callback object-setting-added(int);
     // The plates (or the open sliced file's), the object list grouped by
     // plate, the active plate.
     in property <[PlateRow]> plates;
@@ -2409,6 +2430,18 @@ export component MainWindow inherits Window {
                                         wrap: word-wrap;
                                     }
                                 }
+                                if !root.sliced-file && root.selected-count == 1 && root.selected-index >= 0 && root.selected-index < root.objects.length: Card {
+                                    title: Strings.object-settings-section;
+                                    note: root.objects[root.selected-index].name;
+                                    ObjectSettings {
+                                        rows: root.object-settings;
+                                        addable: root.object-settings-addable;
+                                        edited(k, v) => { root.object-setting-edited(k, v); }
+                                        picked(k, i) => { root.object-setting-picked(k, i); }
+                                        removed(k) => { root.object-setting-removed(k); }
+                                        added(i) => { root.object-setting-added(i); }
+                                    }
+                                }
                                 if !root.sliced-file: Card {
                                     title: Strings.print-section;
                                     Field {
@@ -3808,6 +3841,10 @@ export component MainWindow inherits Window {
                     height: parent.height - root.safe-area-insets.bottom;
                     y: 0;
                     content-height: object-page.preferred-height;
+                    property <int> end: root.object-sheet-end;
+                    changed end => {
+                        self.content-y = Math.min(0px, self.height - self.content-height);
+                    }
                     object-page := VerticalLayout {
                         width: parent.width;
                         padding: 12px;
@@ -3964,6 +4001,21 @@ export component MainWindow inherits Window {
                                     root.delete-object();
                                 }
                             }
+                        }
+                        if root.selected-count == 1: Text {
+                            text: Strings.object-settings-section;
+                            font-size: Theme.font-sm;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                        }
+                        if root.selected-count == 1: ObjectSettings {
+                            phone: true;
+                            rows: root.object-settings;
+                            addable: root.object-settings-addable;
+                            edited(k, v) => { root.object-setting-edited(k, v); }
+                            picked(k, i) => { root.object-setting-picked(k, i); }
+                            removed(k) => { root.object-setting-removed(k); }
+                            added(i) => { root.object-setting-added(i); }
                         }
                     }
                 }
