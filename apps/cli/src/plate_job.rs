@@ -153,6 +153,18 @@ fn by_slot(input: &PlateInput<'_>) -> Vec<(usize, sc_mesh_core::IndexedMesh)> {
 pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
     let mut raw = input.raw.clone();
     let mut cfg = PrintConfig::from_raw(&raw, input.bed).map_err(|e| Stop::Config(e.to_string()))?;
+    // Objects with settings of their own slice apart (#60).
+    let own: Vec<ObjectKey> = input
+        .objects
+        .iter()
+        .map(|o| ObjectKey {
+            settings: nudl_profile::object_overrides(&o.settings),
+            ranges: nudl_model::volumes::range_heights(&o.layer_ranges),
+        })
+        .collect();
+    if own.iter().any(|k| !k.settings.is_empty() || !k.ranges.is_empty()) {
+        return slice_grouped(input, raw, cfg, &own);
+    }
     let t = Instant::now();
     let parts = by_slot(input);
     let merge_ms = ms(t);
@@ -216,6 +228,218 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
         .map(|((slot, mesh), volumes)| {
             let painted = paint.iter().find(|(s, _)| s == slot).map_or(&no_paint, |(_, f)| f);
             nudl_engine::slice_plate_until(mesh, &plate, painted, volumes, &cfg, input.cancel).map(|p| (*slot, p))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|e| match e {
+            nudl_engine::SliceError::Cancelled => Stop::Cancelled,
+            e => Stop::Failed(e.to_string()),
+        })?;
+    let (print, plan) = match input.multi {
+        Some(m) => {
+            let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
+            let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
+            (p, Some(plan))
+        }
+        None => (sliced.into_iter().next().map(|(_, p)| p).unwrap_or_default(), None),
+    };
+    let slice_ms = ms(t);
+    if print.layers.is_empty() {
+        return Err(Stop::Empty);
+    }
+    let tower = match (input.multi, &plan) {
+        (Some(m), Some(plan)) => tower_of(&raw, m, plan, &print),
+        _ => None,
+    };
+    Ok(Sliced {
+        cfg,
+        raw,
+        print,
+        plan,
+        tower,
+        warnings,
+        substitutions,
+        paint_supports_off,
+        volume_supports_off,
+        manual_unpainted,
+        merge_ms,
+        slice_ms,
+    })
+}
+
+/// What makes an object slice apart: its own object options and its layer
+/// ranges of their own height (mm above its bottom).
+#[derive(Clone, Debug, PartialEq)]
+struct ObjectKey {
+    settings: Vec<(String, String)>,
+    ranges: Vec<(f64, f64, f64)>,
+}
+
+/// Objects that slice with one configuration: the plate's with their own
+/// options over it.
+struct Group {
+    raw: RawConfig,
+    cfg: PrintConfig,
+    members: Vec<usize>,
+    ranges: Vec<nudl_engine::LayerHeightRange>,
+}
+
+/// [`slice`] of a plate whose objects have settings of their own, as Bambu
+/// slices each object with its `PrintObjectConfig`: objects with the same
+/// own settings slice together (those with none as the plate always did),
+/// each group with its configuration (Bambu's checks and the settings nudl
+/// lacks told for each), laid together by Z (`nudl_engine::slice_groups`).
+/// The writer, the skirt and the package keep the plate's configuration.
+fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfig, own: &[ObjectKey]) -> Result<Sliced, Stop> {
+    const ONE_SLOT: &[(usize, usize)] = &[(0, 0)];
+    let t = Instant::now();
+    let runs = |i: usize| input.multi.and_then(|m| m.runs.get(i)).map_or(ONE_SLOT, Vec::as_slice);
+    let mut slots: Vec<usize> = if input.multi.is_some() {
+        (0..input.objects.len()).flat_map(|i| runs(i).iter().map(|r| r.1)).collect()
+    } else {
+        vec![0]
+    };
+    slots.sort_unstable();
+    slots.dedup();
+    let facts = nudl_profile::Plate {
+        objects: input.objects.len(),
+        filaments: slots.len(),
+        multi_material_object: input.objects.iter().any(|o| o.slots().len() > 1 || o.has_volumes()),
+        brim_ear_points: input.objects.iter().any(|o| o.brim_ears),
+    };
+    let mut warnings = nudl_profile::validate(&raw, input.bed, &facts).map_err(Stop::Refused)?;
+    let mut substitutions = nudl_engine::not_applied(&cfg, &raw, &facts);
+    if !substitutions.is_empty() {
+        nudl_engine::record_substitutions(&mut raw, &substitutions);
+        if let Ok(c) = PrintConfig::from_raw(&raw, input.bed) {
+            cfg = c;
+        }
+    }
+    // Objects with the same own settings, in the order they come.
+    let mut keyed: Vec<(&ObjectKey, Vec<usize>)> = Vec::new();
+    for (i, k) in own.iter().enumerate() {
+        match keyed.iter_mut().find(|(g, _)| *g == k) {
+            Some((_, m)) => m.push(i),
+            None => keyed.push((k, vec![i])),
+        }
+    }
+    let mut groups: Vec<Group> = Vec::with_capacity(keyed.len());
+    for (key, members) in keyed {
+        let mut graw = raw.clone();
+        graw.apply_object_settings(&key.settings);
+        for w in nudl_profile::validate(&graw, input.bed, &facts).map_err(Stop::Refused)? {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+        let mut gcfg = PrintConfig::from_raw(&graw, input.bed).map_err(|e| Stop::Config(e.to_string()))?;
+        let subs = nudl_engine::not_applied(&gcfg, &graw, &facts);
+        if !subs.is_empty() {
+            nudl_engine::record_substitutions(&mut graw, &subs);
+            gcfg = PrintConfig::from_raw(&graw, input.bed).map_err(|e| Stop::Config(e.to_string()))?;
+            for s in subs {
+                if !substitutions.contains(&s) {
+                    substitutions.push(s);
+                }
+            }
+        }
+        let bottom = input.meshes[members[0]].min[2];
+        let ranges = key
+            .ranges
+            .iter()
+            .map(|&(lo, hi, height)| nudl_engine::LayerHeightRange { min_z: bottom + lo, max_z: bottom + hi, height })
+            .collect();
+        groups.push(Group { raw: graw, cfg: gcfg, members, ranges });
+    }
+    // Per slot, each group's meshes, objects, paint and volumes.
+    struct Part {
+        mesh: sc_mesh_core::IndexedMesh,
+        objects: Vec<nudl_engine::PlateObject>,
+        paint: nudl_engine::SupportFacets,
+        volumes: nudl_engine::Volumes,
+    }
+    let plate_object = |i: usize| {
+        let w = &input.meshes[i];
+        nudl_engine::PlateObject { footprint: nudl_model::footprint_of(&w.mesh).hull, bounds: (w.min, w.max) }
+    };
+    let bed_volumes: Vec<Vec<nudl_model::BedVolume>> = input.objects.par_iter().map(Object::bed_volumes).collect();
+    let per_slot: Vec<Vec<Option<Part>>> = slots
+        .iter()
+        .map(|&slot| {
+            groups
+                .par_iter()
+                .map(|g| {
+                    let meshes: Vec<sc_mesh_core::IndexedMesh> = g
+                        .members
+                        .iter()
+                        .flat_map(|&i| {
+                            if input.multi.is_some() {
+                                nudl_model::split_by_slot(&input.meshes[i].mesh, runs(i)).into_iter().filter(|(s, _)| *s == slot).map(|(_, m)| m).collect()
+                            } else {
+                                vec![input.meshes[i].mesh.clone()]
+                            }
+                        })
+                        .collect();
+                    if meshes.iter().all(|m| m.faces().is_empty()) {
+                        return None;
+                    }
+                    let mesh = nudl_model::merge(meshes.iter());
+                    let paint = nudl_model::support_facets_by_slot(g.members.iter().map(|&i| (&input.meshes[i].mesh, &*input.objects[i].support_paint, runs(i))))
+                        .into_iter()
+                        .find(|(s, _)| *s == slot)
+                        .map(|(_, f)| f)
+                        .unwrap_or_default();
+                    // Modifiers and negative volumes act on every slot's
+                    // parts; an object's support volumes on its own slot's.
+                    let mut volumes = volumes::engine_volumes(g.members.iter().flat_map(|&i| bed_volumes[i].iter()), &g.raw, input.bed, false);
+                    let own = volumes::engine_volumes(
+                        g.members.iter().filter(|&&i| input.multi.is_none() || input.objects[i].slot() == slot).flat_map(|&i| bed_volumes[i].iter()),
+                        &g.raw,
+                        input.bed,
+                        true,
+                    );
+                    volumes.enforcers = own.enforcers;
+                    volumes.blockers = own.blockers;
+                    let objects = if g.members.len() > 1 { g.members.iter().map(|&i| plate_object(i)).collect() } else { vec![plate_object(g.members[0])] };
+                    Some(Part { mesh, objects, paint, volumes })
+                })
+                .collect()
+        })
+        .collect();
+    let merge_ms = ms(t);
+    let paint_supports_off = per_slot.iter().any(|parts| {
+        parts.iter().zip(&groups).any(|(p, g)| p.as_ref().is_some_and(|p| nudl_engine::support_paint_note(&g.cfg, &p.paint).is_some()))
+    });
+    let volume_supports_off = per_slot.iter().any(|parts| {
+        parts.iter().zip(&groups).any(|(p, g)| p.as_ref().is_some_and(|p| nudl_engine::support_volume_note(&g.cfg, &p.volumes).is_some()))
+    });
+    let manual_unpainted = groups.iter().enumerate().any(|(k, g)| {
+        g.raw.bool_or("enable_support", false)
+            && g.raw.str("support_type").is_some_and(|t| t.ends_with("(manual)"))
+            && per_slot.iter().all(|parts| parts[k].as_ref().is_none_or(|p| p.paint.enforcers.is_empty() && p.volumes.enforcers.is_empty()))
+    });
+    let t = Instant::now();
+    let sliced: Vec<(usize, nudl_engine::SlicedPrint)> = slots
+        .par_iter()
+        .zip(&per_slot)
+        .filter_map(|(&slot, parts)| {
+            let inputs: Vec<nudl_engine::ObjectGroup<'_>> = parts
+                .iter()
+                .zip(&groups)
+                .filter_map(|(p, g)| {
+                    p.as_ref().map(|p| nudl_engine::ObjectGroup {
+                        mesh: &p.mesh,
+                        objects: &p.objects,
+                        paint: &p.paint,
+                        volumes: &p.volumes,
+                        cfg: &g.cfg,
+                        layer_ranges: &g.ranges,
+                    })
+                })
+                .collect();
+            match nudl_engine::slice_groups(&inputs, &cfg, input.cancel) {
+                Err(nudl_engine::SliceError::Empty) => None,
+                r => Some(r.map(|p| (slot, p))),
+            }
         })
         .collect::<Result<_, _>>()
         .map_err(|e| match e {

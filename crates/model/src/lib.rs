@@ -206,6 +206,9 @@ pub struct BedModel {
     /// applies: `(object name, keys)` (see
     /// [`volumes::object_only_settings`]).
     pub object_only: Vec<(String, Vec<String>)>,
+    /// Some object has settings of its own that make it slice apart
+    /// ([`volumes::has_object_settings`]): only the plate path slices it so.
+    pub own_settings: bool,
     /// What to tell the user about what was left out or changed (English;
     /// a `.bread` file's resin supports, a mesh repaired on opening).
     pub notes: Vec<String>,
@@ -367,6 +370,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         paint,
         volumes: bed_volumes,
         object_only,
+        own_settings: settings.as_ref().is_some_and(|all| all.iter().any(|s| volumes::has_object_settings(&s.settings, &s.layer_ranges))),
         notes,
         brim_ear_points: !ears.is_empty(),
     })
@@ -388,6 +392,7 @@ fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
         paint,
         volumes: Vec::new(),
         object_only: Vec::new(),
+        own_settings: objects.iter().any(|o| volumes::has_object_settings(&o.settings, &o.layer_ranges)),
         notes,
         brim_ear_points: objects.iter().any(|o| o.brim_ears),
     }

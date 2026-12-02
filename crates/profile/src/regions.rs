@@ -126,15 +126,166 @@ pub fn is_region_key(key: &str) -> bool {
     REGION_KEYS.binary_search(&key).is_ok()
 }
 
+/// Bambu Studio 02.07.01.62's `PrintObjectConfig` options, sorted: what an
+/// object's own settings change for that object alone (its layers,
+/// supports, brim, wall generator...), as `Print::apply` gives each
+/// `PrintObject` its own. Region options ([`REGION_KEYS`]) of an object go
+/// to its regions instead; anything else an object carries (a plate or
+/// machine option) Bambu ignores.
+pub const OBJECT_KEYS: &[&str] = &[
+    "apply_scarf_seam_on_circles",
+    "bridge_no_support",
+    "brim_object_gap",
+    "brim_type",
+    "brim_width",
+    "circle_compensation_manual_offset",
+    "detect_floating_vertical_shell",
+    "detect_narrow_internal_solid_infill",
+    "elefant_foot_compensation",
+    "enable_circle_compensation",
+    "enable_support",
+    "enable_support_ironing",
+    "enforce_support_layers",
+    "flush_into_infill",
+    "flush_into_objects",
+    "flush_into_support",
+    "interface_shells",
+    "interlocking_beam",
+    "interlocking_beam_layer_count",
+    "interlocking_beam_width",
+    "interlocking_boundary_avoidance",
+    "interlocking_depth",
+    "interlocking_orientation",
+    "internal_bridge_support_thickness",
+    "layer_height",
+    "line_width",
+    "max_bridge_length",
+    "min_bead_width",
+    "min_feature_size",
+    "mmu_segmented_region_interlocking_depth",
+    "mmu_segmented_region_max_width",
+    "only_one_wall_first_layer",
+    "precise_z_height",
+    "raft_contact_distance",
+    "raft_expansion",
+    "raft_first_layer_density",
+    "raft_first_layer_expansion",
+    "raft_layers",
+    "role_base_wipe_speed",
+    "scarf_angle_threshold",
+    "seam_gap",
+    "seam_placement_away_from_overhangs",
+    "seam_position",
+    "slice_closing_radius",
+    "slicing_mode",
+    "support_angle",
+    "support_base_pattern",
+    "support_base_pattern_spacing",
+    "support_bottom_interface_spacing",
+    "support_bottom_z_distance",
+    "support_critical_regions_only",
+    "support_expansion",
+    "support_filament",
+    "support_interface_bottom_layers",
+    "support_interface_filament",
+    "support_interface_loop_pattern",
+    "support_interface_not_for_body",
+    "support_interface_pattern",
+    "support_interface_spacing",
+    "support_interface_speed",
+    "support_interface_top_layers",
+    "support_ironing_direction",
+    "support_ironing_flow",
+    "support_ironing_inset",
+    "support_ironing_pattern",
+    "support_ironing_spacing",
+    "support_ironing_speed",
+    "support_line_width",
+    "support_object_first_layer_gap",
+    "support_object_xy_distance",
+    "support_on_build_plate_only",
+    "support_remove_small_overhang",
+    "support_speed",
+    "support_style",
+    "support_threshold_angle",
+    "support_top_z_distance",
+    "support_type",
+    "thick_bridges",
+    "top_area_threshold",
+    "top_one_wall_type",
+    "tree_support_branch_angle",
+    "tree_support_branch_diameter",
+    "tree_support_branch_diameter_angle",
+    "tree_support_branch_distance",
+    "tree_support_wall_count",
+    "wall_distribution_count",
+    "wall_generator",
+    "wall_transition_angle",
+    "wall_transition_filter_deviation",
+    "wall_transition_length",
+    "wipe_speed",
+    "xy_contour_compensation",
+    "xy_hole_compensation",
+];
+
+/// Whether `key` is a per-object option (see [`OBJECT_KEYS`]).
+#[must_use]
+pub fn is_object_key(key: &str) -> bool {
+    OBJECT_KEYS.binary_search(&key).is_ok()
+}
+
+/// Object options nudl applies to the whole plate only, with why: the
+/// G-code writer prints every object with one setting (an object's own is
+/// told, not applied). Sorted.
+pub const OBJECT_KEYS_PLATE_ONLY: &[(&str, &str)] = &[
+    ("role_base_wipe_speed", "the wipe speed is the plate's"),
+    ("seam_gap", "the seam gap is the plate's"),
+    ("support_interface_speed", "support speeds are the plate's"),
+    ("support_speed", "support speeds are the plate's"),
+    ("wipe_speed", "the wipe speed is the plate's"),
+];
+
+/// An object's own settings nudl applies to it: its object options
+/// ([`OBJECT_KEYS`]) but those of [`OBJECT_KEYS_PLATE_ONLY`], sorted by
+/// key (one entry per key, the last given), for grouping objects that
+/// slice alike. Region options are not here: they go to the object's
+/// regions.
+#[must_use]
+pub fn object_overrides(settings: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, v) in settings {
+        if !is_object_key(k) || OBJECT_KEYS_PLATE_ONLY.iter().any(|(p, _)| p == k) {
+            continue;
+        }
+        match out.iter_mut().find(|(o, _)| o == k) {
+            Some(e) => v.trim().clone_into(&mut e.1),
+            None => out.push((k.clone(), v.trim().to_owned())),
+        }
+    }
+    out.sort();
+    out
+}
+
 impl RawConfig {
+    /// Lays an object's own settings over `self`, as `Print::apply` makes
+    /// a `PrintObject`'s configuration: only object options
+    /// ([`is_object_key`]); `nil` entries keep the value underneath.
+    pub fn apply_object_settings(&mut self, settings: &[(String, String)]) {
+        self.apply_settings_where(settings, is_object_key);
+    }
+
     /// Lays a volume's, object's or layer range's settings over `self`, as
     /// Bambu's `region_config_from_model_volume`: only region options
     /// ([`is_region_key`]) are applied. An array option's `nil` entries
     /// (Bambu writes `"60,nil"` for an option set for the first extruder
     /// variant only) keep the value underneath.
     pub fn apply_region_settings(&mut self, settings: &[(String, String)]) {
+        self.apply_settings_where(settings, is_region_key);
+    }
+
+    fn apply_settings_where(&mut self, settings: &[(String, String)], applies: fn(&str) -> bool) {
         for (key, text) in settings {
-            if !is_region_key(key) {
+            if !applies(key) {
                 continue;
             }
             match self.get(key) {
@@ -170,6 +321,29 @@ mod tests {
         assert!(REGION_KEYS.windows(2).all(|w| w[0] < w[1]));
         assert!(is_region_key("wall_loops"));
         assert!(!is_region_key("enable_support"));
+    }
+
+    #[test]
+    fn object_keys_are_sorted_and_not_region_keys() {
+        assert!(OBJECT_KEYS.windows(2).all(|w| w[0] < w[1]));
+        assert!(OBJECT_KEYS_PLATE_ONLY.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(OBJECT_KEYS.iter().all(|k| !is_region_key(k)));
+        assert!(OBJECT_KEYS_PLATE_ONLY.iter().all(|(k, _)| is_object_key(k)));
+        let s = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+        // Region and plate options are left out; the last value wins.
+        let o = object_overrides(&s(&[
+            ("sparse_infill_density", "30%"),
+            ("layer_height", "0.12"),
+            ("enable_support", "1"),
+            ("support_speed", "40"),
+            ("initial_layer_print_height", "0.3"),
+            ("layer_height", " 0.16 "),
+        ]));
+        assert_eq!(o, s(&[("enable_support", "1"), ("layer_height", "0.16")]));
+        let mut raw = RawConfig::default();
+        raw.apply_object_settings(&s(&[("layer_height", "0.12"), ("wall_loops", "5")]));
+        assert_eq!(raw.f64_or("layer_height", 0.0), 0.12);
+        assert!(raw.str("wall_loops").is_none());
     }
 
     #[test]

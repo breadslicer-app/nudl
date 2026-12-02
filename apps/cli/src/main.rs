@@ -364,6 +364,11 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
     let t = Instant::now();
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
     let model = nudl_model::load_on_bed_volumes(&a.model, center)?;
+    // Objects with settings of their own slice apart, which the plate path
+    // does (its objects keep their meshes and settings).
+    if model.own_settings && !bench {
+        return plates::slice_plates(&a, &set, t_total);
+    }
     let (mesh, parts) = (model.mesh, model.parts);
     let paint = nudl_model::mesh_support_facets(&mesh, &model.paint);
     let volumes = volumes::engine_volumes(model.volumes.iter(), &raw, a.bed, true);
@@ -648,7 +653,7 @@ fn volume_notes(cfg: &PrintConfig, volumes: &nudl_engine::Volumes, object_only: 
     }
     for (name, keys) in object_only {
         eprintln!(
-            "note: {name}: its own {} not applied (nudl slices the plate with one set; per-region settings are)",
+            "note: {name}: its own {} not applied (nudl prints them with the plate's)",
             keys.join(", ")
         );
     }

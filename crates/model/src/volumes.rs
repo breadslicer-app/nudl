@@ -358,19 +358,20 @@ pub fn settings_regions(
     out
 }
 
-/// The settings of `objects` (with each object's name) that nudl cannot
-/// apply: Bambu keeps them per object (layer height, supports, brim, the
-/// wall generator...), while nudl slices the plate with one set. Each is
-/// `(object name, keys)`.
+/// The settings of `objects` (with each object's name) that Bambu applies
+/// per object and nudl only per plate (`nudl_profile::OBJECT_KEYS_PLATE_ONLY`:
+/// the writer's wipe, seam gap and support speeds). Each object's other
+/// object options apply to it (#60) and its region options to its regions;
+/// what is neither, and a layer range's options but its region ones and
+/// `layer_height`, Bambu ignores too. Each is `(object name, keys)`.
 #[must_use]
 pub fn object_only_settings<'a>(objects: impl IntoIterator<Item = (&'a str, &'a [(String, String)], &'a [LayerRange])>) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    for (name, settings, ranges) in objects {
+    for (name, settings, _ranges) in objects {
         let mut keys: Vec<String> = settings
             .iter()
-            .chain(ranges.iter().flat_map(|r| r.settings.iter()))
             .map(|(k, _)| k.clone())
-            .filter(|k| !nudl_profile::is_region_key(k))
+            .filter(|k| nudl_profile::OBJECT_KEYS_PLATE_ONLY.iter().any(|(p, _)| p == k))
             .collect();
         keys.sort();
         keys.dedup();
@@ -379,6 +380,28 @@ pub fn object_only_settings<'a>(objects: impl IntoIterator<Item = (&'a str, &'a 
         }
     }
     out
+}
+
+/// An object's layer ranges that set a layer height of their own:
+/// `(min_z, max_z, height)`, mm above the object's bottom (a range's other
+/// options are region settings, [`settings_regions`]).
+#[must_use]
+pub fn range_heights(ranges: &[LayerRange]) -> Vec<(f64, f64, f64)> {
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let h = r.settings.iter().rev().find(|(k, _)| k == "layer_height")?.1.trim().parse::<f64>().ok()?;
+            (h > 0.0 && r.max_z > r.min_z).then_some((r.min_z, r.max_z, h))
+        })
+        .collect()
+}
+
+/// Whether an object's own settings or layer ranges make it slice apart
+/// from the plate's other objects: an object option it applies
+/// (`nudl_profile::object_overrides`) or a layer range of its own height.
+#[must_use]
+pub fn has_object_settings(settings: &[(String, String)], ranges: &[LayerRange]) -> bool {
+    !nudl_profile::object_overrides(settings).is_empty() || !range_heights(ranges).is_empty()
 }
 
 /// The kind of each of an object's `parts` leaves: from the file's part
@@ -432,6 +455,21 @@ mod tests {
             vec![("outer_wall_speed".to_owned(), "60,nil".to_owned()), ("wall_loops".to_owned(), "4".to_owned())]
         );
         assert!(o.parts[0].settings.is_empty());
+    }
+
+    #[test]
+    fn object_settings_that_slice_apart() {
+        let s = |pairs: &[(&str, &str)]| -> Settings { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+        let range = |lo: f64, hi: f64, pairs: &[(&str, &str)]| LayerRange { min_z: lo, max_z: hi, settings: s(pairs) };
+        // Region options alone keep an object with the plate.
+        assert!(!has_object_settings(&s(&[("sparse_infill_density", "30%")]), &[]));
+        assert!(has_object_settings(&s(&[("enable_support", "1")]), &[]));
+        let ranges = [range(2.0, 5.0, &[("sparse_infill_density", "40%")]), range(5.0, 8.0, &[("layer_height", "0.08")])];
+        assert_eq!(range_heights(&ranges), vec![(5.0, 8.0, 0.08)]);
+        assert!(has_object_settings(&[], &ranges));
+        // What only the plate's settings print with is told.
+        let told = object_only_settings([("a", &s(&[("support_speed", "40"), ("layer_height", "0.1")])[..], &[][..])]);
+        assert_eq!(told, vec![("a".to_owned(), vec!["support_speed".to_owned()])]);
     }
 
     #[test]

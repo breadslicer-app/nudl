@@ -26,7 +26,7 @@ pub mod unsupported;
 pub mod validate;
 mod walls;
 
-pub use regions::{REGION_KEYS, is_region_key};
+pub use regions::{OBJECT_KEYS, OBJECT_KEYS_PLATE_ONLY, REGION_KEYS, is_object_key, is_region_key, object_overrides};
 pub use slots::{MAX_SLOTS, Slot};
 pub use unsupported::{Plate, Substitution};
 pub use validate::{PrintWarning, Refusal, validate};
