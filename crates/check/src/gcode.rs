@@ -318,7 +318,10 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     let mut retracting = false;
     let mut hopped = false;
     let mut body_checked = false;
-    let mut floating = FloatingSupport::default();
+    let mut floating = FloatingSupport {
+        bottom_z: a.config.get("support_bottom_z_distance").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0),
+        ..FloatingSupport::default()
+    };
     // Bambu's conflict check: whose part of the layer prints (`; nudl
     // group: <n>`, on a plate of objects at their own settings) and how
     // thick, so each line goes with its layer's bottom.
@@ -768,6 +771,8 @@ struct FloatingSupport {
     /// Support length over nothing on this layer, mm, and where.
     floating_mm: f64,
     at: Option<(f64, f64)>,
+    /// The print's `support_bottom_z_distance`, mm (0: not given).
+    bottom_z: f64,
 }
 
 /// Grid cell, mm.
@@ -812,7 +817,11 @@ impl FloatingSupport {
         // `support_bottom_z_distance`, 0.2 mm by default, up to 0.35) need
         // not be a whole number of the support's layers: on another object
         // at its own heights it seldom is.
-        let on_part = z - (2.0 * self.height).max(self.height + BOTTOM_GAP) - ROUND;
+        // A larger gap the user asked for (`support_bottom_z_distance`),
+        // rounded to whole support layers as the trees do (at most half a
+        // layer more), counts as well.
+        let gap = BOTTOM_GAP.max(self.bottom_z + 0.5 * self.height);
+        let on_part = z - (2.0 * self.height).max(self.height + gap) - ROUND;
         let around = |reach: i32| (-reach..=reach).flat_map(move |dx| (-reach..=reach).map(move |dy| (c.0 + dx, c.1 + dy)));
         let mut steps: Vec<f64> = Vec::new();
         for k in around(FLOAT_REACH) {
@@ -1555,6 +1564,41 @@ G1 X{} Y{} F30000
         };
         assert!(floating(&analyze(&layered(&body(&[10.0, 20.0])), None)));
         assert!(!floating(&analyze(&layered(&body(&[10.0, 12.0, 14.0, 16.0, 18.0, 20.0])), None)));
+    }
+
+    /// Support standing on the part over the bottom Z gap the user set
+    /// (`support_bottom_z_distance` 1 mm) is not over nothing; support
+    /// starting farther up still is.
+    #[test]
+    fn a_large_bottom_gap_asked_for_is_not_floating() {
+        let floating = |a: &Analysis| codes(a).contains(&"support-floating");
+        let line = |y: f64| vec![(10.0, y), (60.0, y)];
+        let z = |k: u32| (f64::from(k + 1) * 0.2 * 1000.0).round() / 1000.0;
+        // The part's top at Z 2.0, support from `first` up.
+        let body = |first: u32| -> String {
+            let layers: Vec<(f64, Vec<Part<'_>>)> = (0..20)
+                .map(|k| {
+                    let mut parts = Vec::new();
+                    if k < 10 {
+                        parts.push((0.2, "Top surface", line(80.0)));
+                    }
+                    if k >= first {
+                        parts.push((0.2, "Support", line(80.0)));
+                    }
+                    (z(k), parts)
+                })
+                .collect();
+            layered(&layers)
+        };
+        let with_gap = |g: &str, text: String| text.replace("; HEADER_BLOCK_END", &format!("; HEADER_BLOCK_END
+; CONFIG_BLOCK_START
+; support_bottom_z_distance = {g}
+; CONFIG_BLOCK_END"));
+        // Z 3.2: a 1 mm gap over the top at 2.0 (support from 2.2 up).
+        assert!(floating(&analyze(&body(15), None)));
+        assert!(!floating(&analyze(&with_gap("1", body(15)), None)));
+        // Z 4.0: 1.8 mm over the top, more than asked for.
+        assert!(floating(&analyze(&with_gap("1", body(19)), None)));
     }
 
     #[test]
