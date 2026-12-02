@@ -277,7 +277,8 @@ impl App {
             new
         };
         if wanted {
-            self.submit_slices();
+            // After the usual pause: an edit's own slice asks for them too.
+            self.schedule_slice();
         }
         self.all_rebuild_missing(&keys);
         self.all_paths_update(&keys);
@@ -306,6 +307,8 @@ impl App {
             self.ui.set_layer_hi(i32::try_from(hi).unwrap_or(0));
         }
         self.ui.set_height_labels(ModelRc::default());
+        // The other plates' previews stay within the budget only.
+        self.renderer.borrow_mut().set_pinned(Vec::new());
         self.update_layer_label();
         self.request_render();
     }
@@ -387,7 +390,10 @@ impl App {
     /// the budget; else marks it too big. Returns whether it is on the GPU.
     fn all_upload(&self, key: u64, vertices: &[crate::render::Vertex], indices: &[u32], starts: &[u32], layer_z: Vec<f64>) -> bool {
         let bytes = (size_of_val(vertices) + size_of_val(indices)) as u64;
-        let shown: Vec<u64> = self.plate_keys().into_iter().flatten().filter(|k| *k != key).collect();
+        let current: Vec<u64> = self.plate_keys().into_iter().flatten().collect();
+        // Every plate's stays on the GPU while all are shown, drawn or not.
+        self.renderer.borrow_mut().set_pinned(current.clone());
+        let shown: Vec<u64> = current.into_iter().filter(|k| *k != key).collect();
         if !self.renderer.borrow().fits_shown(&shown, bytes) {
             self.st.borrow_mut().all.too_big.insert(key, bytes);
             eprintln!("[nudl-gui] all plates: a plate's preview of {:.0} MB left out (over the budget for all plates at once)", bytes as f64 / 1e6);
@@ -409,7 +415,9 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.all.preview_z.retain(|k, _| current.contains(k));
             st.all.too_big.retain(|k, _| current.contains(k));
+            keys.clone_into(&mut st.all.keys);
         }
+        self.renderer.borrow_mut().set_pinned(current.iter().copied().collect());
         // A plate left out for the budget comes back once there is room.
         let retry: Vec<u64> = {
             let st = self.st.borrow();
@@ -519,8 +527,11 @@ impl App {
         if !self.all_on() {
             return None;
         }
-        let keys = self.plate_keys();
+        // The keys as of the last refresh (every edit refreshes): hashing
+        // every plate's objects and settings each frame would cost more than
+        // drawing them.
         let st = self.st.borrow();
+        let keys = &st.all.keys;
         let r = self.renderer.borrow();
         let layout = st.layout();
         let active = st.plates.active;
@@ -576,6 +587,8 @@ pub(super) struct AllPlates {
     pub(super) too_big: HashMap<u64, u64>,
     /// Each plate's note on its label and its kind.
     pub(super) notes: Vec<(String, i32)>,
+    /// Each plate's key at the last refresh (what a frame draws).
+    pub(super) keys: Vec<PlateKey>,
 }
 
 #[cfg(test)]

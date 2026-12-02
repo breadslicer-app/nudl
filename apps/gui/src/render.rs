@@ -478,6 +478,9 @@ pub(crate) struct Renderer {
     all: Option<Vec<ShownPaths>>,
     /// The plate offsets of a frame's toolpath draws, one per draw.
     shifts: wgpu::Buffer,
+    /// Previews kept whatever the budget, drawn or not (every plate's while
+    /// all are shown: one out of the layer range, or not drawn yet, stays).
+    pinned: Vec<u64>,
     /// The paint overlay, by chunk (`paint::CHUNK` faces of an object);
     /// `None` where a chunk has nothing painted.
     paint: Vec<Option<GpuSoup>>,
@@ -677,6 +680,7 @@ impl Renderer {
             paths_shift: [0.0; 2],
             all: None,
             shifts,
+            pinned: Vec::new(),
             objects_pipeline,
             paint_pipeline,
             glass_pipeline,
@@ -801,14 +805,23 @@ impl Renderer {
         true
     }
 
-    /// Whether the preview of `key` is drawn now.
+    /// Whether the preview of `key` is drawn now, or pinned.
     fn shown(&self, key: u64) -> bool {
-        self.paths == Some(key) || self.all.as_ref().is_some_and(|a| a.iter().any(|s| s.key == key))
+        self.paths == Some(key) || self.pinned.contains(&key) || self.all.as_ref().is_some_and(|a| a.iter().any(|s| s.key == key))
+    }
+
+    /// The previews kept whatever the budget (every plate's while all are
+    /// shown; empty: none).
+    pub(crate) fn set_pinned(&mut self, keys: Vec<u64>) {
+        if keys != self.pinned {
+            self.pinned = keys;
+            self.evict();
+        }
     }
 
     /// Drops the oldest previews not shown while more are kept than
     /// [`HIDDEN_KEPT`] or they all take more than [`PREVIEW_BUDGET`]; those
-    /// shown always stay.
+    /// shown or pinned always stay.
     fn evict(&mut self) {
         loop {
             let hidden = self.previews.iter().filter(|(k, _)| !self.shown(*k)).count();
@@ -893,6 +906,7 @@ impl Renderer {
     pub(crate) fn forget_paths(&mut self) {
         self.paths = None;
         self.all = None;
+        self.pinned.clear();
         self.previews.clear();
     }
 
@@ -1491,5 +1505,17 @@ mod tests {
         assert!(r.has_paths(2), "plate 2's preview went");
         assert!(r.fits_shown(&[1, 2], 0));
         assert!(!r.fits_shown(&[1, 2], SHOWN_BUDGET));
+        // Every plate's pinned while all are shown: none goes, past the
+        // count kept, also before it is drawn; unpinned, the oldest go.
+        r.clear_paths();
+        let keys: Vec<u64> = (100..100 + HIDDEN_KEPT as u64 + 4).collect();
+        r.set_pinned(keys.clone());
+        for k in &keys {
+            assert!(r.add_paths(*k, &v, &i, &s));
+        }
+        assert!(keys.iter().all(|k| r.has_paths(*k)), "a pinned preview went");
+        r.set_pinned(Vec::new());
+        assert_eq!(r.preview_memory().0, HIDDEN_KEPT);
+        assert!(!r.has_paths(keys[0]) && r.has_paths(keys[keys.len() - 1]));
     }
 }
