@@ -90,14 +90,20 @@ fn text_of(raw: &nudl_profile::RawConfig, key: &str) -> String {
 }
 
 /// `value` cleaned as Bambu writes it, or `None` when it is no value for
-/// `key` (a number field given text).
-fn checked(key: &str, value: &str) -> Option<String> {
+/// `key` (a number field given text). A layer height is kept within the
+/// printer's `(min, max)` layer heights, as Bambu's settings adjust it (one
+/// too small becomes the minimum).
+fn checked(key: &str, value: &str, layers: (f64, f64)) -> Option<String> {
     let v = value.trim();
     if v.is_empty() {
         return None;
     }
     match key {
-        "layer_height" | "brim_width" | "brim_object_gap" => v.parse::<f64>().ok().filter(|x| *x >= 0.0 && (key != "layer_height" || *x > 0.0)).map(|x| format!("{x}")),
+        "layer_height" => v.parse::<f64>().ok().filter(|x| x.is_finite()).map(|x| {
+            let x = if x < 1e-4 { layers.0 } else { x.clamp(layers.0, layers.1) };
+            format!("{}", (x * 1000.0).round() / 1000.0)
+        }),
+        "brim_width" | "brim_object_gap" => v.parse::<f64>().ok().filter(|x| *x >= 0.0).map(|x| format!("{x}")),
         "wall_loops" | "top_shell_layers" | "bottom_shell_layers" | "support_threshold_angle" => v.parse::<u32>().ok().map(|x| x.to_string()),
         "sparse_infill_density" => {
             let n = v.trim_end_matches('%').trim().parse::<f64>().ok().filter(|x| (0.0..=100.0).contains(x))?;
@@ -108,11 +114,11 @@ fn checked(key: &str, value: &str) -> Option<String> {
 }
 
 impl App {
-    /// The card's rows for the selected object (one selected), and what can
-    /// still be added.
+    /// The card's rows for the main selected object, and what can still be
+    /// added (an edit applies to every selected object).
     pub(super) fn refresh_object_settings(&self) {
         let st = self.st.borrow();
-        let one = (st.selection.len() == 1).then(|| st.selected()).flatten();
+        let one = st.selected();
         let (rows, addable): (Vec<ObjectSetting>, Vec<SharedString>) = match one.map(|i| &st.objects[i]) {
             None => (Vec::new(), Vec::new()),
             Some(o) => {
@@ -157,35 +163,43 @@ impl App {
         self.ui.set_object_settings_addable(ModelRc::new(VecModel::from(addable)));
     }
 
-    /// The selected object's settings changed by `edit` (one undo step),
-    /// then the plate sliced again.
-    fn edit_object_settings(self: &Rc<Self>, edit: impl FnOnce(&mut nudl_model::Object)) {
-        let Some(i) = ({
+    /// The selected objects' settings (every one, or only the main one's
+    /// when `all` is false) changed by `edit`, as one undo step, then the
+    /// plate sliced again.
+    fn edit_object_settings(self: &Rc<Self>, all: bool, edit: impl Fn(&mut nudl_model::Object)) {
+        let which: Vec<usize> = {
             let st = self.st.borrow();
-            (st.selection.len() == 1).then(|| st.selected()).flatten()
-        }) else {
-            return;
+            if all { st.selection.clone() } else { st.selected().into_iter().collect() }
         };
+        if which.is_empty() {
+            return;
+        }
         self.checkpoint();
-        edit(&mut self.st.borrow_mut().objects[i]);
+        {
+            let mut st = self.st.borrow_mut();
+            for i in which {
+                edit(&mut st.objects[i]);
+            }
+        }
         self.plate_changed();
         self.refresh_object_settings();
     }
 
-    /// Sets `key` to `value` on the selected object (added when missing).
+    /// Sets `key` to `value` on the selected objects (added when missing).
     fn set_object_setting(self: &Rc<Self>, key: &str, value: String) {
-        self.edit_object_settings(|o| {
+        self.edit_object_settings(true, |o| {
             let mut s = o.settings.as_ref().clone();
             match s.iter_mut().find(|(k, _)| k == key) {
-                Some(e) => e.1 = value,
-                None => s.push((key.to_owned(), value)),
+                Some(e) => e.1.clone_from(&value),
+                None => s.push((key.to_owned(), value.clone())),
             }
             o.settings = Arc::new(s);
         });
     }
 
     pub(super) fn object_setting_edited(self: &Rc<Self>, key: &str, value: &str) {
-        match checked(key, value) {
+        let (_, min, max) = nudl_profile::layer_limits(&self.effective());
+        match checked(key, value, (min, max)) {
             Some(v) => self.set_object_setting(key, v),
             // Not a value: the row shows what it was.
             None => self.refresh_object_settings(),
@@ -200,7 +214,8 @@ impl App {
 
     pub(super) fn object_setting_removed(self: &Rc<Self>, key: &str) {
         if let Some(n) = key.strip_prefix("range:").and_then(|n| n.parse::<usize>().ok()) {
-            self.edit_object_settings(|o| {
+            // The main object's range (the ranges shown are its).
+            self.edit_object_settings(false, |o| {
                 let mut r = o.layer_ranges.as_ref().clone();
                 if n < r.len() {
                     r.remove(n);
@@ -209,7 +224,7 @@ impl App {
             });
             return;
         }
-        self.edit_object_settings(|o| {
+        self.edit_object_settings(true, |o| {
             let s: Vec<(String, String)> = o.settings.iter().filter(|(k, _)| k != key).cloned().collect();
             o.settings = Arc::new(s);
         });
@@ -219,7 +234,7 @@ impl App {
     pub(super) fn object_setting_added(self: &Rc<Self>, index: i32) {
         let missing: Vec<&str> = {
             let st = self.st.borrow();
-            let Some(i) = (st.selection.len() == 1).then(|| st.selected()).flatten() else { return };
+            let Some(i) = st.selected() else { return };
             OFFERED.iter().copied().filter(|k| !st.objects[i].settings.iter().any(|(s, _)| s == k)).collect()
         };
         let Some(key) = usize::try_from(index).ok().and_then(|i| missing.get(i)).copied() else { return };
@@ -291,6 +306,21 @@ impl App {
                     ok(redone),
                     after.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")
                 );
+                // Several selected: one edit for all, one undo step.
+                let main = self.st.borrow().selected();
+                let all_before: Vec<_> = self.st.borrow().objects.iter().map(|o| o.settings.clone()).collect();
+                self.select_all();
+                self.object_setting_edited("wall_loops", "3");
+                let all_set = self.st.borrow().objects.iter().all(|o| o.settings.iter().any(|(k, v)| k == "wall_loops" && v == "3"));
+                self.scene_undo(false);
+                let all_undone = self.st.borrow().objects.iter().zip(&all_before).all(|(o, b)| o.settings == *b);
+                eprintln!(
+                    "[nudl-gui] objects shot: {} selected, wall loops set on all {}, undone in one step {}",
+                    all_before.len(),
+                    ok(all_set),
+                    ok(all_undone)
+                );
+                self.select(main);
                 self.ui.set_object_sheet_end(self.ui.get_object_sheet_end() + 1);
             }
             3 => {
@@ -368,13 +398,18 @@ mod tests {
 
     #[test]
     fn values_are_checked_as_bambu_writes_them() {
-        assert_eq!(checked("layer_height", " 0.12 ").as_deref(), Some("0.12"));
-        assert_eq!(checked("layer_height", "0"), None);
-        assert_eq!(checked("layer_height", "abc"), None);
-        assert_eq!(checked("sparse_infill_density", "40"), Some("40%".to_owned()));
-        assert_eq!(checked("sparse_infill_density", "140%"), None);
-        assert_eq!(checked("wall_loops", "3"), Some("3".to_owned()));
-        assert_eq!(checked("seam_position", "back"), Some("back".to_owned()));
+        // The A1's layer heights: 0.08 to 0.28 mm.
+        let a1 = (0.08, 0.28);
+        assert_eq!(checked("layer_height", " 0.12 ", a1).as_deref(), Some("0.12"));
+        // Kept within the printer's limits, as Bambu adjusts it.
+        assert_eq!(checked("layer_height", "0", a1).as_deref(), Some("0.08"));
+        assert_eq!(checked("layer_height", "0.02", a1).as_deref(), Some("0.08"));
+        assert_eq!(checked("layer_height", "0.5", a1).as_deref(), Some("0.28"));
+        assert_eq!(checked("layer_height", "abc", a1), None);
+        assert_eq!(checked("sparse_infill_density", "40", a1), Some("40%".to_owned()));
+        assert_eq!(checked("sparse_infill_density", "140%", a1), None);
+        assert_eq!(checked("wall_loops", "3", a1), Some("3".to_owned()));
+        assert_eq!(checked("seam_position", "back", a1), Some("back".to_owned()));
         // Every offered setting has a name, and lists keep their values.
         for k in OFFERED {
             assert_ne!(label(k), k);

@@ -2430,9 +2430,9 @@ export component MainWindow inherits Window {
                                         wrap: word-wrap;
                                     }
                                 }
-                                if !root.sliced-file && root.selected-count == 1 && root.selected-index >= 0 && root.selected-index < root.objects.length: Card {
+                                if !root.sliced-file && root.selected-count >= 1 && root.selected-index >= 0 && root.selected-index < root.objects.length: Card {
                                     title: Strings.object-settings-section;
-                                    note: root.objects[root.selected-index].name;
+                                    note: root.selected-count > 1 ? root.selected-count + Strings.objects-suffix : root.objects[root.selected-index].name;
                                     ObjectSettings {
                                         rows: root.object-settings;
                                         addable: root.object-settings-addable;
@@ -4002,13 +4002,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        if root.selected-count == 1: Text {
-                            text: Strings.object-settings-section;
+                        if root.selected-count >= 1: Text {
+                            text: root.selected-count > 1 ? Strings.object-settings-section + " · " + root.selected-count + Strings.objects-suffix : Strings.object-settings-section;
                             font-size: Theme.font-sm;
                             font-weight: 600;
                             color: Theme.text-muted;
                         }
-                        if root.selected-count == 1: ObjectSettings {
+                        if root.selected-count >= 1: ObjectSettings {
                             phone: true;
                             rows: root.object-settings;
                             addable: root.object-settings-addable;
