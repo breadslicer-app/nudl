@@ -1,7 +1,8 @@
 //! `--screenshot <dir> --only allplates --open <model>...` (also `--phone`,
 //! `--lang es`): "All plates" in the Toolpaths view. Each opened model goes
 //! on a plate of its own (one model: `NUDL_ALL_SHOT_PLATES` plates of it, 6
-//! by default; a project of several plates opened as it is), plate 2
+//! by default, each turned its own way so each is a slice of its own; a
+//! project of several plates opened as it is), plate 2
 //! active; then the plates still slicing a moment after the switch
 //! (`all-plates-slicing.png`), every plate's toolpaths from above
 //! (`all-plates-above.png`), cut from a quarter to half the tallest plate's
@@ -152,6 +153,12 @@ impl App {
                 .collect();
             for p in 0..count {
                 let mut o = models[p % models.len()].clone();
+                // Copies of one model turned each its own way: each plate is
+                // a slice of its own (the same plate twice is one slice and
+                // one preview).
+                if models.len() == 1 && p > 0 {
+                    o.placement.rotate(&nudl_model::rotation_from_euler_deg([0.0, 0.0, 25.0 * p as f64]));
+                }
                 o.placement.position = layout.centre(p);
                 st.world.push(Arc::new(o.world_mesh()));
                 st.objects.push(o);
@@ -221,6 +228,12 @@ impl App {
     fn all_frame_times(self: &Rc<Self>) {
         let start: OrbitCamera = self.camera.borrow().clone();
         let mut line = Vec::new();
+        // Warm up first: the GPU's clocks rise after a few frames.
+        for _ in 0..120 {
+            self.camera.borrow_mut().orbit(2.0, 0.0);
+            self.render_now();
+            self.renderer.borrow().wait_idle();
+        }
         for (name, all) in [("this plate", false), ("all plates", true)] {
             if all != self.ui.get_all_plates() {
                 self.all_plates_picked(all);
