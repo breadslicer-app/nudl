@@ -1,5 +1,6 @@
 //! The window's state and every UI callback.
 
+mod below_shots;
 mod box_select;
 mod bread_save;
 mod gizmo_input;
@@ -340,6 +341,9 @@ struct Shots {
     /// `--only settings`: Settings (the desktop's dialog, the phone's
     /// section of the Profiles tab).
     only_settings: bool,
+    /// `--only below`: the plate from above and from under the bed
+    /// (`app/below_shots.rs`).
+    only_below: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -371,6 +375,8 @@ const NOTICE_SHOTS: u32 = 400;
 const LINK_SHOTS: u32 = 500;
 /// The first step of `--only settings`.
 const SETTINGS_SHOTS: u32 = 600;
+/// The first step of `--only below`.
+const BELOW_SHOTS: u32 = 700;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -526,6 +532,7 @@ impl App {
                 only_notices: only == 5,
                 only_link: only == 6,
                 only_settings: only == 7,
+                only_below: only == 8,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -3743,6 +3750,9 @@ impl App {
                 if s.only_settings {
                     s.step = SETTINGS_SHOTS;
                 }
+                if s.only_below {
+                    s.step = BELOW_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -3965,6 +3975,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= BELOW_SHOTS {
+            self.below_shot(step - BELOW_SHOTS, &save);
+            return;
+        }
         if step >= SETTINGS_SHOTS {
             self.settings_shot(step - SETTINGS_SHOTS, &save);
             return;
