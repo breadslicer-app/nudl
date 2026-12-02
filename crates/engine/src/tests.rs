@@ -548,3 +548,53 @@ fn negative_and_support_volumes() {
     let off = config_with(&[("enable_support", "0")]);
     assert_eq!(crate::support_volume_note(&off, &enforced), Some(crate::SupportPaintNote::SupportsOff));
 }
+
+#[test]
+fn layer_ranges_change_the_layers_as_bambus() {
+    // Bambu 02.07 (obj-ranges oracle): a 24 mm block whose 6..14 mm print at
+    // 0.08 mm has 180 layers (0.2 first, 0.2 to 6, 0.08 to 14, 0.2 to 24).
+    let cfg = a1_config();
+    let ranges = [crate::LayerHeightRange { min_z: 6.0, max_z: 14.0, height: 0.08 }];
+    let specs = crate::layers::plan_ranges(24.0, &cfg, &ranges);
+    assert_eq!(specs.len(), 180);
+    assert!((specs.last().unwrap().top - 24.0).abs() < 1e-6);
+    assert!(specs.iter().filter(|s| (s.height() - 0.08).abs() < 1e-6).count() == 100);
+    // A range at the plate's own height changes nothing.
+    let same = [crate::LayerHeightRange { min_z: 6.0, max_z: 14.0, height: cfg.layer_height }];
+    let plain = crate::layers::plan(24.0, &cfg);
+    let ranged = crate::layers::plan_ranges(24.0, &cfg, &same);
+    assert_eq!(plain.len(), ranged.len());
+    for (a, b) in plain.iter().zip(&ranged) {
+        assert!((a.top - b.top).abs() < 1e-9 && (a.slice_z - b.slice_z).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn groups_at_their_own_layer_heights_print_by_z() {
+    // Two cubes, one at 0.1 mm and one at 0.2 mm: each keeps its own
+    // layers; where their tops meet they share a layer (Bambu's
+    // `collect_layers_to_print`).
+    let fine_cfg = config_with(&[("layer_height", "0.1")]);
+    let plate_cfg = a1_config();
+    let a = cuboid([100.0, 100.0, 0.0], [110.0, 110.0, 4.0]);
+    let b = cuboid([140.0, 100.0, 0.0], [150.0, 110.0, 4.0]);
+    let none = crate::SupportFacets::default();
+    let vols = crate::Volumes::default();
+    let group = |mesh, cfg| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[] };
+    let print = crate::slice_groups(&[group(&a, &fine_cfg), group(&b, &plate_cfg)], &plate_cfg, crate::Cancel::NEVER).unwrap();
+    // 0.2, then 0.3..4.0 every 0.1 mm: 39 layers; the coarse cube's tops are among them.
+    assert_eq!(print.layers.len(), 39);
+    assert!(print.layers.windows(2).all(|w| w[0].print_z < w[1].print_z));
+    let on_b = |l: &crate::LayerToolpaths| l.paths.iter().any(|p| p.role != Role::Skirt && p.points.iter().any(|q| q.x > 130_000_000));
+    let coarse: Vec<&crate::LayerToolpaths> = print.layers.iter().filter(|l| on_b(l)).collect();
+    assert_eq!(coarse.len(), 20);
+    // Its paths keep their own height: 0.2 mm above the first layer.
+    let h: Vec<f64> = coarse[1].paths.iter().filter(|p| p.points[0].x > 130_000_000).map(|p| p.height).collect();
+    assert!(!h.is_empty() && h.iter().all(|&h| (h - 0.2).abs() < 1e-9), "{h:?}");
+    // One layer index per layer, in order.
+    assert!(print.layers.iter().enumerate().all(|(i, l)| l.index == i));
+    // The same plate as one group is the old slice.
+    let both = merge(a.clone(), &b);
+    let one = crate::slice_groups(&[group(&both, &plate_cfg)], &plate_cfg, crate::Cancel::NEVER).unwrap();
+    assert_eq!(one.layers, slice(&both, &plate_cfg).unwrap().layers);
+}

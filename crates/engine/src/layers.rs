@@ -62,6 +62,115 @@ pub(crate) fn plan(max_z: f64, cfg: &PrintConfig) -> Vec<LayerSpec> {
     out
 }
 
+/// One of an object's layer ranges that sets its own layer height (Bambu's
+/// `layer_config_ranges` with `layer_height`): `min_z..max_z` mm above the
+/// bed, printed `height` mm thick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerHeightRange {
+    pub min_z: f64,
+    pub max_z: f64,
+    pub height: f64,
+}
+
+/// libslic3r's `EPSILON`.
+const EPSILON: f64 = 1e-4;
+
+/// Bambu's `layer_height_profile_from_ranges`: `(z, height)` points, the
+/// fixed first layer, each range's height over its span (trimmed by the
+/// one before), `layer_height` in between and up to `max_z`.
+fn profile_from_ranges(max_z: f64, cfg: &PrintConfig, ranges: &[LayerHeightRange]) -> Vec<(f64, f64)> {
+    let first = cfg.first_layer_height;
+    let mut sorted: Vec<LayerHeightRange> = ranges.to_vec();
+    // `t_layer_config_ranges` is a map keyed by (low, high).
+    sorted.sort_by(|a, b| a.min_z.total_cmp(&b.min_z).then(a.max_z.total_cmp(&b.max_z)));
+    let mut non_overlapping: Vec<(f64, f64, f64)> = vec![(0.0, first, first)];
+    for r in &sorted {
+        let hi = r.max_z.min(max_z);
+        let lo = r.min_z.max(non_overlapping.last().map_or(0.0, |l| l.1));
+        if lo + EPSILON < hi {
+            non_overlapping.push((lo, hi, r.height));
+        }
+    }
+    let approx = |a: f64, b: f64| (a - b).abs() < EPSILON;
+    let mut profile: Vec<(f64, f64)> = Vec::new();
+    let append = |profile: &mut Vec<(f64, f64)>, z: f64, h: f64| {
+        if let Some(&(last_z, last_h)) = profile.last()
+            && approx(last_h, h)
+        {
+            if approx(last_z, z) {
+                return;
+            }
+            if profile.len() >= 2 && approx(profile[profile.len() - 2].1, h) {
+                // A third point of the same height moves the last one.
+                if let Some(l) = profile.last_mut() {
+                    l.0 = z;
+                }
+                return;
+            }
+        }
+        profile.push((z, h));
+    };
+    for &(lo, hi, h) in &non_overlapping {
+        let z = profile.last().map_or(0.0, |p| p.0);
+        if lo > z + EPSILON {
+            append(&mut profile, z, cfg.layer_height);
+            append(&mut profile, lo, cfg.layer_height);
+        }
+        append(&mut profile, lo, h);
+        append(&mut profile, hi, h);
+    }
+    let z = profile.last().map_or(0.0, |p| p.0);
+    if z < max_z {
+        append(&mut profile, z, cfg.layer_height);
+        append(&mut profile, max_z, cfg.layer_height);
+    }
+    profile
+}
+
+/// The layers of an object with layer ranges of their own height: Bambu's
+/// `generate_object_layers` over [`profile_from_ranges`] (a running sum of
+/// heights, each read where the layer starts, interpolated between profile
+/// points).
+pub(crate) fn plan_ranges(max_z: f64, cfg: &PrintConfig, ranges: &[LayerHeightRange]) -> Vec<LayerSpec> {
+    let mut out = Vec::new();
+    if max_z.is_nan() || max_z <= 0.0 || cfg.layer_height <= 0.0 || cfg.first_layer_height <= 0.0 {
+        return out;
+    }
+    let profile = profile_from_ranges(max_z, cfg, ranges);
+    // `SlicingParameters::min_layer_height`: the nozzle's, never above the
+    // layer height.
+    let min_h = (if cfg.min_layer_height <= 0.0 { 0.07 } else { cfg.min_layer_height.max(0.01) }).min(cfg.layer_height);
+    let first = cfg.first_layer_height;
+    out.push(LayerSpec { bottom: 0.0, top: first, slice_z: first / 2.0 });
+    let mut print_z = first;
+    let mut idx = 0usize;
+    let mut slice_z = print_z + 0.5 * min_h;
+    while slice_z < max_z {
+        let mut height = min_h;
+        if idx < profile.len() {
+            let mut next = idx + 1;
+            while next < profile.len() && slice_z >= profile[next].0 {
+                idx = next;
+                next += 1;
+            }
+            let (z1, h1) = profile[idx];
+            height = h1;
+            if next < profile.len() {
+                let (z2, h2) = profile[next];
+                height = h1 + (h2 - h1) * (slice_z - z1) / (z2 - z1);
+            }
+        }
+        slice_z = print_z + 0.5 * height;
+        if slice_z >= max_z || height <= 0.0 {
+            break;
+        }
+        out.push(LayerSpec { bottom: print_z, top: print_z + height, slice_z });
+        print_z += height;
+        slice_z = print_z + 0.5 * min_h;
+    }
+    out
+}
+
 /// Bambu's adaptive layer heights (`layer_height_profile_adaptive` with the
 /// variable layer height tool's default quality 0.5, `SlicingAdaptive`):
 /// each layer as thick as the steepest-to-flattest face it crosses allows

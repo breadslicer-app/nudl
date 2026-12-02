@@ -218,6 +218,27 @@ pub(crate) struct BrimObject {
     pub(crate) islands: ExPolygons,
     /// The object's height, mm (its volumes' bounding box).
     pub(crate) height: f64,
+    /// Its own brim settings (Bambu's `brim_type`, `brim_width` and
+    /// `brim_object_gap` are per object); `None`: the plate's.
+    pub(crate) own: Option<BrimOwn>,
+}
+
+/// An object's brim settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BrimOwn {
+    kind: BrimKind,
+    width: f64,
+    gap: f64,
+}
+
+impl BrimOwn {
+    pub(crate) fn of(cfg: &PrintConfig) -> Self {
+        Self {
+            kind: BrimKind::of(cfg),
+            width: cfg.brim_width,
+            gap: cfg.brim_object_gap,
+        }
+    }
 }
 
 /// Bambu's `outer_inner_brim_area` + `makeBrimInfill` for the plate.
@@ -229,28 +250,31 @@ pub(crate) struct BrimObject {
 /// support prints on the first layer.
 #[must_use]
 pub(crate) fn make_brim(objects: &[BrimObject], support_islands: &ExPolygons, cfg: &PrintConfig) -> Brim {
-    let kind = BrimKind::of(cfg);
-    if !kind.has_brim(cfg.brim_width) || objects.iter().all(|o| o.islands.is_empty()) {
-        return Brim::default();
-    }
-    if kind == BrimKind::Ears {
-        // Brim ears are circles at the points the user placed
-        // (`make_brim_ears`); with none, Bambu prints no brim at all, nor
-        // does nudl (`PrintWarning::BrimEarsNonePlaced` says so). A 3MF that
-        // has points prints an outer brim instead: callers set `brim_type`
-        // to `outer_only` (`nudl_profile::unsupported`, #56).
+    let plate = BrimOwn::of(cfg);
+    let own = |o: &BrimObject| o.own.unwrap_or(plate);
+    // Brim ears are circles at the points the user placed
+    // (`make_brim_ears`); with none, Bambu prints no brim at all, nor does
+    // nudl (`PrintWarning::BrimEarsNonePlaced` says so). A 3MF that has
+    // points prints an outer brim instead: callers set `brim_type` to
+    // `outer_only` (`nudl_profile::unsupported`, #56).
+    let prints = |o: &BrimObject| {
+        let w = own(o);
+        w.kind.has_brim(w.width) && w.kind != BrimKind::Ears && !o.islands.is_empty()
+    };
+    if !objects.iter().any(prints) {
         return Brim::default();
     }
     let spacing_mm = brim_spacing(cfg);
     let spacing = scaled(spacing_mm) as f64;
     let tol = scaled(RESOLUTION_MM) as f64;
-    let brim_offset = scaled(cfg.brim_object_gap) as f64;
 
     let mut areas: Vec<Paths> = Vec::with_capacity(objects.len());
     let mut no_brim: Paths = Paths::new();
-    for object in objects.iter().filter(|o| !o.islands.is_empty()) {
+    for object in objects.iter().filter(|o| prints(o)) {
+        let BrimOwn { kind, width: brim_width_mm, gap } = own(object);
+        let brim_offset = scaled(gap) as f64;
         let first_layer = &object.islands;
-        let mut width_mm = whole_loops(cfg.brim_width, spacing_mm);
+        let mut width_mm = whole_loops(brim_width_mm, spacing_mm);
         if kind == BrimKind::Auto {
             let raw = auto_brim_width(first_layer, object.height, cfg.max_print_speed, &cfg.filament_type);
             width_mm = whole_loops(raw, spacing_mm);
@@ -297,9 +321,17 @@ pub(crate) fn make_brim(objects: &[BrimObject], support_islands: &ExPolygons, cf
         }
         areas.push(brim_area);
     }
-    // Every object's islands keep every brim away.
-    let all_islands: Vec<ExPolygon> = objects.iter().flat_map(|o| o.islands.iter().cloned()).collect();
-    let islands = nudl_geom::offset_round(&nudl_geom::to_paths(&all_islands), brim_offset, tol);
+    // Every object's islands keep every brim away (by its own gap).
+    let gap = own(&objects[0]).gap;
+    let islands = if objects.iter().all(|o| own(o).gap == gap) {
+        let all_islands: Vec<ExPolygon> = objects.iter().flat_map(|o| o.islands.iter().cloned()).collect();
+        nudl_geom::offset_round(&nudl_geom::to_paths(&all_islands), scaled(gap) as f64, tol)
+    } else {
+        objects
+            .iter()
+            .flat_map(|o| nudl_geom::offset_round(&nudl_geom::to_paths(&o.islands), scaled(own(o).gap) as f64, tol))
+            .collect()
+    };
     no_brim.extend(islands.iter().cloned());
     no_brim.extend(nudl_geom::to_paths(support_islands));
     let no_brim = nudl_geom::to_paths(&nudl_geom::offset2_ex(
@@ -464,10 +496,12 @@ mod tests {
         let pin = BrimObject {
             islands: vec![circle(100.0, 128.0, 3.0, 96)],
             height: 60.0,
+            own: None,
         };
         let block = BrimObject {
             islands: vec![circle(160.0, 128.0, 20.0, 96)],
             height: 4.0,
+            own: None,
         };
         let brim = make_brim(&[pin, block], &ExPolygons::new(), &c);
         assert!(!brim.loops.is_empty());

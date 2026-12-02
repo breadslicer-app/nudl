@@ -50,6 +50,7 @@ pub use fill::{
     SPARSE_PATTERNS, Substitution, effective_solid_pattern, effective_sparse_pattern, not_applied, record_substitutions, substitutions,
 };
 pub use nudl_paint::SupportFacets;
+pub use layers::LayerHeightRange;
 pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
 pub use volumes::{Modifier, VolumeShape, Volumes};
 
@@ -242,6 +243,93 @@ pub fn slice_plate_until(
     cfg: &PrintConfig,
     cancel: Cancel<'_>,
 ) -> Result<SlicedPrint, SliceError> {
+    let group = ObjectGroup {
+        mesh,
+        objects,
+        paint,
+        volumes,
+        cfg,
+        layer_ranges: &[],
+    };
+    slice_groups(std::slice::from_ref(&group), cfg, cancel)
+}
+
+/// Objects of a plate that slice with one configuration (Bambu slices each
+/// object with its own `PrintObjectConfig`; objects with the same one slice
+/// together here, as the merged plate always did).
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectGroup<'a> {
+    /// The group's printed parts merged, in bed space.
+    pub mesh: &'a IndexedMesh,
+    /// Its objects (empty: the whole mesh is one object).
+    pub objects: &'a [PlateObject],
+    pub paint: &'a SupportFacets,
+    pub volumes: &'a Volumes,
+    /// Its configuration: the plate's with the objects' own settings over it.
+    pub cfg: &'a PrintConfig,
+    /// Layer ranges with a height of their own (bed Z), which change the
+    /// group's layers (Bambu's `layer_height_profile_from_ranges`).
+    pub layer_ranges: &'a [LayerHeightRange],
+}
+
+/// Slices a plate whose objects are in `groups`, each with its own
+/// configuration, as Bambu does with per-object settings: each group's
+/// layers on their own heights, laid together by Z
+/// (`collect_layers_to_print`: layers within 0.1 µm print as one), then the
+/// plate's skirt and brim with `cfg`, the plate's configuration (each
+/// object's brim as its group's settings say). One group is exactly
+/// [`slice_plate_until`].
+///
+/// # Errors
+///
+/// See [`SliceError`]; [`SliceError::Empty`] when no group prints anything.
+pub fn slice_groups(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel<'_>) -> Result<SlicedPrint, SliceError> {
+    if let [g] = groups {
+        let body = slice_body(g, cancel)?;
+        return finish(vec![body], cfg, cancel);
+    }
+    let bodies: Vec<Result<Body, SliceError>> = groups.par_iter().map(|g| slice_body(g, cancel)).collect();
+    let mut kept = Vec::with_capacity(bodies.len());
+    for b in bodies {
+        match b {
+            Ok(b) => kept.push(b),
+            Err(SliceError::Empty) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if kept.is_empty() {
+        return Err(SliceError::Empty);
+    }
+    finish(kept, cfg, cancel)
+}
+
+/// One group sliced up to its own layers' toolpaths (support included),
+/// before the plate's skirt and brim.
+struct Body {
+    layers: Vec<LayerToolpaths>,
+    /// What the skirt goes around on this group's skirt layers: the first
+    /// layer's outline before the elephant foot compensation, then the
+    /// slices of the next layers up to the skirt's height.
+    skirt_outlines: Vec<nudl_geom::ExPolygons>,
+    /// The first layer's slices (after the compensation).
+    first_slices: nudl_geom::ExPolygons,
+    /// Its objects' first layers, for the brim, with the group's brim
+    /// settings.
+    brim: Vec<brim::BrimObject>,
+    /// Its objects' XY bounding boxes, mm.
+    object_boxes: Vec<((f64, f64), (f64, f64))>,
+    timings: Vec<(&'static str, Duration)>,
+}
+
+fn slice_body(group: &ObjectGroup<'_>, cancel: Cancel<'_>) -> Result<Body, SliceError> {
+    let ObjectGroup {
+        mesh,
+        objects,
+        paint,
+        volumes,
+        cfg,
+        layer_ranges,
+    } = *group;
     let mut timings = Vec::new();
     let mut clock = Instant::now();
     // Each stage's time; the slice stops there when asked.
@@ -256,7 +344,9 @@ pub fn slice_plate_until(
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let specs = if cfg.adaptive_layers {
+    let specs = if !layer_ranges.is_empty() {
+        layers::plan_ranges(max_z, cfg, layer_ranges)
+    } else if cfg.adaptive_layers {
         layers::plan_adaptive(mesh, max_z, cfg)
     } else {
         layers::plan(max_z, cfg)
@@ -593,28 +683,77 @@ pub fn slice_plate_until(
     }
     lap("ordering", &mut timings)?;
 
-    let groups = brim_objects(&first_uncompensated, objects, max_z);
-    let mut hull = add_skirt_and_brim(&mut layers, &slices, &first_uncompensated, &groups, cfg);
-    lap("brim", &mut timings)?;
-
-    // Bambu's `first_layer_projection`: every object's bounding box and the
-    // first layer's convex hull (islands, support, brim, skirt).
-    if let Some(first) = slices.first() {
-        hull.extend(first.iter().flat_map(|p| p.contour.iter().copied()));
+    let skirt_layers = (cfg.skirt_height as usize).min(layers.len());
+    let skirt_outlines: Vec<nudl_geom::ExPolygons> = slices
+        .iter()
+        .take(skirt_layers)
+        .enumerate()
+        .map(|(i, s)| if i == 0 { first_uncompensated.clone() } else { s.clone() })
+        .collect();
+    let mut brim = brim_objects(&first_uncompensated, objects, max_z);
+    let own = brim::BrimOwn::of(cfg);
+    for b in &mut brim {
+        b.own = Some(own);
     }
-    if let Some(l) = layers.first() {
-        hull.extend(l.support_islands.iter().flat_map(|p| p.contour.iter().copied()));
-    }
-    let mut leveling_bounds = points_bounds(&hull);
     let object_boxes: Vec<((f64, f64), (f64, f64))> = if objects.is_empty() {
         mesh_xy_bounds(mesh).into_iter().collect()
     } else {
         objects.iter().map(|o| ((o.bounds.0[0], o.bounds.0[1]), (o.bounds.1[0], o.bounds.1[1]))).collect()
     };
+    Ok(Body {
+        layers,
+        skirt_outlines,
+        first_slices: slices.into_iter().next().unwrap_or_default(),
+        brim,
+        object_boxes,
+        timings,
+    })
+}
+
+/// The plate's skirt and brim over the groups' layers laid together
+/// ([`merge_by_z`]), and the plate's bounds.
+fn finish(mut bodies: Vec<Body>, cfg: &PrintConfig, cancel: Cancel<'_>) -> Result<SlicedPrint, SliceError> {
+    let clock = Instant::now();
+    let (mut layers, mut timings) = if let [b] = bodies.as_mut_slice() {
+        (std::mem::take(&mut b.layers), std::mem::take(&mut b.timings))
+    } else {
+        let mut timings: Vec<(&'static str, Duration)> = Vec::new();
+        for b in &mut bodies {
+            for (name, d) in std::mem::take(&mut b.timings) {
+                match timings.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, t)) => *t += d,
+                    None => timings.push((name, d)),
+                }
+            }
+        }
+        let layers = merge_by_z(bodies.iter_mut().map(|b| std::mem::take(&mut b.layers)).collect());
+        timings.push(("merge", clock.elapsed()));
+        (layers, timings)
+    };
+    let clock = Instant::now();
+    let objects: Vec<brim::BrimObject> = bodies.iter_mut().flat_map(|b| std::mem::take(&mut b.brim)).collect();
+    let outline_points: Vec<Point> = bodies
+        .iter()
+        .flat_map(|b| b.skirt_outlines.iter())
+        .flat_map(|s| s.iter().flat_map(|p| p.contour.iter().copied()))
+        .collect();
+    let mut hull = add_skirt_and_brim(&mut layers, outline_points, &objects, cfg);
+    timings.push(("brim", clock.elapsed()));
+    cancel.check()?;
+
+    // Bambu's `first_layer_projection`: every object's bounding box and the
+    // first layer's convex hull (islands, support, brim, skirt).
+    for b in &bodies {
+        hull.extend(b.first_slices.iter().flat_map(|p| p.contour.iter().copied()));
+    }
+    if let Some(l) = layers.first() {
+        hull.extend(l.support_islands.iter().flat_map(|p| p.contour.iter().copied()));
+    }
+    let mut leveling_bounds = points_bounds(&hull);
     let first_layer_bounds = layers
         .first()
         .map_or(((0.0, 0.0), (0.0, 0.0)), |l| xy_bounds(&l.paths));
-    for (lo, hi) in object_boxes {
+    for &(lo, hi) in bodies.iter().flat_map(|b| b.object_boxes.iter()) {
         let (flo, fhi) = &mut leveling_bounds;
         *flo = (flo.0.min(lo.0), flo.1.min(lo.1));
         *fhi = (fhi.0.max(hi.0), fhi.1.max(hi.1));
@@ -633,6 +772,73 @@ pub fn slice_plate_until(
     })
 }
 
+/// Bambu's `collect_layers_to_print` for several objects: every group's
+/// layers sorted by `print_z`, those within libslic3r's `EPSILON` printed as
+/// one layer at their mean Z. In a shared layer the groups print one after
+/// the other, each starting nearest to where the one before ended.
+fn merge_by_z(groups: Vec<Vec<LayerToolpaths>>) -> Vec<LayerToolpaths> {
+    const EPSILON: f64 = 1e-4;
+    let mut order: Vec<(f64, usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(g, ls)| ls.iter().enumerate().map(move |(i, l)| (l.print_z, g, i)))
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut groups: Vec<Vec<Option<LayerToolpaths>>> = groups.into_iter().map(|ls| ls.into_iter().map(Some).collect()).collect();
+    let mut out: Vec<LayerToolpaths> = Vec::new();
+    let mut at = Point::new(0, 0);
+    let mut i = 0;
+    while i < order.len() {
+        let zmax = order[i].0 + EPSILON;
+        let mut j = i + 1;
+        while j < order.len() && order[j].0 <= zmax {
+            j += 1;
+        }
+        let print_z = 0.5 * (order[i].0 + order[j - 1].0);
+        let mut parts: Vec<LayerToolpaths> = order[i..j].iter().filter_map(|&(_, g, k)| groups[g][k].take()).collect();
+        let mut merged = LayerToolpaths {
+            index: out.len(),
+            print_z,
+            height: parts.first().map_or(0.0, |l| l.height),
+            ..LayerToolpaths::default()
+        };
+        while !parts.is_empty() {
+            // The part whose first path starts nearest.
+            let next = (0..parts.len())
+                .min_by_key(|&k| {
+                    parts[k].paths.first().map_or(i128::MAX, |p| {
+                        let q = p.first_point();
+                        let (dx, dy) = (i128::from(q.x - at.x), i128::from(q.y - at.y));
+                        dx * dx + dy * dy
+                    })
+                })
+                .unwrap_or(0);
+            let l = parts.remove(next);
+            if let Some(p) = l.paths.last() {
+                at = p.last_point();
+            }
+            let n = merged.paths.len();
+            if !l.speed_caps.is_empty() || !merged.speed_caps.is_empty() {
+                merged.speed_caps.resize(n, 0.0);
+                merged.speed_caps.extend(l.speed_caps.iter().copied());
+                merged.speed_caps.resize(n + l.paths.len(), 0.0);
+            }
+            if !l.overhang_degrees.is_empty() || !merged.overhang_degrees.is_empty() {
+                merged.overhang_degrees.resize(n, 0.0);
+                merged.overhang_degrees.extend(l.overhang_degrees.iter().copied());
+                merged.overhang_degrees.resize(n + l.paths.len(), 0.0);
+            }
+            merged.paths.extend(l.paths);
+            merged.internal_regions.extend(l.internal_regions);
+            merged.overhang_regions.extend(l.overhang_regions);
+            merged.support_islands.extend(l.support_islands);
+        }
+        out.push(merged);
+        i = j;
+    }
+    out
+}
+
 /// The first layer's islands per object, with each object's height, for the
 /// brim (Bambu's volume groups, one per object here).
 fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f64) -> Vec<brim::BrimObject> {
@@ -641,6 +847,7 @@ fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f
         return vec![brim::BrimObject {
             islands: first.clone(),
             height,
+            own: None,
         }];
     }
     let footprints: Vec<Paths> = objects
@@ -652,6 +859,7 @@ fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f
         .map(|o| brim::BrimObject {
             islands: Vec::new(),
             height: o.bounds.1[2] - o.bounds.0[2],
+            own: None,
         })
         .collect();
     for island in first {
@@ -709,11 +917,11 @@ fn points_bounds(points: &[Point]) -> ((f64, f64), (f64, f64)) {
 /// Puts Bambu's skirt and brim at the start of the first layers: skirt, then
 /// brim, then the object (Bambu's `GCode::process_layer` order). Returns the
 /// points they add to the first layer's convex hull: the brim's area and the
-/// skirt's outer edge.
+/// skirt's outer edge. `outline_points` are the objects' outlines on the
+/// skirt's layers (the first one before the elephant foot compensation).
 fn add_skirt_and_brim(
     layers: &mut [LayerToolpaths],
-    slices: &[nudl_geom::ExPolygons],
-    first_uncompensated: &nudl_geom::ExPolygons,
+    outline_points: Vec<Point>,
     objects: &[brim::BrimObject],
     cfg: &PrintConfig,
 ) -> Vec<Point> {
@@ -729,11 +937,7 @@ fn add_skirt_and_brim(
     let skirt_layers = (cfg.skirt_height as usize).min(layers.len());
     let mut skirt = Paths::new();
     if cfg.skirt_loops > 0 && skirt_layers > 0 {
-        let mut points: Vec<Point> = Vec::new();
-        for (i, s) in slices.iter().take(skirt_layers).enumerate() {
-            let outline = if i == 0 { first_uncompensated } else { s };
-            points.extend(outline.iter().flat_map(|p| p.contour.iter().copied()));
-        }
+        let mut points = outline_points;
         // The support printed on those layers.
         for l in layers.iter().take(skirt_layers) {
             points.extend(l.paths.iter().filter(|p| p.role.is_support()).flat_map(|p| p.points.iter().copied()));
