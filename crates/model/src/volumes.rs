@@ -55,7 +55,9 @@ impl VolumeKind {
 #[derive(Clone, Debug)]
 pub struct Volume {
     pub kind: VolumeKind,
-    pub mesh: IndexedMesh,
+    /// Shared where several volumes are the same mesh in the same place
+    /// (a `.bread` file's entries may name one mesh).
+    pub mesh: Arc<IndexedMesh>,
     /// Its settings (a modifier's overrides; empty for the others).
     pub settings: Arc<Settings>,
     pub name: String,

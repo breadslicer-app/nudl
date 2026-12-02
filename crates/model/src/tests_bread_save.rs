@@ -328,11 +328,11 @@ fn a_new_file_holds_nudls_data() {
     o.volumes = Arc::new(vec![
         Volume {
             kind: VolumeKind::Modifier,
-            mesh: ix_cube(3.0),
+            mesh: Arc::new(ix_cube(3.0)),
             settings: Arc::new(vec![("sparse_infill_density".into(), "80%".into())]),
             name: "dense".into(),
         },
-        Volume { kind: VolumeKind::SupportBlocker, mesh: ix_cube(2.0), settings: Arc::default(), name: String::new() },
+        Volume { kind: VolumeKind::SupportBlocker, mesh: Arc::new(ix_cube(2.0)), settings: Arc::default(), name: String::new() },
     ]);
     let plates = [PlateInfo { name: "only".into(), ..PlateInfo::default() }];
     let saved = save_bread_bytes(&SaveInput { objects: std::slice::from_ref(&o), plates: &plates, origin: None }).unwrap();
@@ -377,14 +377,14 @@ fn a_mirror_writes_a_mirroring_transform_and_paint_follows() {
     let painted = b.support_paint.clone();
     let volume_x = |o: &Object| o.volumes[0].mesh.vertices().iter().map(|v| v[0]).sum::<f32>();
     b.volumes = Arc::new(b.volumes.iter().map(|v| Volume {
-        mesh: IndexedMesh::new(
+        mesh: Arc::new(IndexedMesh::new(
             None,
             v.mesh.vertices().iter().map(|p| Vertex::new([-p[0], p[1], p[2]])).collect(),
             v.mesh.faces().iter().map(|t| {
                 let [x, y, z] = face_indices(t);
                 IndexedTriangle::from_raw_indices([x, z, y])
             }).collect(),
-        ),
+        )),
         ..v.clone()
     }).collect());
     let mirrored_x = volume_x(b);
@@ -508,7 +508,7 @@ fn what_cannot_be_written_is_refused_or_told() {
     let original = bytes(&shared_file());
     let mut l = load(original);
     let b = by_name(&mut l.objects, "B");
-    b.volumes = Arc::new(vec![Volume { kind: VolumeKind::Negative, mesh: ix_cube(1.0), settings: Arc::default(), name: String::new() }]);
+    b.volumes = Arc::new(vec![Volume { kind: VolumeKind::Negative, mesh: Arc::new(ix_cube(1.0)), settings: Arc::default(), name: String::new() }]);
     assert!(matches!(save_with(&l.objects, &[]), Err(BreadSaveError::NegativeVolumes(n)) if n == ["B"]));
 
     // Paint on a hollowed model is on its solid original: told, not written.
@@ -722,4 +722,59 @@ fn references_that_double_are_refused_past_the_limits() {
     let origin = Arc::new(BreadOrigin { path: None, bytes: bytes(&deep) });
     let r = save_bread_bytes(&SaveInput { objects: &[], plates: &[], origin: Some(&origin) });
     assert!(matches!(&r, Err(BreadSaveError::Unreadable(e)) if e.contains("nests deeper")), "{r:?}");
+}
+
+/// A model with `entries` nudl enforcers naming one 60 x 60 grid mesh
+/// (6962 triangles); `spread` puts each in a place of its own.
+fn many_volumes(entries: usize, spread: bool) -> BreadFile {
+    let n = 60u32;
+    let vertices: Vec<[f32; 3]> = (0..n * n).map(|i| [(i % n) as f32 * 0.05, (i / n) as f32 * 0.05, 1.0]).collect();
+    let mut triangles = Vec::new();
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let a = y * n + x;
+            triangles.push([a, a + 1, a + n]);
+            triangles.push([a + 1, a + n + 1, a + n]);
+        }
+    }
+    let volumes = (0..entries)
+        .map(|i| VolumeEntry {
+            model: 0,
+            kind: bread_format::VOLUME_SUPPORT_ENFORCER,
+            mesh: 1,
+            name: None,
+            transform: if spread { moved([i as f64 * 0.01, 0.0, 0.0]) } else { None },
+            program: "nudl".into(),
+            version: 1,
+            document: b"{}".to_vec(),
+        })
+        .collect();
+    BreadFile {
+        scene: Scene {
+            meshes: vec![cube([10.0, 10.0, 10.0], None), Mesh { meta: None, vertices, triangles }],
+            nodes: vec![leaf(0, Some("M"), None)],
+            roots: vec![0],
+            ..Scene::default()
+        },
+        volumes,
+        ..BreadFile::default()
+    }
+}
+
+#[test]
+fn volumes_naming_one_mesh_share_it_within_a_budget() {
+    // 400 entries, one mesh in one place: one baked mesh, shared.
+    let file = bytes(&many_volumes(400, false));
+    assert!(file.len() < 64 * 1024);
+    let l = read_bread(&file, "x", [0.0, 0.0]).unwrap();
+    let v = &l.objects[0].volumes;
+    assert_eq!(v.len(), 400);
+    assert!(v.iter().all(|x| Arc::ptr_eq(&x.mesh, &v[0].mesh)));
+    assert_eq!(v[0].mesh.faces().len(), 6962);
+    // Each in a place of its own: 400 bakes, past the budget, refused.
+    const { assert!(400 * 6962 > MAX_VOLUME_TRIANGLES) };
+    let e = read_bread(&bytes(&many_volumes(400, true)), "x", [0.0, 0.0]).unwrap_err();
+    assert!(e.0.contains("volumes come to more than 2000000 triangles"), "{e}");
+    // Within it, they open.
+    assert_eq!(read_bread(&bytes(&many_volumes(200, true)), "x", [0.0, 0.0]).unwrap().objects[0].volumes.len(), 200);
 }

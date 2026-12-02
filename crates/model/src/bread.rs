@@ -287,6 +287,7 @@ fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result
     let mut stale: Vec<String> = Vec::new();
     let mut foreign_paint: Vec<&str> = Vec::new();
     let mut foreign_volumes: Vec<&str> = Vec::new();
+    let mut baked_volumes = BakedVolumes::default();
     for (inst, mesh_index, mesh) in reading.printed() {
         let hollow = reading.hollows.contains_key(&inst.leaf);
         let entries: Vec<&SurfaceEntry> = file.surface.iter().filter(|e| e.leaf == inst.leaf).collect();
@@ -342,7 +343,7 @@ fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result
                 }
                 continue;
             }
-            if let Some(volume) = read_volume(v, file, &to_object) {
+            if let Some(volume) = read_volume(v, file, &to_object, &mut baked_volumes)? {
                 volumes.push(volume);
             }
         }
@@ -423,31 +424,62 @@ fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result
     Ok(BreadLoad { objects, notes, plates: Vec::new(), placed: false })
 }
 
+/// The most volume triangles a file's `VOLM` entries may bake, in all (a
+/// volume placed once is counted once, however many entries name it):
+/// entries are a few bytes each, and each could bake a large mesh again in
+/// its own place. Real volumes are boxes and cylinders of a few hundred.
+pub const MAX_VOLUME_TRIANGLES: usize = 2_000_000;
+
+/// The volume meshes baked so far: each (mesh, place) once, shared by the
+/// entries that name it.
+#[derive(Default)]
+struct BakedVolumes {
+    done: HashMap<(usize, [u64; 12]), Arc<IndexedMesh>>,
+    triangles: usize,
+}
+
 /// A volume of nudl's as the object's: its mesh in the object's frame.
 /// `None` for the kinds that are not nudl volumes (a negative volume is
 /// already cut out of what the leaf shows; the model before the cut).
-fn read_volume(v: &VolumeEntry, file: &BreadFile, to_object: &Affine) -> Option<Volume> {
+///
+/// # Errors
+///
+/// When the file's volumes bake more than [`MAX_VOLUME_TRIANGLES`].
+fn read_volume(v: &VolumeEntry, file: &BreadFile, to_object: &Affine, baked: &mut BakedVolumes) -> Result<Option<Volume>, LoadError> {
     let kind = match v.kind {
         bread_format::VOLUME_SUPPORT_ENFORCER => VolumeKind::SupportEnforcer,
         bread_format::VOLUME_SUPPORT_BLOCKER => VolumeKind::SupportBlocker,
         bread_format::VOLUME_MODIFIER => VolumeKind::Modifier,
-        _ => return None,
+        _ => return Ok(None),
     };
     // A modifier is its settings; the others need no document.
     let settings: Settings = if kind == VolumeKind::Modifier {
-        bread_doc::from_bytes::<bread_doc::VolumeDoc>(v.version, &v.document)?.settings
+        match bread_doc::from_bytes::<bread_doc::VolumeDoc>(v.version, &v.document) {
+            Some(d) => d.settings,
+            None => return Ok(None),
+        }
     } else {
         Vec::new()
     };
-    let mesh = file.scene.meshes.get(v.mesh)?;
+    let Some(mesh) = file.scene.meshes.get(v.mesh) else { return Ok(None) };
     // `bake` turns the faces when the whole transform mirrors.
     let to = compose(to_object, &crate::bread_scene::affine(v.transform.as_ref()));
-    Some(Volume {
-        kind,
-        mesh: bake(mesh, &to),
-        settings: Arc::new(settings),
-        name: v.name.clone().unwrap_or_default(),
-    })
+    let key = (v.mesh, to.as_flattened().iter().map(|x| x.to_bits()).collect::<Vec<_>>().try_into().unwrap_or([0; 12]));
+    let shared = match baked.done.get(&key) {
+        Some(m) => Arc::clone(m),
+        None => {
+            baked.triangles = baked.triangles.saturating_add(mesh.triangles.len());
+            if baked.triangles > MAX_VOLUME_TRIANGLES {
+                return Err(LoadError(format!(
+                    "its volumes come to more than {MAX_VOLUME_TRIANGLES} triangles, more than nudl opens"
+                )));
+            }
+            let m = Arc::new(bake(mesh, &to));
+            baked.done.insert(key, Arc::clone(&m));
+            m
+        }
+    };
+    Ok(Some(Volume { kind, mesh: shared, settings: Arc::new(settings), name: v.name.clone().unwrap_or_default() }))
 }
 
 /// Places every object where nudl's saved place says, when the file has

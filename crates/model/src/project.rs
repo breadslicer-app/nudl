@@ -106,7 +106,7 @@ pub fn project_scene(objects: &[Object]) -> Result<Scene, SaveError> {
             .map_err(|e| err(&e))?;
         scene.add_child(group, leaf).map_err(|e| err(&e))?;
         for v in o.volumes.iter() {
-            let mut mesh = v.mesh.clone();
+            let mut mesh = v.mesh.as_ref().clone();
             mesh.set_meta(Some(MeshMetadata {
                 name: Some(v.name.clone()),
                 ..MeshMetadata::default()

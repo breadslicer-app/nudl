@@ -63,7 +63,7 @@ pub(super) fn mirror(o: &mut Object, w: usize) {
             .volumes
             .iter()
             .map(|v| Volume {
-                mesh: flipped(&v.mesh, k),
+                mesh: Arc::new(flipped(&v.mesh, k)),
                 ..v.clone()
             })
             .collect();

@@ -521,7 +521,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
                 let part = settings.and_then(|s| s.parts.get(k));
                 volumes.push(Volume {
                     kind,
-                    mesh,
+                    mesh: Arc::new(mesh),
                     settings: Arc::new(part.map(|p| p.settings.clone()).unwrap_or_default()),
                     name: part.map(|p| p.name.clone()).unwrap_or_default(),
                 });
@@ -555,7 +555,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         // The volumes move with the mesh, which `Object::new` centres.
         let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
         for v in &mut volumes {
-            for p in &mut v.mesh.vertices {
+            for p in &mut Arc::make_mut(&mut v.mesh).vertices {
                 for (k, ck) in c.iter().enumerate() {
                     p[k] -= ck;
                 }
