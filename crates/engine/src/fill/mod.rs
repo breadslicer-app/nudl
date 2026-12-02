@@ -98,6 +98,7 @@ pub fn substitutions(cfg: &nudl_profile::PrintConfig) -> Vec<Substitution> {
                 key,
                 requested: requested.to_owned(),
                 used,
+                object: None,
             });
         }
     };

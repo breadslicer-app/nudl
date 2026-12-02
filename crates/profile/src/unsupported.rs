@@ -214,11 +214,16 @@ pub struct Substitution {
     /// template, then `...`).
     pub requested: String,
     pub used: &'static str,
+    /// The objects whose own setting it is (`None`: the plate's).
+    pub object: Option<String>,
 }
 
 impl std::fmt::Display for Substitution {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let used = if self.used.is_empty() { "nothing" } else { self.used };
+        if let Some(o) = &self.object {
+            write!(f, "{o}: ")?;
+        }
         write!(f, "{} = {} is not implemented in nudl: printing {used} instead", self.key, self.requested)
     }
 }
@@ -227,7 +232,8 @@ impl Substitution {
     /// The line the G-code header carries for it (read by `nudl check`).
     #[must_use]
     pub fn header_line(&self) -> String {
-        format!("{HEADER_PREFIX}{} = {} (printed: {})", self.key, self.requested, self.used)
+        let of = self.object.as_ref().map_or_else(String::new, |o| format!("{o}: "));
+        format!("{HEADER_PREFIX}{of}{} = {} (printed: {})", self.key, self.requested, self.used)
     }
 }
 
@@ -289,6 +295,7 @@ pub fn not_applied(raw: &RawConfig, plate: &Plate) -> Vec<Substitution> {
                 key: r.key,
                 requested: one_line(v),
                 used: r.prints,
+                object: None,
             })
         })
         .collect()

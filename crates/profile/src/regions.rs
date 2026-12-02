@@ -271,14 +271,13 @@ pub fn object_overrides(settings: &[(String, String)]) -> Vec<(String, String)> 
 /// plate, Bambu's "Add" at the current value) slices with the plate, so the
 /// G-code is the same as without it. Numbers compare as numbers ("0.20" is
 /// 0.2).
-/// An option the plate does not set (its built-in default, e.g. `brim_type`
-/// = `auto_brim`) is compared as the slicer reads it: an override that
-/// leaves the plate's `PrintConfig` and what nudl reports as not applied
-/// (`unsupported::not_applied`) as they are changes nothing.
+/// An override is compared as the slicer reads it: one that leaves the
+/// plate's `PrintConfig` as it is changes nothing (an option the plate does
+/// not set at its built-in default, e.g. `brim_type` = `auto_brim`; one
+/// nudl prints otherwise, as `raft_layers`, which [`object_not_applied`]
+/// tells; the support's options while supports are off).
 #[must_use]
 pub fn effective_overrides(plate: &RawConfig, bed: crate::BedType, settings: &[(String, String)]) -> Vec<(String, String)> {
-    let facts = crate::unsupported::Plate { objects: 1, filaments: 1, ..crate::unsupported::Plate::default() };
-    let read = |r: &RawConfig| (crate::PrintConfig::from_raw(r, bed).ok(), crate::unsupported::not_applied(r, &facts));
     let base = std::cell::OnceCell::new();
     object_overrides(settings)
         .into_iter()
@@ -293,8 +292,42 @@ pub fn effective_overrides(plate: &RawConfig, bed: crate::BedType, settings: &[(
             }
             let mut with = plate.clone();
             with.apply_object_settings(&[(k.clone(), v.clone())]);
-            read(&with) != *base.get_or_init(|| read(plate))
+            let Ok(mut changed) = crate::PrintConfig::from_raw(&with, bed) else { return true };
+            let Some(base) = base.get_or_init(|| crate::PrintConfig::from_raw(plate, bed).ok()) else { return true };
+            // Support options do nothing while supports are off.
+            if !supports_on(&changed) && !supports_on(base) {
+                changed.support = base.support.clone();
+            }
+            changed != *base
         })
+        .collect()
+}
+
+/// Whether the support prints (nudl's `support::enabled` without paint:
+/// on, or a normal support's enforced layers).
+fn supports_on(cfg: &crate::PrintConfig) -> bool {
+    cfg.support.enable || (!cfg.support.kind.starts_with("tree") && cfg.support.enforce_layers > 0)
+}
+
+/// What an object's own settings ask that nudl prints otherwise and that
+/// [`effective_overrides`] left out (they change nothing nudl prints, e.g.
+/// `raft_layers`): each row of `unsupported::not_applied` they hit and the
+/// plate does not, naming `object`.
+#[must_use]
+pub fn object_not_applied(plate: &RawConfig, bed: crate::BedType, settings: &[(String, String)], object: &str) -> Vec<crate::Substitution> {
+    let kept = effective_overrides(plate, bed, settings);
+    let dropped: Vec<(String, String)> = object_overrides(settings).into_iter().filter(|o| !kept.contains(o)).collect();
+    if dropped.is_empty() {
+        return Vec::new();
+    }
+    let facts = crate::unsupported::Plate { objects: 1, filaments: 1, ..crate::unsupported::Plate::default() };
+    let mut with = plate.clone();
+    with.apply_object_settings(&dropped);
+    let before = crate::unsupported::not_applied(plate, &facts);
+    crate::unsupported::not_applied(&with, &facts)
+        .into_iter()
+        .filter(|s| !before.contains(s) && dropped.iter().any(|(k, _)| k == s.key))
+        .map(|s| crate::Substitution { object: Some(object.to_owned()), ..s })
         .collect()
 }
 
@@ -392,7 +425,18 @@ mod tests {
         // Not in the plate's settings: as the slicer reads it (Bambu's
         // default brim is auto), but what nudl reports as not applied.
         assert!(effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("brim_type", "auto_brim")])).is_empty());
-        assert_eq!(effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("raft_layers", "2")])).len(), 1);
+        // A raft nudl prints as none, support angles with supports off:
+        // nothing changes; the raft is told, naming the object.
+        let bed = crate::BedType::TexturedPei;
+        assert!(effective_overrides(&plate, bed, &s(&[("raft_layers", "2")])).is_empty());
+        assert!(effective_overrides(&plate, bed, &s(&[("support_angle", "30"), ("support_threshold_angle", "40")])).is_empty());
+        let told = object_not_applied(&plate, bed, &s(&[("raft_layers", "2")]), "pin");
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].to_string(), "pin: raft_layers = 2 is not implemented in nudl: printing 0 instead");
+        assert!(object_not_applied(&plate, bed, &s(&[("layer_height", "0.12")]), "pin").is_empty());
+        // With supports on, the angle counts.
+        plate.set_text("enable_support", "1");
+        assert_eq!(effective_overrides(&plate, bed, &s(&[("support_threshold_angle", "40")])).len(), 1);
     }
 
     #[test]

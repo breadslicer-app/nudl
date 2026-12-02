@@ -2454,6 +2454,10 @@ msgid "Nothing to print."
 msgstr "Nada para imprimir."
 
 #: apps/gui/src/slicer.rs
+msgid "{}: its {} = {}: nudl does not have it yet, it prints with {}."
+msgstr "{}: su {} = {}: nudl todavía no lo tiene, se imprime con {}."
+
+#: apps/gui/src/slicer.rs
 msgid "{} = {}: nudl does not have it yet, it prints with {}."
 msgstr "{} = {}: nudl todavía no lo tiene, se imprime con {}."
 

@@ -409,3 +409,28 @@ fn the_skirt_stops_after_skirt_height_layers_with_two_filaments() {
     skirt.dedup();
     assert_eq!(skirt, vec![200, 280, 360]);
 }
+
+#[test]
+fn settings_that_change_nothing_do_not_split_the_plate() {
+    let plain = [
+        object("a", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [100.0, 128.0], &[]),
+        object("b", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[]),
+    ];
+    let r = raw(&[]);
+    let (want, _) = run(&plain, &r, None).unwrap();
+    // Support angles with supports off: the same G-code.
+    let mut angles = plain.clone();
+    angles[0].settings = Arc::new(vec![("support_angle".into(), "30".into()), ("support_threshold_angle".into(), "40".into())]);
+    assert_eq!(run(&angles, &r, None).unwrap().0, want);
+    // A raft (nudl prints none): the same print, told naming the object.
+    let mut raft = plain.clone();
+    raft[0].settings = Arc::new(vec![("raft_layers".into(), "2".into())]);
+    let meshes: Vec<Arc<WorldMesh>> = raft.iter().map(|o| Arc::new(o.world_mesh())).collect();
+    let input = PlateInput { objects: &raft, meshes: &meshes, raw: &r, bed: BedType::TexturedPei, multi: None, cancel: nudl_engine::Cancel::NEVER };
+    let sliced = plate_job::slice(&input).unwrap();
+    let told: Vec<String> = sliced.substitutions.iter().map(ToString::to_string).collect();
+    assert_eq!(told, vec!["a: raft_layers = 2 is not implemented in nudl: printing 0 instead".to_owned()]);
+    let (gcode, _) = run(&raft, &r, None).unwrap();
+    let body = |g: &str| g.lines().filter(|l| !l.starts_with("; not applied by nudl")).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(body(&gcode), body(&want));
+}

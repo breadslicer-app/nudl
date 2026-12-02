@@ -533,7 +533,13 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
             .map(warning_text)
             .chain(sliced.substitutions.iter().map(|s| {
                 let used = format!("{} = {}", s.key, s.used);
-                crate::i18n::fill(crate::i18n::tr("{} = {}: nudl does not have it yet, it prints with {}."), &[&s.key, &s.requested, &used])
+                match &s.object {
+                    Some(o) => crate::i18n::fill(
+                        crate::i18n::tr("{}: its {} = {}: nudl does not have it yet, it prints with {}."),
+                        &[o, &s.key, &s.requested, &used],
+                    ),
+                    None => crate::i18n::fill(crate::i18n::tr("{} = {}: nudl does not have it yet, it prints with {}."), &[&s.key, &s.requested, &used]),
+                }
             }))
             .collect(),
         paint_supports_off: sliced.paint_supports_off,

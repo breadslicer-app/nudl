@@ -162,8 +162,18 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
             ranges: nudl_model::volumes::range_heights(&o.layer_ranges),
         })
         .collect();
+    // What objects ask that nudl prints otherwise and that slices with the
+    // plate all the same (an object's `raft_layers`): told, naming them.
+    let mut told: Vec<nudl_profile::Substitution> = Vec::new();
+    for o in input.objects {
+        for s in nudl_profile::object_not_applied(&raw, input.bed, &o.settings, &o.name) {
+            if !told.contains(&s) {
+                told.push(s);
+            }
+        }
+    }
     if own.iter().any(|k| !k.settings.is_empty() || !k.ranges.is_empty()) {
-        return slice_grouped(input, raw, cfg, &own);
+        return slice_grouped(input, raw, cfg, &own, told);
     }
     let t = Instant::now();
     let parts = by_slot(input);
@@ -179,13 +189,14 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
     let warnings = nudl_profile::validate(&raw, input.bed, &facts).map_err(Stop::Refused)?;
     // Settings and patterns nudl lacks are printed otherwise: said, and
     // recorded in the package.
-    let substitutions = nudl_engine::not_applied(&cfg, &raw, &facts);
+    let mut substitutions = nudl_engine::not_applied(&cfg, &raw, &facts);
     if !substitutions.is_empty() {
         nudl_engine::record_substitutions(&mut raw, &substitutions);
         if let Ok(c) = PrintConfig::from_raw(&raw, input.bed) {
             cfg = c;
         }
     }
+    substitutions.extend(told);
     let t = Instant::now();
     // Every object, for what the engine decides per object (the auto
     // brim); one object needs nothing.
@@ -289,7 +300,13 @@ struct Group {
 /// each group with its configuration (Bambu's checks and the settings nudl
 /// lacks told for each), laid together by Z (`nudl_engine::slice_groups`).
 /// The writer, the skirt and the package keep the plate's configuration.
-fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfig, own: &[ObjectKey]) -> Result<Sliced, Stop> {
+fn slice_grouped(
+    input: &PlateInput<'_>,
+    mut raw: RawConfig,
+    mut cfg: PrintConfig,
+    own: &[ObjectKey],
+    told: Vec<nudl_profile::Substitution>,
+) -> Result<Sliced, Stop> {
     const ONE_SLOT: &[(usize, usize)] = &[(0, 0)];
     let t = Instant::now();
     let runs = |i: usize| input.multi.and_then(|m| m.runs.get(i)).map_or(ONE_SLOT, Vec::as_slice);
@@ -345,9 +362,11 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
         if !subs.is_empty() {
             nudl_engine::record_substitutions(&mut graw, &subs);
             gcfg = PrintConfig::from_raw(&graw, input.bed).map_err(|e| Stop::Config(e.to_string()))?;
+            // What the group's own settings hit, naming its objects.
+            let names = members.iter().map(|&i| input.objects[i].name.as_str()).collect::<Vec<_>>().join(", ");
             for s in subs {
-                if !substitutions.contains(&s) {
-                    substitutions.push(s);
+                if !substitutions.iter().any(|p| p.key == s.key && p.requested == s.requested) {
+                    substitutions.push(nudl_profile::Substitution { object: Some(names.clone()), ..s });
                 }
             }
         }
@@ -521,6 +540,11 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
         (Some(m), Some(plan)) => tower_of(&raw, m, plan, &print),
         _ => None,
     };
+    for s in told {
+        if !substitutions.iter().any(|p| p.key == s.key && p.object == s.object) {
+            substitutions.push(s);
+        }
+    }
     Ok(Sliced {
         cfg,
         raw,
