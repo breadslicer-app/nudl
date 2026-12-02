@@ -339,14 +339,16 @@ fn slice_groups_by(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel
 }
 
 /// Bambu's refusal of organic supports on variable layer heights
-/// (`Print::validate`): an object with supports (`enable_support` or
-/// enforced layers), a tree with `support_style` `tree_organic`, and layer
-/// ranges (bed Z) that change its heights up to its top `top` (bed Z).
-/// The default style turns hybrid there instead.
+/// (`Print::validate`): an object with support material
+/// (`PrintObject::has_support_material`: `enable_support`, enforced layers
+/// or a raft, `has_raft`), a tree with `support_style` `tree_organic`, and
+/// layer ranges (bed Z) that change its heights up to its top `top` (bed
+/// Z). `cfg` is the object's own configuration, as Bambu's `PrintObject`
+/// has it. The default style turns hybrid there instead.
 #[must_use]
-pub fn organic_tree_on_variable_layers(cfg: &PrintConfig, ranges: &[LayerHeightRange], top: f64) -> bool {
+pub fn organic_tree_on_variable_layers(cfg: &PrintConfig, has_raft: bool, ranges: &[LayerHeightRange], top: f64) -> bool {
     let s = &cfg.support;
-    (s.enable || s.enforce_layers > 0)
+    (s.enable || s.enforce_layers > 0 || has_raft)
         && s.kind.starts_with("tree")
         && s.style == "tree_organic"
         && !ranges.is_empty()

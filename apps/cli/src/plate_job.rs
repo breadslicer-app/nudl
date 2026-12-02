@@ -376,7 +376,17 @@ fn slice_grouped(
             .iter()
             .map(|&(lo, hi, height)| nudl_engine::LayerHeightRange { min_z: bottom + lo, max_z: bottom + hi, height })
             .collect::<Vec<_>>();
-        if let Some(&i) = members.iter().find(|&&i| nudl_engine::organic_tree_on_variable_layers(&gcfg, &ranges, input.meshes[i].max[2])) {
+        // Bambu judges each object's own configuration: its own settings
+        // all applied, also those nudl leaves out of the group (an organic
+        // style with supports off, a raft nudl prints as none).
+        let refused = |i: usize| {
+            let mut own = raw.clone();
+            own.apply_object_settings(&nudl_profile::object_overrides(&input.objects[i].settings));
+            let has_raft = own.f64_or("raft_layers", 0.0) > 0.0;
+            PrintConfig::from_raw(&own, input.bed)
+                .is_ok_and(|c| nudl_engine::organic_tree_on_variable_layers(&c, has_raft, &ranges, input.meshes[i].max[2]))
+        };
+        if let Some(&i) = members.iter().find(|&&i| refused(i)) {
             return Err(Stop::Refused(nudl_profile::Refusal::OrganicVariableLayers { object: input.objects[i].name.clone() }));
         }
         groups.push(Group { raw: graw, cfg: gcfg, members, ranges });

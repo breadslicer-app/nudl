@@ -283,6 +283,19 @@ fn organic_supports_on_layer_ranges_are_refused_naming_the_object() {
     }
     assert!(run(&ranged("0.08", "default"), &r, None).is_ok());
     assert!(run(&ranged("0.2", "tree_organic"), &r, None).is_ok());
+    // Bambu's `has_support_material`: enforced layers or a raft count as
+    // support material too, also with `enable_support` off (and also when
+    // nudl itself would print the raft as none).
+    for own in [[("enforce_support_layers", "3")], [("raft_layers", "2")]] {
+        let mut objects = ranged("0.08", "tree_organic");
+        let mut settings = vec![("enable_support".to_owned(), "0".to_owned()), ("support_style".to_owned(), "tree_organic".to_owned())];
+        settings.extend(own.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        objects[0].settings = Arc::new(settings);
+        assert!(matches!(run(&objects, &r, None), Err(Stop::Refused(Refusal::OrganicVariableLayers { .. }))), "{own:?}");
+    }
+    let mut off = ranged("0.08", "tree_organic");
+    off[0].settings = Arc::new(vec![("enable_support".into(), "0".into()), ("support_style".into(), "tree_organic".into())]);
+    assert!(run(&off, &r, None).is_ok());
 }
 
 #[test]
