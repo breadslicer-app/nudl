@@ -9,6 +9,8 @@ use nudl_profile::PrintConfig;
 use rayon::prelude::*;
 
 use super::volumes::{Speed, VolumeSettings, Volumes};
+
+mod draw;
 use super::{Layer, SupportLayer, area, inside, move_inside_if_outside, tiny_area};
 
 /// Bambu's `TreeSupportSettings` for this print, in integer units (as f64).
@@ -1504,67 +1506,6 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layers: &[La
     }
 }
 
-/// `bottom_extra_slices` of `organic_draw_branches` (TreeSupport3D.cpp:
-/// 4528-4582): the root of a branch that rests on the part without a
-/// placeable top under it (not gracious, above layer 0) is carried down from
-/// its slice (already cut by the part's collision and the bed), each layer
-/// minus the part's radius-0 collision there, at most `5 r / layer height`
-/// layers and while what is left keeps `max(0.2 pi r^2, 0.5 pi R^2)`. With
-/// floor layers, each extra slice but the lowest meets the placeable top one
-/// layer under it as a bottom contact. An empty root slice is not carried.
-fn extend_roots(
-    s: &Settings,
-    v: &Volumes,
-    elements: &[Vec<Element>],
-    child: &[Vec<Option<u32>>],
-    layers: &[Layer],
-    out: &mut [SupportLayer],
-) {
-    let layer_h = scaled(layers.get(1).map_or(0.2, |l| l.height)) as f64;
-    for (layer, es) in elements.iter().enumerate().skip(1) {
-        for (i, e) in es.iter().enumerate() {
-            if e.st.deleted || e.st.gracious || child[layer][i].is_some() || layer >= out.len() {
-                continue;
-            }
-            let Some(p) = e.st.result else { continue };
-            let r = s.radius(&e.st);
-            let collision0 = v.collision(0.0, layer.min(v.layer_count() - 1), true);
-            let slice = nudl_geom::intersection(&nudl_geom::difference(&vec![circle(p, r, 25)], collision0), &v.bed);
-            if slice.is_empty() {
-                continue;
-            }
-            let stop = (0.2 * std::f64::consts::PI * r * r).max(0.5 * std::f64::consts::PI * s.branch_r * s.branch_r);
-            let max_layers = (5.0 * r / layer_h) as usize;
-            let mut extra: Vec<Paths> = Vec::new();
-            let mut rest = slice;
-            for k in (layer.saturating_sub(max_layers)..layer).rev() {
-                rest = nudl_geom::difference(&rest, v.collision(0.0, k.min(v.layer_count() - 1), false));
-                if area(&rest) < stop {
-                    break;
-                }
-                extra.push(rest.clone());
-            }
-            let n = extra.len();
-            for (j, slice) in extra.into_iter().enumerate() {
-                let k = layer - 1 - j;
-                if s.floor_layers > 0 && j + 2 <= n {
-                    // TreeSupport3D.cpp:4573-4576 (one layer under: Bambu's
-                    // index runs from the layer the branch started on).
-                    let placeable = v.placeable(0.0, (layer - 1 - j).min(v.layer_count() - 1));
-                    let contact = nudl_geom::intersection(&slice, placeable);
-                    if !contact.is_empty() {
-                        let mut f = std::mem::take(&mut out[k].floor);
-                        f.extend(contact);
-                        out[k].floor = nudl_geom::union(&f);
-                    }
-                }
-                // Part of the tree's slices: smoothed and cut with the rest.
-                out[k].base.extend(slice);
-            }
-        }
-    }
-}
-
 /// Removes, from the bed up, support islands with nothing under them (no
 /// support within 2 mm on the 2 layers below, no part on the layers down to
 /// the top under the bottom Z gap of `z_bottom` layers), so no branch can
@@ -1741,37 +1682,9 @@ fn carry_gaps_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
     }
 }
 
-/// Layer `l`'s height in units.
-fn height_units(layers: &[Layer], l: usize) -> f64 {
-    scaled(layers.get(l).map_or(0.2, |x| x.height)) as f64
-}
-
-/// The slice, half way up, of a round tube of radius `r` from `a` (one layer
-/// down) to `b`, `h` units higher: an ellipse stretched along the tube by
-/// 1/cos of its slant (Bambu slices the branch tubes it builds as a mesh).
-fn tube_slice(a: Point, b: Point, r: f64, h: f64, n: usize) -> Path {
-    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let d = dx.hypot(dy);
-    let c = Point::new((a.x + b.x) / 2, (a.y + b.y) / 2);
-    if d < 1.0 {
-        return circle(c, r, n);
-    }
-    let cos = h / (h * h + d * d).sqrt();
-    // The tube ends at the 2 nodes: the slice cannot reach past them.
-    let major = (r / cos).min(r + d / 2.0);
-    let (ux, uy) = (dx / d, dy / d);
-    (0..n)
-        .map(|k| {
-            let t = std::f64::consts::TAU * k as f64 / n as f64;
-            let (ca, sa) = (t.cos() * major, t.sin() * r);
-            Point::new(c.x + (ca * ux - sa * uy).round() as i64, c.y + (ca * uy + sa * ux).round() as i64)
-        })
-        .collect()
-}
-
-/// Draws the branches as circles per layer, cut away from the part, and
-/// adds the roofs and floors (`organic_draw_branches`,
-/// `finalize_interface_and_support_areas`).
+/// Draws the branches (`organic_draw_branches`, TreeSupport3D.cpp:
+/// 4276-4720: tube meshes sliced per layer, see [`draw::draw_branches`]) and
+/// adds the roofs, then finishes each layer as Bambu does (:4686-4715).
 fn draw(
     s: &Settings,
     v: &Volumes,
@@ -1780,105 +1693,61 @@ fn draw(
     num_layers: usize,
     layers: &[Layer],
 ) -> Vec<SupportLayer> {
-    let n_el = elements.len();
-    // Circles per layer: the segment from each node to its child, sliced in
-    // the middle of the layer.
-    let mut child: Vec<Vec<Option<u32>>> = elements.iter().map(|l| vec![None; l.len()]).collect();
-    for layer in 0..n_el.saturating_sub(1) {
-        for (i, e) in elements[layer].iter().enumerate() {
-            if e.st.deleted || e.st.result.is_none() {
-                continue;
-            }
-            for &p in &e.parents {
-                child[layer + 1][p as usize] = Some(i as u32);
-            }
-        }
-    }
-    let circle_points = 25;
-    let mut out: Vec<SupportLayer> = (0..num_layers)
+    let t = std::time::Instant::now();
+    let mut slices = draw::draw_branches(s, v, elements, layers);
+    let t_branches = t.elapsed();
+    // Bambu fills the layers below both `move_bounds` and the slices.
+    slices.truncate(elements.len());
+    slices.resize(num_layers.max(slices.len()), draw::Slice::default());
+    slices.truncate(num_layers);
+    // TreeSupport3D.cpp:4686-4715: each layer's branches unioned and
+    // `smooth_outward` by a line width, simplified, then the top contacts and
+    // the bottom contacts (themselves minus the top contacts) cut out.
+    let simplify = scaled(0.03).min(s.resolution as i64) as f64;
+    let mut out: Vec<SupportLayer> = slices
         .into_par_iter()
-        .map(|layer| {
-            let mut circles = Paths::new();
-            let mut floors = Paths::new();
-            if layer < n_el {
-                for (i, e) in elements[layer].iter().enumerate() {
-                    if e.st.deleted {
-                        continue;
-                    }
-                    let Some(p) = e.st.result else { continue };
-                    let r = s.radius(&e.st);
-                    match child[layer][i].and_then(|c| elements[layer - 1][c as usize].st.result.map(|q| (c, q))) {
-                        Some((c, q)) => {
-                            let rc = s.radius(&elements[layer - 1][c as usize].st);
-                            circles.push(tube_slice(q, p, (r + rc) / 2.0, height_units(layers, layer), circle_points));
-                        }
-                        None => {
-                            circles.push(circle(p, r, circle_points));
-                            if layer > 0 && s.floor_layers > 0 && e.st.gracious {
-                                // A root resting gracefully on the part: its
-                                // slice where it meets the placeable top is
-                                // a bottom contact (TreeSupport3D.cpp:4522-4527;
-                                // the slice is cut by the collision below).
-                                floors.push(circle(p, r, circle_points));
-                            }
-                        }
-                    }
-                }
-            }
-            let collision0 = v.collision(0.0, layer.min(v.layer_count() - 1), true);
-            let base = if circles.is_empty() {
-                Paths::new()
-            } else {
-                nudl_geom::intersection(&nudl_geom::difference(&nudl_geom::union(&circles), collision0), &v.bed)
-            };
+        .enumerate()
+        .map(|(layer, slice)| {
             let roof = if layer < roofs.len() && !roofs[layer].is_empty() {
                 let all: Paths = roofs[layer].iter().flatten().cloned().collect();
                 nudl_geom::intersection(&nudl_geom::union(&all), &v.bed)
             } else {
                 Paths::new()
             };
-            // Bambu's floor is the root's slice once the part's collision is
-            // cut away: none in the bottom Z gap, where it would print on
-            // the part.
-            let floor = if floors.is_empty() {
-                Paths::new()
-            } else {
-                let slices = nudl_geom::intersection(&nudl_geom::difference(&nudl_geom::union(&floors), collision0), &v.bed);
-                nudl_geom::intersection(&slices, v.placeable(0.0, layer.min(v.layer_count() - 1)))
-            };
+            let mut base = if slice.num_branches > 1 { nudl_geom::union(&slice.polygons) } else { slice.polygons };
+            let mut floor = if slice.num_branches > 1 { nudl_geom::union(&slice.bottom_contacts) } else { slice.bottom_contacts };
+            if !base.is_empty() {
+                let smooth = super::mutable_polygon::smooth_outward(&nudl_geom::union(&base), s.line_w as i64);
+                base = super::hybrid::polygons_simplify(&smooth, simplify);
+            }
+            // Subtract top contact layer polygons from support base.
+            if !roof.is_empty() && !base.is_empty() {
+                base = nudl_geom::difference(&base, &roof);
+                if !floor.is_empty() {
+                    floor = nudl_geom::difference(&floor, &roof);
+                }
+            }
+            if !floor.is_empty() {
+                base = nudl_geom::difference(&base, &floor);
+                floor = nudl_geom::union(&floor);
+            }
+            if !base.is_empty() {
+                base = nudl_geom::union(&base);
+            }
             SupportLayer { base, roof, floor }
         })
         .collect();
-    out.truncate(num_layers);
-    let t = std::time::Instant::now();
-    extend_roots(s, v, elements, &child, layers, &mut out);
-    // TreeSupport3D.cpp:4686-4712: each layer's branches unioned and
-    // `smooth_outward` by a line width, simplified, then the top contacts and
-    // the bottom contacts (themselves minus the top contacts) cut out.
-    let simplify = scaled(0.03).min(s.resolution as i64) as f64;
-    out.par_iter_mut().for_each(|l| {
-        if !l.base.is_empty() {
-            let smooth = super::mutable_polygon::smooth_outward(&nudl_geom::union(&l.base), s.line_w as i64);
-            l.base = super::hybrid::polygons_simplify(&smooth, simplify);
-        }
-        if !l.roof.is_empty() {
-            if !l.base.is_empty() {
-                l.base = nudl_geom::difference(&l.base, &l.roof);
-            }
-            if !l.floor.is_empty() {
-                l.floor = nudl_geom::difference(&l.floor, &l.roof);
-            }
-        }
-        if !l.floor.is_empty() && !l.base.is_empty() {
-            l.base = nudl_geom::difference(&l.base, &l.floor);
-        }
-    });
-    let t_roots = t.elapsed();
+    let t_finish = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
     let t_drop = t.elapsed();
     carry_gaps_down(v, s.line_w, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
-        eprintln!("support draw: roots {t_roots:?}, floating {:?}, gaps {:?}", t_drop - t_roots, t.elapsed() - t_drop);
+        eprintln!(
+            "support draw: branches {t_branches:?}, finish {:?}, floating {:?}, gaps {:?}",
+            t_finish - t_branches,
+            t_drop - t_finish,
+            t.elapsed() - t_drop
+        );
     }
     out
 }
@@ -1906,6 +1775,80 @@ mod tests {
             increase_until: scaled(1.0) as f64,
             tip_radii: vec![scaled(0.4) as f64],
         }
+    }
+
+    /// A Y-shaped tree standing on the bed (trunk on layers 0-3, forking
+    /// into 2 branches spreading at 45° to tips on layer 12): Bambu's
+    /// `TreeVisitor` gives 3 branches (the trunk with the root, 2 with a
+    /// tip), the slices cover layers 0-12 only (a root on the bed and tips
+    /// add no layers), one island along the trunk, two at the tips. Just
+    /// over the fork the trunk's top cap (it ends there, no tip) shows.
+    #[test]
+    fn a_forked_tree_is_drawn_as_its_three_branches() {
+        let cfg = PrintConfig::from_raw(
+            &nudl_profile::bundled::a1_standard_pla().unwrap().merged(),
+            nudl_profile::BedType::TexturedPei,
+        )
+        .unwrap();
+        let s = Settings::new(&cfg);
+        let top = 12;
+        let v = Volumes::new(vec![Paths::new(); top + 2], &[(0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)], &volume_settings());
+        let element = |layer: usize, x: f64, parents: Vec<u32>| {
+            let at = nudl_geom::point_mm(x, 110.0);
+            Element {
+                st: State {
+                    target_height: top,
+                    next_position: at,
+                    layer,
+                    eff: top - layer,
+                    dtt: top - layer,
+                    to_bp: true,
+                    gracious: false,
+                    efi: 0.0,
+                    use_min_xy: false,
+                    supports_roof: false,
+                    dont_move_until: 0,
+                    can_use_safe: false,
+                    increased_to_model_radius: 0.0,
+                    result: Some(at),
+                    marked: false,
+                    deleted: false,
+                },
+                parents,
+                area: Paths::new(),
+            }
+        };
+        let mut elements: Vec<Vec<Element>> = vec![Vec::new(); top + 1];
+        for (l, layer) in elements.iter_mut().enumerate().take(3) {
+            layer.push(element(l, 110.0, vec![0]));
+        }
+        elements[3].push(element(3, 110.0, vec![0, 1]));
+        for (l, layer) in elements.iter_mut().enumerate().skip(4) {
+            let (p1, p2) = if l < top { (vec![0], vec![1]) } else { (Vec::new(), Vec::new()) };
+            // 0.2 mm out each layer (45°): tips 3.6 mm apart.
+            let d = 0.2 * (l - 3) as f64;
+            layer.push(element(l, 110.0 - d, p1));
+            layer.push(element(l, 110.0 + d, p2));
+        }
+        let g = draw::Graph::new(&elements);
+        let mut marked: Vec<Vec<bool>> = elements.iter().map(|l| vec![false; l.len()]).collect();
+        let mut tree = draw::Tree::default();
+        draw::visit_recursive(&g, &mut marked, (0, 0), &mut tree);
+        let shape: Vec<(usize, usize, bool, bool)> =
+            tree.branches.iter().map(|b| (b.path[0].0, b.path[b.path.len() - 1].0, b.has_root, b.has_tip)).collect();
+        assert_eq!(shape, vec![(0, 3, true, false), (3, top, false, true), (3, top, false, true)]);
+        assert_eq!(tree.branches[2].path[1], (4, 1));
+        let layers: Vec<Layer> = (0..top + 2).map(|l| Layer { print_z: 0.2 * (l + 1) as f64, height: 0.2 }).collect();
+        let slices = draw::draw_branches(&s, &v, &elements, &layers);
+        assert_eq!(slices.len(), top + 1);
+        assert!(slices.iter().all(|sl| !sl.polygons.is_empty() && sl.num_branches == 1));
+        let islands = |l: usize| nudl_geom::union_ex(&slices[l].polygons);
+        assert_eq!(islands(1).len(), 1);
+        assert_eq!(islands(top).len(), 2);
+        // Layer 5: the 2 branches 0.8 mm out, and between them the trunk's cap.
+        let centre = nudl_geom::point_mm(110.0, 110.0);
+        assert!(islands(5).iter().any(|e| nudl_geom::contains(e, centre)));
+        assert!(!islands(top).iter().any(|e| nudl_geom::contains(e, centre)));
     }
 
     /// A branch over a part's top (layers 0..=2) from a tip on layer 5: it
