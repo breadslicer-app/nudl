@@ -501,6 +501,10 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
             }),
             e => Stop::Failed(e.to_string()),
         })?;
+    let mut sliced = sliced;
+    if sliced.len() > 1 {
+        trim_skirts(&mut sliced, cfg.skirt_height as usize);
+    }
     let (print, plan) = match input.multi {
         Some(m) => {
             let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
@@ -531,6 +535,38 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
         merge_ms,
         slice_ms,
     })
+}
+
+/// Each filament's slice put its skirt on its own first `skirt_height`
+/// layers; with objects at their own heights those are not the plate's.
+/// Bambu prints the skirt on the plate's first `skirt_height` layers
+/// (`skirt_done.size() < skirt_height`): skirt paths above the plate's
+/// `skirt_height`-th layer go, the per-path lists and part marks with them.
+fn trim_skirts(prints: &mut [(usize, nudl_engine::SlicedPrint)], skirt_height: usize) {
+    let mut zs: Vec<f64> = prints.iter().flat_map(|(_, p)| p.layers.iter().map(|l| l.print_z)).collect();
+    zs.sort_by(f64::total_cmp);
+    zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    let Some(&last) = skirt_height.checked_sub(1).and_then(|k| zs.get(k)) else { return };
+    for (_, p) in prints.iter_mut() {
+        for l in p.layers.iter_mut().filter(|l| l.print_z > last + 1e-4) {
+            let gone: Vec<bool> = l.paths.iter().map(|q| q.role == nudl_engine::Role::Skirt).collect();
+            if !gone.contains(&true) {
+                continue;
+            }
+            let keep = |v: &mut Vec<f64>| {
+                if !v.is_empty() {
+                    *v = v.iter().zip(&gone).filter(|(_, g)| !**g).map(|(x, _)| *x).collect();
+                }
+            };
+            keep(&mut l.speed_caps);
+            keep(&mut l.overhang_degrees);
+            for m in &mut l.height_marks {
+                m.first -= gone[..m.first.min(gone.len())].iter().filter(|g| **g).count();
+            }
+            let mut it = gone.iter();
+            l.paths.retain(|_| !*it.next().unwrap_or(&false));
+        }
+    }
 }
 
 /// The plate's G-code and package, as plate `plate` of its project.

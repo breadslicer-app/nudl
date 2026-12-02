@@ -391,3 +391,21 @@ fn two_groups_supports_do_not_overlap() {
         assert!(facts(&gcode).moves.iter().any(|m| m.feature.starts_with("Support")), "{style}: no support");
     }
 }
+
+#[test]
+fn the_skirt_stops_after_skirt_height_layers_with_two_filaments() {
+    // Objects at 0.08 and 0.2 mm on two filaments (no tower): each
+    // filament's slice had its own first three layers; the plate's are
+    // 0.2, 0.28 and 0.36 (Bambu: skirt_done.size() < skirt_height).
+    let objects = [
+        object("fine", cuboid([0.0; 3], [20.0, 20.0, 5.0]), [100.0, 128.0], &[("layer_height", "0.08")]),
+        object("plain", cuboid([0.0; 3], [20.0, 20.0, 5.0]), [156.0, 128.0], &[]),
+    ];
+    let r = raw(&[("enable_prime_tower", "0"), ("skirt_loops", "2"), ("skirt_height", "3"), ("skirt_distance", "3")]);
+    let (gcode, package) = run(&objects, &r, Some(&two_filaments(&r, &[0, 1]))).unwrap();
+    let f = assert_sound(&gcode, &package);
+    let mut skirt: Vec<i64> = f.moves.iter().filter(|m| m.feature == "Skirt").map(|m| (m.layer_z * 1000.0).round() as i64).collect();
+    skirt.sort_unstable();
+    skirt.dedup();
+    assert_eq!(skirt, vec![200, 280, 360]);
+}
