@@ -517,6 +517,11 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     let mut cfg = PrintConfig::from_raw(&raw, a.bed)?;
     let center = a.center.unwrap_or_else(|| nudl_model::bed_center(&cfg.bed_shape));
     let (mut objects, notes) = nudl_model::load_objects_noted(&a.model, [center.0, center.1])?;
+    // Objects with settings of their own slice apart: the plate path does
+    // that, with several filaments too.
+    if objects.iter().any(|o| nudl_model::volumes::has_object_settings(&o.settings, &o.layer_ranges)) {
+        return plates::slice_plates(a, set, t_total);
+    }
     for note in notes.iter().chain(&nudl_model::repair_notes(&objects)) {
         eprintln!("note: {note}");
     }
