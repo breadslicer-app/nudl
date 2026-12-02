@@ -407,20 +407,34 @@ impl<'a> Edit<'a> {
             }
         }
 
-        // Moves, at the deepest node all the copies under it move alike.
-        let mut moves: HashMap<usize, (Affine, Vec<usize>)> = HashMap::new();
+        // Moves. A copy's change at a node is taken in that node's parent's
+        // frame on the copy's path (P⁻¹ D P): copies that share the node
+        // move alike there when those agree, whatever their frames. Each
+        // moved copy moves at the deepest node of its path where every copy
+        // under it agrees (its own reference node, if no shared one does).
+        let delta_of = |p: &Vec<usize>| written.iter().find(|x| x.kept.as_ref() == Some(p)).map(|x| x.delta);
+        let local = |path: &[usize], n: usize, delta: &Affine| -> Option<Affine> {
+            let upto = &path[..=path.iter().position(|&p| p == n)?];
+            let parent = crate::bread_scene::parent_world(&original.scene, upto);
+            Some(compose(&invert(&parent)?, &compose(delta, &parent)))
+        };
+        let mut moves: HashMap<usize, Affine> = HashMap::new();
         for w in written.iter().filter(|w| w.moved) {
             let Some(path) = &w.kept else { continue };
-            let alike = |n: usize| {
-                reading.instances.iter().filter(|i| i.path.contains(&n)).all(|i| {
-                    written.iter().any(|x| x.kept.as_ref() == Some(&i.path) && close(&x.delta, &w.delta, 1e-12))
-                })
+            let agree = |n: usize| -> Option<Affine> {
+                let mine = local(path, n, &w.delta)?;
+                let all = reading.instances.iter().filter(|i| i.path.contains(&n) && !doomed_set.contains(&i.path)).all(|i| {
+                    delta_of(&i.path).and_then(|d| local(&i.path, n, &d)).is_some_and(|l| close(&l, &mine, 1e-9))
+                });
+                all.then_some(mine)
             };
-            match path.iter().rev().copied().find(|&n| alike(n)) {
-                Some(n) => {
-                    let upto = path[..=path.iter().position(|&p| p == n).unwrap_or(0)].to_vec();
-                    moves.insert(n, (w.delta, upto));
-                }
+            match path.iter().rev().find_map(|&n| agree(n).map(|l| (n, l))) {
+                Some((n, l)) => match moves.get(&n) {
+                    Some(m) if !close(m, &l, 1e-9) => shared.push(w.object.name.clone()),
+                    _ => {
+                        moves.insert(n, l);
+                    }
+                },
                 None => shared.push(w.object.name.clone()),
             }
         }
@@ -429,12 +443,28 @@ impl<'a> Edit<'a> {
             shared.dedup();
             return Err(BreadSaveError::SharedCopies(shared));
         }
-        for (&n, (delta, upto)) in &moves {
-            let parent = crate::bread_scene::parent_world(&original.scene, upto);
-            let inv = invert(&parent).ok_or_else(|| BreadSaveError::Encode("a node's parent cannot be undone".to_owned()))?;
+        for (&n, l) in &moves {
             let own = crate::bread_scene::affine(original.scene.nodes[n].transform.as_ref());
-            let t = compose(&inv, &compose(delta, &compose(&parent, &own)));
-            self.file.scene.nodes[n].transform = crate::bread_scene::transform(&t);
+            self.file.scene.nodes[n].transform = crate::bread_scene::transform(&compose(l, &own));
+        }
+        // Every copy kept stands where its object was taken, and no other
+        // moved: a move written at a shared node is checked on each copy.
+        if !moves.is_empty() {
+            let titles = HashMap::new();
+            let after = crate::bread_scene::walk(&self.file.scene, &titles).map_err(|e| BreadSaveError::Encode(e.to_string()))?;
+            let mut wrong: Vec<String> = Vec::new();
+            for (inst, now) in reading.instances.iter().zip(&after) {
+                let want = delta_of(&inst.path).map_or(inst.world, |d| compose(&d, &inst.world));
+                if !close(&now.world, &want, 1e-9) {
+                    let name = written.iter().find(|x| x.kept.as_ref() == Some(&inst.path)).map_or_else(|| node_label(original, inst.leaf), |x| x.object.name.clone());
+                    wrong.push(name);
+                }
+            }
+            if !wrong.is_empty() {
+                wrong.sort();
+                wrong.dedup();
+                return Err(BreadSaveError::SharedCopies(wrong));
+            }
         }
 
         // Out with the deleted nodes, every index renumbered.

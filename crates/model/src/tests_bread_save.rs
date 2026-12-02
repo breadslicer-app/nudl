@@ -778,3 +778,112 @@ fn volumes_naming_one_mesh_share_it_within_a_budget() {
     // Within it, they open.
     assert_eq!(read_bread(&bytes(&many_volumes(200, true)), "x", [0.0, 0.0]).unwrap().objects[0].volumes.len(), 200);
 }
+
+/// Two root references to one subtree whose root is the leaf "Peg"
+/// (`r1`, `r2`: the references' transforms), and a plain leaf "Keep".
+/// Nodes: 0 Peg, 1 and 2 the references, 3 Keep.
+fn referenced(r1: Option<Transform>, r2: Option<Transform>) -> BreadFile {
+    BreadFile {
+        scene: Scene {
+            meshes: vec![cube([4.0, 4.0, 4.0], None), cube([6.0, 6.0, 6.0], None)],
+            nodes: vec![
+                leaf(0, Some("Peg"), None),
+                Node { meta: None, transform: r1, kind: NodeKind::Reference { subtree: 0 } },
+                Node { meta: None, transform: r2, kind: NodeKind::Reference { subtree: 0 } },
+                leaf(1, Some("Keep"), moved([-40.0, 0.0, 0.0])),
+            ],
+            subtrees: vec![0],
+            roots: vec![1, 2, 3],
+            ..Scene::default()
+        },
+        ..BreadFile::default()
+    }
+}
+
+/// Each shown leaf's world transform, in walk order.
+fn worlds(file: &BreadFile) -> Vec<Affine> {
+    walk(&file.scene, &HashMap::new()).unwrap().into_iter().map(|i| i.world).collect()
+}
+
+#[test]
+fn copies_moved_alike_through_turned_references_each_move_as_asked() {
+    // The second reference turns its copy a quarter; both copies go +10 X
+    // on the bed, which is a different change in the shared leaf's frame
+    // for each: each is written at its own reference.
+    let turn = linear([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [50.0, 0.0, 0.0]);
+    let original = referenced(None, turn);
+    let mut l = load(bytes(&original));
+    for o in l.objects.iter_mut().filter(|o| o.name == "Peg") {
+        o.placement.position[0] += 10.0;
+    }
+    let after = read_file(save(&l.objects).as_slice()).unwrap();
+    let (w0, w1) = (worlds(&original), worlds(&after));
+    for k in 0..2 {
+        assert!(crate::bread_scene::close(&w1[k], &compose(&translation([10.0, 0.0, 0.0]), &w0[k]), 1e-9), "copy {k}: {:?}", w1[k]);
+    }
+    assert_eq!(w1[2], w0[2], "Keep stays");
+    assert_eq!(after.scene.nodes[0], original.scene.nodes[0], "the shared leaf stays");
+}
+
+#[test]
+fn copies_turned_alike_in_their_own_frames_move_at_the_shared_node() {
+    // Two plain shifts of one leaf, both copies turned 30° about their own
+    // centres: one change in the leaf's frame, written once, at the leaf.
+    let original = referenced(moved([0.0, 0.0, 0.0]), moved([20.0, 0.0, 0.0]));
+    let mut l = load(bytes(&original));
+    let turn = crate::rotation_from_euler_deg([0.0, 0.0, 30.0]);
+    for o in l.objects.iter_mut().filter(|o| o.name == "Peg") {
+        o.placement.rotate(&turn);
+    }
+    let after = read_file(save(&l.objects).as_slice()).unwrap();
+    assert_eq!(after.scene.nodes[1], original.scene.nodes[1]);
+    assert_eq!(after.scene.nodes[2], original.scene.nodes[2]);
+    assert_ne!(after.scene.nodes[0], original.scene.nodes[0]);
+    // Each copy turned about its own centre: the centre stays.
+    let (w0, w1) = (worlds(&original), worlds(&after));
+    for k in 0..2 {
+        let (c0, c1) = (apply(&w0[k], [2.0, 2.0, 2.0]), apply(&w1[k], [2.0, 2.0, 2.0]));
+        assert!((0..3).all(|i| (c0[i] - c1[i]).abs() < 1e-6), "copy {k}: {c0:?} {c1:?}");
+        let x = [w1[k][0][0], w1[k][1][0]];
+        assert!((x[0] - 30f64.to_radians().cos()).abs() < 1e-9 && (x[1] - 30f64.to_radians().sin()).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn one_copy_of_a_shared_group_moved_alone_is_refused() {
+    // A group of two leaves referenced twice: moving one leaf of one copy
+    // has no node of its own to go to.
+    let file = BreadFile {
+        scene: Scene {
+            meshes: vec![cube([4.0, 4.0, 4.0], None)],
+            nodes: vec![
+                leaf(0, Some("A"), None),
+                leaf(0, Some("B"), moved([10.0, 0.0, 0.0])),
+                Node { meta: None, transform: None, kind: NodeKind::Group { children: vec![0, 1] } },
+                Node { meta: None, transform: None, kind: NodeKind::Reference { subtree: 0 } },
+                Node { meta: None, transform: moved([0.0, 30.0, 0.0]), kind: NodeKind::Reference { subtree: 0 } },
+            ],
+            subtrees: vec![2],
+            roots: vec![3, 4],
+            ..Scene::default()
+        },
+        ..BreadFile::default()
+    };
+    let mut l = load(bytes(&file));
+    assert_eq!(l.objects.len(), 4);
+    l.objects[0].placement.position[0] += 5.0;
+    let r = save_with(&l.objects, &[PlateInfo::default()]);
+    assert!(matches!(&r, Err(BreadSaveError::SharedCopies(n)) if n == &["A".to_owned()]), "{r:?}");
+    // The whole copy moved: its reference node takes it.
+    let mut l = load(bytes(&file));
+    for o in &mut l.objects[..2] {
+        o.placement.position[1] += 5.0;
+    }
+    let after = read_file(save(&l.objects).as_slice()).unwrap();
+    let (w0, w1) = (worlds(&file), worlds(&after));
+    for k in 0..4 {
+        let shift = if k < 2 { 5.0 } else { 0.0 };
+        assert!(crate::bread_scene::close(&w1[k], &compose(&translation([0.0, shift, 0.0]), &w0[k]), 1e-9), "{k}");
+    }
+    assert_eq!(after.scene.nodes[..3], file.scene.nodes[..3]);
+}
