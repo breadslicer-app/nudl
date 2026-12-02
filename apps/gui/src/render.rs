@@ -3,6 +3,8 @@
 //!
 //! - The plates are one quad drawn once per plate (instances, its offset
 //!   from the plate count and pitch in the uniforms): one draw for 1 or 36.
+//!   Seen from under them they are drawn last, their lines alone and
+//!   see-through, so what stands on them shows (Bambu's `bottom` plate).
 //! - Each mesh is uploaded once, in its own frame, and drawn as instances,
 //!   one per object using it (copies share a mesh); moving, turning or
 //!   selecting objects rewrites only the small instance buffer.
@@ -258,43 +260,87 @@ fn to_step(x: f32, step: f32) -> f32 {
     return min(f, 1.0 - f) * step;
 }
 
-@fragment
-fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
+// What the plate marks at a point, each as how much it covers it: the
+// 10 and 50 mm lines, the outline, the front edge and its arrow.
+struct BedLines {
+    minor: f32, major: f32, outline: f32, front: f32, arrow: f32,
+    // Among several plates: this one is the active one / another one.
+    current: bool, other: bool,
+};
+
+fn bed_lines(i: VOut) -> BedLines {
+    var b: BedLines;
     let local = i.world.xy - u.bed.xy;
     let aa = max(fwidth(i.world.x), fwidth(i.world.y));
-    let minor = max(hairline(to_step(local.x, 10.0), aa, 1.0), hairline(to_step(local.y, 10.0), aa, 1.0));
-    let major = max(hairline(to_step(local.x, 50.0), aa, 1.2), hairline(to_step(local.y, 50.0), aa, 1.2));
     // Far away the minor lines would fill the floor: they fade out.
     let fade = clamp(1.0 - (aa - 0.6) / 1.4, 0.0, 1.0);
+    b.minor = max(hairline(to_step(local.x, 10.0), aa, 1.0), hairline(to_step(local.y, 10.0), aa, 1.0)) * fade;
+    b.major = max(hairline(to_step(local.x, 50.0), aa, 1.2), hairline(to_step(local.y, 50.0), aa, 1.2));
     let edge = min(min(i.world.x - u.bed.x, u.bed.z - i.world.x), min(i.world.y - u.bed.y, u.bed.w - i.world.y));
-    var c = vec3<f32>(0.078, 0.090, 0.102);
-    c = mix(c, vec3<f32>(0.122, 0.141, 0.157), minor * fade);
-    c = mix(c, vec3<f32>(0.192, 0.224, 0.247), major);
     let several = u.plates.z > 1.5;
     let shown = f32(i.plate) == u.plates.w;
-    let amber = vec3<f32>(0.886, 0.655, 0.314);
-    if (several && shown) {
-        // The active plate among several: its outline in the selection's
-        // amber, as Breadslicer marks it.
-        c = mix(c, amber, hairline(edge, aa, 3.0));
-    } else {
-        c = mix(c, vec3<f32>(0.235, 0.271, 0.302), hairline(edge, aa, 1.5));
-    }
-    if (!several || shown) {
+    b.current = several && shown;
+    b.other = several && !shown;
+    // The active plate among several: a wider outline.
+    b.outline = hairline(edge, aa, select(1.5, 3.0, b.current));
+    b.front = 0.0;
+    b.arrow = 0.0;
+    if (!b.other) {
         // The front (-Y, where one stands at the A1; Bambu's bed origin is
-        // its front left corner): the edge in amber and an arrow pointing at
-        // it from the middle.
+        // its front left corner): the edge and an arrow pointing at it from
+        // the middle.
         let front = i.world.y - u.bed.y;
-        c = mix(c, amber, 0.8 * hairline(front, aa, 2.5));
+        b.front = 0.8 * hairline(front, aa, 2.5);
         let ax = abs(i.world.x - (u.bed.x + u.bed.z) * 0.5);
         let tri = max(max(4.0 - front, front - 16.0), (ax - (front - 4.0) * 0.75) * 0.8);
-        c = mix(c, amber, 0.45 * clamp(0.5 - tri / aa, 0.0, 1.0));
+        b.arrow = 0.45 * clamp(0.5 - tri / aa, 0.0, 1.0);
     }
-    if (several && !shown) {
+    return b;
+}
+
+const AMBER: vec3<f32> = vec3<f32>(0.886, 0.655, 0.314);
+
+@fragment
+fn fs_bed(i: VOut) -> @location(0) vec4<f32> {
+    let b = bed_lines(i);
+    var c = vec3<f32>(0.078, 0.090, 0.102);
+    c = mix(c, vec3<f32>(0.122, 0.141, 0.157), b.minor);
+    c = mix(c, vec3<f32>(0.192, 0.224, 0.247), b.major);
+    // The active plate among several: its outline in the selection's amber,
+    // as Breadslicer marks it.
+    c = mix(c, select(vec3<f32>(0.235, 0.271, 0.302), AMBER, b.current), b.outline);
+    c = mix(c, AMBER, b.front);
+    c = mix(c, AMBER, b.arrow);
+    if (b.other) {
         // The other plates, out of focus: towards the ground #111315.
         c = mix(c, vec3<f32>(0.067, 0.075, 0.082), 0.45);
     }
     return vec4<f32>(c, 1.0);
+}
+
+// `over` with `color` covering `cover` of it (straight alpha).
+fn ink(under: vec4<f32>, color: vec3<f32>, cover: f32) -> vec4<f32> {
+    let a = cover + under.a * (1.0 - cover);
+    if (a <= 0.0) { return vec4<f32>(color, 0.0); }
+    return vec4<f32>((color * cover + under.rgb * under.a * (1.0 - cover)) / a, a);
+}
+
+// The plate seen from under it, as Bambu draws it then (`bottom`: no floor,
+// no logo, the grid alone in `LINE_BOTTOM_COLOR`, a light grey at 40%): the
+// lines alone, faint and light, blended over what stands above, so the
+// objects and toolpaths show through.
+@fragment
+fn fs_bed_under(i: VOut) -> @location(0) vec4<f32> {
+    let b = bed_lines(i);
+    let grey = vec3<f32>(0.8, 0.8, 0.8);
+    var c = vec4<f32>(grey, 0.0);
+    c = ink(c, grey, 0.12 * b.minor);
+    c = ink(c, grey, 0.25 * b.major);
+    c = ink(c, select(grey, AMBER, b.current), select(0.4, 0.75, b.current) * b.outline);
+    c = ink(c, AMBER, 0.6 * b.front);
+    c = ink(c, AMBER, 0.5 * b.arrow);
+    if (b.other) { c.a *= 0.55; }
+    return c;
 }
 ";
 
@@ -380,6 +426,9 @@ pub(crate) struct Renderer {
     /// `fs_glass`, blended and without depth writes: the volumes.
     glass_pipeline: wgpu::RenderPipeline,
     bed_pipeline: wgpu::RenderPipeline,
+    /// `fs_bed_under`, blended and without depth writes, drawn last: the
+    /// plates seen from under them.
+    bed_under_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     bed: GpuMesh,
@@ -521,6 +570,7 @@ impl Renderer {
         let paint_pipeline = make("vs", "fs_lit", "nudl paint", true, false);
         let glass_pipeline = make("vs", "fs_glass", "nudl volumes", false, true);
         let bed_pipeline = make("vs_bed", "fs_bed", "nudl bed", false, false);
+        let bed_under_pipeline = make("vs_bed", "fs_bed_under", "nudl bed from below", false, true);
         let objects_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("nudl objects"),
             layout: Some(&pipeline_layout),
@@ -586,6 +636,7 @@ impl Renderer {
             paint_pipeline,
             glass_pipeline,
             bed_pipeline,
+            bed_under_pipeline,
             uniforms,
             bind_group,
             bed,
@@ -908,10 +959,16 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_pipeline(&self.bed_pipeline);
-            pass.set_vertex_buffer(0, self.bed.vertices.slice(..));
-            pass.set_index_buffer(self.bed.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.bed.index_count, 0, 0..self.grid.count.max(1));
+            // From above the plates are a solid floor drawn first, which the
+            // objects stand on; from under them they would hide all that is
+            // above, so they are drawn last, their lines alone, see-through
+            // (Bambu's `bottom` plate).
+            let under = seen_from_below(camera.eye());
+            let plates = self.grid.count.max(1);
+            if !under {
+                pass.set_pipeline(&self.bed_pipeline);
+                draw_bed(&mut pass, &self.bed, plates);
+            }
             if view.show_model
                 && let Some(inst) = &self.instances
                 && !self.draws.is_empty()
@@ -958,6 +1015,10 @@ impl Renderer {
                     draw(&mut pass, &c.mesh, c.starts[a - c.first]..c.starts[b - c.first + 1]);
                 }
             }
+            if under {
+                pass.set_pipeline(&self.bed_under_pipeline);
+                draw_bed(&mut pass, &self.bed, plates);
+            }
         }
         if let (Some(frame), Some(g)) = (gizmo, &self.gizmo) {
             g.record(&mut encoder, &self.queue, &msaa, &depth, &resolve, &frame, view_proj, camera.eye());
@@ -982,8 +1043,19 @@ fn bed_rect(bed: &[(f64, f64)]) -> ((f32, f32), (f32, f32)) {
     (lo, hi)
 }
 
+/// The plates' floor height: a hair under Z = 0, so a model's bottom face
+/// never fights it.
+const BED_Z: f32 = -0.06;
+
+/// Whether an eye at `eye` sees the plates from under them. Bambu asks
+/// whether the camera looks up (`!Camera::is_looking_downward`); the eye's
+/// side of the floor is what decides which face of it shows.
+pub(crate) fn seen_from_below(eye: glam::Vec3) -> bool {
+    eye.z < BED_Z
+}
+
 fn bed_vertices(lo: (f32, f32), hi: (f32, f32)) -> [Vertex; 4] {
-    let z = -0.06;
+    let z = BED_Z;
     let c = [0, 0, 0, 255];
     [
         Vertex { pos: [lo.0, lo.1, z], color: c },
@@ -1094,6 +1166,13 @@ fn upload(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], label: &s
     }
 }
 
+/// The bed quad once per plate.
+fn draw_bed(pass: &mut wgpu::RenderPass<'_>, bed: &GpuMesh, plates: u32) {
+    pass.set_vertex_buffer(0, bed.vertices.slice(..));
+    pass.set_index_buffer(bed.indices.slice(..), wgpu::IndexFormat::Uint32);
+    pass.draw_indexed(0..bed.index_count, 0, 0..plates);
+}
+
 fn draw(pass: &mut wgpu::RenderPass<'_>, m: &GpuMesh, range: std::ops::Range<u32>) {
     if range.is_empty() {
         return;
@@ -1101,4 +1180,119 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, m: &GpuMesh, range: std::ops::Range<u32
     pass.set_vertex_buffer(0, m.vertices.slice(..));
     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
     pass.draw_indexed(range, 0, 0..1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn below_is_the_eye_under_the_floor() {
+        assert!(!seen_from_below(Vec3::new(0.0, 0.0, 100.0)));
+        assert!(!seen_from_below(Vec3::new(0.0, 0.0, 0.0)));
+        assert!(seen_from_below(Vec3::new(0.0, 0.0, -1.0)));
+        // Looking up from above the floor still sees its top.
+        let mut cam = OrbitCamera { target: Vec3::new(128.0, 128.0, 60.0), yaw: -1.95, pitch: -0.05, distance: 200.0 };
+        assert!(!seen_from_below(cam.eye()));
+        cam.pitch = -0.6;
+        assert!(seen_from_below(cam.eye()));
+    }
+
+    /// A device of the backend the app uses, or `None` (no GPU: the test
+    /// says so and passes).
+    fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+        #[cfg(windows)]
+        let backends = wgpu::Backends::DX12;
+        #[cfg(not(windows))]
+        let backends = wgpu::Backends::all();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    const SIZE: u32 = 256;
+
+    /// The frame's pixels, RGBA rows.
+    fn frame(r: &mut Renderer, camera: &OrbitCamera, view: View) -> Vec<u8> {
+        let tex = r.render(SIZE, SIZE, camera, view);
+        let buf = r.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(SIZE * SIZE * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 4),
+                    rows_per_image: Some(SIZE),
+                },
+            },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        r.queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        r.wait_idle();
+        buf.slice(..).get_mapped_range().expect("mapped").to_vec()
+    }
+
+    fn pixel(px: &[u8], camera: &OrbitCamera, at: Vec3) -> [u8; 4] {
+        let p = camera.view_proj(1.0).project_point3(at);
+        let x = (((p.x * 0.5 + 0.5) * SIZE as f32) as u32).min(SIZE - 1);
+        let y = (((0.5 - p.y * 0.5) * SIZE as f32) as u32).min(SIZE - 1);
+        let i = ((y * SIZE + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    }
+
+    fn red(c: [u8; 4]) -> bool {
+        c[0] > 60 && u16::from(c[0]) > 2 * u16::from(c[1]) && u16::from(c[0]) > 2 * u16::from(c[2])
+    }
+
+    const MODEL: View = View { show_model: true, show_paths: false, show_paint: false, layers: (0, 0) };
+    const PATHS: View = View { show_model: false, show_paths: true, show_paint: false, layers: (0, 0) };
+
+    /// From under the bed the objects and the toolpaths show (the solid
+    /// floor hid them); from above the floor is still there.
+    #[test]
+    fn objects_and_toolpaths_show_from_below() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut r = Renderer::new(device, queue, &[]);
+        let cube = Arc::new(crate::geometry::cuboid([80.0, 80.0, 0.0], [176.0, 176.0, 40.0]));
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        r.set_objects(&[Instance { mesh: &cube, affine: identity, color: [230, 40, 40, 255] }]);
+        // One layer: a red sheet 0.2 mm up.
+        let c = [230, 40, 40, 255];
+        let sheet = [[60.0, 60.0], [196.0, 60.0], [196.0, 196.0], [60.0, 196.0]]
+            .map(|[x, y]| Vertex { pos: [x, y, 0.2], color: c });
+        r.set_paths(1, &sheet, &[0, 1, 2, 0, 2, 3], &[0, 6]);
+
+        let target = Vec3::new(128.0, 128.0, 5.0);
+        let above = OrbitCamera { target, yaw: -1.95, pitch: 0.6, distance: 400.0 };
+        let below = OrbitCamera { pitch: -0.6, ..above.clone() };
+        assert!(seen_from_below(below.eye()));
+
+        for (name, view) in [("model", MODEL), ("toolpaths", PATHS)] {
+            for cam in [&above, &below] {
+                let px = frame(&mut r, cam, view);
+                let c = pixel(&px, cam, target);
+                assert!(red(c), "{name} from {}: {c:?} at the centre", if cam.pitch < 0.0 { "below" } else { "above" });
+            }
+        }
+        // From above, the floor in front of the cube is the plate's floor
+        // (#141a1e-ish), not the ground.
+        let px = frame(&mut r, &above, MODEL);
+        let floor = pixel(&px, &above, Vec3::new(124.0, 54.0, 0.0));
+        assert!(floor[..3].iter().zip([20u8, 23, 26]).all(|(a, b)| a.abs_diff(b) <= 3), "floor {floor:?}");
+    }
 }
