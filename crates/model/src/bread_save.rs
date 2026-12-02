@@ -395,8 +395,10 @@ impl<'a> Edit<'a> {
         let mut removed: HashSet<usize> = HashSet::new();
         let mut shared = Vec::new();
         for path in &doomed {
-            // The deepest node every copy under it goes with.
-            let node = path.iter().rev().copied().find(|&n| {
+            // The highest node every copy under it goes with (a copy through
+            // a reference: the reference; what it referenced goes when no
+            // reference is left, see `remove_nodes`).
+            let node = path.iter().copied().find(|&n| {
                 reading.instances.iter().filter(|i| i.path.contains(&n)).all(|i| doomed_set.contains(&i.path))
             });
             match node {
@@ -569,6 +571,38 @@ impl<'a> Edit<'a> {
     fn remove_nodes(&mut self, removed: &HashSet<usize>) -> Result<(), BreadSaveError> {
         let scene = &mut self.file.scene;
         let n = scene.nodes.len();
+        // What goes with them: a removed group's children, a reference to a
+        // removed subtree, and a subtree whose last reference went (one no
+        // reference showed before is left as it was).
+        let referenced = |s: usize, gone: &HashSet<usize>| {
+            scene.nodes.iter().enumerate().any(|(i, node)| !gone.contains(&i) && matches!(node.kind, NodeKind::Reference { subtree } if subtree == s))
+        };
+        let shown_before: Vec<bool> = (0..scene.subtrees.len()).map(|s| referenced(s, &HashSet::new())).collect();
+        let mut removed = removed.clone();
+        loop {
+            let before = removed.len();
+            for (i, node) in scene.nodes.iter().enumerate() {
+                let gone = match &node.kind {
+                    NodeKind::Reference { subtree } => scene.subtrees.get(*subtree).is_some_and(|r| removed.contains(r)),
+                    _ => false,
+                };
+                if gone || removed.contains(&i) {
+                    removed.insert(i);
+                    if let NodeKind::Group { children } = &node.kind {
+                        removed.extend(children.iter().copied());
+                    }
+                }
+            }
+            for (s, &root) in scene.subtrees.iter().enumerate() {
+                if shown_before[s] && !referenced(s, &removed) {
+                    removed.insert(root);
+                }
+            }
+            if removed.len() == before {
+                break;
+            }
+        }
+        let removed = &removed;
         // A removed subtree root takes its subtree, whose references must
         // all be gone too.
         let mut map: Vec<Option<usize>> = vec![None; n];

@@ -887,3 +887,34 @@ fn one_copy_of_a_shared_group_moved_alone_is_refused() {
     }
     assert_eq!(after.scene.nodes[..3], file.scene.nodes[..3]);
 }
+
+#[test]
+fn deleting_every_copy_of_a_referenced_part_takes_its_references() {
+    let original = referenced(None, moved([20.0, 0.0, 0.0]));
+    // An unreferenced subtree another program keeps: it stays.
+    let mut with_spare = original.clone();
+    with_spare.scene.meshes.push(cube([1.0, 1.0, 1.0], None));
+    with_spare.scene.nodes.push(leaf(2, Some("Spare"), None));
+    with_spare.scene.subtrees.push(4);
+    let before = read_file(bytes(&with_spare).as_slice()).unwrap();
+    let mut l = load(bytes(&with_spare));
+    assert_eq!(l.objects.len(), 3);
+    l.objects.retain(|o| o.name != "Peg");
+    let after = read_file(save(&l.objects).as_slice()).unwrap();
+    // Peg, both references gone; Keep and the spare subtree stay.
+    let names: Vec<Option<&str>> = after.scene.nodes.iter().map(|n| n.meta.as_ref().and_then(|m| m.name.as_deref())).collect();
+    assert_eq!(names, vec![Some("Keep"), Some("Spare")]);
+    assert_eq!(after.scene.subtrees, vec![1]);
+    assert_eq!(after.scene.roots, vec![0]);
+    let remap = Remap { nodes: vec![None, None, None, Some(0), Some(1)], meshes: vec![None, Some(0), Some(1)] };
+    check_edit_remapped(&before, &after, Editor::Program("nudl"), &remap).unwrap();
+    // One copy deleted: its reference goes, the other copy and Peg stay.
+    let mut l = load(bytes(&original));
+    let first = l.objects.iter().position(|o| o.name == "Peg").unwrap();
+    l.objects.remove(first);
+    let after = read_file(save(&l.objects).as_slice()).unwrap();
+    assert_eq!(after.scene.nodes.len(), 3);
+    assert_eq!(after.scene.subtrees, vec![0]);
+    assert_eq!(after.scene.roots, vec![1, 2]);
+    assert_eq!(worlds(&after)[0], worlds(&original)[1]);
+}
