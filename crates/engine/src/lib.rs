@@ -324,10 +324,13 @@ pub fn slice_groups(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cance
 /// before the plate's skirt and brim.
 struct Body {
     layers: Vec<LayerToolpaths>,
-    /// What the skirt goes around on this group's skirt layers: the first
+    /// What the skirt may go around, with each layer's top Z: the first
     /// layer's outline before the elephant foot compensation, then the
-    /// slices of the next layers up to the skirt's height.
-    skirt_outlines: Vec<nudl_geom::ExPolygons>,
+    /// slices of the next layers, as high as any group's skirt can reach
+    /// (`skirt_height` layers of at most a nozzle each).
+    skirt_outlines: Vec<(f64, nudl_geom::ExPolygons)>,
+    /// The top of its `skirt_height`-th layer (Bambu's per-object skirt Z).
+    skirt_z: f64,
     /// The first layer's slices (after the compensation).
     first_slices: nudl_geom::ExPolygons,
     /// Its objects' first layers, for the brim, with the group's brim
@@ -725,12 +728,17 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     }
     lap("ordering", &mut timings)?;
 
-    let skirt_layers = (cfg.skirt_height as usize).min(layers.len());
-    let skirt_outlines: Vec<nudl_geom::ExPolygons> = slices
+    let skirt_layers = (cfg.skirt_height as usize).min(layers.len()).min(slices.len());
+    let skirt_z = skirt_layers.checked_sub(1).map_or(0.0, |k| specs[k].top);
+    // Up to the highest any group's skirt can reach: its own first layers
+    // and, on a plate of groups, the layers up to a coarser group's.
+    let reach = (cfg.skirt_height as f64 * cfg.nozzle_diameter).max(skirt_z) + 1e-6;
+    let skirt_outlines: Vec<(f64, nudl_geom::ExPolygons)> = slices
         .iter()
-        .take(skirt_layers)
+        .zip(&specs)
         .enumerate()
-        .map(|(i, s)| if i == 0 { first_uncompensated.clone() } else { s.clone() })
+        .take_while(|(i, (_, spec))| *i < skirt_layers || spec.top <= reach)
+        .map(|(i, (s, spec))| (spec.top, if i == 0 { first_uncompensated.clone() } else { s.clone() }))
         .collect();
     let mut brim = brim_objects(&first_uncompensated, objects, max_z);
     let own = brim::BrimOwn::of(cfg);
@@ -745,6 +753,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     Ok(Body {
         layers,
         skirt_outlines,
+        skirt_z,
         first_slices: slices.into_iter().next().unwrap_or_default(),
         brim,
         object_boxes,
@@ -774,12 +783,17 @@ fn finish(mut bodies: Vec<Body>, cfg: &PrintConfig, cancel: Cancel<'_>) -> Resul
     };
     let clock = Instant::now();
     let objects: Vec<brim::BrimObject> = bodies.iter_mut().flat_map(|b| std::mem::take(&mut b.brim)).collect();
+    // Bambu's `_make_skirt`: every object's layers up to the highest
+    // object's `skirt_height`-th layer (one group: its first layers).
+    let skirt_z = bodies.iter().map(|b| b.skirt_z).fold(0.0, f64::max) + 1e-6;
     let outline_points: Vec<Point> = bodies
         .iter()
         .flat_map(|b| b.skirt_outlines.iter())
-        .flat_map(|s| s.iter().flat_map(|p| p.contour.iter().copied()))
+        .filter(|(z, _)| *z <= skirt_z)
+        .flat_map(|(_, s)| s.iter().flat_map(|p| p.contour.iter().copied()))
         .collect();
-    let mut hull = add_skirt_and_brim(&mut layers, outline_points, &objects, cfg);
+    let support_upto = (bodies.len() > 1).then_some(skirt_z);
+    let mut hull = add_skirt_and_brim(&mut layers, outline_points, support_upto, &objects, cfg);
     timings.push(("brim", clock.elapsed()));
     cancel.check()?;
 
@@ -969,6 +983,7 @@ fn points_bounds(points: &[Point]) -> ((f64, f64), (f64, f64)) {
 fn add_skirt_and_brim(
     layers: &mut [LayerToolpaths],
     outline_points: Vec<Point>,
+    support_upto: Option<f64>,
     objects: &[brim::BrimObject],
     cfg: &PrintConfig,
 ) -> Vec<Point> {
@@ -985,8 +1000,10 @@ fn add_skirt_and_brim(
     let mut skirt = Paths::new();
     if cfg.skirt_loops > 0 && skirt_layers > 0 {
         let mut points = outline_points;
-        // The support printed on those layers.
-        for l in layers.iter().take(skirt_layers) {
+        // The support printed on those layers (on a plate of groups, up to
+        // the skirt's Z, as Bambu's).
+        let upto = support_upto.map_or(skirt_layers, |z| layers.iter().take_while(|l| l.print_z <= z).count());
+        for l in layers.iter().take(upto) {
             points.extend(l.paths.iter().filter(|p| p.role.is_support()).flat_map(|p| p.points.iter().copied()));
         }
         if !brim.loops.is_empty() {
