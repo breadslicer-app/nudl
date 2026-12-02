@@ -1535,42 +1535,73 @@ fn drop_floating(v: &Volumes, z_bottom: usize, out: &mut [SupportLayer]) {
 /// with no such gap are left as they are.
 fn carry_gaps_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
     let reach = scaled(2.0) as f64;
-    for l in (1..out.len()).rev() {
+    // An island narrower than this has no core.
+    let min_width = 2.0 * (0.5 * line_w + reach);
+    let overlaps = |a: &(Point, Point), b: &(Point, Point), m: f64| {
+        let m = m as i64;
+        a.0.x - m <= b.1.x && b.0.x - m <= a.1.x && a.0.y - m <= b.1.y && b.0.y - m <= a.1.y
+    };
+    let near = |paths: &Paths, bb: &(Point, Point), m: f64| -> Paths {
+        paths.iter().filter(|p| overlaps(&bbox_of(&vec![(*p).clone()]), bb, m)).cloned().collect()
+    };
+    // The first layer is a dense pad: it has no core.
+    for l in (2..out.len()).rev() {
         if out[l - 1].base.is_empty() {
             continue;
         }
         let below = &out[l - 1];
-        // The first layer is a dense pad: it has no core.
-        if l == 1 {
-            break;
-        }
-        // The walls print along the islands shrunk by half a line
-        // (`tree_walls`' closing: a slit narrower than a line prints none).
-        let walls = nudl_geom::offset(&nudl_geom::offset(&below.base, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
-        let core = nudl_geom::offset(&walls, -reach, Join::Miter);
-        if core.is_empty() {
+        // Only the islands wide enough to have a core are looked at; most
+        // layers have none (no ring of theirs is that wide).
+        let wide_ring = |r: &Path| {
+            let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(r));
+            ((hi.x - lo.x).min(hi.y - lo.y) as f64) > min_width
+        };
+        if !below.base.iter().any(wide_ring) {
             continue;
         }
-        let mut solid = below.roof.clone();
-        solid.extend(below.floor.iter().cloned());
-        if l - 1 < v.layer_count() {
-            solid.extend(v.outline(l - 1).iter().cloned());
-        }
-        let core = if solid.is_empty() { core } else { nudl_geom::difference(&core, &nudl_geom::offset(&solid, reach, Join::Miter)) };
-        if area(&core) <= tiny_area() {
-            continue;
-        }
-        let mut covered = out[l].base.clone();
-        covered.extend(out[l].roof.iter().cloned());
-        covered.extend(out[l].floor.iter().cloned());
-        covered.extend(v.collision(0.0, l.min(v.layer_count() - 1), true).iter().cloned());
-        let open = nudl_geom::difference(&out[l - 1].base, &covered);
-        let hanging: Paths = nudl_geom::union_ex(&open)
+        let wide: Vec<Paths> = nudl_geom::union_ex(&below.base)
             .into_iter()
-            .map(|g| g.to_paths())
-            .filter(|g| area(&nudl_geom::intersection(g, &core)) > tiny_area())
-            .flatten()
+            .filter(|isl| wide_ring(&isl.contour))
+            .map(|isl| isl.to_paths())
             .collect();
+        if wide.is_empty() {
+            continue;
+        }
+        let mut hanging = Paths::new();
+        for isl in &wide {
+            // The walls print along the island shrunk by half a line
+            // (`tree_walls`' closing: a slit narrower than a line prints none).
+            let walls = nudl_geom::offset(&nudl_geom::offset(isl, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
+            let core = nudl_geom::offset(&walls, -reach, Join::Miter);
+            if core.is_empty() {
+                continue;
+            }
+            let cb = bbox_of(&core);
+            let margin = reach * nudl_geom::MITER_LIMIT + 1.0;
+            let mut solid = near(&below.roof, &cb, margin);
+            solid.extend(near(&below.floor, &cb, margin));
+            if l - 1 < v.layer_count() {
+                solid.extend(near(v.outline(l - 1), &cb, margin));
+            }
+            let core = if solid.is_empty() { core } else { nudl_geom::difference(&core, &nudl_geom::offset(&solid, reach, Join::Miter)) };
+            if area(&core) <= tiny_area() {
+                continue;
+            }
+            let ib = bbox_of(isl);
+            let mut covered = near(&out[l].base, &ib, 0.0);
+            covered.extend(near(&out[l].roof, &ib, 0.0));
+            covered.extend(near(&out[l].floor, &ib, 0.0));
+            covered.extend(near(v.collision(0.0, l.min(v.layer_count() - 1), true), &ib, 0.0));
+            let open = if covered.is_empty() { isl.clone() } else { nudl_geom::difference(isl, &covered) };
+            let cb = bbox_of(&core);
+            hanging.extend(
+                nudl_geom::union_ex(&open)
+                    .into_iter()
+                    .map(|g| g.to_paths())
+                    .filter(|g| overlaps(&bbox_of(g), &cb, 0.0) && area(&nudl_geom::intersection(g, &core)) > tiny_area())
+                    .flatten(),
+            );
+        }
         if !hanging.is_empty() {
             out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
         }
@@ -1693,9 +1724,10 @@ fn draw(
     extend_roots(s, v, elements, &child, &mut out);
     let t_roots = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
+    let t_drop = t.elapsed();
     carry_gaps_down(v, s.line_w, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
-        eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
+        eprintln!("support draw: roots {t_roots:?}, floating {:?}, gaps {:?}", t_drop - t_roots, t.elapsed() - t_drop);
     }
     out
 }
@@ -1823,6 +1855,68 @@ mod tests {
             assert_eq!(inside(&layer.base, p(25.0, 25.0)), l == 0, "layer {l}");
             assert!(inside(&layer.base, p(20.0, 25.0)) && inside(&layer.base, p(30.0, 25.0)), "layer {l}");
         }
+    }
+
+    /// The per-island carry (only islands wide enough to have a core, with
+    /// box prefilters) cuts exactly what the whole-layer one did: narrow
+    /// branches, a wide island with a hole opening and one splitting.
+    #[test]
+    fn the_local_carry_matches_the_whole_layer_one() {
+        fn whole_layer(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
+            let reach = scaled(2.0) as f64;
+            for l in (2..out.len()).rev() {
+                if out[l - 1].base.is_empty() {
+                    continue;
+                }
+                let below = &out[l - 1];
+                let walls = nudl_geom::offset(&nudl_geom::offset(&below.base, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
+                let core = nudl_geom::offset(&walls, -reach, Join::Miter);
+                if core.is_empty() {
+                    continue;
+                }
+                let mut covered = out[l].base.clone();
+                covered.extend(out[l].roof.iter().cloned());
+                covered.extend(out[l].floor.iter().cloned());
+                covered.extend(v.collision(0.0, l.min(v.layer_count() - 1), true).iter().cloned());
+                let open = nudl_geom::difference(&out[l - 1].base, &covered);
+                let hanging: Paths = nudl_geom::union_ex(&open)
+                    .into_iter()
+                    .map(|g| g.to_paths())
+                    .filter(|g| area(&nudl_geom::intersection(g, &core)) > tiny_area())
+                    .flatten()
+                    .collect();
+                if !hanging.is_empty() {
+                    out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
+                }
+            }
+        }
+        let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+        let v = Volumes::new(vec![Paths::new(); 6], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
+        let narrow: Paths = (0..8).map(|k| circle(p(100.0 + 3.0 * f64::from(k), 100.0), scaled(1.0) as f64, 25)).collect();
+        let layer = |top: bool| {
+            let mut base = narrow.clone();
+            base.extend(square(10.0, 10.0, 30.0));
+            if top {
+                let mut hole = square(24.0, 24.0, 2.0).remove(0);
+                hole.reverse();
+                base.push(hole);
+                base.push(vec![p(50.0, 10.0), p(64.0, 10.0), p(64.0, 40.0), p(50.0, 40.0)]);
+                base.push(vec![p(66.0, 10.0), p(80.0, 10.0), p(80.0, 40.0), p(66.0, 40.0)]);
+            } else {
+                base.extend(square(50.0, 10.0, 30.0));
+            }
+            SupportLayer { base: nudl_geom::union(&base), ..SupportLayer::default() }
+        };
+        let make = || -> Vec<SupportLayer> { (0..5).map(|l| layer(l == 4)).collect() };
+        let (mut a, mut b) = (make(), make());
+        carry_gaps_down(&v, scaled(0.42) as f64, &mut a);
+        whole_layer(&v, scaled(0.42) as f64, &mut b);
+        for (l, (x, y)) in a.iter().zip(&b).enumerate() {
+            let diff = |m: &Paths, n: &Paths| area(&nudl_geom::difference(m, n)) + area(&nudl_geom::difference(n, m));
+            assert!(diff(&x.base, &y.base) < tiny_area(), "layer {l}");
+        }
+        // And the cuts happened: the hole and the split reach layer 1.
+        assert!(!inside(&a[1].base, p(25.0, 25.0)) && !inside(&a[1].base, p(65.0, 25.0)));
     }
 
     /// Bambu's `ensure_maximum_distance_polyline` on a zig-zag (lines 0.92
