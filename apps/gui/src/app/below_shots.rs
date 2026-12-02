@@ -91,7 +91,9 @@ impl App {
     }
 
     /// From under the bed: a click on the object's centre picks it, a click
-    /// on the bare plate drops the selection.
+    /// on the bare plate drops the selection. Picking ray-casts the meshes
+    /// and never sees the bed, so this only guards that clicks keep working
+    /// from below; that the object shows is `render`'s GPU test.
     fn below_clicks(self: &Rc<Self>) {
         let (w, h) = (self.ui.get_vp_width(), self.ui.get_vp_height());
         let below = crate::render::seen_from_below(self.camera.borrow().eye());

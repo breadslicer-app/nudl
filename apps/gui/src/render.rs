@@ -1294,5 +1294,15 @@ mod tests {
         let px = frame(&mut r, &above, MODEL);
         let floor = pixel(&px, &above, Vec3::new(124.0, 54.0, 0.0));
         assert!(floor[..3].iter().zip([20u8, 23, 26]).all(|(a, b)| a.abs_diff(b) <= 3), "floor {floor:?}");
+
+        // From below with nothing on the plate, whatever isn't the ground
+        // (#111315) is the bed's grid and outline: the bed is still drawn.
+        r.set_objects(&[]);
+        let px = frame(&mut r, &below, MODEL);
+        let bed = px
+            .chunks_exact(4)
+            .filter(|c| c[..3].iter().zip([17u8, 19, 21]).any(|(a, b)| a.abs_diff(b) > 3))
+            .count();
+        assert!(bed > 500, "the bed from below drew {bed} pixels");
     }
 }
