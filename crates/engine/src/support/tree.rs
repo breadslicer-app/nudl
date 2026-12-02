@@ -33,10 +33,12 @@ pub(crate) struct Settings {
     pub(crate) min_dtt_to_model: usize,
     pub(crate) max_to_model_inc: f64,
     pub(crate) rests_on_model: bool,
-    /// Spacing of the roof lines the tips are placed on, and of the regular
-    /// lines (no roof).
-    pub(crate) roof_line_step: f64,
-    pub(crate) regular_line_step: f64,
+    /// The flow spacing of the lines the tips are placed on (mm), and their
+    /// density under a roof (the interface's) and without one (the tree
+    /// branch distance's).
+    pub(crate) tip_spacing: f64,
+    pub(crate) roof_density: f64,
+    pub(crate) base_density: f64,
     pub(crate) connect_length: f64,
     pub(crate) min_roof_area: f64,
     pub(crate) resolution: f64,
@@ -96,8 +98,9 @@ impl Settings {
             min_dtt_to_model: (sc(1.0) / layer_h).ceil() as usize,
             max_to_model_inc: sc(1.0) / 2.0,
             rests_on_model: !s.on_build_plate_only,
-            roof_line_step: iface_spacing / iface_density,
-            regular_line_step: base_spacing + branch_distance,
+            tip_spacing: iface_spacing / nudl_geom::SCALE,
+            roof_density: iface_density,
+            base_density: base_spacing / (base_spacing + branch_distance),
             connect_length: line_w * 100.0 / 30.0 + (2.0 * min_r - line_w).max(0.0),
             min_roof_area: sc(1.0) * sc(1.0),
             resolution: sc(cfg.resolution),
@@ -202,33 +205,142 @@ fn grown(paths: &Paths, by: f64) -> Paths {
     nudl_geom::simplify(&nudl_geom::offset(paths, by, Join::Round), scaled(0.025) as f64, true)
 }
 
-/// Lines over `area` at `angle_deg`, `step` apart, for placing tips
-/// (`generate_support_infill_lines`).
-fn tip_lines(area: &Paths, angle_deg: f64, step: f64) -> Vec<Path> {
-    let polys = nudl_geom::union_ex(area);
-    crate::infill::rectilinear(&polys, angle_deg, step, 0.0)
-        .into_iter()
-        .flat_map(|p| p.chunks(2).map(<[Point]>::to_vec).collect::<Vec<_>>())
-        .collect()
+/// The lines tips are placed on (`generate_support_infill_lines`): Bambu
+/// fills the area with its support filler, `FillSupportBase` here (lines
+/// joined along the boundary by `connect_base_support`; nudl joins them with
+/// FillRectilinear's zig-zag, as the hybrid tree's base), at the interface's
+/// density under a roof, else at the branch distance. The roof's angle is
+/// always -45° (Bambu's `interface_angle + (layer_idx & 1) ? ...` takes the
+/// sum as the condition), the base's 0°; the pattern is centred on each
+/// region (the filler has no bounding box).
+fn tip_lines(s: &Settings, area: &Paths, roof: bool) -> Vec<Path> {
+    use crate::fill::rectilinear::{LinesParams, fill_by_lines};
+    let angle = if roof { -std::f64::consts::FRAC_PI_4 } else { 0.0 };
+    let mut out = Vec::new();
+    for ex in nudl_geom::union_ex(area) {
+        let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&ex.contour));
+        let params = LinesParams {
+            angle: f64::from(angle as f32 + std::f32::consts::FRAC_PI_2),
+            refpt: Point::new((lo.x + hi.x) / 2, (lo.y + hi.y) / 2),
+            spacing: s.tip_spacing,
+            overlap: 0.0,
+            density: if roof { s.roof_density } else { s.base_density },
+            dont_adjust: true,
+            monotonic: false,
+            dont_connect: false,
+            link_max_length: 0.0,
+            consistent: None,
+        };
+        let _ = fill_by_lines(&ex, &params, &mut out);
+    }
+    out
 }
 
-/// Points along each polyline at most `distance` apart, at least
-/// `min_points` per line (`ensure_maximum_distance_polyline`, simplified:
-/// even spacing along the line).
-fn sample_lines(lines: &[Path], distance: f64, min_points: usize) -> Vec<Vec<Point>> {
+/// `polyline_sample_next_point_at_distance`.
+fn sample_next(pl: &[Point], start: Point, start_idx: usize, dist: f64) -> Option<(Point, usize)> {
+    let dist2 = dist * dist;
+    let eps = scaled(0.01) as f64;
+    for i in start_idx + 1..pl.len() {
+        let p1 = pl[i];
+        let d1 = ((p1.x - start.x) as f64).powi(2) + ((p1.y - start.y) as f64).powi(2);
+        if d1 >= dist2.trunc() {
+            let p0 = pl[i - 1];
+            let v = ((p1.x - p0.x) as f64, (p1.y - p0.y) as f64);
+            let l2v = v.0 * v.0 + v.1 * v.1;
+            if l2v < eps * eps {
+                let c = Point::new((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+                if (nudl_geom::dist(start, c) - dist).abs() < eps {
+                    return Some((c, i - 1));
+                }
+                continue;
+            }
+            let p0f = ((start.x - p0.x) as f64, (start.y - p0.y) as f64);
+            let k = (p0f.0 * v.0 + p0f.1 * v.1) / l2v;
+            let foot = (v.0 * k, v.1 * k);
+            let xf = (p0f.0 - foot.0, p0f.1 - foot.1);
+            let l2_from_line = xf.0 * xf.0 + xf.1 * xf.1;
+            let l2i = dist2 - l2_from_line;
+            if l2i > -1.0 {
+                let l2i = l2i.max(0.0);
+                let r = (v.0 - foot.0, v.1 - foot.1);
+                if r.0 * r.0 + r.1 * r.1 >= l2i {
+                    let t = (l2i / l2v).sqrt();
+                    let p = Point::new(p0.x + (foot.0 + v.0 * t) as i64, p0.y + (foot.1 + v.1 * t) as i64);
+                    return Some((p, i - 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `ensure_maximum_distance_polyline`: points along each polyline, each
+/// at least `distance` from every point already taken on it (so a zig-zag
+/// gets them about `distance` apart in both directions), at least
+/// `min_points` (the distance shrinks by 10% until they fit); a closed
+/// polyline starts at one of its two farthest vertices and takes the other.
+fn sample_lines(input: &[Path], distance: f64, min_points: usize) -> Vec<Vec<Point>> {
     let mut out = Vec::new();
-    for line in lines {
-        if line.is_empty() {
+    for part in input {
+        if part.is_empty() {
             continue;
         }
-        let len = nudl_geom::length(line, false);
+        let mut part = part.clone();
+        let len = nudl_geom::length(&part, false);
+        let mut line: Vec<Point> = Vec::new();
+        let mut current = distance.max(scaled(0.1) as f64);
         if len < 2.0 * distance && min_points <= 1 {
-            out.push(vec![point_at(line, len / 2.0)]);
-            continue;
+            line.push(point_at(&part, len / 2.0));
+        } else {
+            let mut end = part.len() - 1;
+            if part.first() == part.last() && part.len() > 1 {
+                let (mut si, mut ei, mut best) = (0usize, 0usize, 0i128);
+                for a in 0..part.len() - 1 {
+                    for b in 0..part.len() - 1 {
+                        let d = ((part[a].x - part[b].x) as i128).pow(2) + ((part[a].y - part[b].y) as i128).pow(2);
+                        if d > best {
+                            (si, ei, best) = (a, b, d);
+                        }
+                    }
+                }
+                let n = part.len();
+                part[..n - 1].rotate_left(si);
+                part[n - 1] = part[0];
+                end = (n + ei - si - 1) % (n - 1);
+            }
+            while line.len() < min_points.max(1) && current >= scaled(0.1) as f64 {
+                line.clear();
+                let mut cur = part[0];
+                line.push(part[0]);
+                if min_points > 1 || nudl_geom::dist(part[0], part[end]) > current {
+                    line.push(part[end]);
+                }
+                let mut idx = 0usize;
+                let mut next_d = current;
+                while let Some((np, ni)) = sample_next(&part, cur, idx, next_d) {
+                    let mind = line.iter().map(|&p| nudl_geom::dist(p, np)).fold(f64::MAX, f64::min);
+                    if mind >= current {
+                        line.push(np);
+                        cur = np;
+                        idx = ni;
+                        next_d = current;
+                    } else {
+                        if cur == np {
+                            if next_d > 2.0 * current {
+                                break;
+                            }
+                            next_d += current;
+                            continue;
+                        }
+                        next_d = (current - mind).max(scaled(0.1) as f64);
+                        cur = np;
+                        idx = ni;
+                    }
+                }
+                current *= 0.9;
+            }
         }
-        let count = ((len / distance).floor() as usize + 1).max(min_points);
-        let step = if count > 1 { len / (count - 1) as f64 } else { 0.0 };
-        out.push((0..count).map(|i| point_at(line, step * i as f64)).collect());
+        out.push(line);
     }
     out
 }
@@ -327,7 +439,7 @@ impl Tips<'_> {
                 if area(&next) < s.min_roof_area {
                     if dtt_roof > 0 {
                         let at = layer - (dtt_roof - 1);
-                        let ls = sample_lines(&tip_lines(&last, -45.0, s.roof_line_step), s.connect_length, 1);
+                        let ls = sample_lines(&tip_lines(&s, &last, true), s.connect_length, 1);
                         lines = Some((ls, at));
                     }
                     break;
@@ -346,8 +458,7 @@ impl Tips<'_> {
             None => {
                 let supports_roof = dtt_roof > 0;
                 let continuous = !supports_roof && large_roof;
-                let (angle, step) = if supports_roof { (-45.0, s.roof_line_step) } else { (0.0, s.regular_line_step) };
-                let lines = tip_lines(&area_p, angle, step);
+                let lines = tip_lines(&s, &area_p, supports_roof);
                 let mut pts = sample_lines(&lines, if continuous { s.min_r / 2.0 } else { s.connect_length }, 1);
                 let count: usize = pts.iter().map(Vec::len).sum();
                 let perimeter: f64 = area_p.iter().map(|r| nudl_geom::length(r, true)).sum();
@@ -1712,6 +1823,34 @@ mod tests {
             assert_eq!(inside(&layer.base, p(25.0, 25.0)), l == 0, "layer {l}");
             assert!(inside(&layer.base, p(20.0, 25.0)) && inside(&layer.base, p(30.0, 25.0)), "layer {l}");
         }
+    }
+
+    /// Bambu's `ensure_maximum_distance_polyline` on a zig-zag (lines 0.92
+    /// mm apart, as the roof's tip lines): every point stays the distance
+    /// away from every other, so tips spread about 1.78 mm in both
+    /// directions, not in rows 0.92 mm apart; a short line gets its middle.
+    #[test]
+    fn tips_on_a_zig_zag_keep_their_distance_both_ways() {
+        let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+        let mut zig = Path::new();
+        for k in 0..12 {
+            let x = 0.92 * f64::from(k);
+            let (a, b) = if k % 2 == 0 { (0.0, 10.0) } else { (10.0, 0.0) };
+            zig.push(p(x, a));
+            zig.push(p(x, b));
+        }
+        let d = scaled(1.78) as f64;
+        let pts = sample_lines(&[zig], d, 1).remove(0);
+        for (i, a) in pts.iter().enumerate() {
+            for b in &pts[i + 1..] {
+                assert!(nudl_geom::dist(*a, *b) >= d - 2.0, "{a:?} {b:?}");
+            }
+        }
+        // About one tip per 1.78 mm square over the 10 x 10 mm area, not
+        // the 12 x 6 = 72 of rows along each line.
+        assert!((20..50).contains(&pts.len()), "{} tips", pts.len());
+        let short = sample_lines(&[vec![p(0.0, 0.0), p(2.0, 0.0)]], d, 1).remove(0);
+        assert_eq!(short, vec![p(1.0, 0.0)]);
     }
 
     #[test]
