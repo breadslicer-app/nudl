@@ -40,6 +40,8 @@ pub(crate) struct Settings {
     pub(crate) connect_length: f64,
     pub(crate) min_roof_area: f64,
     pub(crate) resolution: f64,
+    /// The support's line width.
+    pub(crate) line_w: f64,
 }
 
 impl Settings {
@@ -99,6 +101,7 @@ impl Settings {
             connect_length: line_w * 100.0 / 30.0 + (2.0 * min_r - line_w).max(0.0),
             min_roof_area: sc(1.0) * sc(1.0),
             resolution: sc(cfg.resolution),
+            line_w,
         }
     }
 
@@ -1406,6 +1409,64 @@ fn drop_floating(v: &Volumes, z_bottom: usize, out: &mut [SupportLayer]) {
     }
 }
 
+/// Carries down the holes that open in a branch island over its hollow
+/// inside. A branch island prints as its walls only
+/// (`tree_supports_generate_paths`, as Bambu): where branches merged, their
+/// inside is not printed, and a hole that opens between them higher up (a
+/// 2 mm ring 2.5 to 4.7 mm from anything at Z 33.4 in the supported Benchy's
+/// cabin) would print its wall over nothing. From the top down, such a hole
+/// is cut out of the island on the layer below too, so its wall prints there
+/// and carries it, down to where it stands on a wall, a roof, a floor or the
+/// part (within 2 mm). A hole the part is in, or whose whole ring already
+/// stands, is left; layers without such a hole are left as they are.
+fn carry_holes_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
+    let reach = scaled(2.0) as f64;
+    let step = scaled(0.25) as f64;
+    for l in (1..out.len()).rev() {
+        if out[l].base.is_empty() || out[l - 1].base.is_empty() {
+            continue;
+        }
+        let islands = nudl_geom::union_ex(&out[l].base);
+        if islands.iter().all(|i| i.holes.is_empty()) {
+            continue;
+        }
+        let below = &out[l - 1];
+        // The first layer is a dense pad; the others print the islands'
+        // walls (two on thick branches).
+        let mut printed = if l == 1 {
+            below.base.clone()
+        } else {
+            nudl_geom::difference(&below.base, &nudl_geom::offset(&below.base, -2.0 * line_w, Join::Miter))
+        };
+        printed.extend(below.roof.iter().cloned());
+        printed.extend(below.floor.iter().cloned());
+        if l - 1 < v.layer_count() {
+            printed.extend(v.outline(l - 1).iter().cloned());
+        }
+        let near = nudl_geom::offset(&nudl_geom::union(&printed), reach, Join::Miter);
+        let part = v.collision(0.0, l.min(v.layer_count() - 1), true);
+        let stands = |ring: &Path| {
+            ring.iter().zip(ring.iter().cycle().skip(1)).all(|(&a, &b)| {
+                let n = (nudl_geom::dist(a, b) / step).ceil().max(1.0) as i64;
+                (0..n).all(|k| inside(&near, Point::new(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n)))
+            })
+        };
+        let hanging: Paths = islands
+            .iter()
+            .flat_map(|isl| isl.holes.iter())
+            .map(|h| h.iter().rev().copied().collect::<Path>())
+            .filter(|h| {
+                let hole = vec![h.clone()];
+                let hole = &hole;
+                nudl_geom::intersection(hole, part).is_empty() && !stands(h) && !nudl_geom::intersection(hole, &out[l - 1].base).is_empty()
+            })
+            .collect();
+        if !hanging.is_empty() {
+            out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
+        }
+    }
+}
+
 /// Layer `l`'s height in units.
 fn height_units(layers: &[Layer], l: usize) -> f64 {
     scaled(layers.get(l).map_or(0.2, |x| x.height)) as f64
@@ -1522,6 +1583,7 @@ fn draw(
     extend_roots(s, v, elements, &child, &mut out);
     let t_roots = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
+    carry_holes_down(v, s.line_w, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
         eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
     }
@@ -1596,6 +1658,42 @@ mod tests {
         assert!(elements[3][0].st.deleted);
         assert!(!elements[4][0].st.deleted && elements[4][0].st.result == Some(at));
         assert!(!elements[5][0].st.deleted && elements[5][0].st.result.is_none());
+    }
+
+    /// A hole that opens in the middle of a merged island (layer 4) is cut
+    /// out of the layers below down to where it stands (the first layer's
+    /// pad); one beside a wall below, or with the part in it, is left.
+    #[test]
+    fn a_hole_opening_inside_an_island_is_carried_down() {
+        let ring = |x: f64, y: f64, side: f64| -> Path {
+            let mut r = square(x, y, side).remove(0);
+            r.reverse();
+            r
+        };
+        let mut part = vec![Paths::new(); 6];
+        part[4] = square(37.0, 37.0, 1.0);
+        let v = Volumes::new(part, &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
+        let line_w = scaled(0.42) as f64;
+        let island = |holes: &[Path]| {
+            let mut p = square(10.0, 10.0, 30.0);
+            p.extend(holes.iter().cloned());
+            p
+        };
+        // Holes: one in the middle, one 0.5 mm from the island's edge, one
+        // around the part.
+        let middle = ring(24.0, 24.0, 2.0);
+        let edge = ring(10.8, 24.0, 2.0);
+        let around = ring(36.0, 36.0, 3.0);
+        let mut out: Vec<SupportLayer> = (0..5).map(|_| SupportLayer { base: island(&[]), ..SupportLayer::default() }).collect();
+        out[4].base = island(&[middle.clone(), edge, around]);
+        carry_holes_down(&v, line_w, &mut out);
+        let has_hole_at = |p: &Paths, x: f64, y: f64| !inside(p, nudl_geom::point_mm(x, y));
+        for l in 1..4 {
+            assert!(has_hole_at(&out[l].base, 25.0, 25.0), "layer {l}: the middle hole was not carried down");
+            assert!(!has_hole_at(&out[l].base, 11.8, 25.0), "layer {l}: the hole by the wall was carried down");
+            assert!(!has_hole_at(&out[l].base, 37.5, 37.5), "layer {l}: the hole around the part was carried down");
+        }
+        assert!(!has_hole_at(&out[0].base, 25.0, 25.0), "the first layer's pad was cut");
     }
 
     #[test]
