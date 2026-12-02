@@ -694,7 +694,12 @@ impl App {
                         })
                     })
                     .collect();
-                fade_colliding(&mut labels);
+                // The active plate's FRONT stays readable.
+                let front: Vec<(f32, f32, f32, f32)> = front_at
+                    .map(|(fx, fy)| (fx - FRONT_HALF.0, fy - FRONT_HALF.1, fx + FRONT_HALF.0, fy + FRONT_HALF.1))
+                    .into_iter()
+                    .collect();
+                fade_colliding(&mut labels, &front);
                 labels
             }
         };
@@ -751,11 +756,13 @@ fn label_box(l: &crate::PlateLabel) -> (f32, f32, f32, f32) {
 }
 
 /// Fades the labels that would cover one already placed (the active
-/// plate's first, then by number): they show their number only.
-fn fade_colliding(labels: &mut [crate::PlateLabel]) {
+/// plate's first, then by number) or a mark kept clear (`clear`: the active
+/// plate's FRONT): they show their number only.
+fn fade_colliding(labels: &mut [crate::PlateLabel], clear: &[(f32, f32, f32, f32)]) {
     let mut order: Vec<usize> = (0..labels.len()).collect();
     order.sort_by_key(|&i| (!labels[i].active, labels[i].number));
-    let mut placed: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(labels.len());
+    let mut placed: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(labels.len() + clear.len());
+    placed.extend_from_slice(clear);
     for i in order {
         let hits = |b: (f32, f32, f32, f32)| placed.iter().any(|p| b.0 < p.2 && p.0 < b.2 && b.1 < p.3 && p.1 < b.3);
         if hits(label_box(&labels[i])) {
@@ -795,9 +802,22 @@ mod label_tests {
     #[test]
     fn colliding_labels_fade_all_but_the_first() {
         let mut l = vec![label(1, 100.0, 100.0, false), label(2, 150.0, 105.0, true), label(3, 400.0, 100.0, false)];
-        fade_colliding(&mut l);
+        fade_colliding(&mut l, &[]);
         assert!(l[0].faded, "covers the active plate's");
         assert!(!l[1].faded && !l[2].faded);
+    }
+
+    /// A label over the active plate's FRONT mark (another plate's, in
+    /// "All plates" with a note) shows its number only; one clear of it
+    /// keeps its name.
+    #[test]
+    fn labels_keep_clear_of_the_front_mark() {
+        let mut l = vec![label(8, 300.0, 120.0, false), label(9, 300.0, 300.0, false)];
+        l[0].note = "239/239".into();
+        let front = [(340.0, 100.0, 400.0, 116.0)];
+        fade_colliding(&mut l, &front);
+        assert!(l[0].faded, "covers FRONT");
+        assert!(!l[1].faded);
     }
 }
 
