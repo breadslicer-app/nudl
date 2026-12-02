@@ -38,7 +38,15 @@ pub(crate) struct Settings {
     /// branch distance's).
     pub(crate) tip_spacing: f64,
     pub(crate) roof_density: f64,
-    pub(crate) base_density: f64,
+    /// `scaled<float>(spacing) / (scaled<float>(spacing) +
+    /// float(support_tree_branch_distance))`, in float as Bambu computes it
+    /// (TreeSupport3D.cpp:700).
+    pub(crate) base_density: f32,
+    /// The tip filler without a roof (`SupportParameters::base_fill_pattern`,
+    /// SupportParameters.hpp:167-170) and under one (`interface_fill_pattern`,
+    /// :171).
+    pub(crate) base_pattern: TipPattern,
+    pub(crate) roof_pattern: TipPattern,
     /// `SupportParameters::base_angle`, radians.
     pub(crate) base_angle: f64,
     pub(crate) connect_length: f64,
@@ -74,6 +82,11 @@ impl Settings {
         let iface_density = (iface_spacing / (sc(s.interface_spacing) + iface_spacing)).min(1.0);
         let base_spacing = iface_spacing;
         let branch_distance = sc(s.tree_branch_distance);
+        // `SupportParameters::support_density` (SupportParameters.hpp:117-118).
+        let support_density = {
+            let sp = base_spacing / nudl_geom::SCALE;
+            (sp / (s.base_pattern_spacing + sp)).min(1.0)
+        };
         Self {
             branch_r,
             min_r,
@@ -101,7 +114,21 @@ impl Settings {
             rests_on_model: !s.on_build_plate_only,
             tip_spacing: iface_spacing / nudl_geom::SCALE,
             roof_density: iface_density,
-            base_density: base_spacing / (base_spacing + branch_distance),
+            base_density: {
+                let sp = (base_spacing / nudl_geom::SCALE / 0.000_001) as f32;
+                sp / (sp + branch_distance as i64 as f32)
+            },
+            base_pattern: if s.base_pattern == "lightning" {
+                // `ipLightning`: a filler without a generator draws nothing.
+                TipPattern::None
+            } else if support_density > 0.95 || s.tree_wall_count > 0 {
+                // `support_density > 0.95 || with_sheath`, `with_sheath` as
+                // set at construction (`tree_support_wall_count > 0`).
+                TipPattern::Rectilinear
+            } else {
+                TipPattern::SupportBase
+            },
+            roof_pattern: if iface_density > 0.95 { TipPattern::Rectilinear } else { TipPattern::SupportBase },
             base_angle: f64::from((s.angle as f32).to_radians()),
             connect_length: line_w * 100.0 / 30.0 + (2.0 * min_r - line_w).max(0.0),
             min_roof_area: sc(1.0) * sc(1.0),
@@ -208,34 +235,70 @@ fn grown(paths: &Paths, by: f64) -> Paths {
     nudl_geom::simplify(&nudl_geom::offset(paths, by, Join::Round), scaled(0.025) as f64, true)
 }
 
-/// The lines tips are placed on (`generate_support_infill_lines`): Bambu
-/// fills the area with its support filler, `FillSupportBase` here (lines
-/// joined along the boundary by `connect_base_support`; nudl joins them with
-/// FillRectilinear's zig-zag, as the hybrid tree's base), at the interface's
-/// density under a roof, else at the branch distance. The roof's angle is
-/// always -45° (Bambu's `interface_angle + (layer_idx & 1) ? ...` takes the
-/// sum as the condition), the base's `support_angle`; the pattern is centred on each
-/// region (the filler has no bounding box).
-fn tip_lines(s: &Settings, area: &Paths, roof: bool) -> Vec<Path> {
-    use crate::fill::rectilinear::{LinesParams, fill_by_lines};
+/// The filler `generate_support_infill_lines` creates for tips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TipPattern {
+    /// `ipRectilinear`: `FillRectilinear`, turned 90° on odd layers.
+    Rectilinear,
+    /// `ipSupportBase`: `FillSupportBase` (lines joined by
+    /// `connect_base_support`), the same angle on every layer.
+    SupportBase,
+    /// `ipLightning` without a generator: no lines.
+    None,
+}
+
+/// The lines tips are placed on (`generate_support_infill_lines`,
+/// TreeSupport3D.cpp:648-728): Bambu fills each region with the base or
+/// interface filler (`TipPattern`; honeycomb is not ported and takes the
+/// density rule instead), `layer_id = layer_idx`, at the interface's density
+/// under a roof, else at the branch distance. The roof's angle is always
+/// -45° (Bambu's `interface_angle + (layer_idx & 1) ? ...` takes the sum as
+/// the condition), the base's `support_angle`; the pattern is centred on each
+/// region (the filler has no bounding box, `_infill_direction`).
+fn tip_lines(s: &Settings, area: &Paths, roof: bool, layer_idx: usize) -> Vec<Path> {
+    use crate::fill::rectilinear::{LinesParams, SupportBaseParams, fill_by_lines, fill_support_base};
+    let pattern = if roof { s.roof_pattern } else { s.base_pattern };
+    if pattern == TipPattern::None {
+        return Vec::new();
+    }
     // `SupportParameters::base_angle`: the profile's `support_angle`.
     let angle = if roof { -std::f64::consts::FRAC_PI_4 } else { s.base_angle };
+    // `fill_params.density`, a float.
+    let density = if roof { s.roof_density as f32 } else { s.base_density };
+    // `_infill_direction` (FillBase.cpp:199-240), in float: the filler's
+    // angle, + `_layer_angle(layer_id)` (90° on odd layers for
+    // FillRectilinear, FillBase.hpp:207; 0 for FillSupportBase), + 90°.
+    let mut direction = angle as f32;
+    if pattern == TipPattern::Rectilinear && layer_idx & 1 == 1 {
+        direction += std::f32::consts::FRAC_PI_2;
+    }
+    direction += std::f32::consts::FRAC_PI_2;
     let mut out = Vec::new();
     for ex in nudl_geom::union_ex(area) {
         let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&ex.contour));
-        let params = LinesParams {
-            angle: f64::from(angle as f32 + std::f32::consts::FRAC_PI_2),
-            refpt: Point::new((lo.x + hi.x) / 2, (lo.y + hi.y) / 2),
-            spacing: s.tip_spacing,
-            overlap: 0.0,
-            density: if roof { s.roof_density } else { s.base_density },
-            dont_adjust: true,
-            monotonic: false,
-            dont_connect: false,
-            link_max_length: 0.0,
-            consistent: None,
-        };
-        let _ = fill_by_lines(&ex, &params, &mut out);
+        let refpt = Point::new((lo.x + hi.x) / 2, (lo.y + hi.y) / 2);
+        match pattern {
+            TipPattern::Rectilinear => {
+                let params = LinesParams {
+                    angle: f64::from(direction),
+                    refpt,
+                    spacing: s.tip_spacing,
+                    overlap: 0.0,
+                    density: f64::from(density),
+                    dont_adjust: true,
+                    monotonic: false,
+                    dont_connect: false,
+                    link_max_length: 0.0,
+                    consistent: None,
+                };
+                let _ = fill_by_lines(&ex, &params, &mut out);
+            }
+            TipPattern::SupportBase => {
+                let params = SupportBaseParams { angle: direction, refpt, spacing: s.tip_spacing, overlap: 0.0, density };
+                out.extend(fill_support_base(&ex, &params));
+            }
+            TipPattern::None => {}
+        }
     }
     out
 }
@@ -451,7 +514,8 @@ impl Tips<'_> {
                 if area(&next) < s.min_roof_area {
                     if dtt_roof > 0 {
                         let at = layer - (dtt_roof - 1);
-                        let ls = sample_lines(&tip_lines(&s, &last, true), s.connect_length, 1);
+                        // `generate_roof_lines(last_overhang, layer_idx - dtt_before)`.
+                        let ls = sample_lines(&tip_lines(&s, &last, true, at), s.connect_length, 1);
                         lines = Some((ls, at));
                     }
                     break;
@@ -470,7 +534,9 @@ impl Tips<'_> {
             None => {
                 let supports_roof = dtt_roof > 0;
                 let continuous = !supports_roof && large_roof;
-                let lines = tip_lines(&s, &area_p, supports_roof);
+                // `layer_idx - layer_generation_dtt`, `layer_generation_dtt =
+                // max(dtt_roof, 1) - 1` (TreeSupport3D.cpp:1041, :1064).
+                let lines = tip_lines(&s, &area_p, supports_roof, layer - (dtt_roof.max(1) - 1));
                 let mut pts = sample_lines(&lines, if continuous { s.min_r / 2.0 } else { s.connect_length }, 1);
                 let count: usize = pts.iter().map(Vec::len).sum();
                 let perimeter: f64 = area_p.iter().map(|r| nudl_geom::length(r, true)).sum();
@@ -2025,10 +2091,15 @@ mod tests {
             };
             let cfg = PrintConfig::from_raw(&raw, nudl_profile::BedType::TexturedPei).unwrap();
             let s = Settings::new(&cfg);
-            let lines = tip_lines(&s, &square(100.0, 100.0, 20.0), false);
-            let l = lines.iter().max_by_key(|l| nudl_geom::length(l, false) as i64).unwrap();
-            let (a, b) = (l[0], l[1]);
-            ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees().rem_euclid(180.0)
+            let lines = tip_lines(&s, &square(100.0, 100.0, 20.0), false, 0);
+            // The direction most of the length runs in: the infill lines
+            // (the joined polylines also run along the square's sides).
+            let mut by_dir = [0.0f64; 180];
+            for w in lines.iter().flat_map(|l| l.windows(2)) {
+                let deg = ((w[1].y - w[0].y) as f64).atan2((w[1].x - w[0].x) as f64).to_degrees().rem_euclid(180.0);
+                by_dir[(deg.round() as usize) % 180] += nudl_geom::dist(w[0], w[1]);
+            }
+            by_dir.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as f64
         };
         let (zero, ninety) = (angle_of("0"), angle_of("90"));
         assert!(((zero - ninety).abs() - 90.0).abs() < 1.0, "{zero} {ninety}");

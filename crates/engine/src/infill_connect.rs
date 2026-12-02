@@ -14,6 +14,10 @@
 
 use nudl_geom::{Path, Paths, Point};
 
+#[path = "connect_base_support.rs"]
+mod base_support;
+pub(crate) use base_support::connect_base_support;
+
 /// libslic3r's `SCALED_EPSILON` at nanometre scale.
 const SCALED_EPSILON: f64 = 100.0;
 /// How far a line end may be from the boundary and still count as on it.
@@ -135,10 +139,12 @@ fn cw_distance(p1: f64, p2: f64, len: f64) -> f64 {
     ccw_distance(p2, p1, len)
 }
 
+/// libslic3r's `lerp(const Point&, const Point&, double)` (Point.hpp:298-302):
+/// `(1 - t) a + t b` in doubles, truncated to `coord_t`.
 fn lerp(a: Point, b: Point, t: f64) -> Point {
     Point::new(
-        a.x + ((b.x - a.x) as f64 * t).round() as i64,
-        a.y + ((b.y - a.y) as f64 * t).round() as i64,
+        ((1.0 - t) * a.x as f64 + t * b.x as f64) as i64,
+        ((1.0 - t) * a.y as f64 + t * b.y as f64) as i64,
     )
 }
 
@@ -316,19 +322,22 @@ fn liang_barsky(p: [f64; 2], d: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> Option<
 }
 
 /// Projects the line ends on the boundary, inserts them as T-joints and
-/// links the joints along each contour (`create_boundary_infill_graph`).
-fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64, clip: f64) -> Graph {
-    let src_grid = SegGrid::new(boundary, SNAP);
+/// links the joints along each contour (`create_boundary_infill_graph`,
+/// FillBase.cpp:1353-1486). `snap` is how far a line end may lie from the
+/// boundary: Bambu's `SCALED_EPSILON` (`connect_base_support` passes it);
+/// `connect_infill` keeps nudl's wider [`SNAP`].
+fn build_graph(lines: &[Path], boundary: &[Path], spacing: f64, clip: f64, snap: f64) -> Graph {
+    let src_grid = SegGrid::new(boundary, snap);
     // (contour, segment, t, joint index)
     let mut hits: Vec<(usize, usize, f64, usize)> = Vec::with_capacity(lines.len() * 2);
     for (li, line) in lines.iter().enumerate() {
         for (end, pt) in [line[0], line[line.len() - 1]].into_iter().enumerate() {
             let mut best: Option<(f64, usize, usize, f64)> = None;
             let (x, y) = (pt.x as f64, pt.y as f64);
-            src_grid.visit_box(x - SNAP, y - SNAP, x + SNAP, y + SNAP, |c, s| {
+            src_grid.visit_box(x - snap, y - snap, x + snap, y + snap, |c, s| {
                 let poly = &boundary[c];
                 let (d2, t) = closest_on_segment(pt, poly[s], poly[(s + 1) % poly.len()]);
-                if d2 <= SNAP * SNAP
+                if d2 <= snap * snap
                     && best.is_none_or(|(bd, bc, bs, _)| d2 < bd || (d2 == bd && (c, s) < (bc, bs)))
                 {
                     best = Some((d2, c, s, t));
@@ -732,7 +741,7 @@ pub(crate) fn connect_infill_clipped(lines: &[Path], boundary: &Paths, spacing: 
     if lines.len() == 1 || anchor_max < 0.05 * nudl_geom::SCALE {
         return lines.to_vec();
     }
-    let mut g = build_graph(lines, boundary, spacing, clip);
+    let mut g = build_graph(lines, boundary, spacing, clip, SNAP);
     let mut infill: Vec<Path> = lines.to_vec();
     let mut merged: Vec<usize> = (0..infill.len()).collect();
     let half_width = 0.5 * spacing;

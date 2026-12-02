@@ -2136,6 +2136,63 @@ fn make_fill_lines(pwo: &WithOffset, mut refpt: Point, angle: f64, x_margin: i64
     }
 }
 
+/// What `FillSupportBase::fill_surface` reads from its `Fill` and
+/// `FillParams`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SupportBaseParams {
+    /// Bambu's `rotate_vector.first` (`_infill_direction`, a float): the
+    /// filler's angle + 90°; `FillSupportBase::_layer_angle` is 0, so the
+    /// layer id never turns it.
+    pub(crate) angle: f32,
+    /// `rotate_vector.second`: the filler's bounding box centre, or the
+    /// region contour's when the filler has none.
+    pub(crate) refpt: Point,
+    /// `this->spacing`, mm.
+    pub(crate) spacing: f64,
+    /// `this->overlap`, mm.
+    pub(crate) overlap: f64,
+    /// `FillParams::density` (a float).
+    pub(crate) density: f32,
+}
+
+/// `FillSupportBase::fill_surface` (FillRectilinear.cpp:3175-3197): the
+/// region offset by `overlap - spacing / 2`, cut by vertical lines
+/// `spacing / density` apart (`make_fill_lines`) and the lines joined by
+/// `Fill::connect_base_support`, all in the rotated frame, then turned back.
+pub(crate) fn fill_support_base(expolygon: &ExPolygon, p: &SupportBaseParams) -> Vec<Path> {
+    let mut polylines_out = Vec::new();
+    // `ExPolygonWithOffset(surface->expolygon, - rotate_vector.first,
+    // float(scale_(overlap - 0.5 * spacing)))`: the float offset becomes the
+    // `coord_t aoffset1` argument, truncated.
+    let offset1 = (((p.overlap - 0.5 * p.spacing) / 0.000_001) as f32) as i64;
+    let pwo = WithOffset::new(expolygon, f64::from(-p.angle), offset1 as f64, 0.0);
+    if pwo.n_contours() > 0 {
+        let mut fill_lines = Vec::new();
+        let line_spacing = ((p.spacing / 0.000_001) / f64::from(p.density)) as i64;
+        if line_spacing <= 0 {
+            return polylines_out;
+        }
+        // Create infill lines, keep them vertical.
+        let (sin, cos) = f64::from(-p.angle).sin_cos();
+        let refpt = rotate_point(p.refpt, cos, sin);
+        make_fill_lines(&pwo, refpt, 0.0, 0, line_spacing, 0, &mut fill_lines);
+        // Both the poly_with_offset and polylines_out are rotated, so the infill lines are strictly vertical.
+        polylines_out = crate::infill::infill_connect::connect_base_support(fill_lines, &pwo.outer, p.spacing, f64::from(p.density));
+        // Rotate back by rotate_vector.first. Bambu's unqualified
+        // `cos(rotate_vector.first)` / `sin(...)` take the float overloads
+        // (MSVC's math.h declares them globally): float precision, then
+        // widened to double.
+        let (sin_f, cos_f) = p.angle.sin_cos();
+        let (sin_a, cos_a) = (f64::from(sin_f), f64::from(cos_f));
+        for pl in &mut polylines_out {
+            for pt in pl.iter_mut() {
+                *pt = rotate_point(*pt, cos_a, sin_a);
+            }
+        }
+    }
+    polylines_out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

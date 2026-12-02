@@ -86,12 +86,23 @@ fn fill_rectilinear(area: &ExPolygon, f: &Filler, density: f64) -> Vec<Path> {
     out
 }
 
-/// `FillSupportBase::fill_surface`: vertical lines at the support spacing
-/// joined along the boundary. Bambu joins them with `connect_base_support`
-/// (arches chosen by how much they support); here they are joined by
-/// FillRectilinear's zig-zag along the same inner boundary.
+/// `FillSupportBase::fill_surface` (FillRectilinear.cpp:3175-3197): vertical
+/// lines at the support spacing joined along the boundary by
+/// `connect_base_support`. `FillSupportBase::_layer_angle` is 0, so the
+/// layer id never turns it. Polylines under 2 points are dropped, as
+/// `extrusion_entities_append_paths` drops them (`is_valid`).
 fn fill_support_base(area: &ExPolygon, f: &Filler, density: f64) -> Vec<Path> {
-    fill_rectilinear(area, f, density)
+    use crate::fill::rectilinear::SupportBaseParams;
+    let params = SupportBaseParams {
+        angle: f.angle as f32 + std::f32::consts::FRAC_PI_2,
+        refpt: f.refpt,
+        spacing: f.spacing,
+        overlap: 0.0,
+        density: density as f32,
+    };
+    let mut out = crate::fill::rectilinear::fill_support_base(area, &params);
+    out.retain(|pl| pl.len() >= 2);
+    out
 }
 
 /// `FillConcentric::fill_surface` (classic): loops `spacing / density`

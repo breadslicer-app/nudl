@@ -20,7 +20,7 @@ use crate::perimeters::{IslandWalls, LayerWidths, spacing};
 
 // Kept next to its only caller rather than in lib.rs.
 #[path = "infill_connect.rs"]
-mod infill_connect;
+pub(crate) mod infill_connect;
 use crate::fill::{FillCtx, FillGroup, Spec};
 use crate::surfaces::LayerSurfaces;
 use crate::toolpath::Role;

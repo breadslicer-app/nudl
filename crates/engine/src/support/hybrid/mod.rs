@@ -29,8 +29,6 @@
 //! Not ported, or different:
 //! - honeycomb prints as the support base; `fill::substitutions` tells (the
 //!   lightning base is Bambu's lightning generator, `fill::lightning`);
-//! - `FillSupportBase`'s `connect_base_support` (which arches link the base
-//!   lines) is FillRectilinear's zig-zag here;
 //! - support ironing, rafts, and `remove_bridges_from_contacts` (only with
 //!   `max_bridge_length > 0`; the A1 profiles have 0);
 //! - Bambu's hole repair moves a hole by an unset direction when the lower
