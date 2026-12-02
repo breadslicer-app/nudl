@@ -296,6 +296,47 @@ fn tree_support_keeps_the_bottom_gap_on_the_part() {
     assert!(over_floor(11) > 10.0, "no branch stands on the floor at Z 2.4");
 }
 
+/// Boxes `(x0, y0, z0, x1, y1, z1)`, mm, centred on the bed (as `nudl
+/// slice` places a model).
+fn boxes(specs: &[[f32; 6]]) -> IndexedMesh {
+    let (x1, y1) = specs.iter().fold((0f32, 0f32), |(x, y), b| (x.max(b[3]), y.max(b[4])));
+    let (dx, dy) = (128.0 - x1 / 2.0, 128.0 - y1 / 2.0);
+    let mut it = specs.iter().map(|b| cuboid([b[0] + dx, b[1] + dy, b[2]], [b[3] + dx, b[4] + dy, b[5]]));
+    let first = it.next().unwrap();
+    it.fold(first, |m, b| merge(m, &b))
+}
+
+/// The review's roofs over a part's top with a hole under them: a slab
+/// over a ring with a 6 mm hole 30 mm deep, over a ring with a 16 mm hole,
+/// and over a low ring around a column. Branches beside the hole were
+/// taken as reaching the bed, went down it, could not fit as they widened
+/// and died up to their tips, leaving 7 to 12 mm of roof over nothing.
+/// Bambu's hole-free ("safe") avoidance keeps them on the ring's top.
+#[test]
+fn roofs_over_a_holed_top_stand_on_branches() {
+    let ring = |x1: f32, h0: f32, h1: f32, z1: f32| {
+        [[0.0, 0.0, 0.0, x1, h0, z1], [0.0, h1, 0.0, x1, x1, z1], [0.0, h0, 0.0, h0, h1, z1], [h1, h0, 0.0, x1, h1, z1]]
+    };
+    let mut deephole = ring(40.0, 17.0, 23.0, 30.0).to_vec();
+    deephole.extend([[0.0, 0.0, 30.0, 6.0, 6.0, 40.0], [34.0, 34.0, 30.0, 40.0, 40.0, 40.0], [0.0, 0.0, 40.0, 40.0, 40.0, 42.0]]);
+    let mut holebridge = ring(40.0, 12.0, 28.0, 10.0).to_vec();
+    holebridge.extend([
+        [0.0, 0.0, 10.0, 6.0, 6.0, 25.0],
+        [34.0, 34.0, 10.0, 40.0, 40.0, 25.0],
+        [0.0, 34.0, 10.0, 6.0, 40.0, 25.0],
+        [34.0, 0.0, 10.0, 40.0, 6.0, 25.0],
+        [0.0, 0.0, 25.0, 40.0, 40.0, 27.0],
+    ]);
+    let mut ringslab = ring(50.0, 10.0, 40.0, 8.0).to_vec();
+    ringslab.extend([[20.0, 20.0, 0.0, 30.0, 30.0, 30.0], [0.0, 0.0, 30.0, 50.0, 50.0, 32.0]]);
+    let cfg = config_with(&[("enable_support", "1")]);
+    for (name, model) in [("deephole", deephole), ("holebridge", holebridge), ("ringslab", ringslab)] {
+        let print = slice(&boxes(&model), &cfg).unwrap();
+        let floating: Vec<(usize, f64)> = floating_support(&print).into_iter().filter(|&(_, mm)| mm > 2.0).collect();
+        assert!(floating.is_empty(), "{name}: support over nothing (layer, mm): {floating:?}");
+    }
+}
+
 #[test]
 fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     let mut cfg = a1_config();

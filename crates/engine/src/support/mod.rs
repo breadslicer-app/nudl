@@ -21,8 +21,7 @@
 //! ([`generate_tree_layers`]), merged with the object's layers by `print_z`.
 //!
 //! What is simpler than Bambu here, and may make the result differ a little:
-//! the hole-free ("safe") avoidance is the fast one, moves are not limited by
-//! wall restrictions, a branch that cannot rest gracefully on the part is
+//! moves are not limited by wall restrictions, a branch that cannot rest gracefully on the part is
 //! dropped where Bambu places it anyway, and branches are drawn as tube
 //! slices per layer instead of slicing a branch mesh.
 //!

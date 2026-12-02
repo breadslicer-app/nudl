@@ -14,12 +14,15 @@ use std::sync::OnceLock;
 
 use nudl_geom::{Join, Paths, scaled};
 
-/// Avoidance speeds (Bambu's `AvoidanceType`; its hole-free "fast safe"
-/// variant is the fast one here).
+/// Avoidance speeds (Bambu's `AvoidanceType`): slow, fast, and fast over
+/// the hole-free collision (`FastSafe`). Slow and fast safe avoidances of
+/// radii under the radius branches always grow to are built over the
+/// hole-free collision: holes a branch would outgrow count as closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Speed {
     Slow,
     Fast,
+    FastSafe,
 }
 
 pub(crate) struct Volumes {
@@ -48,9 +51,14 @@ pub(crate) struct Volumes {
     window: Vec<OnceLock<Paths>>,
     placeable0: Vec<OnceLock<Paths>>,
     placeable: Vec<Vec<OnceLock<Paths>>>,
-    /// [radius][slow, to model][layer], each layer built from the one
-    /// below on first use.
-    avoidance: Vec<[Vec<OnceLock<Paths>>; 4]>,
+    /// The hole-free collision per radius step and layer
+    /// (`calculateCollisionHolefree`).
+    holefree: Vec<Vec<OnceLock<Paths>>>,
+    /// Bambu's `m_increase_until_radius`: branches always grow to it.
+    increase_until: f64,
+    /// [radius][speed (slow, fast, fast safe) x to model][layer], each layer
+    /// built from the one below on first use.
+    avoidance: Vec<[Vec<OnceLock<Paths>>; 6]>,
 }
 
 impl std::fmt::Debug for Volumes {
@@ -69,6 +77,8 @@ pub(crate) struct VolumeSettings {
     pub(crate) max_move: f64,
     pub(crate) max_move_slow: f64,
     pub(crate) resolution: f64,
+    /// The radius branches always grow to (the branch radius).
+    pub(crate) increase_until: f64,
 }
 
 impl Volumes {
@@ -110,6 +120,8 @@ impl Volumes {
             window: (0..n).map(|_| OnceLock::new()).collect(),
             placeable0: (0..n).map(|_| OnceLock::new()).collect(),
             placeable: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
+            holefree: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
+            increase_until: s.increase_until,
             avoidance: (0..k).map(|_| std::array::from_fn(|_| (0..n).map(|_| OnceLock::new()).collect())).collect(),
             radii,
         }
@@ -147,7 +159,10 @@ impl Volumes {
         }
         let mut jobs: Vec<(usize, usize, Speed, bool)> = Vec::new();
         for &(k, top) in until {
-            for speed in [Speed::Fast, Speed::Slow] {
+            for speed in [Speed::Fast, Speed::Slow, Speed::FastSafe] {
+                if speed == Speed::FastSafe && !self.holefree_radius(k) {
+                    continue;
+                }
                 jobs.push((k, top.min(n - 1), speed, false));
                 if to_model {
                     jobs.push((k, top.min(n - 1), speed, true));
@@ -264,6 +279,33 @@ impl Volumes {
         })
     }
 
+    fn slot(speed: Speed, to_model: bool) -> usize {
+        let sp = match speed {
+            Speed::Slow => 0,
+            Speed::Fast => 1,
+            Speed::FastSafe => 2,
+        };
+        sp * 2 + usize::from(to_model)
+    }
+
+    /// Whether radius step `k` is under the radius branches always grow to
+    /// (with the regular XY gap): only those have a hole-free collision.
+    fn holefree_radius(&self, k: usize) -> bool {
+        self.radii[k] < self.increase_until + self.xy_delta
+    }
+
+    /// `calculateCollisionHolefree`: the collision at the radius branches
+    /// always grow to, shrunk back to radius step `k`'s, so holes a branch
+    /// would outgrow are closed.
+    fn collision_holefree(&self, k: usize, l: usize) -> &Paths {
+        self.holefree[k][l].get_or_init(|| {
+            let big = self.key(self.increase_until, false);
+            let ceil = self.radii[big] - self.radii[k];
+            let grown = nudl_geom::union(self.collision_key(big, l));
+            nudl_geom::simplify(&nudl_geom::offset_round(&grown, 5.0 - ceil, self.resolution), self.resolution, true)
+        })
+    }
+
     /// Where a branch of radius `r` on `layer` can no longer reach the bed
     /// (`to_model`: nor a placeable top of the part).
     pub(crate) fn avoidance(&self, r: f64, layer: usize, speed: Speed, to_model: bool, min_xy: bool) -> &Paths {
@@ -274,7 +316,9 @@ impl Volumes {
         if layer == 0 {
             return self.collision_key(k, 0);
         }
-        let slot = usize::from(speed == Speed::Slow) * 2 + usize::from(to_model);
+        // No holes any more at this radius, by definition.
+        let speed = if speed == Speed::FastSafe && !self.holefree_radius(k) { Speed::Fast } else { speed };
+        let slot = Self::slot(speed, to_model);
         let chain = &self.avoidance[k][slot];
         // Each layer grows from the one below: start above the highest one
         // already built.
@@ -290,7 +334,7 @@ impl Volumes {
 
     /// Layer `l` of an avoidance chain, from layer `l - 1`.
     fn avoidance_step(&self, k: usize, l: usize, speed: Speed, to_model: bool) -> Paths {
-        let slot = usize::from(speed == Speed::Slow) * 2 + usize::from(to_model);
+        let slot = Self::slot(speed, to_model);
         let max_move = if speed == Speed::Slow { self.max_move_slow } else { self.max_move };
         let radius = self.radii[k];
         let step = 1.9 * radius.max(self.xy_min);
@@ -307,7 +351,7 @@ impl Volumes {
         } else {
             self.avoidance[k][slot][l - 1].get().expect("built in order").clone()
         };
-        let coll = self.collision_key(k, l);
+        let coll = if speed != Speed::Fast && self.holefree_radius(k) { self.collision_holefree(k, l) } else { self.collision_key(k, l) };
         for s in 0..steps {
             let d = if s + 1 == steps { last_step } else { move_step };
             let mut merged = nudl_geom::offset_round(&latest, -d, self.resolution);

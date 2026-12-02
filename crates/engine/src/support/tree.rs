@@ -365,6 +365,8 @@ fn point_at(line: &Path, at: f64) -> Point {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
     BedSafe,
+    Bed,
+    ModelGraciousSafe,
     ModelGracious,
     Model,
 }
@@ -380,8 +382,12 @@ struct Tips<'a> {
 impl Tips<'_> {
     fn status(&self, p: Point, layer: usize) -> Option<Status> {
         let s = self.s;
-        if !inside(self.v.avoidance(s.min_r, layer, Speed::Fast, false, true), p) {
+        if !inside(self.v.avoidance(s.min_r, layer, Speed::FastSafe, false, true), p) {
             Some(Status::BedSafe)
+        } else if !inside(self.v.avoidance(s.min_r, layer, Speed::Fast, false, true), p) {
+            Some(Status::Bed)
+        } else if s.rests_on_model && !inside(self.v.avoidance(s.min_r, layer, Speed::FastSafe, true, true), p) {
+            Some(Status::ModelGraciousSafe)
         } else if s.rests_on_model && !inside(self.v.avoidance(s.min_r, layer, Speed::Fast, true, true), p) {
             Some(Status::ModelGracious)
         } else if s.rests_on_model && !inside(self.v.collision(s.min_r, layer, true), p) {
@@ -397,7 +403,7 @@ impl Tips<'_> {
         if !self.seen[layer].insert(key) {
             return;
         }
-        let to_bp = status == Status::BedSafe;
+        let to_bp = matches!(status, Status::BedSafe | Status::Bed);
         let st = State {
             target_height: layer,
             next_position: p,
@@ -405,12 +411,12 @@ impl Tips<'_> {
             eff: 0,
             dtt: 0,
             to_bp,
-            gracious: to_bp || status == Status::ModelGracious,
+            gracious: to_bp || matches!(status, Status::ModelGraciousSafe | Status::ModelGracious),
             efi: 0.0,
             use_min_xy: self.s.xy > self.s.xy_min,
             supports_roof: roof,
             dont_move_until,
-            can_use_safe: to_bp,
+            can_use_safe: matches!(status, Status::BedSafe | Status::ModelGraciousSafe),
             increased_to_model_radius: 0.0,
             result: Some(p),
             marked: false,
@@ -611,16 +617,17 @@ fn increase_one(s: &Settings, v: &Volumes, layer: usize, idx: usize, parent: &El
         if elem_dtt < s.tip_layers.div_ceil(2) {
             push(&mut order, inc(Speed::Fast, slow, true, false));
         }
-        push(&mut order, inc(Speed::Fast, fast, true, false));
+        push(&mut order, inc(Speed::FastSafe, fast, true, false));
+        push(&mut order, inc(Speed::FastSafe, fast, false, true));
         push(&mut order, inc(Speed::Fast, fast, false, true));
     } else {
         push(&mut order, inc(Speed::Slow, slow, true, true));
         push(&mut order, inc(Speed::Slow, slow, false, true));
         if elem_dtt < s.tip_layers {
-            push(&mut order, inc(Speed::Fast, slow, true, true));
+            push(&mut order, inc(Speed::FastSafe, slow, true, true));
         }
-        push(&mut order, inc(Speed::Fast, fast, true, true));
-        push(&mut order, inc(Speed::Fast, fast, false, true));
+        push(&mut order, inc(Speed::FastSafe, fast, true, true));
+        push(&mut order, inc(Speed::FastSafe, fast, false, true));
     }
     if st.use_min_xy {
         order = order.into_iter().flat_map(|i| [i, Increase { use_min: true, ..i }]).collect();
@@ -875,6 +882,7 @@ pub(crate) fn generate(
             max_move: s.max_move,
             max_move_slow: s.max_move_slow,
             resolution: s.resolution,
+            increase_until: s.inc_until_r,
         },
     );
     let num_support = num_layers - z_delta;
@@ -1752,6 +1760,7 @@ mod tests {
             max_move: scaled(0.2) as f64,
             max_move_slow: scaled(0.09) as f64,
             resolution: scaled(0.0125) as f64,
+            increase_until: scaled(1.0) as f64,
         }
     }
 
