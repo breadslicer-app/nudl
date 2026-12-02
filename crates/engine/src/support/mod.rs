@@ -60,6 +60,9 @@ pub(crate) struct SupportLayer {
     pub(crate) roof: Paths,
     /// Dense layers where a branch stands on the part.
     pub(crate) floor: Paths,
+    /// Bambu's `cooldown_areas` of this layer index (organic trees: where a
+    /// branch moves sideways fast, TreeSupport3D.cpp:4342-4362).
+    pub(crate) cooldown: Paths,
 }
 
 impl SupportLayer {
@@ -207,34 +210,43 @@ pub(crate) fn generate(outlines: &[ExPolygons], collide: &[ExPolygons], layers: 
     out
 }
 
-/// Bambu's `generate_raft_base` without a raft: the support's first layer
-/// grows by `raft_first_layer_expansion` (its default -1 means 2 mm; the A1
-/// profiles keep the default, so it is not read from the config yet) so
-/// the columns stand steadier, in at least 5 steps of at most a first-layer
-/// line width, each kept `support_object_first_layer_gap` away from the
-/// part's first layer; the interface there is taken out of the base.
+/// Bambu's `generate_raft_base` without a raft (SupportCommon.cpp:330-460):
+/// the support's first layer grows by `raft_first_layer_expansion` (-1, the
+/// default, means 2 mm) less `inflate_factor_fine` (`scale_(EPSILON)` = 100
+/// units without a raft) so the columns stand steadier, in at least 5 steps
+/// of at most a first-layer line width, each kept
+/// `support_object_first_layer_gap` away from the part's first layer; the
+/// first layer's top contacts, grown by `inflate_factor_fine`, are taken out
+/// of the base.
 fn expand_first_layer(first: &mut SupportLayer, object0: &ExPolygons, cfg: &PrintConfig) {
     if first.base.is_empty() {
         return;
     }
-    let expansion = 2.0;
-    let trimming = nudl_geom::offset(&nudl_geom::to_paths(object0), scaled(cfg.support.object_first_layer_gap) as f64, Join::Square);
+    // `scale_(EPSILON)` and `SCALED_EPSILON`.
+    let inflate_factor_fine = f64::from(scaled_f(1e-4));
+    let scaled_epsilon = 100.0;
+    let mut inflate_factor_1st_layer = f64::from(scaled_f(cfg.support.raft_first_layer_expansion));
+    // SUPPORT_SURFACES_OFFSET_PARAMETERS: square joins.
+    let trimming = nudl_geom::offset(&nudl_geom::to_paths(object0), f64::from(scaled_f(cfg.support.object_first_layer_gap)), Join::Square);
     let mut base = std::mem::take(&mut first.base);
-    // Bambu's `inflate_factor_fine` is EPSILON without a raft.
-    let inflate = scaled(expansion) as f64 - 1.0;
-    if inflate > 1.0 {
-        let width = scaled(cfg.first_layer_line_width) as f64;
-        let steps = ((inflate / width).ceil() as usize).max(5);
-        let step = inflate / steps as f64;
-        for _ in 0..steps {
-            base = nudl_geom::difference(&nudl_geom::offset(&base, step, Join::Miter), &trimming);
+    if inflate_factor_1st_layer < 0.0 {
+        // means auto
+        inflate_factor_1st_layer = f64::from(scaled_f(2.0));
+    }
+    if inflate_factor_1st_layer > inflate_factor_fine + scaled_epsilon {
+        let inflate = (inflate_factor_1st_layer - inflate_factor_fine) as f32;
+        // Inflate in multiple steps to avoid leaking of the support 1st layer through object walls.
+        let width = scaled(cfg.first_layer_line_width) as f32;
+        let nsteps = ((inflate / width).ceil() as i32).max(5);
+        let step = inflate / nsteps as f32;
+        for _ in 0..nsteps {
+            base = nudl_geom::difference(&nudl_geom::offset(&base, f64::from(step), Join::Miter), &trimming);
         }
     } else {
         base = nudl_geom::difference(&base, &trimming);
     }
-    let mut interface = first.roof.clone();
-    interface.extend(first.floor.iter().cloned());
-    if !interface.is_empty() {
+    if !first.roof.is_empty() {
+        let interface = nudl_geom::offset(&first.roof, inflate_factor_fine, Join::Square);
         base = nudl_geom::difference(&base, &interface);
     }
     // Bambu's "hack" keeping every support layer on the bed.
@@ -243,6 +255,11 @@ fn expand_first_layer(first: &mut SupportLayer, object0: &ExPolygons, cfg: &Prin
         base = nudl_geom::intersection(&base, &bed);
     }
     first.base = base;
+}
+
+/// libslic3r's `float(scale_(v))`.
+fn scaled_f(mm: f64) -> f32 {
+    (mm / 0.000_001) as f32
 }
 
 /// Total signed area of closed paths, square units.
@@ -314,15 +331,35 @@ fn move_inside_if_outside(paths: &Paths, p: Point) -> Point {
     closest_on_rings(paths, p).map_or(p, |(q, _)| q)
 }
 
-/// The support's extrusions on one layer, for the engine.
+/// The support's extrusions on one layer, for the engine, chained for
+/// printing, with their overhang degrees. `origins` are the objects' pattern
+/// origins (the whole plate's first, then each object's centre with the half
+/// side of its box), as the infill takes them.
 #[must_use]
 pub(crate) fn layer_paths(
     support: &[SupportLayer],
     index: usize,
     layer: Layer,
     cfg: &PrintConfig,
-) -> Vec<ExtrusionPath> {
-    support
-        .get(index)
-        .map_or_else(Vec::new, |s| toolpaths(s, index, layer, cfg, is_tree(cfg)))
+    origins: &[(Point, i64)],
+) -> (Vec<ExtrusionPath>, Vec<f64>) {
+    let Some(s) = support.get(index) else { return (Vec::new(), Vec::new()) };
+    if s.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    // `generate_support_layers`: a support layer for each print_z with any
+    // support, numbered from the bed.
+    let support_layer_id = support[..index].iter().filter(|l| !l.is_empty()).count();
+    // Bambu indexes `cooldown_areas` (by layer) with `support_layer_id`.
+    let empty = Paths::new();
+    let cooldown = support.get(support_layer_id).map_or(&empty, |l| &l.cooldown);
+    let origin = |at: Point| {
+        origins
+            .iter()
+            .skip(1)
+            .find(|(c, h)| (at.x - c.x).abs() <= *h && (at.y - c.y).abs() <= *h)
+            .or(origins.first())
+            .map_or(Point::new(0, 0), |o| o.0)
+    };
+    toolpaths(s, support_layer_id, index == 0, cooldown, layer, cfg, is_tree(cfg), &origin)
 }

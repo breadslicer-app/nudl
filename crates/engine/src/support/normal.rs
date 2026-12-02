@@ -49,7 +49,7 @@ pub(crate) fn generate(
             if !dense.is_empty() {
                 base = nudl_geom::difference(&base, &dense);
             }
-            SupportLayer { base, roof, floor }
+            SupportLayer { base, roof, floor, cooldown: Paths::new() }
         })
         .collect()
 }

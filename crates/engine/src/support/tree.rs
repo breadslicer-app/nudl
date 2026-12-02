@@ -1682,6 +1682,42 @@ fn carry_gaps_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
     }
 }
 
+/// `organic_draw_branches`' cooling areas (TreeSupport3D.cpp:4342-4362):
+/// where a branch moves sideways by at least 0.2 line widths from one layer
+/// to the next (`overhang_degree >= 2`), the upper node's circle
+/// (`make_circle(radius, radius / 100)`), on the upper node's layer.
+fn cooldown_areas(s: &Settings, elements: &[Vec<Element>], num_layers: usize) -> Vec<Paths> {
+    let mut out = vec![Paths::new(); num_layers];
+    let valid = |e: &Element| !e.st.deleted && e.st.result.is_some();
+    for layer_idx in 0..elements.len().saturating_sub(1) {
+        let layer_above = &elements[layer_idx + 1];
+        for elem in elements[layer_idx].iter().filter(|e| valid(e)) {
+            let Some(at) = elem.st.result else { continue };
+            for &pi in &elem.parents {
+                let Some(parent) = layer_above.get(pi as usize).filter(|p| valid(p)) else { continue };
+                let Some(pp) = parent.st.result else { continue };
+                let overhang_degree = (nudl_geom::dist(pp, at) / s.line_w * 10.0).min(10.0);
+                if overhang_degree >= 2.0 && layer_idx + 1 < num_layers {
+                    let radius = s.radius(&parent.st) as i64;
+                    // `make_circle(radius, radius / 100)` (Polygon.cpp:729-745).
+                    let error = (radius / 100) as f64;
+                    let angle = 2.0 * (1.0 - error / radius as f64).acos();
+                    let num_segments = (2.0 * std::f64::consts::PI / angle).ceil() as usize;
+                    let angle_inc = 2.0 * std::f64::consts::PI / num_segments as f64;
+                    let circle: Path = (0..num_segments)
+                        .map(|i| {
+                            let a = angle_inc * i as f64;
+                            Point::new(pp.x + (a.cos() * radius as f64) as i64, pp.y + (a.sin() * radius as f64) as i64)
+                        })
+                        .collect();
+                    out[layer_idx + 1].push(circle);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Draws the branches (`organic_draw_branches`, TreeSupport3D.cpp:
 /// 4276-4720: tube meshes sliced per layer, see [`draw::draw_branches`]) and
 /// adds the roofs, then finishes each layer as Bambu does (:4686-4715).
@@ -1694,6 +1730,7 @@ fn draw(
     layers: &[Layer],
 ) -> Vec<SupportLayer> {
     let t = std::time::Instant::now();
+    let cooldown = cooldown_areas(s, elements, num_layers);
     let mut slices = draw::draw_branches(s, v, elements, layers);
     let t_branches = t.elapsed();
     // Bambu fills the layers below both `move_bounds` and the slices.
@@ -1706,8 +1743,9 @@ fn draw(
     let simplify = scaled(0.03).min(s.resolution as i64) as f64;
     let mut out: Vec<SupportLayer> = slices
         .into_par_iter()
+        .zip(cooldown)
         .enumerate()
-        .map(|(layer, slice)| {
+        .map(|(layer, (slice, cooldown))| {
             let roof = if layer < roofs.len() && !roofs[layer].is_empty() {
                 let all: Paths = roofs[layer].iter().flatten().cloned().collect();
                 nudl_geom::intersection(&nudl_geom::union(&all), &v.bed)
@@ -1734,7 +1772,7 @@ fn draw(
             if !base.is_empty() {
                 base = nudl_geom::union(&base);
             }
-            SupportLayer { base, roof, floor }
+            SupportLayer { base, roof, floor, cooldown }
         })
         .collect();
     let t_finish = t.elapsed();

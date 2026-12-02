@@ -767,15 +767,20 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                     }
                 }
             }
-            // The support prints first (Bambu: support, then the islands).
-            let support_paths = support::layer_paths(&support, i, support_heights[i], cfg);
+            // The support prints first (Bambu: support, then the islands),
+            // chained as `GCode::extrude_support` does.
+            let (mut chained, support_degrees) = support::layer_paths(&support, i, support_heights[i], cfg, &fill_objects);
             let mut support_islands = nudl_geom::ExPolygons::new();
-            if !support_paths.is_empty() {
-                let mut chained = Vec::with_capacity(support_paths.len() + paths.len());
-                ordering::chain_nearest(support_paths, Point::new(0, 0), &mut chained);
+            if !chained.is_empty() {
                 let n = chained.len();
                 pad_front(&mut speed_caps, n);
-                pad_front(&mut overhang_degrees, n);
+                if support_degrees.iter().any(|&d| d > 0.0) {
+                    // The support's cooling areas: per-path degrees.
+                    overhang_degrees.resize(paths.len(), 0.0);
+                    overhang_degrees.splice(0..0, support_degrees);
+                } else {
+                    pad_front(&mut overhang_degrees, n);
+                }
                 chained.append(&mut paths);
                 paths = chained;
                 support_islands = support[i].islands();
