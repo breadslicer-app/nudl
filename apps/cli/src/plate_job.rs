@@ -359,6 +359,20 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
             .collect();
         groups.push(Group { raw: graw, cfg: gcfg, members, ranges });
     }
+    // Bambu's `Print::validate`: a prime tower (on, several filaments)
+    // needs every object on the same layers (same layer height, the same
+    // layer ranges); it refuses otherwise.
+    if input.multi.is_some_and(|m| m.slot_raws.len() > 1) && raw.bool_or("enable_prime_tower", false) {
+        let layering = |g: &Group| (g.cfg.layer_height, g.ranges.iter().map(|r| (r.min_z, r.max_z, r.height)).collect::<Vec<_>>());
+        let first = layering(&groups[0]);
+        if let Some(g) = groups.iter().find(|g| {
+            let (h, r) = layering(g);
+            (h - first.0).abs() > 1e-4 || r.len() != first.1.len() || r.iter().zip(&first.1).any(|(a, b)| (a.0 - b.0).abs() > 1e-4 || (a.1 - b.1).abs() > 1e-4 || (a.2 - b.2).abs() > 1e-4)
+        }) {
+            let names = g.members.iter().map(|&i| input.objects[i].name.as_str()).collect::<Vec<_>>().join(", ");
+            return Err(Stop::Refused(nudl_profile::Refusal::TowerLayerHeights { object: names }));
+        }
+    }
     // Per slot, each group's meshes, objects, paint and volumes.
     struct Part {
         mesh: sc_mesh_core::IndexedMesh,
