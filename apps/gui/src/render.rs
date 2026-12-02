@@ -382,15 +382,24 @@ struct GpuObjectMesh {
     index_count: u32,
 }
 
-/// Previews kept on the GPU besides those shown: the last ones shown, at
-/// most this many (every plate's, so a switch between one plate and all of
-/// them uploads nothing again)...
-const HIDDEN_KEPT: usize = nudl_model::plates::MAX_PLATES;
-/// ...while all of them, shown or not, take at most this much, bytes.
+/// Previews kept on the GPU besides those shown or pinned: the last ones
+/// shown, at most this many (going back to a plate just seen uploads
+/// nothing; leaving "All plates" drops the others down to these)...
+#[cfg(not(target_os = "android"))]
+const HIDDEN_KEPT: usize = 3;
+#[cfg(target_os = "android")]
+const HIDDEN_KEPT: usize = 1;
+/// ...while all of them, shown or not, take at most this much, bytes (a
+/// Benchy plate takes ~18 MB). The phone's GPU memory is the system's.
+#[cfg(not(target_os = "android"))]
 const PREVIEW_BUDGET: u64 = 384 << 20;
+#[cfg(target_os = "android")]
+const PREVIEW_BUDGET: u64 = 96 << 20;
 /// What every plate's toolpaths shown at once may take on the GPU, bytes:
 /// a plate past it is not shown with the others (`Renderer::fits_shown`).
-/// A Benchy plate takes ~18 MB.
+/// It counts the buffers as uploaded (`GpuPaths::bytes`), and a preview
+/// not uploaded yet by its vertices and indices, the same bytes (a single
+/// layer over [`CHUNK_MAX`] is cut, so never fewer).
 #[cfg(not(target_os = "android"))]
 pub(crate) const SHOWN_BUDGET: u64 = 1536 << 20;
 #[cfg(target_os = "android")]
@@ -481,6 +490,8 @@ pub(crate) struct Renderer {
     /// Previews kept whatever the budget, drawn or not (every plate's while
     /// all are shown: one out of the layer range, or not drawn yet, stays).
     pinned: Vec<u64>,
+    /// [`SHOWN_BUDGET`], lower in a screenshot run that tries the cap.
+    shown_budget: u64,
     /// The paint overlay, by chunk (`paint::CHUNK` faces of an object);
     /// `None` where a chunk has nothing painted.
     paint: Vec<Option<GpuSoup>>,
@@ -681,6 +692,7 @@ impl Renderer {
             all: None,
             shifts,
             pinned: Vec::new(),
+            shown_budget: SHOWN_BUDGET,
             objects_pipeline,
             paint_pipeline,
             glass_pipeline,
@@ -888,8 +900,36 @@ impl Renderer {
     /// Whether a preview of `bytes` more may be shown with the previews of
     /// `keys` (those kept count) under [`SHOWN_BUDGET`].
     pub(crate) fn fits_shown(&self, keys: &[u64], bytes: u64) -> bool {
-        let shown: u64 = self.previews.iter().filter(|(k, _)| keys.contains(k)).map(|p| p.1.bytes).sum();
-        shown + bytes <= SHOWN_BUDGET
+        self.shown_bytes(keys) + bytes <= self.shown_budget
+    }
+
+    /// What the kept previews of `keys` take on the GPU, bytes.
+    pub(crate) fn shown_bytes(&self, keys: &[u64]) -> u64 {
+        self.previews.iter().filter(|(k, _)| keys.contains(k)).map(|p| p.1.bytes).sum()
+    }
+
+    /// What all plates' previews shown at once may take (lowered by a
+    /// screenshot run to try the cap with a few plates).
+    pub(crate) fn shown_budget(&self) -> u64 {
+        self.shown_budget
+    }
+
+    pub(crate) fn set_shown_budget(&mut self, bytes: u64) {
+        self.shown_budget = bytes;
+    }
+
+    /// The bytes of the kept preview of `key`.
+    pub(crate) fn paths_bytes(&self, key: u64) -> Option<u64> {
+        self.previews.iter().find(|(k, _)| *k == key).map(|p| p.1.bytes)
+    }
+
+    /// Drops the preview of `key` (another plate needs the room).
+    pub(crate) fn drop_paths(&mut self, key: u64) {
+        self.previews.retain(|(k, _)| *k != key);
+        self.pinned.retain(|k| *k != key);
+        if self.paths == Some(key) {
+            self.paths = None;
+        }
     }
 
     /// Where the toolpaths shown lie: their plate's offset from plate 1.
@@ -1505,6 +1545,10 @@ mod tests {
         assert!(r.has_paths(2), "plate 2's preview went");
         assert!(r.fits_shown(&[1, 2], 0));
         assert!(!r.fits_shown(&[1, 2], SHOWN_BUDGET));
+        // The cap counts what was uploaded.
+        let one = (size_of_val(v.as_slice()) + size_of_val(i.as_slice())) as u64;
+        assert_eq!(r.shown_bytes(&[1, 2]), 2 * one);
+        assert_eq!(r.paths_bytes(2), Some(one));
         // Every plate's pinned while all are shown: none goes, past the
         // count kept, also before it is drawn; unpinned, the oldest go.
         r.clear_paths();
