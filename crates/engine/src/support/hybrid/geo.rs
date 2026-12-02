@@ -468,7 +468,7 @@ pub(super) fn avoid_object_remove_extra_small_parts(expoly: &ExPolygon, avoid: &
 }
 
 /// libslic3r's `polygons_simplify`: Douglas-Peucker per ring, then a union.
-pub(super) fn polygons_simplify(p: &Paths, tol: f64) -> Paths {
+pub(crate) fn polygons_simplify(p: &Paths, tol: f64) -> Paths {
     let rings: Paths = p
         .iter()
         .map(|r| nudl_geom::douglas_peucker_closed(r, tol))

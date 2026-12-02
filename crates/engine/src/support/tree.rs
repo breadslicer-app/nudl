@@ -1492,12 +1492,8 @@ fn extend_roots(
                         out[k].floor = nudl_geom::union(&f);
                     }
                 }
-                let mut covered = out[k].roof.clone();
-                covered.extend(out[k].floor.iter().cloned());
-                let add = if covered.is_empty() { slice } else { nudl_geom::difference(&slice, &covered) };
-                let mut b = std::mem::take(&mut out[k].base);
-                b.extend(add);
-                out[k].base = nudl_geom::union(&b);
+                // Part of the tree's slices: smoothed and cut with the rest.
+                out[k].base.extend(slice);
             }
         }
     }
@@ -1782,18 +1778,35 @@ fn draw(
                 Paths::new()
             } else {
                 let slices = nudl_geom::intersection(&nudl_geom::difference(&nudl_geom::union(&floors), collision0), &v.bed);
-                let contacts = nudl_geom::intersection(&slices, v.placeable(0.0, layer.min(v.layer_count() - 1)));
-                nudl_geom::difference(&contacts, &roof)
+                nudl_geom::intersection(&slices, v.placeable(0.0, layer.min(v.layer_count() - 1)))
             };
-            let mut covered = roof.clone();
-            covered.extend(floor.iter().cloned());
-            let base = if covered.is_empty() { base } else { nudl_geom::difference(&base, &covered) };
             SupportLayer { base, roof, floor }
         })
         .collect();
     out.truncate(num_layers);
     let t = std::time::Instant::now();
     extend_roots(s, v, elements, &child, layers, &mut out);
+    // TreeSupport3D.cpp:4686-4712: each layer's branches unioned and
+    // `smooth_outward` by a line width, simplified, then the top contacts and
+    // the bottom contacts (themselves minus the top contacts) cut out.
+    let simplify = scaled(0.03).min(s.resolution as i64) as f64;
+    out.par_iter_mut().for_each(|l| {
+        if !l.base.is_empty() {
+            let smooth = super::mutable_polygon::smooth_outward(&nudl_geom::union(&l.base), s.line_w as i64);
+            l.base = super::hybrid::polygons_simplify(&smooth, simplify);
+        }
+        if !l.roof.is_empty() {
+            if !l.base.is_empty() {
+                l.base = nudl_geom::difference(&l.base, &l.roof);
+            }
+            if !l.floor.is_empty() {
+                l.floor = nudl_geom::difference(&l.floor, &l.roof);
+            }
+        }
+        if !l.floor.is_empty() && !l.base.is_empty() {
+            l.base = nudl_geom::difference(&l.base, &l.floor);
+        }
+    });
     let t_roots = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
     let t_drop = t.elapsed();

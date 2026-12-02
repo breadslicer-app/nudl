@@ -42,6 +42,7 @@ mod data;
 mod draw;
 mod drop;
 mod geo;
+pub(crate) use geo::polygons_simplify;
 mod mst;
 mod overhangs;
 mod paths;

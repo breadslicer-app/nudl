@@ -32,6 +32,7 @@
 //! enforcers do nothing otherwise; callers tell the user).
 
 mod hybrid;
+mod mutable_polygon;
 mod normal;
 mod overhangs;
 pub(crate) mod paint;
