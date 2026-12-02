@@ -288,20 +288,38 @@ pub struct ObjectGroup<'a> {
 ///
 /// See [`SliceError`]; [`SliceError::Empty`] when no group prints anything.
 pub fn slice_groups(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel<'_>) -> Result<SlicedPrint, SliceError> {
+    slice_groups_by(groups, cfg, cancel, groups_at_once(rayon::current_num_threads()))
+}
+
+/// How many groups slice at once on `threads` threads: a quarter of them
+/// (each group spreads its layers over every thread), at least two. All at
+/// once held every group's layers together (twenty supported Benchies: 1.8
+/// GB on 16 threads, 1.6 GB sliced as one); four at a time peak at 1.4 GB
+/// in 30 s instead of 25.
+fn groups_at_once(threads: usize) -> usize {
+    (threads / 4).max(2)
+}
+
+/// [`slice_groups`], `at_once` groups at a time.
+fn slice_groups_by(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel<'_>, at_once: usize) -> Result<SlicedPrint, SliceError> {
     if let [g] = groups {
         let body = slice_body(g, &[], cancel)?;
         return finish(vec![body], cfg, cancel);
     }
     // Each group's support keeps away from the other groups' objects (as
     // the plate sliced as one kept it away from every object).
-    let bodies: Vec<Result<Body, SliceError>> = groups
-        .par_iter()
-        .enumerate()
-        .map(|(k, g)| {
-            let others: Vec<&IndexedMesh> = groups.iter().enumerate().filter(|&(j, _)| j != k).map(|(_, o)| o.mesh).collect();
-            slice_body(g, &others, cancel)
-        })
-        .collect();
+    let mut bodies: Vec<Result<Body, SliceError>> = Vec::with_capacity(groups.len());
+    for start in (0..groups.len()).step_by(at_once.max(1)) {
+        let end = (start + at_once).min(groups.len());
+        let chunk: Vec<Result<Body, SliceError>> = (start..end)
+            .into_par_iter()
+            .map(|k| {
+                let others: Vec<&IndexedMesh> = groups.iter().enumerate().filter(|&(j, _)| j != k).map(|(_, o)| o.mesh).collect();
+                slice_body(&groups[k], &others, cancel)
+            })
+            .collect();
+        bodies.extend(chunk);
+    }
     let mut kept = Vec::with_capacity(bodies.len());
     let mut empty = Vec::new();
     for (k, b) in bodies.into_iter().enumerate() {

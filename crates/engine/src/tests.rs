@@ -598,3 +598,34 @@ fn groups_at_their_own_layer_heights_print_by_z() {
     let one = crate::slice_groups(&[group(&both, &plate_cfg)], &plate_cfg, crate::Cancel::NEVER).unwrap();
     assert_eq!(one.layers, slice(&both, &plate_cfg).unwrap().layers);
 }
+
+#[test]
+fn groups_sliced_a_few_at_a_time_print_the_same() {
+    // On 16 threads four groups slice at once, never fewer than two.
+    assert_eq!(crate::groups_at_once(16), 4);
+    assert_eq!(crate::groups_at_once(4), 2);
+    assert_eq!(crate::groups_at_once(1), 2);
+    // Five cubes at three layer heights, sliced one, two and five at a
+    // time: the same layers, each group's in its place.
+    let heights = ["0.1", "0.2", "0.28", "0.12", "0.2"];
+    let cfgs: Vec<PrintConfig> = heights.iter().map(|h| config_with(&[("layer_height", h)])).collect();
+    let meshes: Vec<IndexedMesh> = (0..5)
+        .map(|k| {
+            let x = 60.0 + 25.0 * k as f32;
+            cuboid([x, 100.0, 0.0], [x + 10.0, 110.0, 3.0 + k as f32])
+        })
+        .collect();
+    let none = crate::SupportFacets::default();
+    let vols = crate::Volumes::default();
+    let groups: Vec<crate::ObjectGroup<'_>> = meshes
+        .iter()
+        .zip(&cfgs)
+        .map(|(mesh, cfg)| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[] })
+        .collect();
+    let plate_cfg = a1_config();
+    let by = |n| crate::slice_groups_by(&groups, &plate_cfg, crate::Cancel::NEVER, n).unwrap().layers;
+    let all = by(5);
+    assert!(all.len() > 40);
+    assert_eq!(by(1), all);
+    assert_eq!(by(2), all);
+}
