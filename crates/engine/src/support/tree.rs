@@ -543,7 +543,13 @@ fn increase_one(s: &Settings, v: &Volumes, layer: usize, idx: usize, parent: &El
             let mut influence = nudl_geom::difference(&increased, v.collision(radius, layer - 1, cur.use_min_xy));
             influence.extend(to_bp.iter().cloned());
             influence.extend(to_model.iter().cloned());
-            let influence = nudl_geom::simplify(&nudl_geom::union(&influence), scaled(0.025) as f64, true);
+            let influence = nudl_geom::union(&influence);
+            // A branch that does not move keeps its parent's area as it is
+            // (Bambu: `increased = parent.influence_area`). A tip's area is
+            // a 0.01 mm circle: simplified by 0.025 mm it collapsed to a
+            // sliver nothing could grow from, so the branch stopped there
+            // and its tip hung in mid-air.
+            let influence = if set.moving { nudl_geom::simplify(&influence, scaled(0.025) as f64, true) } else { influence };
             if influence.is_empty() {
                 return None;
             }
@@ -827,13 +833,23 @@ pub(crate) fn generate(
         if elements[layer].is_empty() {
             continue;
         }
-        let current = std::mem::take(&mut elements[layer]);
-        let mut items: Vec<Merging> = current
+        let mut current = std::mem::take(&mut elements[layer]);
+        let grown: Vec<Option<Merging>> = current
             .par_iter()
             .enumerate()
-            .filter_map(|(i, e)| increase_one(&s, &v, layer, i, e))
+            .map(|(i, e)| increase_one(&s, &v, layer, i, e))
             .collect();
-        // Elements that could not move along keep no child.
+        // Elements that could not move along keep no child, and lose the
+        // place a tip that has not moved yet carries and their gracious
+        // landing (Bambu's `result_on_layer_reset`): `create_nodes` then
+        // rests them on the part or drops them, never keeps one in the air.
+        for (e, g) in current.iter_mut().zip(&grown) {
+            if g.is_none() {
+                e.st.result = None;
+                e.st.gracious = false;
+            }
+        }
+        let mut items: Vec<Merging> = grown.into_iter().flatten().collect();
         elements[layer] = current;
         let (bypass, mut rest): (Vec<Merging>, Vec<Merging>) =
             items.drain(..).partition(|m| m.to_bp.is_empty() && m.to_model.is_empty());

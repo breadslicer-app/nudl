@@ -188,6 +188,83 @@ fn supports_only_when_asked_and_under_the_overhang() {
     assert!(on.layers[0].paths[0].role.is_support());
 }
 
+/// Support extruded over nothing: per layer above the first, how many mm of
+/// support have, within 2 mm of their 1 mm cell, no support or part on the
+/// layer below and no part two layers below (the support's bottom Z gap).
+fn floating_support(print: &SlicedPrint) -> Vec<(usize, f64)> {
+    use std::collections::HashSet;
+    type Cell = (i64, i64);
+    // Points every 0.5 mm along a path, each with the length it stands for.
+    let samples = |p: &ExtrusionPath| -> Vec<(Cell, f64)> {
+        let mut pts: Vec<(f64, f64)> = p.points.iter().map(|q| (nudl_geom::unscaled(q.x), nudl_geom::unscaled(q.y))).collect();
+        if p.closed {
+            pts.extend(pts.first().copied());
+        }
+        let mut out = Vec::new();
+        for w in pts.windows(2) {
+            let len = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            let n = (len / 0.5).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let t = k as f64 / n as f64;
+                let (x, y) = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+                out.push(((x.floor() as i64, y.floor() as i64), len / n as f64));
+            }
+        }
+        out
+    };
+    let mut support: Vec<HashSet<Cell>> = Vec::new();
+    let mut part: Vec<HashSet<Cell>> = Vec::new();
+    for layer in &print.layers {
+        let (mut s, mut p) = (HashSet::new(), HashSet::new());
+        for path in &layer.paths {
+            let set = if path.role.is_support() { &mut s } else { &mut p };
+            set.extend(samples(path).into_iter().map(|(c, _)| c));
+        }
+        support.push(s);
+        part.push(p);
+    }
+    let near = |set: &HashSet<Cell>, c: Cell| (-2..=2).any(|dx| (-2..=2).any(|dy| set.contains(&(c.0 + dx, c.1 + dy))));
+    let mut out = Vec::new();
+    for (l, layer) in print.layers.iter().enumerate().skip(1) {
+        let mut mm = 0.0;
+        for path in layer.paths.iter().filter(|p| p.role.is_support()) {
+            for (c, len) in samples(path) {
+                if !(near(&support[l - 1], c) || near(&part[l - 1], c) || (l >= 2 && near(&part[l - 2], c))) {
+                    mm += len;
+                }
+            }
+        }
+        if mm > 0.0 {
+            out.push((l, mm));
+        }
+    }
+    out
+}
+
+/// A slab 8 mm over the floor of a C-shaped part: the organic tree's tips
+/// under it that go down to the floor (not to the bed) must reach it. They
+/// used to stop at the tip, so the dense layers under the roof spanned
+/// a band with nothing under it (Z 19.2 on the #60 `inter` plates).
+#[test]
+fn support_never_starts_in_mid_air() {
+    let floor = cuboid([100.0, 120.0, 0.0], [130.0, 140.0, 2.0]);
+    let column = cuboid([100.0, 120.0, 2.0], [105.0, 140.0, 10.0]);
+    let slab = cuboid([100.0, 120.0, 10.0], [130.0, 140.0, 12.0]);
+    let cavity = merge(merge(floor, &column), &slab);
+    for kind in ["tree(auto)", "normal(auto)"] {
+        let print = slice(&cavity, &config_with(&[("enable_support", "1"), ("support_type", kind)])).unwrap();
+        // Support on the floor of the cavity, under the slab.
+        let on_floor = print.layers[12].paths.iter().filter(|p| p.role.is_support()).any(|p| {
+            let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&p.points));
+            let (lo, hi) = ((nudl_geom::unscaled(lo.x), nudl_geom::unscaled(lo.y)), (nudl_geom::unscaled(hi.x), nudl_geom::unscaled(hi.y)));
+            lo.0 < 125.0 && hi.0 > 110.0 && lo.1 < 135.0 && hi.1 > 125.0
+        });
+        assert!(on_floor, "{kind}: no support on the cavity's floor");
+        let floating = floating_support(&print);
+        assert!(floating.is_empty(), "{kind}: support over nothing (layer, mm): {floating:?}");
+    }
+}
+
 #[test]
 fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     let mut cfg = a1_config();
