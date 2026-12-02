@@ -328,7 +328,9 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         .iter()
         .enumerate()
         .map(|(i, (n, _))| {
-            n.clone().unwrap_or_else(|| {
+            // The name Bambu Studio lists the object by, else the file's.
+            let listed = settings.as_ref().and_then(|s| s.get(i)).and_then(|s| s.name.clone());
+            listed.or_else(|| n.clone()).unwrap_or_else(|| {
                 let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("object");
                 if groups.len() > 1 { format!("{stem} {}", i + 1) } else { stem.to_owned() }
             })

@@ -46,6 +46,13 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
     for note in project.notes.iter().chain(&nudl_model::repair_notes(&project.objects)) {
         eprintln!("note: {note}");
     }
+    // Objects' own settings that only the plate's print with (the writer's).
+    let object_only = nudl_model::volumes::object_only_settings(
+        project.objects.iter().map(|o| (o.name.as_str(), o.settings.as_slice(), o.layer_ranges.as_slice())),
+    );
+    for (name, keys) in &object_only {
+        eprintln!("note: {name}: its own {} not applied (nudl prints them with the plate's)", keys.join(", "));
+    }
     for (o, &f) in project.objects.iter_mut().zip(&a.object_filaments) {
         o.set_filament(f.max(1) - 1);
     }
