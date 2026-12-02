@@ -562,34 +562,10 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     if !paint.is_empty() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
         lap("support paint", &mut timings)?;
     }
-    // What the support keeps away from: this group's slices, and the other
-    // groups' objects cut at this group's layers.
-    let collide_owned: Option<Vec<nudl_geom::ExPolygons>> = if others.is_empty() || !support::enabled(cfg, &painted) {
-        None
-    } else {
-        let cuts = others
-            .par_iter()
-            .map(|m| volumes::slice_volume(m, &specs, cfg.resolution, cfg.slice_closing_radius))
-            .collect::<Result<Vec<_>, _>>()?;
-        Some(
-            slices
-                .par_iter()
-                .enumerate()
-                .map(|(i, own)| {
-                    let mut all = nudl_geom::to_paths(own);
-                    for c in &cuts {
-                        all.extend(c.get(i).into_iter().flatten().cloned());
-                    }
-                    nudl_geom::union_ex(&all)
-                })
-                .collect(),
-        )
-    };
-    let collide: &[nudl_geom::ExPolygons] = collide_owned.as_deref().unwrap_or(&slices);
-    let support = support::generate(&slices, collide, &support_heights, &painted, cfg);
     // Bambu's own trees (slim, strong, hybrid) print on layers of their own.
-    let tree_layers = if matches!(support::generator(cfg), support::Generator::Tree(_)) {
-        let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = (0..specs.len())
+    let tree = matches!(support::generator(cfg), support::Generator::Tree(_));
+    let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = if tree {
+        (0..specs.len())
             .map(|i| {
                 surfaces
                     .iter()
@@ -598,13 +574,62 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                     .map(|b| (nudl_geom::union_ex(&b.area), b.angle_deg))
                     .collect()
             })
-            .collect();
-        let ((x0, y0), (x1, y1)) = mesh_xy_bounds(mesh).unwrap_or(((0.0, 0.0), (0.0, 0.0)));
-        let bbox = (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1));
-        support::generate_tree_layers(&slices, collide, &support_heights, bbox, bridges, &painted, cfg)
+            .collect()
     } else {
         Vec::new()
     };
+    let support_for = |collide: &[nudl_geom::ExPolygons]| {
+        let support = support::generate(&slices, collide, &support_heights, &painted, cfg);
+        let tree_layers = if tree {
+            let ((x0, y0), (x1, y1)) = mesh_xy_bounds(mesh).unwrap_or(((0.0, 0.0), (0.0, 0.0)));
+            let bbox = (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1));
+            support::generate_tree_layers(&slices, collide, &support_heights, bbox, bridges.clone(), &painted, cfg)
+        } else {
+            Vec::new()
+        };
+        (support, tree_layers)
+    };
+    let (mut support, mut tree_layers) = support_for(&slices);
+    // The support keeps away from the other groups' objects it can reach:
+    // those whose box comes within its reach (the XY distance, the
+    // expansion, the first layer's 2 mm and a branch) of where this
+    // support is. Made again with them, it may reach further: at most
+    // three rounds.
+    if !others.is_empty() && support::enabled(cfg, &painted) {
+        let reach = nudl_geom::scaled(cfg.support.object_xy_distance + cfg.support.expansion.max(0.0) + 2.0 + cfg.support.tree_branch_diameter.max(cfg.support.line_width));
+        let other_boxes: Vec<Option<(Point, Point)>> =
+            others.iter().map(|m| mesh_xy_bounds(m).map(|((x0, y0), (x1, y1))| (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1)))).collect();
+        let mut cuts: Vec<Option<Vec<Paths>>> = vec![None; others.len()];
+        for _ in 0..3 {
+            let Some((lo, hi)) = support_bounds(&support, &tree_layers) else { break };
+            let near: Vec<usize> = (0..others.len())
+                .filter(|&j| cuts[j].is_none())
+                .filter(|&j| other_boxes[j].is_some_and(|(a, b)| a.x <= hi.x + reach && b.x >= lo.x - reach && a.y <= hi.y + reach && b.y >= lo.y - reach))
+                .collect();
+            if near.is_empty() {
+                break;
+            }
+            let new_cuts = near
+                .par_iter()
+                .map(|&j| volumes::slice_volume(others[j], &specs, cfg.resolution, cfg.slice_closing_radius))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (j, c) in near.into_iter().zip(new_cuts) {
+                cuts[j] = Some(c);
+            }
+            let collide: Vec<nudl_geom::ExPolygons> = slices
+                .par_iter()
+                .enumerate()
+                .map(|(i, own)| {
+                    let mut all = nudl_geom::to_paths(own);
+                    for c in cuts.iter().flatten() {
+                        all.extend(c.get(i).into_iter().flatten().cloned());
+                    }
+                    nudl_geom::union_ex(&all)
+                })
+                .collect();
+            (support, tree_layers) = support_for(&collide);
+        }
+    }
     lap("support", &mut timings)?;
 
     let last_layer = specs.len() - 1;
@@ -945,6 +970,23 @@ fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f
         groups[best].islands.push(island.clone());
     }
     groups
+}
+
+/// Where a group's support is, in units: the box of every support area and
+/// tree layer (`None` when it has none).
+fn support_bounds(support: &[support::SupportLayer], tree: &[support::PrintLayer]) -> Option<(Point, Point)> {
+    let mut lo = Point::new(i64::MAX, i64::MAX);
+    let mut hi = Point::new(i64::MIN, i64::MIN);
+    let points = support
+        .iter()
+        .flat_map(|l| l.base.iter().chain(&l.roof).chain(&l.floor))
+        .flatten()
+        .chain(tree.iter().flat_map(|t| t.islands.iter().flat_map(|p| p.contour.iter())));
+    for p in points {
+        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    (lo.x <= hi.x).then_some((lo, hi))
 }
 
 /// The mesh's XY bounds, mm (`None` when it has no vertex).
