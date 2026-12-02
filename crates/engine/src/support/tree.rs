@@ -39,6 +39,8 @@ pub(crate) struct Settings {
     pub(crate) tip_spacing: f64,
     pub(crate) roof_density: f64,
     pub(crate) base_density: f64,
+    /// `SupportParameters::base_angle`, radians.
+    pub(crate) base_angle: f64,
     pub(crate) connect_length: f64,
     pub(crate) min_roof_area: f64,
     pub(crate) resolution: f64,
@@ -101,6 +103,7 @@ impl Settings {
             tip_spacing: iface_spacing / nudl_geom::SCALE,
             roof_density: iface_density,
             base_density: base_spacing / (base_spacing + branch_distance),
+            base_angle: f64::from((s.angle as f32).to_radians()),
             connect_length: line_w * 100.0 / 30.0 + (2.0 * min_r - line_w).max(0.0),
             min_roof_area: sc(1.0) * sc(1.0),
             resolution: sc(cfg.resolution),
@@ -211,11 +214,12 @@ fn grown(paths: &Paths, by: f64) -> Paths {
 /// FillRectilinear's zig-zag, as the hybrid tree's base), at the interface's
 /// density under a roof, else at the branch distance. The roof's angle is
 /// always -45° (Bambu's `interface_angle + (layer_idx & 1) ? ...` takes the
-/// sum as the condition), the base's 0°; the pattern is centred on each
+/// sum as the condition), the base's `support_angle`; the pattern is centred on each
 /// region (the filler has no bounding box).
 fn tip_lines(s: &Settings, area: &Paths, roof: bool) -> Vec<Path> {
     use crate::fill::rectilinear::{LinesParams, fill_by_lines};
-    let angle = if roof { -std::f64::consts::FRAC_PI_4 } else { 0.0 };
+    // `SupportParameters::base_angle`: the profile's `support_angle`.
+    let angle = if roof { -std::f64::consts::FRAC_PI_4 } else { s.base_angle };
     let mut out = Vec::new();
     for ex in nudl_geom::union_ex(area) {
         let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&ex.contour));
@@ -260,7 +264,8 @@ fn sample_next(pl: &[Point], start: Point, start_idx: usize, dist: f64) -> Optio
             let xf = (p0f.0 - foot.0, p0f.1 - foot.1);
             let l2_from_line = xf.0 * xf.0 + xf.1 * xf.1;
             let l2i = dist2 - l2_from_line;
-            if l2i > -1.0 {
+            // libslic3r's `SCALED_EPSILON` (100 nm).
+            if l2i > -100.0 {
                 let l2i = l2i.max(0.0);
                 let r = (v.0 - foot.0, v.1 - foot.1);
                 if r.0 * r.0 + r.1 * r.1 >= l2i {
@@ -1926,6 +1931,34 @@ mod tests {
         }
         // And the cuts happened: the hole and the split reach layer 1.
         assert!(!inside(&a[1].base, p(25.0, 25.0)) && !inside(&a[1].base, p(65.0, 25.0)));
+    }
+
+    /// `polyline_sample_next_point_at_distance` takes a segment the circle
+    /// only grazes (`l2_intersection > -SCALED_EPSILON`, 100 nm short), and
+    /// the base's tip lines follow `support_angle`.
+    #[test]
+    fn tip_sampling_matches_bambus_tolerance_and_angle() {
+        let line = [Point::new(0, 0), Point::new(10_000, 0)];
+        let start = Point::new(5_000, 1_000);
+        // 50 nm² short of touching the segment (nudl's old -1 refused it).
+        let dist = (1_000_000f64 - 50.0).sqrt();
+        assert!(sample_next(&line, start, 0, dist).is_some());
+        assert!(sample_next(&line, start, 0, 900.0).is_none());
+        let angle_of = |deg: &str| {
+            let raw = {
+                let mut r = nudl_profile::bundled::a1_standard_pla().unwrap().merged();
+                r.set_text("support_angle", deg);
+                r
+            };
+            let cfg = PrintConfig::from_raw(&raw, nudl_profile::BedType::TexturedPei).unwrap();
+            let s = Settings::new(&cfg);
+            let lines = tip_lines(&s, &square(100.0, 100.0, 20.0), false);
+            let l = lines.iter().max_by_key(|l| nudl_geom::length(l, false) as i64).unwrap();
+            let (a, b) = (l[0], l[1]);
+            ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees().rem_euclid(180.0)
+        };
+        let (zero, ninety) = (angle_of("0"), angle_of("90"));
+        assert!(((zero - ninety).abs() - 90.0).abs() < 1.0, "{zero} {ninety}");
     }
 
     /// Bambu's `ensure_maximum_distance_polyline` on a zig-zag (lines 0.92
