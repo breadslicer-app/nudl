@@ -19,12 +19,19 @@ hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue s
 ## nudl hoy (hecho)
 - `nudl_profile::OBJECT_KEYS` es el `PrintObjectConfig` de Bambu. Los objetos con opciones de objeto propias que
   cambian algo (`effective_overrides`: un valor igual al de la placa, o el valor por omisión que el corte lee, no
-  separa el objeto) o con rangos de altura propia (`nudl_model::volumes::range_heights`) se cortan aparte:
+  separa el objeto; tampoco lo que nudl imprime igual: una balsa, que nudl imprime como 0 y avisa nombrando el
+  objeto, ni los ángulos de soporte con el soporte apagado) o con rangos de altura propia
+  (`nudl_model::volumes::range_heights`) se cortan aparte:
   `plate_job.rs` los agrupa por esos ajustes (los objetos sin ajustes siguen juntos, como siempre) y cada grupo usa
   su configuración (las comprobaciones de Bambu y la tabla de lo no aplicado, por grupo); `nudl_engine::slice_groups`
   corta cada grupo en sus capas (rangos: `layers::plan_ranges`, port de Bambu), las une por Z como Bambu y hace la
   falda y el borde de la placa con el borde de cada objeto. El soporte de un grupo esquiva los objetos de los demás
-  grupos. Un solo grupo es el corte de antes, byte a byte (`scripts/regression_md5.sh`: 61 casos idénticos).
+  grupos y el soporte de los grupos anteriores (`separate_supports`: `nudl check` sin choques en las placas de
+  prueba con soportes juntos, también 20 Benchys con ajustes propios). Los grupos se cortan de a `threads/4` (al
+  menos 2) para que la memoria quede cerca de la de un solo grupo (20 Benchys con soporte: 1,40 GB contra 1,64 GB
+  como un grupo y 1,81 GB todos a la vez). La falda termina tras `skirt_height` capas de la placa, también con
+  varios filamentos. Un solo grupo es el corte de antes, byte a byte (`scripts/regression_md5.sh`: 61 casos
+  idénticos).
   `nudl slice` (también con `--filaments`) manda esos archivos por el camino de placas.
 - Alturas de capa: ≤ 0 o mayor que la boquilla (del objeto o de un rango) se rechaza nombrando el objeto; fuera de
   `min_layer_height`..`max_layer_height` de la impresora se avisa y se corta como se pidió (como avisa Bambu; un
@@ -33,10 +40,12 @@ hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue s
 - Torre de purga con objetos de distinta altura: se rechaza como Bambu; sin torre corta (oráculo de dos filamentos).
 - G-code: `; LAYER_HEIGHT:` como Bambu (la primera de cada capa igual a Bambu en todos los oráculos; Bambu además la
   escribe en puentes de capas no compartidas: nudl no, para no cambiar las placas de siempre) y `; nudl group: <n>`
-  en cada parte de una capa compartida. `nudl check`: `support-floating` compara el soporte con su propia altura de
-  capa (sin falsas alarmas en capas intercaladas, ni en los árboles de Bambu) y `objects-collide` es el
-  `ConflictChecker` de Bambu (No imprimir). El veredicto de la app sale en su idioma.
+  en cada parte de una capa compartida. `nudl check`: `support-floating` sigue el ritmo del propio soporte en cada
+  celda (una capa de soporte que falta se detecta; sin falsas alarmas en capas intercaladas, ni en los árboles de
+  Bambu) y `objects-collide` es el `ConflictChecker` de Bambu (No imprimir). El veredicto de la app sale en su idioma.
 - Las opciones de región de un objeto siguen como modificadores prisma.
+- `nudl slice` avisa por nombre lo que el escritor imprime con el valor de la placa (`pin: its own support_speed not
+  applied`), también en placas agrupadas.
 - App: tarjeta "ESTE OBJETO" del inspector (y la hoja del objeto en el celular): ver, editar, quitar y agregar altura
   de capa (dentro de los límites de la impresora), perímetros, densidad de relleno, soportes, tipo de soporte, borde
   y ancho del borde, en uno o en todos los objetos seleccionados (un solo paso de deshacer); los rangos se ven y se
@@ -65,6 +74,8 @@ hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue s
   su G-code).
 - Un objeto con opciones de rango que no son de región ni `layer_height` (Bambu las ignora; nudl también, sin aviso).
 - Acomodar usa la separación de soportes de la placa, no la de cada objeto.
+- Relacionado, no de #60: el soporte en árbol orgánico a veces empieza en el aire (Z 19,2 en las placas de prueba
+  `inter`), también con un solo grupo: es del generador de árboles.
 - Ningún archivo real de MakerWorld con ajustes por objeto en `.local` para probar.
 
 ## Criterio de aceptación
