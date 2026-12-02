@@ -1300,7 +1300,9 @@ mod tests {
         r.set_objects(&[]);
         let px = frame(&mut r, &below, MODEL);
         let bed = px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|c| c[..3].iter().zip([17u8, 19, 21]).any(|(a, b)| a.abs_diff(b) > 3))
             .count();
         assert!(bed > 500, "the bed from below drew {bed} pixels");
