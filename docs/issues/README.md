@@ -88,6 +88,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#80](080-granja-camas-con-impresora-y-perfil.md) Modo Granja: cada cama con su impresora y su perfil, solo escritorio (depende de #74, #76, #28)
 - [#82](082-abrir-links-de-makerworld.md) Abrir en nudl el botón "Abrir en Bambu Studio" de MakerWorld
 - [#83](083-bread-lo-que-falta-al-guardar.md) `.bread`: lo que falta al guardar (volúmenes negativos, soportes de Breadslicer al mover, pintura en ahuecados) (depende de #71)
+- [#84](084-vista-desde-abajo-de-la-cama.md) Vista desde abajo de la cama: probarla en un celular real
 
 ## Probar `nudl send` en Solo LAN
 
