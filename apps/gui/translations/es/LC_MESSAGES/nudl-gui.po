@@ -2193,6 +2193,142 @@ msgstr "Mis impresoras"
 msgid "there is no folder for the profiles"
 msgstr "no hay carpeta para los perfiles"
 
+#: apps/gui/src/check_text.rs
+msgid "plate {}: "
+msgstr "placa {}: "
+
+#: apps/gui/src/check_text.rs
+msgid "line {}: "
+msgstr "línea {}: "
+
+#: apps/gui/src/check_text.rs
+msgid "layer {}: "
+msgstr "capa {}: "
+
+#: apps/gui/src/check_text.rs
+msgid " (and {} more)"
+msgstr " (y {} más)"
+
+#: apps/gui/src/check_text.rs
+msgid "a line that is not a G-code command"
+msgstr "una línea que no es un comando de G-code"
+
+#: apps/gui/src/check_text.rs
+msgid "a fan speed outside 0-255"
+msgstr "una velocidad de ventilador fuera de 0-255"
+
+#: apps/gui/src/check_text.rs
+msgid "a speed of zero or less"
+msgstr "una velocidad de cero o menos"
+
+#: apps/gui/src/check_text.rs
+msgid "the package has a damaged or missing file"
+msgstr "al paquete le falta un archivo o tiene uno dañado"
+
+#: apps/gui/src/check_text.rs
+msgid "a machine limit of zero or absurd"
+msgstr "un límite de la máquina en cero o absurdo"
+
+#: apps/gui/src/check_text.rs
+msgid "a number that is not a number"
+msgstr "un número que no es un número"
+
+#: apps/gui/src/check_text.rs
+msgid "the progress the printer shows is wrong"
+msgstr "el progreso que muestra la impresora está mal"
+
+#: apps/gui/src/check_text.rs
+msgid "it starts printing before the bed and nozzle are hot"
+msgstr "empieza a imprimir antes de que la cama y la boquilla estén calientes"
+
+#: apps/gui/src/check_text.rs
+msgid "it extrudes with the nozzle cold"
+msgstr "extruye con la boquilla fría"
+
+#: apps/gui/src/check_text.rs
+msgid "it does not say whether extrusion is relative or absolute"
+msgstr "no dice si la extrusión es relativa o absoluta"
+
+#: apps/gui/src/check_text.rs
+msgid "it prints above the printer's height"
+msgstr "imprime por encima de la altura de la impresora"
+
+#: apps/gui/src/check_text.rs
+msgid "it prints below the bed"
+msgstr "imprime por debajo de la cama"
+
+#: apps/gui/src/check_text.rs
+msgid "it prints in an area the printer keeps clear"
+msgstr "imprime en una zona que la impresora deja libre"
+
+#: apps/gui/src/check_text.rs
+msgid "it prints off its layer's height"
+msgstr "imprime fuera de la altura de su capa"
+
+#: apps/gui/src/check_text.rs
+msgid "it prints outside the bed"
+msgstr "imprime fuera de la cama"
+
+#: apps/gui/src/check_text.rs
+msgid "the first layer is not at the profile's height"
+msgstr "la primera capa no está a la altura del perfil"
+
+#: apps/gui/src/check_text.rs
+msgid "it extrudes far faster than the filament can melt"
+msgstr "extruye mucho más rápido de lo que el filamento puede fundirse"
+
+#: apps/gui/src/check_text.rs
+msgid "it extrudes faster than the filament's limit"
+msgstr "extruye más rápido que el límite del filamento"
+
+#: apps/gui/src/check_text.rs
+msgid "the package is damaged"
+msgstr "el paquete está dañado"
+
+#: apps/gui/src/check_text.rs
+msgid "what the package says does not match its G-code"
+msgstr "lo que dice el paquete no coincide con su G-code"
+
+#: apps/gui/src/check_text.rs
+msgid "a layer is not above the one before"
+msgstr "una capa no está por encima de la anterior"
+
+#: apps/gui/src/check_text.rs
+msgid "the G-code is incomplete"
+msgstr "el G-code está incompleto"
+
+#: apps/gui/src/check_text.rs
+msgid "a nozzle temperature outside the printer's range"
+msgstr "una temperatura de boquilla fuera del rango de la impresora"
+
+#: apps/gui/src/check_text.rs
+msgid "nothing of {} is printed"
+msgstr "no se imprime nada de {}"
+
+#: apps/gui/src/check_text.rs
+msgid "objects print through each other"
+msgstr "los objetos se imprimen uno a través del otro"
+
+#: apps/gui/src/check_text.rs
+msgid "a setting nudl does not have: {}"
+msgstr "un ajuste que nudl no tiene: {}"
+
+#: apps/gui/src/check_text.rs
+msgid "support printed over nothing"
+msgstr "soporte impreso sobre la nada"
+
+#: apps/gui/src/check_text.rs
+msgid "a layer has no timelapse frame (the printer would stop)"
+msgstr "una capa no tiene foto del timelapse (la impresora se detendría)"
+
+#: apps/gui/src/check_text.rs
+msgid "a filament change is not closed"
+msgstr "un cambio de filamento no está cerrado"
+
+#: apps/gui/src/check_text.rs
+msgid "a filament the printer does not know"
+msgstr "un filamento que la impresora no conoce"
+
 #: apps/gui/src/link.rs
 msgid "Could not change which app opens MakerWorld links: {}"
 msgstr "No se pudo cambiar qué app abre los links de MakerWorld: {}"

@@ -578,19 +578,16 @@ pub(crate) fn output_bytes(raw: &RawConfig, exported: nudl_gcode::export::Export
 }
 
 /// `nudl check` on an output: whether it may print, and its first error
-/// (or warning), empty when there is none.
-pub(crate) fn check(bytes: &[u8]) -> (bool, String) {
+/// (or warning), when there is one.
+pub(crate) fn check(bytes: &[u8]) -> (bool, Option<nudl_check::Issue>) {
     match nudl_check::check_bytes(bytes) {
         Ok(report) => {
             let mut issues = report.issues.clone();
             issues.sort_by_key(|i| std::cmp::Reverse(i.severity));
-            let first = issues
-                .iter()
-                .find(|i| i.severity >= nudl_check::Severity::Warning)
-                .map_or_else(String::new, |i| i.message.clone());
+            let first = issues.into_iter().find(|i| i.severity >= nudl_check::Severity::Warning);
             (report.passes(), first)
         }
-        Err(e) => (false, e.to_string()),
+        Err(e) => (false, Some(nudl_check::Issue { severity: nudl_check::Severity::Error, code: "unreadable", message: e.to_string() })),
     }
 }
 

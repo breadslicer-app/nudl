@@ -615,6 +615,7 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
     let info = exported.info.clone();
     let bytes = plate_job::output_bytes(&sliced.raw, exported);
     let (ok, finding) = plate_job::check(&bytes);
+    let finding = finding.map_or_else(String::new, |i| crate::check_text::issue_text(&i));
     post(Outcome::Exported(Box::new(Exported {
         key,
         plate: job.plate,

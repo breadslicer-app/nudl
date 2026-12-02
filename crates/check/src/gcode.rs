@@ -337,10 +337,15 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                 floating.end_layer(a.change_layer_count, &mut f);
                 a.change_layer_count += 1;
                 a.layers.push(LayerStat::default());
+            } else if let Some(v) = c.strip_prefix("LAYER_HEIGHT:")
+                && let Ok(h) = v.trim().parse::<f64>()
+            {
+                floating.layer_height(h);
             } else if let Some(v) = c.strip_prefix("Z_HEIGHT:")
                 && let Ok(nz) = v.trim().parse::<f64>()
             {
                 {
+                    floating.layer_z(nz);
                     if let Some(prev) = layer_z
                         && nz <= prev + 1e-6
                     {
@@ -662,6 +667,8 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
         }
     }
 
+    // The last layer too.
+    floating.end_layer(a.change_layer_count, &mut f);
     let fd = lim.filament_area() * lim.filament_density / 1000.0;
     a.filament_weight_g = a.filament_mm * fd;
     if let Some((n, line)) = frame {
@@ -686,16 +693,24 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     a
 }
 
-/// Support printed over nothing: each layer's extrusions on a 1 mm grid;
-/// support on a layer must stand within 2 mm of something printed on the
-/// layer below (tree branches lean and shift where they merge, but not that
-/// far; Bambu's own trees pass).
+/// Support printed over nothing: extrusions on a 1 mm grid, each cell
+/// keeping the highest Z printed there; support must stand within 2 mm of
+/// something printed at most two of its own layers below (the layer height
+/// its `; LAYER_HEIGHT:` marker gives: on a plate whose objects print at
+/// their own heights, an object's support is checked against that object's
+/// layers, not the other objects' thinner layers in between). Tree branches
+/// lean and shift where they merge, but not that far; Bambu's own trees
+/// pass.
 #[derive(Default)]
 struct FloatingSupport {
-    below: std::collections::HashSet<(i32, i32)>,
-    /// Two layers down: support standing on the part leaves a Z gap layer.
-    below2: std::collections::HashSet<(i32, i32)>,
-    here: std::collections::HashSet<(i32, i32)>,
+    /// Highest Z printed in each cell on the layers done.
+    top: std::collections::HashMap<(i32, i32), f64>,
+    here: std::collections::HashMap<(i32, i32), f64>,
+    /// The layer being printed: its Z and the height of what prints now.
+    z: f64,
+    height: f64,
+    /// A layer is done (the first stands on the bed).
+    above_first: bool,
     /// Support length over nothing on this layer, mm, and where.
     floating_mm: f64,
     at: Option<(f64, f64)>,
@@ -713,12 +728,28 @@ impl FloatingSupport {
         ((x / FLOAT_CELL).floor() as i32, (y / FLOAT_CELL).floor() as i32)
     }
 
+    /// A layer at `z` starts: its height is the step from the layer before
+    /// until a `; LAYER_HEIGHT:` marker says otherwise (G-code without them).
+    fn layer_z(&mut self, z: f64) {
+        if z > self.z {
+            self.height = z - self.z;
+        }
+        self.z = z;
+    }
+
+    /// What prints next is `h` thick.
+    fn layer_height(&mut self, h: f64) {
+        if h > 0.0 {
+            self.height = h;
+        }
+    }
+
     fn supported(&self, c: (i32, i32)) -> bool {
+        // Two layers down (support standing on the part leaves a Z gap
+        // layer), with a little room for rounding.
+        let lowest = self.z - 2.0 * self.height - 0.011;
         (-FLOAT_REACH..=FLOAT_REACH).any(|dx| {
-            (-FLOAT_REACH..=FLOAT_REACH).any(|dy| {
-                let k = (c.0 + dx, c.1 + dy);
-                self.below.contains(&k) || self.below2.contains(&k)
-            })
+            (-FLOAT_REACH..=FLOAT_REACH).any(|dy| self.top.get(&(c.0 + dx, c.1 + dy)).is_some_and(|&t| t >= lowest))
         })
     }
 
@@ -729,9 +760,9 @@ impl FloatingSupport {
             let t = i as f64 / steps as f64;
             let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
             let c = Self::cell(x, y);
-            self.here.insert(c);
-            // The first layer stands on the bed.
-            if support && !self.below.is_empty() && !self.supported(c) {
+            let z = self.z;
+            self.here.entry(c).and_modify(|v| *v = v.max(z)).or_insert(z);
+            if support && self.above_first && !self.supported(c) {
                 self.floating_mm += len / (steps + 1) as f64;
                 self.at.get_or_insert((x, y));
             }
@@ -746,7 +777,12 @@ impl FloatingSupport {
                 format!("layer {layer}: {mm:.1} mm of support over nothing (near X{x:.1} Y{y:.1})")
             });
         }
-        self.below2 = std::mem::replace(&mut self.below, std::mem::take(&mut self.here));
+        if !self.here.is_empty() {
+            self.above_first = true;
+        }
+        for (c, z) in self.here.drain() {
+            self.top.entry(c).and_modify(|v| *v = v.max(z)).or_insert(z);
+        }
         self.floating_mm = 0.0;
         self.at = None;
     }
@@ -1334,5 +1370,79 @@ M205 X9.00 Y9.00 Z3.00 E3.00
         assert!(valid_command("M620.1"));
         assert!(valid_command("T1000"));
         assert!(!valid_command("X10"));
+    }
+
+    /// One part of a layer: height marker, feature, polyline.
+    type Part<'a> = (f64, &'a str, Vec<(f64, f64)>);
+
+    /// A body of layers: `(z, parts)`.
+    fn layered(layers: &[(f64, Vec<Part<'_>>)]) -> String {
+        use std::fmt::Write as _;
+        let mut g = String::from("; HEADER_BLOCK_START
+; HEADER_BLOCK_END
+; EXECUTABLE_BLOCK_START
+M140 S60
+M109 S220
+M83
+; MACHINE_START_GCODE_END
+");
+        for (z, parts) in layers {
+            let _ = write!(g, "; CHANGE_LAYER
+; Z_HEIGHT: {z}
+G1 Z{z} F600
+");
+            for (h, feature, line) in parts {
+                let _ = write!(g, "; LAYER_HEIGHT: {h}
+; FEATURE: {feature}
+G1 X{} Y{} F30000
+", line[0].0, line[0].1);
+                for p in &line[1..] {
+                    let _ = writeln!(g, "G1 X{} Y{} E0.3 F3000", p.0, p.1);
+                }
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn floating_support_is_caught_on_any_plate() {
+        let floating = |a: &Analysis| codes(a).contains(&"support-floating");
+        let wall = |y: f64| vec![(10.0, y), (60.0, y)];
+        // Support over nothing (a part elsewhere below): caught.
+        let lone = layered(&[
+            (0.2, vec![(0.2, "Outer wall", wall(10.0))]),
+            (0.4, vec![(0.2, "Outer wall", wall(10.0))]),
+            (0.6, vec![(0.2, "Outer wall", wall(10.0)), (0.2, "Support", wall(80.0))]),
+        ]);
+        assert!(floating(&analyze(&lone, None)));
+        // Over the layer below: fine.
+        let stands = layered(&[
+            (0.2, vec![(0.2, "Outer wall", wall(80.0))]),
+            (0.4, vec![(0.2, "Support", wall(80.0))]),
+            (0.6, vec![(0.2, "Support", wall(80.0))]),
+        ]);
+        assert!(!floating(&analyze(&stands, None)));
+        // Two objects at their own heights: a 0.28 mm object's support at
+        // 0.76 stands on its layer at 0.48, with the other object's 0.04 mm
+        // steps far away in between. Its own layer, not the layer before.
+        let mut layers = vec![(0.2, vec![(0.2, "Outer wall", wall(80.0)), (0.2, "Outer wall", wall(10.0))])];
+        for k in 1..=14 {
+            let z = 0.2 + 0.04 * f64::from(k);
+            let z = (z * 1000.0).round() / 1000.0;
+            let mut parts = vec![(0.04, "Outer wall", wall(10.0))];
+            if (z - 0.48).abs() < 1e-6 {
+                parts.push((0.28, "Support", wall(80.0)));
+            }
+            if (z - 0.76).abs() < 1e-6 {
+                parts.push((0.28, "Support", wall(80.0)));
+            }
+            layers.push((z, parts));
+        }
+        assert!(!floating(&analyze(&layered(&layers), None)));
+        // The same support with nothing of its own object below: caught.
+        layers.retain(|(z, _)| (z - 0.48).abs() > 1e-6);
+        layers[0].1.truncate(1);
+        layers[0].1[0] = (0.2, "Outer wall", wall(10.0));
+        assert!(floating(&analyze(&layered(&layers), None)));
     }
 }

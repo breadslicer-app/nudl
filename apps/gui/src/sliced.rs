@@ -127,7 +127,7 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
             let finding = found
                 .iter()
                 .find(|i| i.severity >= nudl_check::Severity::Warning)
-                .map_or_else(String::new, |i| i.message.clone());
+                .map_or_else(String::new, crate::check_text::issue_text);
             SlicedPlate {
                 name: names.iter().find(|(k, _)| *k == n).map(|(_, name)| name.clone()).unwrap_or_default(),
                 number: n,

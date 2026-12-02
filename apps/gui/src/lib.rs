@@ -12,6 +12,7 @@
 mod app;
 mod camera;
 mod catalog;
+mod check_text;
 mod fonts;
 mod guard;
 mod geometry;
