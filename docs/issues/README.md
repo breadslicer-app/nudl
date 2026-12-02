@@ -10,7 +10,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 
 ## M1 · Paridad con Bambu Studio
 
-- [#4](004-arbol-organico-cuerpo-20-30-vs-bambu.md) Árbol orgánico: lo que queda vs Bambu (Benchy +17%, connect_base_support, soporte sobre nada)
+- [#4](004-arbol-organico-cuerpo-20-30-vs-bambu.md) Árbol orgánico: lo que queda vs Bambu (segunda ronda del port, placa de 20 Benchys)
 - [#5](005-interfaz-de-soporte-corta-sobre-voladizos-pintados.md) Interfaz de soporte corta sobre voladizos pintados largos y finos
 - [#6](006-hybrid-portar-connect-base-support.md) Hybrid: portar `connect_base_support`
 - [#9](009-rellenos-que-faltan-crosshatch-adaptive-support-cu.md) Rellenos que faltan: crosshatch, adaptive/support cubic, 3D honeycomb, espirales
