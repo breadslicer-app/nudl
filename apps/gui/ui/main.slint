@@ -3523,6 +3523,8 @@ export component MainWindow inherits Window {
                             if root.phone-tab == 2: PhonePrinters {
                                 can-send: root.can-export && root.bambu-printer;
                                 send-why: root.bambu-printer ? "" : Strings.send-not-bambu;
+                                // With several plates, the one it sends, as the desktop says.
+                                send-label: root.several-plates ? Strings.send-plate-named(root.active-row.number) : Strings.send-sliced;
                                 pick-speed => { phone-ui.open-sheet(5, Strings.speed, Strings.speeds, -1); }
                             }
                         }
@@ -4031,6 +4033,7 @@ export component MainWindow inherits Window {
             top-inset: root.safe-area-insets.top;
             bottom-inset: root.safe-area-insets.bottom;
             summary: root.time-text != "" ? root.time-text + " · " + root.weight-text : "";
+            plate: root.several-plates ? Strings.plate-named(root.active-row.number) : "";
         }
 
         // A list to choose from, from the bottom.

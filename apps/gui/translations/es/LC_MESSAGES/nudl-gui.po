@@ -702,6 +702,10 @@ msgid "Send plate {}"
 msgstr "Enviar placa {}"
 
 #: apps/gui/ui/strings.slint
+msgid "Plate {}"
+msgstr "Placa {}"
+
+#: apps/gui/ui/strings.slint
 msgid "Share plate {}"
 msgstr "Compartir placa {}"
 
@@ -1540,10 +1544,6 @@ msgstr "Empieza a {} mm"
 #: apps/gui/src/app/all_plates.rs
 msgid "Ends at {} mm"
 msgstr "Termina a {} mm"
-
-#: apps/gui/src/app/all_plates.rs
-msgid "Plate {}"
-msgstr "Placa {}"
 
 #: apps/gui/src/app/all_plates.rs
 msgid "{} could not be sliced"

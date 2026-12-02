@@ -246,6 +246,7 @@ component PcRow inherits Rectangle {
 component PrinterCard inherits RemoteCard {
     in property <RemotePrinter> p;
     in property <bool> can-send;
+    in property <string> send-label: Strings.send-sliced;
     // Why nothing can be sent (another vendor's printer is picked), else "".
     in property <string> send-why;
     callback pick-speed();
@@ -375,7 +376,7 @@ component PrinterCard inherits RemoteCard {
         wrap: word-wrap;
     }
     ScButton {
-        text: Strings.send-sliced;
+        text: root.send-label;
         icon: Icons.printer;
         kind: ButtonKind.primary;
         button-height: 48px;
@@ -500,6 +501,8 @@ component FilesCard inherits RemoteCard {
 export component PhonePrinters inherits VerticalLayout {
     // A package is sliced and up to date.
     in property <bool> can-send;
+    // What the send button sends: with several plates, the plate by number.
+    in property <string> send-label: Strings.send-sliced;
     // Why nothing can be sent (another vendor's printer is picked), else "".
     in property <string> send-why;
     // Opens the speed list (the phone's bottom sheet lives in main.slint).
@@ -542,6 +545,7 @@ export component PhonePrinters inherits VerticalLayout {
         p: Remote.printers[Remote.selected];
         can-send: root.can-send;
         send-why: root.send-why;
+        send-label: root.send-label;
         pick-speed => { root.pick-speed(); }
     }
     if Remote.paired && Remote.selected >= 0 && Remote.printers[Remote.selected].online: CameraCard { }
@@ -556,6 +560,8 @@ export component PhoneRemoteSheets inherits Rectangle {
     in property <length> bottom-inset;
     // What the result bar says ("1h 12m · 14.2 g").
     in property <string> summary;
+    // The plate sent, with several ("Plate 2"), else "".
+    in property <string> plate;
 
     // The send sheet, from the bottom.
     if Remote.send-sheet: Rectangle {
@@ -596,7 +602,8 @@ export component PhoneRemoteSheets inherits Rectangle {
                             color: Theme.text;
                         }
                         Text {
-                            text: (Remote.selected >= 0 && Remote.selected < Remote.printers.length ? Remote.printers[Remote.selected].name : "")
+                            text: (root.plate != "" ? root.plate + " · " : "")
+                                + (Remote.selected >= 0 && Remote.selected < Remote.printers.length ? Remote.printers[Remote.selected].name : "")
                                 + (root.summary != "" ? " · " + root.summary : "");
                             font-size: Theme.font-sm;
                             color: Theme.text-muted;
