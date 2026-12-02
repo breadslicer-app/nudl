@@ -9,8 +9,10 @@
 //!   one per object using it (copies share a mesh); moving, turning or
 //!   selecting objects rewrites only the small instance buffer.
 //! - Toolpaths are cut into chunks of whole layers under the device's
-//!   buffer limit (#42); a few previews stay on the GPU (the plate shown and
-//!   the last ones), the rest are rebuilt when shown again.
+//!   buffer limit (#42). Previews stay on the GPU by plate key: every one
+//!   shown (one plate, or every plate at once, each at its plate's place)
+//!   and the last ones shown within a budget; the rest are rebuilt when
+//!   shown again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -52,9 +54,6 @@ struct Uniforms {
     plates: [f32; 4],
     /// How many plates a row holds (`.x`).
     plate_rows: [f32; 4],
-    /// Where the toolpaths shown lie: their plate's offset from plate 1
-    /// (they are sliced on plate 1).
-    paths_shift: [f32; 4],
 }
 
 /// One object drawn: rotation and scale then the offset onto the bed (rows
@@ -106,7 +105,7 @@ const SHADER: &str = r"
 struct U {
     view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32>,
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
-    plates: vec4<f32>, plate_rows: vec4<f32>, paths_shift: vec4<f32>,
+    plates: vec4<f32>, plate_rows: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -128,11 +127,12 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
     return o;
 }
 
-// The toolpaths, on their plate.
+// The toolpaths, on their plate: sliced on plate 1, moved by their plate's
+// offset (one instance per draw).
 @vertex
-fn vs_paths(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
+fn vs_paths(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @location(2) shift: vec4<f32>) -> VOut {
     var o: VOut;
-    let world = pos + vec3<f32>(u.paths_shift.xy, 0.0);
+    let world = pos + vec3<f32>(shift.xy, 0.0);
     o.clip = u.view_proj * vec4<f32>(world, 1.0);
     o.world = world;
     o.color = color;
@@ -382,10 +382,23 @@ struct GpuObjectMesh {
     index_count: u32,
 }
 
-/// Previews kept on the GPU: the plate shown and the last ones shown.
-const PREVIEWS_KEPT: usize = 2;
-/// And at most this much of them, bytes.
+/// Previews kept on the GPU besides those shown: the last ones shown, at
+/// most this many (every plate's, so a switch between one plate and all of
+/// them uploads nothing again)...
+const HIDDEN_KEPT: usize = nudl_model::plates::MAX_PLATES;
+/// ...while all of them, shown or not, take at most this much, bytes.
 const PREVIEW_BUDGET: u64 = 384 << 20;
+/// What every plate's toolpaths shown at once may take on the GPU, bytes:
+/// a plate past it is not shown with the others (`Renderer::fits_shown`).
+/// A Benchy plate takes ~18 MB.
+#[cfg(not(target_os = "android"))]
+pub(crate) const SHOWN_BUDGET: u64 = 1536 << 20;
+#[cfg(target_os = "android")]
+pub(crate) const SHOWN_BUDGET: u64 = 512 << 20;
+/// One plate offset in the shifts' buffer (a `vec4<f32>`).
+const SHIFT_SIZE: u64 = 16;
+/// How many previews one frame draws at most (every plate).
+const SHIFTS: usize = nudl_model::plates::MAX_PLATES + 1;
 /// The biggest buffer a preview chunk takes, under the device's limit (a
 /// phone may have less than the desktop's 256 MB).
 const CHUNK_MAX: u64 = 128 << 20;
@@ -410,6 +423,17 @@ pub(crate) struct View {
     /// highlight (paint mode).
     pub(crate) show_paint: bool,
     /// Inclusive layer range for the toolpaths.
+    pub(crate) layers: (usize, usize),
+}
+
+/// One plate's toolpaths among several drawn at once ([`Renderer::set_all`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShownPaths {
+    /// The preview, by plate key.
+    pub(crate) key: u64,
+    /// Its plate's offset from plate 1, mm.
+    pub(crate) offset: [f32; 2],
+    /// Its own inclusive layer range.
     pub(crate) layers: (usize, usize),
 }
 
@@ -449,6 +473,11 @@ pub(crate) struct Renderer {
     paths: Option<u64>,
     /// Its plate's offset from plate 1, mm.
     paths_shift: [f32; 2],
+    /// Every plate's toolpaths at once, in place of `paths` (`None`: one
+    /// plate's).
+    all: Option<Vec<ShownPaths>>,
+    /// The plate offsets of a frame's toolpath draws, one per draw.
+    shifts: wgpu::Buffer,
     /// The paint overlay, by chunk (`paint::CHUNK` faces of an object);
     /// `None` where a chunk has nothing painted.
     paint: Vec<Option<GpuSoup>>,
@@ -511,6 +540,14 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
         };
+        // The toolpaths' plate offset: one per draw, as an instance.
+        let shift_layout = wgpu::VertexBufferLayout {
+            array_stride: SHIFT_SIZE,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![2 => Float32x4],
+        };
+        let plain = [Some(vertex_layout.clone())];
+        let shifted = [Some(vertex_layout.clone()), Some(shift_layout)];
         let make = |vs: &str, fs: &str, label: &str, overlay: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -519,7 +556,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(vertex_layout.clone())],
+                    buffers: if vs == "vs_paths" { &shifted } else { &plain },
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -623,6 +660,12 @@ impl Renderer {
 
         let (lo, hi) = bed_rect(bed);
         let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
+        let shifts = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("toolpath offsets"),
+            size: SHIFT_SIZE * SHIFTS as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let gizmo = GizmoGpu::new(&device, &queue)
             .inspect_err(|e| eprintln!("[nudl-gui] no gizmo: {e}"))
             .ok();
@@ -632,6 +675,8 @@ impl Renderer {
             lit,
             paths_pipeline,
             paths_shift: [0.0; 2],
+            all: None,
+            shifts,
             objects_pipeline,
             paint_pipeline,
             glass_pipeline,
@@ -736,33 +781,102 @@ impl Renderer {
     /// A plate's toolpaths (`key`: the plate's content key), cut in chunks
     /// of whole layers, shown at once and kept with the last previews.
     pub(crate) fn set_paths(&mut self, key: u64, vertices: &[Vertex], indices: &[u32], layer_starts: &[u32]) {
+        let kept = self.add_paths(key, vertices, indices, layer_starts);
+        self.paths = kept.then_some(key);
+        self.evict();
+    }
+
+    /// Uploads a plate's toolpaths and keeps them, without showing them
+    /// (every plate's at once: [`Self::set_all`]). `false` when there is
+    /// nothing to draw.
+    pub(crate) fn add_paths(&mut self, key: u64, vertices: &[Vertex], indices: &[u32], layer_starts: &[u32]) -> bool {
         self.previews.retain(|(k, _)| *k != key);
         if indices.is_empty() || layer_starts.len() < 2 {
-            self.paths = None;
-            return;
+            return false;
         }
         let limit = CHUNK_MAX.min(self.device.limits().max_buffer_size);
         let paths = upload_paths(&self.device, vertices, indices, layer_starts, limit);
         self.previews.push((key, paths));
-        // The oldest go first, the one shown stays.
-        while self.previews.len() > PREVIEWS_KEPT
-            || (self.previews.len() > 1 && self.previews.iter().map(|p| p.1.bytes).sum::<u64>() > PREVIEW_BUDGET)
-        {
-            self.previews.remove(0);
+        self.evict();
+        true
+    }
+
+    /// Whether the preview of `key` is drawn now.
+    fn shown(&self, key: u64) -> bool {
+        self.paths == Some(key) || self.all.as_ref().is_some_and(|a| a.iter().any(|s| s.key == key))
+    }
+
+    /// Drops the oldest previews not shown while more are kept than
+    /// [`HIDDEN_KEPT`] or they all take more than [`PREVIEW_BUDGET`]; those
+    /// shown always stay.
+    fn evict(&mut self) {
+        loop {
+            let hidden = self.previews.iter().filter(|(k, _)| !self.shown(*k)).count();
+            let bytes: u64 = self.previews.iter().map(|p| p.1.bytes).sum();
+            if hidden == 0 || (hidden <= HIDDEN_KEPT && bytes <= PREVIEW_BUDGET) {
+                return;
+            }
+            // The oldest go first.
+            let Some(at) = self.previews.iter().position(|(k, _)| !self.shown(*k)) else { return };
+            self.previews.remove(at);
         }
-        self.paths = Some(key);
     }
 
     /// Shows the kept preview of `key`; `false` when it is not kept (build
     /// it again with [`Self::set_paths`]).
     pub(crate) fn show_paths(&mut self, key: u64) -> bool {
+        if !self.touch(key) {
+            return false;
+        }
+        self.paths = Some(key);
+        self.evict();
+        true
+    }
+
+    /// Marks a kept preview as the latest shown; `false` when it is not
+    /// kept.
+    fn touch(&mut self, key: u64) -> bool {
         let Some(at) = self.previews.iter().position(|(k, _)| *k == key) else {
             return false;
         };
         let p = self.previews.remove(at);
         self.previews.push(p);
-        self.paths = Some(key);
         true
+    }
+
+    /// Whether the preview of `key` is on the GPU.
+    pub(crate) fn has_paths(&self, key: u64) -> bool {
+        self.previews.iter().any(|(k, _)| *k == key)
+    }
+
+    /// Draws every plate's toolpaths given, each at its plate's place with
+    /// its own layers, in place of the one plate's (`None`: back to it).
+    /// Those not kept are left out. Cheap when nothing changed (every frame
+    /// sets it).
+    pub(crate) fn set_all(&mut self, all: Option<Vec<ShownPaths>>) {
+        let all = all.map(|mut a| {
+            a.retain(|s| self.has_paths(s.key));
+            a.truncate(SHIFTS);
+            a
+        });
+        let keys = |a: &Option<Vec<ShownPaths>>| a.as_ref().map(|a| a.iter().map(|s| s.key).collect::<Vec<u64>>());
+        let changed = keys(&all) != keys(&self.all);
+        if changed && let Some(a) = &all {
+            for s in a {
+                self.touch(s.key);
+            }
+        }
+        self.all = all;
+        if changed {
+            self.evict();
+        }
+    }
+
+    /// Whether a preview of `bytes` more may be shown with the previews of
+    /// `keys` (those kept count) under [`SHOWN_BUDGET`].
+    pub(crate) fn fits_shown(&self, keys: &[u64], bytes: u64) -> bool {
+        let shown: u64 = self.previews.iter().filter(|(k, _)| keys.contains(k)).map(|p| p.1.bytes).sum();
+        shown + bytes <= SHOWN_BUDGET
     }
 
     /// Where the toolpaths shown lie: their plate's offset from plate 1.
@@ -778,6 +892,7 @@ impl Renderer {
     /// Drops every kept preview (a sliced file opened, the plate emptied).
     pub(crate) fn forget_paths(&mut self) {
         self.paths = None;
+        self.all = None;
         self.previews.clear();
     }
 
@@ -912,9 +1027,23 @@ impl Renderer {
             },
             plates: [self.grid.pitch[0], self.grid.pitch[1], self.grid.count as f32, self.grid.active as f32],
             plate_rows: [self.grid.per_row as f32, 0.0, 0.0, 0.0],
-            paths_shift: [self.paths_shift[0], self.paths_shift[1], 0.0, 0.0],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        // The toolpaths drawn: every plate's given, or the one plate's.
+        let drawn: Vec<ShownPaths> = if !view.show_paths {
+            Vec::new()
+        } else if let Some(all) = &self.all {
+            all.clone()
+        } else {
+            self.paths
+                .map(|key| ShownPaths { key, offset: self.paths_shift, layers: view.layers })
+                .into_iter()
+                .collect()
+        };
+        if !drawn.is_empty() {
+            let shifts: Vec<[f32; 4]> = drawn.iter().map(|s| [s.offset[0], s.offset[1], 0.0, 0.0]).collect();
+            self.queue.write_buffer(&self.shifts, 0, bytemuck::cast_slice(&shifts));
+        }
 
         let t = self.targets(width, height);
         let out = t.outputs[t.next].clone();
@@ -998,14 +1127,18 @@ impl Renderer {
                 draw(&mut pass, m, 0..m.index_count);
                 pass.set_pipeline(&self.lit);
             }
-            if view.show_paths
-                && let Some(key) = self.paths
-                && let Some((_, p)) = self.previews.iter().find(|(k, _)| *k == key)
-                && p.layers > 0
-            {
-                let lo = view.layers.0.min(p.layers - 1);
-                let hi = view.layers.1.clamp(lo, p.layers - 1);
+            if !drawn.is_empty() {
                 pass.set_pipeline(&self.paths_pipeline);
+            }
+            for (i, s) in drawn.iter().enumerate() {
+                let Some((_, p)) = self.previews.iter().find(|(k, _)| *k == s.key) else { continue };
+                if p.layers == 0 {
+                    continue;
+                }
+                let lo = s.layers.0.min(p.layers - 1);
+                let hi = s.layers.1.clamp(lo, p.layers - 1);
+                let at = i as u64 * SHIFT_SIZE;
+                pass.set_vertex_buffer(1, self.shifts.slice(at..at + SHIFT_SIZE));
                 for c in &p.chunks {
                     let n = c.starts.len() - 1;
                     let (a, b) = (lo.max(c.first), hi.min(c.first + n - 1));
@@ -1306,5 +1439,57 @@ mod tests {
             .filter(|c| c[..3].iter().zip([17u8, 19, 21]).any(|(a, b)| a.abs_diff(b) > 3))
             .count();
         assert!(bed > 500, "the bed from below drew {bed} pixels");
+    }
+
+    /// Two layers, a red sheet under a green one, over `lo`..`hi` on plate 1.
+    fn two_layers(lo: f32, hi: f32) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
+        let sheet = |z: f32, c: [u8; 4]| [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[x, y]| Vertex { pos: [x, y, z], color: c });
+        let mut v = sheet(0.2, [230, 40, 40, 255]).to_vec();
+        v.extend(sheet(0.4, [40, 230, 40, 255]));
+        (v, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7], vec![0, 6, 12])
+    }
+
+    fn green(c: [u8; 4]) -> bool {
+        c[1] > 60 && u16::from(c[1]) > 2 * u16::from(c[0]) && u16::from(c[1]) > 2 * u16::from(c[2])
+    }
+
+    /// Every plate's toolpaths at once: each at its plate's place with its
+    /// own layers, from above and from below; back to one plate, the
+    /// others stay on the GPU (nothing is uploaded again).
+    #[test]
+    fn every_plate_draws_at_its_place_with_its_layers() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut r = Renderer::new(device, queue, &[]);
+        r.set_plates(PlateGrid { pitch: [296.0, 296.0], count: 2, active: 0, per_row: 4 });
+        let (v, i, s) = two_layers(60.0, 196.0);
+        assert!(r.add_paths(1, &v, &i, &s));
+        assert!(r.add_paths(2, &v, &i, &s));
+        // Plate 1 up to its second layer (green on top), plate 2 its first
+        // only (red).
+        r.set_all(Some(vec![
+            ShownPaths { key: 1, offset: [0.0, 0.0], layers: (0, 1) },
+            ShownPaths { key: 2, offset: [296.0, 0.0], layers: (0, 0) },
+        ]));
+        let (a, b) = (Vec3::new(128.0, 128.0, 0.3), Vec3::new(424.0, 128.0, 0.3));
+        let above = OrbitCamera { target: Vec3::new(276.0, 128.0, 0.0), yaw: -1.57, pitch: 1.2, distance: 900.0 };
+        let px = frame(&mut r, &above, PATHS);
+        assert!(green(pixel(&px, &above, a)), "plate 1: {:?}", pixel(&px, &above, a));
+        assert!(red(pixel(&px, &above, b)), "plate 2: {:?}", pixel(&px, &above, b));
+        // From below the first layer faces the eye on both.
+        let below = OrbitCamera { pitch: -1.2, ..above.clone() };
+        let px = frame(&mut r, &below, PATHS);
+        assert!(red(pixel(&px, &below, a)) && red(pixel(&px, &below, b)), "from below");
+        // One plate again: plate 2's preview is kept, not drawn.
+        r.set_all(None);
+        assert!(r.show_paths(1));
+        let px = frame(&mut r, &above, View { layers: (0, 1), ..PATHS });
+        assert!(green(pixel(&px, &above, a)));
+        assert!(!red(pixel(&px, &above, b)) && !green(pixel(&px, &above, b)), "plate 2 drawn in one plate's view");
+        assert!(r.has_paths(2), "plate 2's preview went");
+        assert!(r.fits_shown(&[1, 2], 0));
+        assert!(!r.fits_shown(&[1, 2], SHOWN_BUDGET));
     }
 }
