@@ -566,3 +566,100 @@ fn the_size_guard_reads_spec_v3_files() {
     let e = read_bread(&forged, "f", [0.0, 0.0]).unwrap_err();
     assert!(e.0.contains("unpacks to 5 GB"), "{e}");
 }
+
+/// Files a save left beside its target (`.<name>.<pid>-<n>.tmp`).
+fn leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nudl-bread-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn saving_over_a_read_only_file_keeps_it_and_leaves_nothing() {
+    let dir = temp_dir("read-only");
+    let path = dir.join("shared.bread");
+    let original = bytes(&shared_file());
+    std::fs::write(&path, &original).unwrap();
+    let mut perm = std::fs::metadata(&path).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&path, perm.clone()).unwrap();
+    let mut l = load_bread(&path, [128.0, 128.0]).unwrap();
+    for o in &mut l.objects {
+        o.settle_bread();
+    }
+    l.objects[0].placement.position[0] += 5.0;
+    let origin = origin_of(&l.objects);
+    let r = save_bread(&SaveInput { objects: &l.objects, plates: &[], origin: origin.as_ref() }, &path);
+    assert!(matches!(r, Err(BreadSaveError::Io(_))), "{r:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    let _ = std::fs::set_permissions(&path, perm);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_write_that_fails_leaves_no_temporary_file() {
+    // The target is a folder that holds a file: the move over it fails
+    // once the bytes are written beside it.
+    let dir = temp_dir("write-fails");
+    let target = dir.join("busy.bread");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("inside"), b"x").unwrap();
+    assert!(crate::bread::save::write_replacing(&target, b"BREAD").is_err());
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    // A folder that does not exist: nothing is made either.
+    assert!(crate::bread::save::write_replacing(&dir.join("none").join("x.bread"), b"BREAD").is_err());
+    assert!(leftovers(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_saves_at_once_leave_one_whole_file() {
+    let dir = temp_dir("two-saves");
+    let path = dir.join("shared.bread");
+    // A heavier new object, so the writes take a while and differ in length.
+    let n = 150u32;
+    let verts: Vec<Vertex> = (0..n * n).map(|i| Vertex::new([(i % n) as f32 * 0.1, (i / n) as f32 * 0.1, ((i * 7919) % 13) as f32 * 0.01])).collect();
+    let mut faces = Vec::new();
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let a = y * n + x;
+            faces.push(IndexedTriangle::from_raw_indices([a, a + 1, a + n]));
+            faces.push(IndexedTriangle::from_raw_indices([a + 1, a + n + 1, a + n]));
+        }
+    }
+    let big = Object::new("big".into(), IndexedMesh::new(None, verts, faces), [60.0, 60.0]);
+    for _ in 0..8 {
+        std::fs::write(&path, bytes(&shared_file())).unwrap();
+        let mut l = load_bread(&path, [128.0, 128.0]).unwrap();
+        for o in &mut l.objects {
+            o.settle_bread();
+        }
+        let origin = origin_of(&l.objects);
+        let mut a = l.objects.clone();
+        a[0].placement.position[0] += 5.0;
+        let mut b = l.objects.clone();
+        b.push(big.clone());
+        let (ra, rb) = std::thread::scope(|s| {
+            let ta = s.spawn(|| save_bread(&SaveInput { objects: &a, plates: &[], origin: origin.as_ref() }, &path));
+            let tb = s.spawn(|| save_bread(&SaveInput { objects: &b, plates: &[], origin: origin.as_ref() }, &path));
+            (ta.join().unwrap(), tb.join().unwrap())
+        });
+        // The file is one of the two saves, whole; neither leaves anything.
+        let disk = std::fs::read(&path).unwrap();
+        assert!([&ra, &rb].iter().any(|r| r.as_ref().is_ok_and(|s| s.bytes == disk)));
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

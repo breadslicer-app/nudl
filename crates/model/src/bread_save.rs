@@ -236,13 +236,31 @@ pub fn save_bread(input: &SaveInput<'_>, path: &Path) -> Result<SavedBread, Brea
         return Err(BreadSaveError::ChangedOnDisk);
     }
     let saved = save_bread_bytes(input)?;
-    let tmp = path.with_extension("bread.tmp");
-    std::fs::write(&tmp, &saved.bytes).map_err(|e| BreadSaveError::Io(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        BreadSaveError::Io(e.to_string())
-    })?;
+    write_replacing(path, &saved.bytes).map_err(|e| BreadSaveError::Io(e.to_string()))?;
     Ok(saved)
+}
+
+/// Writes `bytes` beside `path` under a name of this save's own (two saves
+/// at once never share it), flushed to the disk, then moves it over
+/// `path`. On any failure the file beside is removed and `path` is as it
+/// was.
+pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
