@@ -13,28 +13,35 @@ Contra los oráculos de Bambu (13 modelos, diferencia capa por capa, `.local/tre
 
 | Modelo | Gramos | Cuerpo | Área de soporte | Flotando nudl/Bambu |
 |---|---|---|---|---|
-| repisa | = | −0,7% | −0,6% | 0/0 |
-| arco | −0,5% | −3,1% | −2,6% | 0/0 |
-| hongo | −0,3% | −1,9% | −1,6% | 0/0 |
-| Benchy | −0,1% | +0,4% | −0,3% | 0/0 |
-| deephole | +0,3% | −1,0% | −1,1% | 0/0 |
-| holebridge | +1,3% | +2,7% | +2,7% | 0/0 |
-| ringslab | +0,9% | +2,3% | +2,2% | 0/0 |
-| pillars | −0,1% | +3,4% | +1,5% | 0/0 |
-| steps | +1,3% | +4,3% | +2,7% | 1/1 |
-| cavity-small | +1,7% | +6,7% | +5,6% | 0/0 |
-| cavity-8mm | = | −1,0% | −1,3% | 0/0 |
-| hook-over-bed | −1,1% | −3,5% | −3,1% | 0/0 |
-| inter-one-mesh | +0,3% | +1,3% | +0,2% | 0/0 |
+| repisa | −0,5% | −2,5% | −2,2% | 0/0 |
+| arco | −1,6% | −8,2% | −7,4% | 0/0 |
+| hongo | −1,0% | −3,8% | −3,0% | 0/0 |
+| Benchy | = | +0,9% | +0,6% | 0/0 |
+| deephole | = | −2,3% | −2,2% | 0/0 |
+| holebridge | −0,7% | −4,7% | −4,7% | 0/0 |
+| ringslab | −0,3% | −1,2% | −1,0% | 0/0 |
+| pillars | −1,9% | −0,6% | −2,3% | 0/0 |
+| steps | +0,9% | +3,2% | +1,5% | 1/1 |
+| cavity-small | +0,2% | = | −0,5% | 0/0 |
+| cavity-8mm | −1,1% | −6,1% | −6,2% | 0/0 |
+| hook-over-bed | −2,3% | −7,0% | −6,0% | 0/0 |
+| inter-one-mesh | −1,2% | −3,4% | −4,2% | 0/0 |
 
-Gramos dentro de ±2% en todos. Cuerpo dentro de ±2% en 7 de 13; los demás, entre −3,5% y +6,7%.
+Gramos dentro de ±2% en 12 de 13 (hook-over-bed −2,3%). Cuerpo entre −8,2% y +3,2%: desde las restricciones de pared
+(K) el árbol de nudl queda por debajo de Bambu. La mayor parte es la primera capa y las ramas bajas (arco Z 0,2:
+272 frente a 394 mm²); la candidata es la fusión de punto fijo de nudl (J), que junta más áreas que la de Bambu.
 
 ## Portado tal cual
 - Volúmenes: `ceilRadius` con radios ignorables, `getRadiusNextCeil`, evitación Slow/Fast/FastSafe con la colisión sin
   agujeros (`calculateCollisionHolefree`), `placeable` de radio 0 sin encoger, `max_move − 2`.
 - Puntas: `generate_initial_areas`, `sample_overhang_area`, `generate_support_infill_lines` (con `FillSupportBase` y
   `Fill::connect_base_support`, #6) y `ensure_maximum_distance_polyline` (`SCALED_EPSILON`, `support_angle`).
-- Crecimiento: `increase_areas_one_layer`, `increase_single_area` (alcance del radio y pie), estados FastSafe.
+- Crecimiento: `increase_areas_one_layer`, `increase_single_area` (alcance del radio y pie), estados FastSafe. Los
+  movimientos son `safe_offset_inc` contra la restricción de pared (`calculateWallRestrictions`), sin otro
+  simplificado: el `polygons_simplify(increased, 0,025)` de `increase_single_area` descarta su resultado en Bambu.
+  `min_feature_size` entra como Bambu lo lee, el porcentaje tomado como mm (25% da 25 mm).
+- Límite de inglete 1,2 donde Bambu lo usa: colisión, encogido de lo colocable, prohibido de las puntas y la prueba
+  de −0,025 mm al fusionar.
 - Apoyo: `create_nodes_from_area`, `set_to_model_contact_simple`, `set_to_model_contact_to_model_gracious`.
 - Dibujo: `organic_draw_branches` (TreeVisitor, `extrude_branch`, `slice_mesh` con las partes de
   `TriangleMeshSlicer.cpp`, `bottom_extra_slices`), `smooth_outward` (`MutablePolygon.cpp`), `polygons_simplify`,
@@ -82,19 +89,23 @@ nada:
     Benchy a Z 33,6 (interfaz −6,5%) y para el cuerpo de cavity-small (+6,7%, sobre todo la primera capa).
   - J (§5.1): orden de fusión con el AABB y divide y vencerás, sin punto fijo. Bambu depende del número de hilos,
     así que solo puede ser aproximado.
-  - K (§2.2, §4.2): restricciones de pared y `safe_offset_inc` en el crecimiento.
   - N (§3.2): `extra_outset` y `remaining_overhang` en `generate_initial_areas`.
-  - O (§1.2): `polygons_simplify` (Douglas-Peucker y unión) en vez del simplify de Clipper2 en volúmenes y
-    crecimiento; contornos simplificados de entrada.
-  - P (§1.3): límite de inglete 1,2 en los offsets de colisión, colocable y prohibido.
+  - O (§1.2), lo que queda: `polygons_simplify` (Douglas-Peucker y unión) en vez del simplify de Clipper2 en los
+    volúmenes (colisión, sin agujeros, evitación) y contornos simplificados de entrada.
+  - §5.2: el `safe_offset_inc` de `intersect_small_with_bigger` al fusionar.
   - Q (§3.3): estado y filtro de las puntas de línea de techo (`evaluate_point_for_next_layer_function`).
-- R (§5.3, `elephant_foot_increases` sin redondear tras fusionar) ya está hecho.
+- Hechos: R (§5.3, `elephant_foot_increases` sin redondear tras fusionar), K (§2.2, §4.2, restricciones de pared y
+  `safe_offset_inc` en el crecimiento), P (§1.3, inglete 1,2) y O en el crecimiento (§4.4). Arreglan el techo sobre
+  nada de Benchy a 0,10 mm (Z 33,8): sus puntas iban a la cama por un canal que la evitación cerraba (0,004, 0,003…
+  0 mm²), la rama se borraba en Z 13 y quedaba el techo. Con P solo bajaba de 19,4 a 5,6 mm; con K, 0. La placa de
+  20 Benchys con una sola altura (`benchy-20-plain`) flotaba en 11 de 20 alturas entre 0,08 y 0,21 mm; ahora en ninguna
+  de 0,08 a 0,27 mm.
 - Soporte sobre nada fuera del orgánico (`nudl check`, 16 avisos en 114 salidas; 12 sin contar los 4 de la placa
   de 20 Benchys):
   - hybrid y slim: los mismos avisos, en las mismas capas, que los oráculos de Bambu.
   - strong: la interfaz densa sobre la base rala pasa el umbral de 5 mm en nudl y no en Bambu.
 
 ## Criterio de aceptación
-- Gramos y cuerpo dentro de ±2% de Bambu en los 13 oráculos (gramos cumplido; cuerpo, 7 de 13).
+- Gramos y cuerpo dentro de ±2% de Bambu en los 13 oráculos (gramos, 12 de 13; cuerpo, 4 de 13).
 - md5 de los casos sin soporte sin cambios (salvo los centros de arco del relleno disperso).
 - Ningún `support-floating` donde el oráculo de Bambu no lo tiene; falta la placa de 20 Benchys.
