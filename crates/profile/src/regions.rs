@@ -271,17 +271,29 @@ pub fn object_overrides(settings: &[(String, String)]) -> Vec<(String, String)> 
 /// plate, Bambu's "Add" at the current value) slices with the plate, so the
 /// G-code is the same as without it. Numbers compare as numbers ("0.20" is
 /// 0.2).
+/// An option the plate does not set (its built-in default, e.g. `brim_type`
+/// = `auto_brim`) is compared as the slicer reads it: an override that
+/// leaves the plate's `PrintConfig` and what nudl reports as not applied
+/// (`unsupported::not_applied`) as they are changes nothing.
 #[must_use]
-pub fn effective_overrides(plate: &RawConfig, settings: &[(String, String)]) -> Vec<(String, String)> {
+pub fn effective_overrides(plate: &RawConfig, bed: crate::BedType, settings: &[(String, String)]) -> Vec<(String, String)> {
+    let facts = crate::unsupported::Plate { objects: 1, filaments: 1, ..crate::unsupported::Plate::default() };
+    let read = |r: &RawConfig| (crate::PrintConfig::from_raw(r, bed).ok(), crate::unsupported::not_applied(r, &facts));
+    let base = std::cell::OnceCell::new();
     object_overrides(settings)
         .into_iter()
         .filter(|(k, v)| {
             let mut one = RawConfig::default();
-            if let Some(base) = plate.get(k) {
-                one.set(k, base.clone());
+            if let Some(b) = plate.get(k) {
+                one.set(k, b.clone());
             }
             one.apply_object_settings(&[(k.clone(), v.clone())]);
-            !same_value(one.get(k), plate.get(k))
+            if same_value(one.get(k), plate.get(k)) {
+                return false;
+            }
+            let mut with = plate.clone();
+            with.apply_object_settings(&[(k.clone(), v.clone())]);
+            read(&with) != *base.get_or_init(|| read(plate))
         })
         .collect()
 }
@@ -369,14 +381,18 @@ mod tests {
     #[test]
     fn overrides_at_the_plates_value_change_nothing() {
         let s = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
-        let mut plate = RawConfig::default();
+        let mut plate = crate::bundled::a1_standard_pla().unwrap().merged();
         plate.set_text("layer_height", "0.2");
         plate.set_text("enable_support", "0");
         plate.set_text("brim_width", "5");
-        let o = effective_overrides(&plate, &s(&[("layer_height", "0.20"), ("enable_support", "0"), ("brim_width", "6"), ("seam_position", "back")]));
+        let o = effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("layer_height", "0.20"), ("enable_support", "0"), ("brim_width", "6"), ("seam_position", "back")]));
         // Only what differs: a new width, and an option the plate lacks.
         assert_eq!(o, s(&[("brim_width", "6"), ("seam_position", "back")]));
-        assert!(effective_overrides(&plate, &s(&[("layer_height", "0.2")])).is_empty());
+        assert!(effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("layer_height", "0.2")])).is_empty());
+        // Not in the plate's settings: as the slicer reads it (Bambu's
+        // default brim is auto), but what nudl reports as not applied.
+        assert!(effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("brim_type", "auto_brim")])).is_empty());
+        assert_eq!(effective_overrides(&plate, crate::BedType::TexturedPei, &s(&[("raft_layers", "2")])).len(), 1);
     }
 
     #[test]

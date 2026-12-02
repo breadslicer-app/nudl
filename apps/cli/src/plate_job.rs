@@ -158,7 +158,7 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
         .objects
         .iter()
         .map(|o| ObjectKey {
-            settings: nudl_profile::effective_overrides(&raw, &o.settings),
+            settings: nudl_profile::effective_overrides(&raw, input.bed, &o.settings),
             ranges: nudl_model::volumes::range_heights(&o.layer_ranges),
         })
         .collect();
@@ -469,7 +469,21 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
                 Err(nudl_engine::SliceError::EmptyGroups(e)) => {
                     Err(nudl_engine::SliceError::EmptyGroups(e.into_iter().filter_map(|k| which.get(k).copied()).collect()))
                 }
-                r => r.map(|p| (slot, p)),
+                r => r.map(|mut p| {
+                    // Each part named by its group in `groups` (the slot
+                    // sliced only some), and a slot of one group marked
+                    // too, so the filaments' layers merge by their own
+                    // heights (`nudl_gcode::multi::merge`).
+                    for l in &mut p.layers {
+                        if l.height_marks.is_empty() && !l.paths.is_empty() {
+                            l.height_marks.push(nudl_engine::PartMark { first: 0, height: l.height, group: 0 });
+                        }
+                        for m in &mut l.height_marks {
+                            m.group = which.get(m.group).copied().unwrap_or(m.group);
+                        }
+                    }
+                    (slot, p)
+                }),
             })
         })
         .collect::<Result<_, _>>()
