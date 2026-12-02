@@ -1276,8 +1276,9 @@ fn extend_roots(s: &Settings, v: &Volumes, elements: &[Vec<Element>], child: &[V
 
 /// Removes, from the bed up, support islands with nothing under them (no
 /// support and no part within 2 mm on the 2 layers below), so no branch can
-/// start in mid-air whatever went wrong above. What is removed is gone for
-/// the layers above too.
+/// start in mid-air whatever went wrong above. Roofs and floors too: a roof
+/// whose tips were all dropped (Bambu keeps it) would otherwise print over
+/// nothing. What is removed is gone for the layers above too.
 ///
 /// An island that overlaps something below is kept at once; only the others
 /// are measured against the 2 mm grown union, built from what lies near them.
@@ -1289,7 +1290,7 @@ fn drop_floating(v: &Volumes, out: &mut [SupportLayer]) {
         a.0.x - m <= b.1.x && b.0.x - m <= a.1.x && a.0.y - m <= b.1.y && b.0.y - m <= a.1.y
     };
     for l in 1..out.len() {
-        if out[l].base.is_empty() {
+        if out[l].is_empty() {
             continue;
         }
         let mut under: Vec<&Path> = Vec::new();
@@ -1307,35 +1308,55 @@ fn drop_floating(v: &Volumes, out: &mut [SupportLayer]) {
             continue;
         }
         let boxes: Vec<(Point, Point)> = under.iter().map(|p| nudl_geom::bounds_of(std::slice::from_ref(*p))).collect();
-        let islands = nudl_geom::union_ex(&out[l].base);
-        let kept: Vec<Paths> = islands
-            .par_iter()
-            .filter_map(|isl| {
-                let ip = isl.to_paths();
-                let ib = bbox_of(&ip);
-                let near: Paths = under
-                    .iter()
-                    .zip(&boxes)
-                    .filter(|(_, b)| overlaps(&ib, b, 0))
-                    .map(|(p, _)| (*p).clone())
-                    .collect();
-                if !near.is_empty() && !nudl_geom::intersection(&ip, &nudl_geom::union(&near)).is_empty() {
-                    return Some(ip);
-                }
-                let near: Paths = under
-                    .iter()
-                    .zip(&boxes)
-                    .filter(|(_, b)| overlaps(&ib, b, margin))
-                    .map(|(p, _)| (*p).clone())
-                    .collect();
-                if near.is_empty() {
-                    return None;
-                }
-                let grown = nudl_geom::offset(&nudl_geom::union(&near), reach, Join::Miter);
-                (!nudl_geom::intersection(&ip, &grown).is_empty()).then_some(ip)
-            })
-            .collect();
-        out[l].base = kept.into_iter().flatten().collect();
+        // The islands of `paths` that stand on something, and how many there were.
+        let standing = |paths: &Paths| -> (Vec<Paths>, usize) {
+            let islands = nudl_geom::union_ex(paths);
+            let kept = islands
+                .par_iter()
+                .filter_map(|isl| {
+                    let ip = isl.to_paths();
+                    let ib = bbox_of(&ip);
+                    let near: Paths = under
+                        .iter()
+                        .zip(&boxes)
+                        .filter(|(_, b)| overlaps(&ib, b, 0))
+                        .map(|(p, _)| (*p).clone())
+                        .collect();
+                    if !near.is_empty() && !nudl_geom::intersection(&ip, &nudl_geom::union(&near)).is_empty() {
+                        return Some(ip);
+                    }
+                    let near: Paths = under
+                        .iter()
+                        .zip(&boxes)
+                        .filter(|(_, b)| overlaps(&ib, b, margin))
+                        .map(|(p, _)| (*p).clone())
+                        .collect();
+                    if near.is_empty() {
+                        return None;
+                    }
+                    let grown = nudl_geom::offset(&nudl_geom::union(&near), reach, Join::Miter);
+                    (!nudl_geom::intersection(&ip, &grown).is_empty()).then_some(ip)
+                })
+                .collect();
+            (kept, islands.len())
+        };
+        let base = (!out[l].base.is_empty()).then(|| standing(&out[l].base).0.into_iter().flatten().collect());
+        // Roofs and floors are left as they are unless an island goes.
+        let rest = |paths: &Paths| {
+            let (kept, n) = standing(paths);
+            (kept.len() < n).then(|| kept.into_iter().flatten().collect())
+        };
+        let roof = (!out[l].roof.is_empty()).then(|| rest(&out[l].roof)).flatten();
+        let floor = (!out[l].floor.is_empty()).then(|| rest(&out[l].floor)).flatten();
+        if let Some(b) = base {
+            out[l].base = b;
+        }
+        if let Some(r) = roof {
+            out[l].roof = r;
+        }
+        if let Some(f) = floor {
+            out[l].floor = f;
+        }
     }
 }
 
@@ -1450,4 +1471,51 @@ fn draw(
         eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square of `side` mm at (`x`, `y`) mm.
+    fn square(x: f64, y: f64, side: f64) -> Paths {
+        let p = |a: f64, b: f64| nudl_geom::point_mm(a, b);
+        vec![vec![p(x, y), p(x + side, y), p(x + side, y + side), p(x, y + side)]]
+    }
+
+    #[test]
+    fn nothing_is_left_over_nothing() {
+        let settings = VolumeSettings {
+            min_radius: scaled(0.4) as f64,
+            xy: scaled(0.35) as f64,
+            xy_min: scaled(0.2) as f64,
+            z_top: 1,
+            z_bottom: 1,
+            max_move: scaled(0.2) as f64,
+            max_move_slow: scaled(0.09) as f64,
+            resolution: scaled(0.0125) as f64,
+        };
+        // No part: a branch at (10, 10) from the bed up, with a roof on
+        // layers 3 and 4; a roof at (50, 50) and a floor at (80, 80) on no
+        // branch.
+        let v = Volumes::new(vec![Paths::new(); 5], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &settings);
+        let mut out: Vec<SupportLayer> = (0..5)
+            .map(|l| SupportLayer { base: if l < 3 { square(10.0, 10.0, 3.0) } else { Paths::new() }, ..SupportLayer::default() })
+            .collect();
+        for layer in &mut out[3..5] {
+            layer.roof = [square(9.0, 9.0, 5.0), square(50.0, 50.0, 5.0)].concat();
+        }
+        out[2].floor = square(80.0, 80.0, 3.0);
+        drop_floating(&v, &mut out);
+        let at = |p: &Paths, x: f64| p.iter().flatten().any(|q| (nudl_geom::unscaled(q.x) - x).abs() < 6.0);
+        for (l, layer) in out.iter().enumerate() {
+            if l < 3 {
+                assert!(at(&layer.base, 10.0), "layer {l}: the branch went");
+            } else {
+                assert!(at(&layer.roof, 10.0), "layer {l}: the roof on the branch went");
+                assert!(!at(&layer.roof, 50.0), "layer {l}: the roof over nothing stayed");
+            }
+        }
+        assert!(out[2].floor.is_empty(), "the floor over nothing stayed");
+    }
 }
