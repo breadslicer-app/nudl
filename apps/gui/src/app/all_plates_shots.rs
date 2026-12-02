@@ -129,10 +129,45 @@ impl App {
             s.wait_all_paths = wait.is_zero();
         }
         if wait.is_zero() {
+            // A plate whose toolpaths never come must not hang the run: the
+            // step gives up after a minute, saying which (`shot_all_done`
+            // restarts the timer when they come).
+            let weak = Rc::downgrade(self);
+            self.shot_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(60), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.shot_all_gave_up();
+                }
+            });
             self.shot_all_done();
         } else {
             self.next_shot(wait);
         }
+    }
+
+    /// A minute without every plate's toolpaths: which are missing (WRONG),
+    /// then the next step.
+    fn shot_all_gave_up(self: &Rc<Self>) {
+        if !self.shots.borrow().as_ref().is_some_and(|s| s.only_all && s.wait_all_paths) {
+            return;
+        }
+        let keys = self.plate_keys();
+        let statuses = self.plate_statuses(&keys);
+        let missing: Vec<usize> = keys
+            .iter()
+            .zip(&statuses)
+            .enumerate()
+            .filter(|(_, (k, s))| {
+                k.is_some_and(|k| {
+                    **s != super::plates::Status::Failed && !self.renderer.borrow().has_paths(k) && !self.st.borrow().all.too_big.contains_key(&k)
+                })
+            })
+            .map(|(p, _)| p + 1)
+            .collect();
+        eprintln!("[nudl-gui] all check: a minute waiting for every plate's toolpaths, plates {missing:?} still missing (WRONG)");
+        if let Some(s) = self.shots.borrow_mut().as_mut() {
+            s.wait_all_paths = false;
+        }
+        self.shot_step();
     }
 
     /// The opened models one per plate (a project of several plates as it
@@ -250,10 +285,15 @@ impl App {
                 let shown = key.is_some_and(|k| self.renderer.borrow().has_paths(k));
                 let n = usize::try_from(self.ui.get_layer_count()).unwrap_or(0);
                 let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
-                let z = self.st.borrow().layer_z.get(hi).copied().unwrap_or(0.0);
+                let (z, want) = {
+                    let st = self.st.borrow();
+                    // The cut at 24 mm, or the plate's top when it is lower.
+                    let want = st.layer_z.iter().copied().take_while(|z| *z <= 24.0 + 1e-6).last().unwrap_or(0.0);
+                    (st.layer_z.get(hi).copied().unwrap_or(0.0), want)
+                };
                 eprintln!(
-                    "[nudl-gui] all check: back to one plate while it loaded: toolpaths {shown}, {n} layers, top shown Z {z:.2} for 24.00 ({})",
-                    ok(shown && n > 0 && (z - 24.0).abs() < 0.25)
+                    "[nudl-gui] all check: back to one plate while it loaded: toolpaths {shown}, {n} layers, top shown Z {z:.2} for {want:.2} ({})",
+                    ok(shown && n > 0 && (z - want).abs() < 0.25)
                 );
                 save(&format!("{prefix}-left.png"));
                 // The cap: only the active plate fits.
@@ -308,11 +348,17 @@ impl App {
                     ok(shown && bytes <= budget && !others.is_empty())
                 );
                 save(&format!("{prefix}-capped-picked.png"));
-                // And alone.
+                // And alone: its preview, if the GPU let it go, reads back.
                 self.all_plates_picked(false);
+                self.st.borrow_mut().all.alone_key = Some(key);
+                Some(Duration::from_millis(2500))
+            }
+            4 => {
+                let key = self.st.borrow_mut().all.alone_key.take().unwrap_or(0);
                 let n = self.ui.get_layer_count();
-                let alone = self.renderer.borrow().has_paths(key);
+                let alone = self.renderer.borrow().has_paths(key) && self.active_key() == Some(key);
                 eprintln!("[nudl-gui] all check: that plate alone: toolpaths {alone}, {n} layers ({})", ok(alone && n > 0));
+                save(&format!("{prefix}-alone.png"));
                 // Still under the low cap, a setting changed: every plate
                 // slices again; the slicer builds no preview past the room.
                 self.all_plates_picked(true);
@@ -320,7 +366,7 @@ impl App {
                 self.set_override("sparse_infill_density", "17%");
                 Some(Duration::ZERO)
             }
-            4 => {
+            5 => {
                 let skipped = self.st.borrow().all.skipped;
                 let capped = {
                     let st = self.st.borrow();
@@ -335,7 +381,7 @@ impl App {
                 self.all_plates_picked(true);
                 Some(Duration::ZERO)
             }
-            5 => {
+            6 => {
                 let (tallest, second) = {
                     let st = self.st.borrow();
                     let mut tops: Vec<(f64, usize)> = self
@@ -358,7 +404,7 @@ impl App {
                 self.delete_plate(p);
                 Some(Duration::ZERO)
             }
-            6 => {
+            7 => {
                 let drawn = self.all_shown().unwrap_or_default();
                 let label = self.ui.get_layer_label().to_string();
                 let range = self.st.borrow().all.range;
@@ -378,14 +424,14 @@ impl App {
                 }
                 Some(Duration::from_millis(700))
             }
-            7 => {
+            8 => {
                 if self.ui.get_phone() {
                     save(&format!("{prefix}-printers.png"));
                     crate::remote::demo(4);
                 }
                 Some(Duration::from_millis(700))
             }
-            8 => {
+            9 => {
                 if self.ui.get_phone() {
                     save(&format!("{prefix}-send.png"));
                     self.ui.set_phone_tab(0);
@@ -395,7 +441,7 @@ impl App {
                 self.shot_open_sliced(&dir);
                 Some(Duration::from_millis(2500))
             }
-            9 => {
+            10 => {
                 let sliced = self.st.borrow().sliced.is_some();
                 let on = self.st.borrow().all.on;
                 let label = self.ui.get_layer_label().to_string();

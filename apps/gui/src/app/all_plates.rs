@@ -825,6 +825,9 @@ pub(super) struct AllPlates {
     pub(super) left_range: Option<(f64, f64)>,
     /// Previews the slicer did not build, past the room (for the log).
     pub(super) skipped: usize,
+    /// `--only allplates`: the plate left "All plates" on, checked once its
+    /// preview had time to read back.
+    pub(super) alone_key: Option<u64>,
 }
 
 #[cfg(test)]
