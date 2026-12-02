@@ -263,6 +263,28 @@ fn layer_heights_bambu_refuses_are_refused_naming_the_object() {
     assert!(sliced.warnings.iter().any(|w| matches!(w, nudl_profile::PrintWarning::LayerHeightOutsideLimits { .. })));
 }
 
+/// Bambu refuses organic supports on an object whose layer ranges change
+/// its heights ("Variable layer height is not supported with Organic
+/// supports."), naming it; the default tree style slices (hybrid), and so
+/// does a range at the object's own height.
+#[test]
+fn organic_supports_on_layer_ranges_are_refused_naming_the_object() {
+    let ranged = |h: &str, style: &str| {
+        let mut o = object("shelf", shelf(), [100.0, 128.0], &[("enable_support", "1"), ("support_style", style)]);
+        o.layer_ranges = Arc::new(vec![nudl_model::LayerRange { min_z: 5.0, max_z: 9.0, settings: vec![("layer_height".into(), h.into())] }]);
+        [o, object("plain", cuboid([0.0; 3], [20.0, 20.0, 10.0]), [156.0, 128.0], &[])]
+    };
+    let r = raw(&[]);
+    match run(&ranged("0.08", "tree_organic"), &r, None) {
+        Err(Stop::Refused(e @ Refusal::OrganicVariableLayers { .. })) => {
+            assert_eq!(e.to_string(), "shelf: Variable layer height is not supported with Organic supports.");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert!(run(&ranged("0.08", "default"), &r, None).is_ok());
+    assert!(run(&ranged("0.2", "tree_organic"), &r, None).is_ok());
+}
+
 #[test]
 fn an_object_that_prints_nothing_is_never_dropped() {
     // 0.05 mm tall: the first layer's plane (0.1 mm) is above it.

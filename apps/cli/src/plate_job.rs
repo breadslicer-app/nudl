@@ -375,7 +375,10 @@ fn slice_grouped(
             .ranges
             .iter()
             .map(|&(lo, hi, height)| nudl_engine::LayerHeightRange { min_z: bottom + lo, max_z: bottom + hi, height })
-            .collect();
+            .collect::<Vec<_>>();
+        if let Some(&i) = members.iter().find(|&&i| nudl_engine::organic_tree_on_variable_layers(&gcfg, &ranges, input.meshes[i].max[2])) {
+            return Err(Stop::Refused(nudl_profile::Refusal::OrganicVariableLayers { object: input.objects[i].name.clone() }));
+        }
         groups.push(Group { raw: graw, cfg: gcfg, members, ranges });
     }
     // Bambu's `Print::validate`: a prime tower (on, several filaments)

@@ -677,6 +677,10 @@ fn refusal_text(r: &nudl_profile::Refusal) -> String {
             &[object],
         ),
         R::ObjectsPrintNothing { objects } => fill(tr("Nothing of {} would print: move it onto the bed or check its settings."), &[objects]),
+        R::OrganicVariableLayers { object } => fill(
+            tr("{}: organic supports do not work with layer ranges of another height. Use the default tree style or remove the ranges."),
+            &[object],
+        ),
     }
 }
 

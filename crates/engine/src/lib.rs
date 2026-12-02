@@ -338,6 +338,21 @@ fn slice_groups_by(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel
     finish(kept, cfg, cancel)
 }
 
+/// Bambu's refusal of organic supports on variable layer heights
+/// (`Print::validate`): an object with supports (`enable_support` or
+/// enforced layers), a tree with `support_style` `tree_organic`, and layer
+/// ranges (bed Z) that change its heights up to its top `top` (bed Z).
+/// The default style turns hybrid there instead.
+#[must_use]
+pub fn organic_tree_on_variable_layers(cfg: &PrintConfig, ranges: &[LayerHeightRange], top: f64) -> bool {
+    let s = &cfg.support;
+    (s.enable || s.enforce_layers > 0)
+        && s.kind.starts_with("tree")
+        && s.style == "tree_organic"
+        && !ranges.is_empty()
+        && !layers::ranges_keep_layers_fixed(top, cfg, ranges)
+}
+
 /// One group sliced up to its own layers' toolpaths (support included),
 /// before the plate's skirt and brim.
 struct Body {

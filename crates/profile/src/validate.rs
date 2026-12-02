@@ -45,6 +45,11 @@ pub enum Refusal {
     /// Objects that print nothing (Bambu: "The following object(s) have
     /// empty initial layer and can't be printed").
     ObjectsPrintNothing { objects: String },
+    /// Organic tree support on an object whose layer ranges change its layer
+    /// heights (Bambu: "Variable layer height is not supported with Organic
+    /// supports."); `nudl_engine::organic_tree_on_variable_layers` is the
+    /// condition.
+    OrganicVariableLayers { object: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -84,6 +89,9 @@ impl std::fmt::Display for Refusal {
             }
             Self::ObjectsPrintNothing { objects } => {
                 write!(f, "The following object(s) print nothing and can't be printed: {objects}")
+            }
+            Self::OrganicVariableLayers { object } => {
+                write!(f, "{object}: Variable layer height is not supported with Organic supports.")
             }
         }
     }
