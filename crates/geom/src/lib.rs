@@ -311,6 +311,26 @@ pub fn clip_polylines(lines: &Paths, clip: &Paths) -> Paths {
     open
 }
 
+/// The parts of open polylines `lines` outside the closed region `clip`.
+#[must_use]
+pub fn difference_polylines(lines: &Paths, clip: &Paths) -> Paths {
+    if lines.is_empty() || clip.is_empty() {
+        return lines.clone();
+    }
+    let mut c = Clipper64::new();
+    c.add_open_subject(lines);
+    c.add_clip(clip);
+    let mut closed = Paths::new();
+    let mut open = Paths::new();
+    c.execute(
+        ClipType::Difference,
+        FillRule::NonZero,
+        &mut closed,
+        Some(&mut open),
+    );
+    open
+}
+
 /// Removes vertices closer than `epsilon` units to the line through their
 /// neighbours.
 #[must_use]

@@ -365,3 +365,29 @@ fn the_prime_tower_prints_for_each_z_step() {
     }
     assert!(seen > 0, "no prime tower printed");
 }
+
+/// An object of boxes given in bed coordinates (`[x0, y0, z0, x1, y1, z1]`),
+/// left where they are.
+fn placed(name: &str, boxes: &[[f32; 6]], settings: &[(&str, &str)]) -> Object {
+    let meshes: Vec<IndexedMesh> = boxes.iter().map(|b| cuboid([b[0], b[1], b[2]], [b[3], b[4], b[5]])).collect();
+    let (x0, y0) = boxes.iter().fold((f32::MAX, f32::MAX), |(x, y), b| (x.min(b[0]), y.min(b[1])));
+    let (x1, y1) = boxes.iter().fold((f32::MIN, f32::MIN), |(x, y), b| (x.max(b[3]), y.max(b[4])));
+    object(name, nudl_model::merge(meshes.iter()), [f64::from(x0 + x1) / 2.0, f64::from(y0 + y1) / 2.0], settings)
+}
+
+#[test]
+fn two_groups_supports_do_not_overlap() {
+    // Two hooks 2 mm apart overhanging toward each other, each supported at
+    // its own height: their supports' first-layer pads met (both groups
+    // extruded the same lines; the conflict check refused the plate).
+    for style in ["tree(auto)", "normal(auto)"] {
+        let objects = [
+            placed("upper hook", &[[100.0, 120.0, 0.0, 110.0, 140.0, 20.0], [100.0, 120.0, 20.0, 150.0, 140.0, 22.0]], &[("layer_height", "0.12"), ("enable_support", "1"), ("support_type", style)]),
+            placed("lower hook", &[[140.0, 120.0, 0.0, 150.0, 140.0, 10.0], [112.0, 120.0, 10.0, 150.0, 140.0, 12.0]], &[("layer_height", "0.28"), ("enable_support", "1"), ("support_type", style)]),
+        ];
+        let (gcode, package) = run(&objects, &raw(&[]), None).unwrap();
+        // Sound, and nudl check passes: no objects-collide.
+        assert_sound(&gcode, &package);
+        assert!(facts(&gcode).moves.iter().any(|m| m.feature.starts_with("Support")), "{style}: no support");
+    }
+}

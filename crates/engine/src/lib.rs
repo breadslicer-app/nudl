@@ -802,6 +802,7 @@ fn finish(mut bodies: Vec<Body>, cfg: &PrintConfig, cancel: Cancel<'_>) -> Resul
                 }
             }
         }
+        separate_supports(&mut bodies);
         let layers = merge_by_z(bodies.iter_mut().map(|b| std::mem::take(&mut b.layers)).collect());
         timings.push(("merge", clock.elapsed()));
         (layers, timings)
@@ -851,6 +852,102 @@ fn finish(mut bodies: Vec<Body>, cfg: &PrintConfig, cancel: Cancel<'_>) -> Resul
         bounds: ((all.0.0, all.0.1, 0.0), (all.1.0, all.1.1, top)),
         timings,
     })
+}
+
+/// Each group's support keeps out of the supports of the groups before it
+/// where their layers overlap in height (sliced apart, two groups' supports
+/// may fill the same place: their first layers' pads spread 2 mm, side by
+/// side; Bambu, slicing each object alone, refuses such a plate with its
+/// conflict check). The earlier group keeps its support; the later one's
+/// support paths are cut back from it by half their width, and pieces
+/// shorter than two widths go. Plates sliced as one never get here.
+fn separate_supports(bodies: &mut [Body]) {
+    for k in 1..bodies.len() {
+        let (before, rest) = bodies.split_at_mut(k);
+        // (bottom, top, area, its box) of every support the groups before
+        // print.
+        let taken: Vec<(f64, f64, &nudl_geom::ExPolygons, (Point, Point))> = before
+            .iter()
+            .flat_map(|b| b.layers.iter())
+            .filter(|l| !l.support_islands.is_empty())
+            .map(|l| (l.print_z - l.height, l.print_z, &l.support_islands, points_box(l.support_islands.iter().flat_map(|p| p.contour.iter()))))
+            .collect();
+        if taken.is_empty() {
+            continue;
+        }
+        rest[0].layers.par_iter_mut().for_each(|l| {
+            if !l.paths.iter().any(|p| p.role.is_support()) {
+                return;
+            }
+            let (lo, hi) = (l.print_z - l.height, l.print_z);
+            // Only what can touch this layer's support (its box, grown by
+            // a millimetre).
+            let (mut blo, mut bhi) = points_box(l.paths.iter().filter(|p| p.role.is_support()).flat_map(|p| p.points.iter()));
+            let mm = nudl_geom::scaled(1.0);
+            (blo, bhi) = (Point::new(blo.x - mm, blo.y - mm), Point::new(bhi.x + mm, bhi.y + mm));
+            let near: Paths = taken
+                .iter()
+                .filter(|(a, b, _, (tlo, thi))| b.min(hi) - a.max(lo) > 1e-4 && tlo.x <= bhi.x && thi.x >= blo.x && tlo.y <= bhi.y && thi.y >= blo.y)
+                .flat_map(|(_, _, i, _)| nudl_geom::to_paths(i))
+                .collect();
+            if near.is_empty() {
+                return;
+            }
+            let near = nudl_geom::union(&near);
+            let mut paths = Vec::with_capacity(l.paths.len());
+            let mut caps = Vec::new();
+            let mut degrees = Vec::new();
+            // The other supports grown by half of each width met.
+            let mut grown: Vec<(u64, Paths)> = Vec::new();
+            for (pi, p) in std::mem::take(&mut l.paths).into_iter().enumerate() {
+                let cap = l.speed_caps.get(pi).copied();
+                let degree = l.overhang_degrees.get(pi).copied();
+                let pieces = if p.role.is_support() {
+                    let key = p.width.to_bits();
+                    if !grown.iter().any(|(k, _)| *k == key) {
+                        let half = nudl_geom::scaled(p.width / 2.0 + 0.05) as f64;
+                        grown.push((key, nudl_geom::offset(&near, half, nudl_geom::Join::Miter)));
+                    }
+                    let clip = &grown.iter().find(|(k, _)| *k == key).map_or(&near, |(_, g)| g);
+                    let mut line = p.points.clone();
+                    if p.closed {
+                        line.push(p.points[0]);
+                    }
+                    let kept = nudl_geom::difference_polylines(&vec![line.clone()], clip);
+                    let reversed: Vec<Point> = line.iter().rev().copied().collect();
+                    if kept.len() == 1 && (kept[0] == line || kept[0] == reversed) {
+                        vec![p]
+                    } else {
+                        let min = 2.0 * p.width;
+                        kept.into_iter()
+                            .map(|pts| ExtrusionPath { points: pts, closed: false, ..p.clone() })
+                            .filter(|q| q.points.len() >= 2 && q.length_mm() >= min)
+                            .collect()
+                    }
+                } else {
+                    vec![p]
+                };
+                for q in pieces {
+                    if let Some(c) = cap {
+                        caps.push(c);
+                    }
+                    if let Some(d) = degree {
+                        degrees.push(d);
+                    }
+                    paths.push(q);
+                }
+            }
+            l.paths = paths;
+            if !l.speed_caps.is_empty() {
+                l.speed_caps = caps;
+            }
+            if !l.overhang_degrees.is_empty() {
+                l.overhang_degrees = degrees;
+            }
+            let islands = nudl_geom::to_paths(&l.support_islands);
+            l.support_islands = nudl_geom::difference_ex(&islands, &near);
+        });
+    }
 }
 
 /// Bambu's `collect_layers_to_print` for several objects: every group's
@@ -970,6 +1067,17 @@ fn brim_objects(first: &nudl_geom::ExPolygons, objects: &[PlateObject], max_z: f
         groups[best].islands.push(island.clone());
     }
     groups
+}
+
+/// The box of `points`, units (empty: an inverted box).
+fn points_box<'a>(points: impl Iterator<Item = &'a Point>) -> (Point, Point) {
+    let mut lo = Point::new(i64::MAX, i64::MAX);
+    let mut hi = Point::new(i64::MIN, i64::MIN);
+    for p in points {
+        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    (lo, hi)
 }
 
 /// Where a group's support is, in units: the box of every support area and
