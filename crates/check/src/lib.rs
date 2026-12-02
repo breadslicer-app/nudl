@@ -17,6 +17,7 @@
 //! file should not be sent to the printer.
 
 pub mod compare;
+mod conflict;
 pub mod gcode;
 pub mod package;
 

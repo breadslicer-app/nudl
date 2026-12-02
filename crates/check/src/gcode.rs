@@ -233,6 +233,16 @@ impl Analysis {
     }
 }
 
+/// nudl's comment naming the group of objects a shared layer's part
+/// belongs to (`nudl_engine::toolpath::GROUP_MARK`, without its `; `).
+const GROUP_MARK: &str = "nudl group: ";
+
+/// What Bambu's conflict check compares: the objects' walls, fills and
+/// support; not the skirt, the brim or the prime tower.
+fn conflict_feature(feature: &str) -> bool {
+    !(feature.contains("Skirt") || feature.contains("Brim") || feature.contains("tower") || feature.contains("Wipe"))
+}
+
 /// How nudl's header names a setting it did not apply
 /// (`nudl_profile::unsupported::HEADER_PREFIX`, without its `; `).
 const NOT_APPLIED: &str = "not applied by nudl: ";
@@ -309,6 +319,13 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
     let mut hopped = false;
     let mut body_checked = false;
     let mut floating = FloatingSupport::default();
+    // Bambu's conflict check: whose part of the layer prints (`; nudl
+    // group: <n>`, on a plate of objects at their own settings) and how
+    // thick, so each line goes with its layer's bottom.
+    let mut conflicts = crate::conflict::Conflicts::default();
+    let mut owner: Option<usize> = None;
+    let mut part_height = 0.0_f64;
+    let mut below_z = 0.0_f64;
     let mut flushing = false;
     // The filament change being framed (`M620 S<n>A` .. `M621 S<n>A`).
     let mut frame: Option<(u32, usize)> = None;
@@ -335,17 +352,27 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                 v.trim().clone_into(&mut feature);
             } else if c.starts_with("CHANGE_LAYER") {
                 floating.end_layer(a.change_layer_count, &mut f);
+                owner = None;
                 a.change_layer_count += 1;
                 a.layers.push(LayerStat::default());
             } else if let Some(v) = c.strip_prefix("LAYER_HEIGHT:")
                 && let Ok(h) = v.trim().parse::<f64>()
             {
                 floating.layer_height(h);
+                part_height = h;
+            } else if let Some(v) = c.strip_prefix(GROUP_MARK)
+                && let Ok(n) = v.trim().parse::<usize>()
+            {
+                owner = Some(n);
             } else if let Some(v) = c.strip_prefix("Z_HEIGHT:")
                 && let Ok(nz) = v.trim().parse::<f64>()
             {
                 {
                     floating.layer_z(nz);
+                    if nz > below_z {
+                        part_height = nz - below_z;
+                        below_z = nz;
+                    }
                     if let Some(prev) = layer_z
                         && nz <= prev + 1e-6
                     {
@@ -502,10 +529,20 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                                 let a = a0 + sweep * k as f64 / n as f64;
                                 let q = (cx + rad * a.cos(), cy + rad * a.sin());
                                 floating.extrude(prev, q, sup);
+                                if let (Some(o), Some(lz)) = (owner, layer_z)
+                                    && conflict_feature(&feature)
+                                {
+                                    conflicts.add(lz - part_height, o, sup, prev, q);
+                                }
                                 prev = q;
                             }
                         } else {
                             floating.extrude((x, y), (nx, ny), sup);
+                            if let (Some(o), Some(lz)) = (owner, layer_z)
+                                && conflict_feature(&feature)
+                            {
+                                conflicts.add(lz - part_height, o, sup, (x, y), (nx, ny));
+                            }
                         }
                         a.extruded_cells.insert(((nx / EXTRUDED_CELL).floor() as i32, (ny / EXTRUDED_CELL).floor() as i32));
                         let ((lx, ly), (hx, hy)) = a.extrusion_bounds;
@@ -669,6 +706,14 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
 
     // The last layer too.
     floating.end_layer(a.change_layer_count, &mut f);
+    if let Some(c) = conflicts.find() {
+        f.add(Severity::Error, "objects-collide", || {
+            format!(
+                "two objects' paths cross on the layer from Z {:.2} near X{:.1} Y{:.1} (groups {} and {}): separate the objects farther",
+                c.bottom_z, c.at.0, c.at.1, c.owners.0, c.owners.1
+            )
+        });
+    }
     let fd = lim.filament_area() * lim.filament_density / 1000.0;
     a.filament_weight_g = a.filament_mm * fd;
     if let Some((n, line)) = frame {
