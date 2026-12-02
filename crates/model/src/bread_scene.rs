@@ -95,32 +95,93 @@ pub struct Instance {
     pub name: Option<String>,
 }
 
+/// The most references the walk follows one inside another (each can
+/// double what it shows: a file of a few hundred bytes could otherwise ask
+/// for millions of copies). Real scenes nest a reference or two.
+pub const MAX_REFERENCE_DEPTH: usize = 32;
+/// The most nodes on one path from a root to a leaf (real scenes: a few).
+pub const MAX_PATH: usize = 256;
+/// The most leaves the walk shows in all, copies included (real files: a
+/// few hundred parts).
+pub const MAX_SHOWN: usize = 20_000;
+/// The most nodes the walk visits in all: references to groups that show
+/// nothing can double the work without a leaf to count.
+pub const MAX_VISITS: usize = 1_000_000;
+
+/// Why a scene was not walked: it asks for more than nudl opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkError {
+    /// References nested past [`MAX_REFERENCE_DEPTH`], or a path past
+    /// [`MAX_PATH`].
+    TooDeep,
+    /// More than [`MAX_SHOWN`] leaves shown, or [`MAX_VISITS`] nodes
+    /// visited.
+    TooMany,
+}
+
+impl std::fmt::Display for WalkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooDeep => write!(
+                f,
+                "its scene nests deeper than nudl opens (more than {MAX_REFERENCE_DEPTH} references inside one another, or {MAX_PATH} levels)"
+            ),
+            Self::TooMany => write!(f, "its scene shows more than {MAX_SHOWN} parts, more than nudl opens"),
+        }
+    }
+}
+
+impl std::error::Error for WalkError {}
+
 /// The leaves the scene shows, in the walk's order (SPEC §5.4). `titles`
 /// are the nodes' META titles.
-pub fn walk(scene: &Scene, titles: &HashMap<usize, &str>) -> Vec<Instance> {
+///
+/// # Errors
+///
+/// When the scene nests or copies past the limits above: the walk stops as
+/// soon as it goes past one, before it holds more.
+pub fn walk(scene: &Scene, titles: &HashMap<usize, &str>) -> Result<Vec<Instance>, WalkError> {
     let mut out = Vec::new();
     // Records name only earlier ones, so the depth is bounded by the node
     // count; the stack keeps a deep scene off the call stack.
-    let mut stack: Vec<(usize, Affine, Option<String>, Vec<usize>)> =
-        scene.roots.iter().rev().map(|&r| (r, IDENTITY, None, Vec::new())).collect();
-    while let Some((index, parent, inherited, mut path)) = stack.pop() {
+    // (node, parent's world, inherited name, path to it, references on it)
+    type Step = (usize, Affine, Option<String>, Vec<usize>, usize);
+    let mut stack: Vec<Step> =
+        scene.roots.iter().rev().map(|&r| (r, IDENTITY, None, Vec::new(), 0)).collect();
+    let mut visits = 0usize;
+    while let Some((index, parent, inherited, mut path, refs)) = stack.pop() {
+        visits += 1;
+        if visits > MAX_VISITS {
+            return Err(WalkError::TooMany);
+        }
         let Some(node) = scene.nodes.get(index) else { continue };
         let world = node.transform.as_ref().map_or(parent, |t| compose(&parent, &affine(Some(t))));
         let name = node_name(scene, titles, index).or(inherited);
         path.push(index);
+        if path.len() > MAX_PATH {
+            return Err(WalkError::TooDeep);
+        }
         match &node.kind {
             NodeKind::Group { children } => {
-                stack.extend(children.iter().rev().map(|&c| (c, world, name.clone(), path.clone())));
+                stack.extend(children.iter().rev().map(|&c| (c, world, name.clone(), path.clone(), refs)));
             }
             NodeKind::Reference { subtree } => {
+                if refs >= MAX_REFERENCE_DEPTH {
+                    return Err(WalkError::TooDeep);
+                }
                 if let Some(&root) = scene.subtrees.get(*subtree) {
-                    stack.push((root, world, name, path));
+                    stack.push((root, world, name, path, refs + 1));
                 }
             }
-            NodeKind::Leaf { .. } | NodeKind::SharedLeaf { .. } => out.push(Instance { leaf: index, path, world, name }),
+            NodeKind::Leaf { .. } | NodeKind::SharedLeaf { .. } => {
+                if out.len() >= MAX_SHOWN {
+                    return Err(WalkError::TooMany);
+                }
+                out.push(Instance { leaf: index, path, world, name });
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// How many shown leaves each node's walk reaches (a node a reference

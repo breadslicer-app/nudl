@@ -344,7 +344,7 @@ impl<'a> Edit<'a> {
 
     fn apply(&mut self) -> Result<(), BreadSaveError> {
         let original = self.original;
-        let reading = Reading::new(original, false);
+        let reading = Reading::new(original, false).map_err(|e| BreadSaveError::Unreadable(e.to_string()))?;
         let origin = self.input.origin;
         let negatives: Vec<String> = self
             .input
@@ -451,7 +451,7 @@ impl<'a> Edit<'a> {
         self.file.program_data.retain(|e| e.program != PROGRAM || !readable(e));
         let counts_after = {
             let titles = HashMap::new();
-            let after = crate::bread_scene::walk(&self.file.scene, &titles);
+            let after = crate::bread_scene::walk(&self.file.scene, &titles).map_err(|e| BreadSaveError::Encode(e.to_string()))?;
             crate::bread_scene::reach_counts(self.file.scene.nodes.len(), &after)
         };
         // New leaves for copies and new objects; their meshes stored once.
@@ -510,7 +510,7 @@ impl<'a> Edit<'a> {
         }
         // Where each object stands now, for the next save.
         let titles = HashMap::new();
-        let after = crate::bread_scene::walk(&self.file.scene, &titles);
+        let after = crate::bread_scene::walk(&self.file.scene, &titles).map_err(|e| BreadSaveError::Encode(e.to_string()))?;
         self.relinks = written
             .iter()
             .map(|w| {
@@ -791,7 +791,11 @@ impl<'a> Edit<'a> {
         let places = original_places || !default_plates || written.iter().any(|w| w.moved || w.kept.is_none());
         // The edited scene's world transforms, by path end.
         let titles = HashMap::new();
-        let worlds: HashMap<usize, Affine> = crate::bread_scene::walk(&self.file.scene, &titles).into_iter().map(|i| (i.leaf, i.world)).collect();
+        let worlds: HashMap<usize, Affine> = crate::bread_scene::walk(&self.file.scene, &titles)
+            .map_err(|e| BreadSaveError::Encode(e.to_string()))?
+            .into_iter()
+            .map(|i| (i.leaf, i.world))
+            .collect();
         let mut subjects: HashSet<usize> = HashSet::new();
         for w in written {
             let Some(own) = w.own else {

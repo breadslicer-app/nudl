@@ -225,7 +225,11 @@ pub(crate) struct Reading<'a> {
 }
 
 impl<'a> Reading<'a> {
-    pub(crate) fn new(file: &'a BreadFile, bytes_have_supports: bool) -> Self {
+    /// # Errors
+    ///
+    /// When the scene asks for more than nudl opens
+    /// ([`crate::bread_scene::WalkError`]).
+    pub(crate) fn new(file: &'a BreadFile, bytes_have_supports: bool) -> Result<Self, crate::bread_scene::WalkError> {
         let scene = &file.scene;
         let roles = leaf_roles(file, bytes_have_supports);
         let titles: HashMap<usize, &str> = file
@@ -235,7 +239,7 @@ impl<'a> Reading<'a> {
             .filter_map(|e| Some((e.node?, e.as_text()?.trim())))
             .filter(|(_, t)| !t.is_empty())
             .collect();
-        let instances = walk(scene, &titles);
+        let instances = walk(scene, &titles)?;
         let counts = reach_counts(scene.nodes.len(), &instances);
         let docs = file
             .program_data
@@ -243,7 +247,7 @@ impl<'a> Reading<'a> {
             .filter(|e| e.program == PROGRAM)
             .filter_map(|e| Some((e.node?, bread_doc::from_bytes::<bread_doc::ObjectDoc>(e.version, &e.document)?)))
             .collect();
-        Self {
+        Ok(Self {
             file,
             instances,
             counts,
@@ -251,7 +255,7 @@ impl<'a> Reading<'a> {
             any_supports: roles.any,
             hollows: file.hollows.iter().map(|h| (h.model, h.original)).collect(),
             docs,
-        }
+        })
     }
 
     /// The instances nudl prints, with the mesh each prints.
@@ -273,7 +277,7 @@ impl<'a> Reading<'a> {
 
 /// The objects of `file` (not yet centred on a plate) and the notes.
 fn objects_of(file: &BreadFile, origin: &Arc<BreadOrigin>, stem: &str) -> Result<BreadLoad, LoadError> {
-    let reading = Reading::new(file, has_chunk(&origin.bytes, *b"SUPP"));
+    let reading = Reading::new(file, has_chunk(&origin.bytes, *b"SUPP")).map_err(|e| LoadError(e.to_string()))?;
     let many = reading.printed().count() > 1;
     let mut fingerprints: HashMap<usize, [u8; 48]> = HashMap::new();
     let mut fp = |index: usize, mesh: &Mesh| *fingerprints.entry(index).or_insert_with(|| fingerprint(mesh));
@@ -462,7 +466,7 @@ fn restore_places(file: &BreadFile, load: &mut BreadLoad) -> bool {
     if doc.plates.is_empty() {
         return false;
     }
-    let reading = Reading::new(file, false);
+    let Ok(reading) = Reading::new(file, false) else { return false };
     let mut placements = Vec::with_capacity(load.objects.len());
     for o in &load.objects {
         let Some(link) = &o.bread else { return false };

@@ -663,3 +663,63 @@ fn two_saves_at_once_leave_one_whole_file() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A scene whose each level references the one below twice: `2^levels`
+/// copies of a leaf (or, `empty`, of a group that shows nothing).
+fn doubling(levels: usize, empty: bool) -> BreadFile {
+    let mut nodes = vec![if empty { Node { meta: None, transform: None, kind: NodeKind::Group { children: Vec::new() } } } else { leaf(0, Some("Peg"), None) }];
+    let mut subtrees = vec![0usize];
+    for k in 1..=levels {
+        let a = nodes.len();
+        nodes.push(Node { meta: None, transform: None, kind: NodeKind::Reference { subtree: k - 1 } });
+        nodes.push(Node { meta: None, transform: moved([0.0, 0.0, 0.0]), kind: NodeKind::Reference { subtree: k - 1 } });
+        nodes.push(Node { meta: None, transform: None, kind: NodeKind::Group { children: vec![a, a + 1] } });
+        subtrees.push(nodes.len() - 1);
+    }
+    nodes.push(Node { meta: None, transform: None, kind: NodeKind::Reference { subtree: levels } });
+    let root = nodes.len() - 1;
+    let mut roots = vec![root];
+    let mut meshes = vec![cube([1.0, 1.0, 1.0], None)];
+    if empty {
+        // Something to print besides.
+        nodes.push(leaf(0, Some("Peg"), None));
+        roots.push(nodes.len() - 1);
+        meshes.truncate(1);
+    }
+    BreadFile { scene: Scene { meshes, nodes, subtrees, roots, ..Scene::default() }, ..BreadFile::default() }
+}
+
+#[test]
+fn references_that_double_are_refused_past_the_limits() {
+    use crate::bread_scene::{MAX_REFERENCE_DEPTH, MAX_SHOWN, MAX_VISITS};
+    // 2^14 copies is within the limit, 2^15 is not: refused, not opened.
+    const { assert!(1 << 14 <= MAX_SHOWN && 1 << 15 > MAX_SHOWN) };
+    let file = bytes(&doubling(14, false));
+    assert!(file.len() < 1024);
+    assert_eq!(read_bread(&file, "x", [0.0, 0.0]).unwrap().objects.len(), 1 << 14);
+    let t = std::time::Instant::now();
+    let e = read_bread(&bytes(&doubling(15, false)), "x", [0.0, 0.0]).unwrap_err();
+    assert!(e.0.contains("shows more than 20000 parts"), "{e}");
+    assert!(t.elapsed().as_secs() < 5);
+    // Groups that show nothing double the walk's work all the same.
+    const { assert!(1usize << 25 > MAX_VISITS) };
+    let e = read_bread(&bytes(&doubling(25, true)), "x", [0.0, 0.0]).unwrap_err();
+    assert!(e.0.contains("more than 20000 parts"), "{e}");
+    // References nested one inside another past the limit.
+    let mut nodes = vec![leaf(0, Some("Peg"), None)];
+    let mut subtrees = vec![0usize];
+    for k in 1..=MAX_REFERENCE_DEPTH {
+        nodes.push(Node { meta: None, transform: None, kind: NodeKind::Reference { subtree: k - 1 } });
+        subtrees.push(nodes.len() - 1);
+    }
+    // One more reference, the root: one past the limit.
+    nodes.push(Node { meta: None, transform: None, kind: NodeKind::Reference { subtree: MAX_REFERENCE_DEPTH } });
+    let root = nodes.len() - 1;
+    let deep = BreadFile { scene: Scene { meshes: vec![cube([1.0; 3], None)], nodes, subtrees, roots: vec![root], ..Scene::default() }, ..BreadFile::default() };
+    let e = read_bread(&bytes(&deep), "x", [0.0, 0.0]).unwrap_err();
+    assert!(e.0.contains("nests deeper"), "{e}");
+    // Saving from such a file is refused the same way.
+    let origin = Arc::new(BreadOrigin { path: None, bytes: bytes(&deep) });
+    let r = save_bread_bytes(&SaveInput { objects: &[], plates: &[], origin: Some(&origin) });
+    assert!(matches!(&r, Err(BreadSaveError::Unreadable(e)) if e.contains("nests deeper")), "{r:?}");
+}
