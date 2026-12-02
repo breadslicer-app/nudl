@@ -1761,8 +1761,8 @@ mod tests {
             area: vec![circle(at, scaled(1.0) as f64, 25)],
         };
         let mut elements: Vec<Vec<Element>> = (0..6).map(|_| Vec::new()).collect();
-        for l in 3..6 {
-            elements[l].push(element(l, if l < 5 { vec![0] } else { Vec::new() }));
+        for (l, layer) in elements.iter_mut().enumerate().skip(3) {
+            layer.push(element(l, if l < 5 { vec![0] } else { Vec::new() }));
         }
         land_gracious(&s, &v, &mut elements, 3, 0);
         assert!(elements[3][0].st.deleted);
@@ -1798,10 +1798,10 @@ mod tests {
         out[4].base = island(&[middle.clone(), edge, around]);
         carry_gaps_down(&v, line_w, &mut out);
         let has_hole_at = |p: &Paths, x: f64, y: f64| !inside(p, nudl_geom::point_mm(x, y));
-        for l in 1..4 {
-            assert!(has_hole_at(&out[l].base, 25.0, 25.0), "layer {l}: the middle hole was not carried down");
-            assert!(!has_hole_at(&out[l].base, 11.3, 24.5), "layer {l}: the hole by the wall was carried down");
-            assert!(!has_hole_at(&out[l].base, 37.5, 37.5), "layer {l}: the hole around the part was carried down");
+        for (l, layer) in out.iter().enumerate().take(4).skip(1) {
+            assert!(has_hole_at(&layer.base, 25.0, 25.0), "layer {l}: the middle hole was not carried down");
+            assert!(!has_hole_at(&layer.base, 11.3, 24.5), "layer {l}: the hole by the wall was carried down");
+            assert!(!has_hole_at(&layer.base, 37.5, 37.5), "layer {l}: the hole around the part was carried down");
         }
         assert!(!has_hole_at(&out[0].base, 25.0, 25.0), "the first layer's pad was cut");
     }
