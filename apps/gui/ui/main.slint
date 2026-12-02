@@ -369,6 +369,8 @@ export component MainWindow inherits Window {
     in-out property <bool> phone-plate-sheet;
     // How far the settings panel's page is scrolled (the screenshot run sets it).
     in-out property <length> phone-page-y;
+    // Settings is open (the screenshot run checks what closes it).
+    out property <bool> settings-shown;
     // How far the phone's page scrolls (0 when it fits): the screenshot run
     // shows its end.
     in-out property <length> phone-page-span;
@@ -693,12 +695,19 @@ export component MainWindow inherits Window {
 
     /// Opens Settings (the top bar's gear; also the screenshot run).
     public function show-settings() {
+        root.settings-shown = true;
         settings-popup.show();
+    }
+
+    /// Closes Settings.
+    public function close-settings() {
+        root.settings-shown = false;
+        settings-popup.close();
     }
 
     /// Closes the popups (for the screenshot run).
     public function close-popups() {
-        settings-popup.close();
+        root.close-settings();
         browse-popup.close();
         printer-popup.close();
         pair-popup.close();
@@ -889,35 +898,39 @@ export component MainWindow inherits Window {
     }
 
     // The printer: saved and found printers, adding one, sending.
-    // Settings: a dialog over the dimmed window; the backdrop, the close
-    // button and Escape close it.
+    // Settings: a dialog over the dimmed window; the backdrop (one click),
+    // the close button and Escape (wherever the focus is in it) close it.
+    // The FocusScope holds the whole dialog, so a key a switch does not take
+    // comes up to it; it never takes a click (the backdrop's is the
+    // TouchArea's).
     settings-popup := PopupWindow {
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
         close-policy: PopupClosePolicy.no-auto-close;
-        Rectangle {
-            background: #00000099;
-            TouchArea {
-                clicked => { settings-popup.close(); }
-            }
-            FocusScope {
-                init => { self.focus(); }
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        settings-popup.close();
-                        return accept;
-                    }
-                    reject
+        FocusScope {
+            focus-on-click: false;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close-settings();
+                    return accept;
                 }
+                reject
             }
-            SettingsPanel {
-                width: min(520px, root.width - 32px);
-                height: min(self.preferred-height, root.height - 64px);
-                x: (parent.width - self.width) / 2;
-                y: max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
-                close => { settings-popup.close(); }
+            Rectangle {
+                background: #00000099;
+                TouchArea {
+                    clicked => { root.close-settings(); }
+                }
+                SettingsPanel {
+                    width: min(520px, root.width - 32px);
+                    height: min(self.preferred-height, root.height - 64px);
+                    x: (parent.width - self.width) / 2;
+                    y: max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
+                    close => { root.close-settings(); }
+                }
             }
         }
     }
@@ -1349,7 +1362,7 @@ export component MainWindow inherits Window {
                         }
                         SettingsButton {
                             y: (parent.height - self.height) / 2;
-                            clicked => { settings-popup.show(); }
+                            clicked => { root.show-settings(); }
                         }
                     }
                 }

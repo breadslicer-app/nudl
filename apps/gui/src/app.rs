@@ -3854,17 +3854,62 @@ impl App {
 
     /// `--only link`: once the link's model is on the plate (or what it
     /// told is shown), `link.png` with the notices, then quits.
-    /// `--only settings`: the desktop's Settings dialog (`settings.png`) or
-    /// the phone's Profiles tab scrolled to its settings, a page from the
-    /// end (`phone-settings.png`) and the end (`phone-settings-end.png`);
+    /// `--only settings`: the desktop's Settings dialog (`settings.png`),
+    /// then what closes it, as a hand would: a click on a switch (the focus
+    /// in the dialog) and Escape (`settings-escape.png`), then one click
+    /// outside (`settings-outside.png`), each logged (`settings shot:`). The
+    /// phone: its Profiles tab scrolled to its settings, a page from the end
+    /// (`phone-settings.png`) and the end (`phone-settings-end.png`).
     /// `--lang es` for Spanish.
     fn settings_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
         let phone = self.ui.get_phone();
         let span = self.ui.get_phone_page_span();
+        let win = self.ui.window();
+        let size = win.size().to_logical(win.scale_factor());
+        let click = |x: f32, y: f32| {
+            let position = slint::LogicalPosition::new(x, y);
+            win.dispatch_event(WindowEvent::PointerMoved { position });
+            win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        };
+        let open = |app: &Rc<Self>| if app.ui.get_settings_shown() { "STILL OPEN" } else { "closed" };
         match (phone, step) {
             (false, 0) => self.ui.invoke_show_settings(),
-            (false, _) => {
+            (false, 1) => {
                 save("settings.png");
+                // "Check when nudl opens": the dialog's second section row
+                // (a 520 px card a third down the window).
+                let updater = self.ui.global::<crate::ui::Updater>();
+                let before = updater.get_auto();
+                let top = ((size.height - 567.0) / 3.0).max(48.0);
+                click(size.width / 2.0 - 233.0, top + 173.0);
+                let after = updater.get_auto();
+                eprintln!(
+                    "[nudl-gui] settings shot: a click on \"Check when nudl opens\" turned it {} ({})",
+                    if after { "on" } else { "off" },
+                    if after == before { "THE CLICK MISSED" } else { "the switch has the focus" }
+                );
+                // Put back.
+                updater.set_auto(before);
+                updater.invoke_auto_toggled(before);
+            }
+            (false, 2) => {
+                let esc: SharedString = Key::Escape.into();
+                win.dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+                win.dispatch_event(WindowEvent::KeyReleased { text: esc });
+                eprintln!("[nudl-gui] settings shot: Escape with a switch focused: the dialog {}", open(self));
+            }
+            (false, 3) => {
+                save("settings-escape.png");
+                self.ui.invoke_show_settings();
+            }
+            (false, 4) => {
+                click(24.0, size.height / 2.0);
+                eprintln!("[nudl-gui] settings shot: one click outside: the dialog {}", open(self));
+            }
+            (false, _) => {
+                save("settings-outside.png");
                 let _ = slint::quit_event_loop();
                 return;
             }
