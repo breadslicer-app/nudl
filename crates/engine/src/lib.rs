@@ -678,6 +678,7 @@ fn slice_body(group: &ObjectGroup<'_>, cancel: Cancel<'_>) -> Result<Body, Slice
                 print_z: specs[i].top,
                 height: specs[i].height(),
                 paths,
+                height_marks: Vec::new(),
                 internal_regions: regions::internal(&outlines, i, cfg.outer_wall_line_width),
                 overhang_regions: regions::overhangs(&outlines, i, cfg.outer_wall_line_width),
                 speed_caps,
@@ -804,10 +805,12 @@ fn merge_by_z(groups: Vec<Vec<LayerToolpaths>>) -> Vec<LayerToolpaths> {
         }
         let print_z = 0.5 * (order[i].0 + order[j - 1].0);
         let mut parts: Vec<LayerToolpaths> = order[i..j].iter().filter_map(|&(_, g, k)| groups[g][k].take()).collect();
+        // Bambu's layer height marker: the step from the layer below.
+        let below = out.last().map_or(0.0, |l: &LayerToolpaths| l.print_z);
         let mut merged = LayerToolpaths {
             index: out.len(),
             print_z,
-            height: parts.first().map_or(0.0, |l| l.height),
+            height: print_z - below,
             ..LayerToolpaths::default()
         };
         while !parts.is_empty() {
@@ -826,6 +829,9 @@ fn merge_by_z(groups: Vec<Vec<LayerToolpaths>>) -> Vec<LayerToolpaths> {
                 at = p.last_point();
             }
             let n = merged.paths.len();
+            if !l.paths.is_empty() {
+                merged.height_marks.push((n, l.height));
+            }
             if !l.speed_caps.is_empty() || !merged.speed_caps.is_empty() {
                 merged.speed_caps.resize(n, 0.0);
                 merged.speed_caps.extend(l.speed_caps.iter().copied());
@@ -1030,6 +1036,7 @@ fn merge_tree_layers(layers: &mut Vec<LayerToolpaths>, tree: Vec<support::PrintL
                 index,
                 print_z: t.print_z,
                 height: t.height,
+                height_marks: Vec::new(),
                 paths,
                 internal_regions: Paths::new(),
                 overhang_regions: Paths::new(),

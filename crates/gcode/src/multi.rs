@@ -277,6 +277,10 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
         } else {
             order(&filaments, &next_layer[li], last, flush, slots)
         };
+        // Objects at their own layer heights: the step from the layer
+        // below, each part's own height marked (`LayerToolpaths::height_marks`).
+        let marked = here.iter().any(|(_, l)| !l.height_marks.is_empty());
+        let height = if marked { z - layers.last().map_or(0.0, |l: &LayerToolpaths| l.print_z) } else { height };
         let mut merged = LayerToolpaths {
             index: li,
             print_z: z,
@@ -287,6 +291,8 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
         for f in &seq {
             let Some((_, l)) = here.iter().find(|(g, _)| g == f) else { continue };
             layer_runs.push((merged.paths.len(), *f));
+            let n = merged.paths.len();
+            merged.height_marks.extend(l.height_marks.iter().map(|&(k, h)| (k + n, h)));
             // Speed caps are parallel to the paths: pad before appending.
             if !l.speed_caps.is_empty() || !merged.speed_caps.is_empty() {
                 merged.speed_caps.resize(merged.paths.len(), 0.0);

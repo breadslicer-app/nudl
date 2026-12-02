@@ -256,6 +256,10 @@ pub(crate) fn toolpaths(text: &str) -> SlicedPrint {
     let mut width = 0.42_f64;
     let mut flushing = false;
     let mut current: Option<ExtrusionPath> = None;
+    // The height paths print at: the layer's (its first `LAYER_HEIGHT`, the
+    // step from the layer below) until another marker says otherwise
+    // (objects at their own layer heights in one layer, as Bambu writes).
+    let mut path_height: Option<f64> = None;
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     let flush = |layers: &mut Vec<LayerToolpaths>, current: &mut Option<ExtrusionPath>| {
         if let Some(p) = current.take()
@@ -276,13 +280,19 @@ pub(crate) fn toolpaths(text: &str) -> SlicedPrint {
                     index,
                     ..LayerToolpaths::default()
                 });
+                path_height = None;
             } else if let Some(v) = c.strip_prefix("Z_HEIGHT:") {
                 if let (Some(l), Ok(v)) = (layers.last_mut(), v.trim().parse::<f64>()) {
                     l.print_z = v;
                 }
             } else if let Some(v) = c.strip_prefix("LAYER_HEIGHT:") {
                 if let (Some(l), Ok(v)) = (layers.last_mut(), v.trim().parse::<f64>()) {
-                    l.height = v;
+                    if path_height.is_none() {
+                        l.height = v;
+                    } else {
+                        flush(&mut layers, &mut current);
+                    }
+                    path_height = Some(v);
                 }
             } else if let Some(v) = c.strip_prefix("FEATURE:") {
                 flush(&mut layers, &mut current);
@@ -339,8 +349,8 @@ pub(crate) fn toolpaths(text: &str) -> SlicedPrint {
                         let centre = (word(code, b'I').unwrap_or(0.0), word(code, b'J').unwrap_or(0.0));
                         arc_points((x, y), (nx, ny), centre, cmd == "G3", &mut pts);
                     }
-                    let height = layers.last().map_or(0.2, |l| l.height);
-                    let same = current.as_ref().is_some_and(|p| (p.width - width).abs() < 1e-9 && p.role == r);
+                    let height = path_height.or_else(|| layers.last().map(|l| l.height)).unwrap_or(0.2);
+                    let same = current.as_ref().is_some_and(|p| (p.width - width).abs() < 1e-9 && p.role == r && (p.height - height).abs() < 1e-9);
                     if !same {
                         flush(&mut layers, &mut current);
                         current = Some(ExtrusionPath {

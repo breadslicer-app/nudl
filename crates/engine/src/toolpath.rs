@@ -122,8 +122,15 @@ pub struct LayerToolpaths {
     /// Height of the top of this layer above the bed, mm (the Z the nozzle
     /// prints at).
     pub print_z: f64,
-    /// Thickness of this layer, mm.
+    /// Thickness of this layer, mm: on a plate whose objects have their own
+    /// layer heights, how far it is above the layer before (what Bambu's
+    /// `; LAYER_HEIGHT:` at the layer change says).
     pub height: f64,
+    /// On such a plate, where each object's part of the layer starts and
+    /// how thick it prints: `(first path index, height)`, in path order
+    /// (Bambu writes `; LAYER_HEIGHT:` again where the height changes).
+    /// Empty on a plate sliced as one.
+    pub height_marks: Vec<(usize, f64)>,
     /// Extrusions in print order. Consecutive paths of one island stay
     /// together so travel is short.
     pub paths: Vec<ExtrusionPath>,
