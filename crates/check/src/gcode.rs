@@ -1538,6 +1538,25 @@ G1 X{} Y{} F30000
         assert!(floating(&analyze(&layered(&layers), None)));
     }
 
+    /// The organic tree's dense layers under a roof spanning a band between
+    /// branches with nothing under it (Z 19.2 on the #60 `inter` plates):
+    /// one island with the branches, so only its middle is over nothing.
+    #[test]
+    fn a_band_between_branches_is_caught() {
+        let floating = |a: &Analysis| codes(a).contains(&"support-floating");
+        let line = |y: f64| vec![(10.0, y), (60.0, y)];
+        let z = |k: u32| (f64::from(k + 1) * 0.2 * 1000.0).round() / 1000.0;
+        let body = |branches: &[f64]| {
+            let mut layers: Vec<(f64, Vec<Part<'_>>)> =
+                (0..10).map(|k| (z(k), branches.iter().map(|&y| (0.2, "Support", line(y))).collect())).collect();
+            // The dense layer: lines 0.5 mm apart from one side to the other.
+            layers.push((z(10), (0..=20).map(|i| (0.2, "Support", line(10.0 + 0.5 * f64::from(i)))).collect()));
+            layers
+        };
+        assert!(floating(&analyze(&layered(&body(&[10.0, 20.0])), None)));
+        assert!(!floating(&analyze(&layered(&body(&[10.0, 12.0, 14.0, 16.0, 18.0, 20.0])), None)));
+    }
+
     #[test]
     fn a_missing_support_layer_is_caught() {
         let floating = |a: &Analysis| codes(a).contains(&"support-floating");
