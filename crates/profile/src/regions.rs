@@ -279,7 +279,20 @@ pub fn object_overrides(settings: &[(String, String)]) -> Vec<(String, String)> 
 #[must_use]
 pub fn effective_overrides(plate: &RawConfig, bed: crate::BedType, settings: &[(String, String)]) -> Vec<(String, String)> {
     let base = std::cell::OnceCell::new();
-    object_overrides(settings)
+    let overrides = object_overrides(settings);
+    // Whether the object's support prints, with all its settings at once:
+    // an object that turns its own supports on keeps its own support type
+    // even while the plate's are off.
+    let object_on = std::cell::OnceCell::new();
+    let object_on = || {
+        *object_on.get_or_init(|| {
+            let mut all = plate.clone();
+            all.apply_object_settings(&overrides);
+            crate::PrintConfig::from_raw(&all, bed).map_or(true, |c| supports_on(&c))
+        })
+    };
+    overrides
+        .clone()
         .into_iter()
         .filter(|(k, v)| {
             let mut one = RawConfig::default();
@@ -294,8 +307,9 @@ pub fn effective_overrides(plate: &RawConfig, bed: crate::BedType, settings: &[(
             with.apply_object_settings(&[(k.clone(), v.clone())]);
             let Ok(mut changed) = crate::PrintConfig::from_raw(&with, bed) else { return true };
             let Some(base) = base.get_or_init(|| crate::PrintConfig::from_raw(plate, bed).ok()) else { return true };
-            // Support options do nothing while supports are off.
-            if !supports_on(&changed) && !supports_on(base) {
+            // Support options do nothing while the object's supports are off
+            // (unless this one turns them on or off).
+            if supports_on(&changed) == supports_on(base) && !object_on() {
                 changed.support = base.support.clone();
             }
             changed != *base
@@ -437,6 +451,29 @@ mod tests {
         // With supports on, the angle counts.
         plate.set_text("enable_support", "1");
         assert_eq!(effective_overrides(&plate, bed, &s(&[("support_threshold_angle", "40")])).len(), 1);
+    }
+
+    /// The support options are judged with the object's settings as a
+    /// whole: an object that turns its own supports on keeps its own type
+    /// while the plate's are off (the `inter-normal` plate printed trees);
+    /// a type alone, with supports off everywhere, changes nothing.
+    #[test]
+    fn an_objects_own_support_type_counts_with_its_own_supports() {
+        let s = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+        let bed = crate::BedType::TexturedPei;
+        let mut plate = crate::bundled::a1_standard_pla().unwrap().merged();
+        plate.set_text("enable_support", "0");
+        plate.set_text("support_type", "tree(auto)");
+        let own = s(&[("enable_support", "1"), ("support_type", "normal(auto)")]);
+        assert_eq!(effective_overrides(&plate, bed, &own), own);
+        assert!(effective_overrides(&plate, bed, &s(&[("support_type", "normal(auto)")])).is_empty());
+        // Turned off by the object: its type changes nothing either.
+        plate.set_text("enable_support", "1");
+        assert_eq!(
+            effective_overrides(&plate, bed, &s(&[("enable_support", "0"), ("support_type", "normal(auto)")])),
+            s(&[("enable_support", "0")])
+        );
+        assert_eq!(effective_overrides(&plate, bed, &s(&[("support_type", "normal(auto)")])).len(), 1);
     }
 
     #[test]
