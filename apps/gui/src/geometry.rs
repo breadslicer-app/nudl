@@ -231,6 +231,47 @@ pub(crate) fn toolpath_mesh(
     (vertices, indices, starts)
 }
 
+/// What one segment of [`toolpath_mesh`] takes: 8 vertices and 18
+/// indices, bytes.
+const SEGMENT_BYTES: u64 = 8 * size_of::<Vertex>() as u64 + 18 * 4;
+
+/// What [`toolpath_mesh`] of `print` (with the tower `tower`) takes, its
+/// vertices and indices in bytes, counted without building it: the same
+/// segments, the same ones skipped. Whether a preview fits on the GPU.
+#[must_use]
+pub(crate) fn toolpath_mesh_bytes(print: &SlicedPrint, tower: Option<(f64, f64, f64, f64, usize)>) -> u64 {
+    let segments = |pts: &[nudl_geom::Point], closed: bool| -> u64 {
+        let n = pts.len();
+        if n < 2 {
+            return 0;
+        }
+        let segs = if closed { n } else { n - 1 };
+        (0..segs)
+            .filter(|&i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                let (dx, dy) = (nudl_geom_mm(b.x) - nudl_geom_mm(a.x), nudl_geom_mm(b.y) - nudl_geom_mm(a.y));
+                (dx * dx + dy * dy).sqrt() >= 1e-4
+            })
+            .count() as u64
+    };
+    let count: u64 = print
+        .layers
+        .par_iter()
+        .enumerate()
+        .map(|(li, layer)| {
+            let mut n: u64 = layer.paths.iter().map(|p| segments(&p.points, p.closed)).sum();
+            if let Some((x0, y0, x1, y1, last)) = tower
+                && li <= last
+            {
+                let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+                n += segments(&[p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)], true);
+            }
+            n
+        })
+        .sum();
+    count * SEGMENT_BYTES
+}
+
 /// The prime tower in the preview.
 const TOWER_COLOR: [u8; 4] = [140, 150, 160, 255];
 
@@ -261,4 +302,37 @@ pub(crate) fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> IndexedMesh {
     .map(|&f| sc_mesh_core::IndexedTriangle::from_raw_indices(f))
     .collect();
     IndexedMesh::new(None, vertices, faces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview's size counted without building it is what it takes,
+    /// with the tower and a segment too short to draw.
+    #[test]
+    fn the_preview_size_is_counted_exactly() {
+        let g = "; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; LAYER_HEIGHT: 0.2
+; FEATURE: Outer wall
+; LINE_WIDTH: 0.42
+G1 X0 Y0
+G1 X10 Y0 E0.5
+G1 X10 Y0.00001 E0.001
+G1 X10 Y10 E0.5
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+; LAYER_HEIGHT: 0.2
+G1 X20 Y10 E0.5
+G1 X20 Y20 E0.5
+";
+        let print = crate::sliced::toolpaths(g);
+        for tower in [None, Some((30.0, 30.0, 40.0, 40.0, 0))] {
+            let (v, i, _) = toolpath_mesh(&print, None, tower);
+            let built = (size_of_val(v.as_slice()) + size_of_val(i.as_slice())) as u64;
+            assert!(built > 0);
+            assert_eq!(toolpath_mesh_bytes(&print, tower), built, "tower {tower:?}");
+        }
+    }
 }
