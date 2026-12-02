@@ -21,8 +21,7 @@
 //! ([`generate_tree_layers`]), merged with the object's layers by `print_z`.
 //!
 //! What is simpler than Bambu here, and may make the result differ a little:
-//! moves are not limited by wall restrictions, a branch that cannot rest gracefully on the part is
-//! dropped where Bambu places it anyway, and branches are drawn as tube
+//! moves are not limited by wall restrictions, and branches are drawn as tube
 //! slices per layer instead of slicing a branch mesh.
 //!
 //! Painted supports (a 3MF's `paint_supports`, `nudl-paint`) are sliced to

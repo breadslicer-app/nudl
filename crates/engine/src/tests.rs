@@ -332,7 +332,8 @@ fn roofs_over_a_holed_top_stand_on_branches() {
     let cfg = config_with(&[("enable_support", "1")]);
     for (name, model) in [("deephole", deephole), ("holebridge", holebridge), ("ringslab", ringslab)] {
         let print = slice(&boxes(&model), &cfg).unwrap();
-        let floating: Vec<(usize, f64)> = floating_support(&print).into_iter().filter(|&(_, mm)| mm > 2.0).collect();
+        // `nudl check`'s limit: more than 5 mm of support over nothing on a layer.
+        let floating: Vec<(usize, f64)> = floating_support(&print).into_iter().filter(|&(_, mm)| mm > 5.0).collect();
         assert!(floating.is_empty(), "{name}: support over nothing (layer, mm): {floating:?}");
     }
 }

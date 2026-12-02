@@ -79,19 +79,77 @@ pub(crate) struct VolumeSettings {
     pub(crate) resolution: f64,
     /// The radius branches always grow to (the branch radius).
     pub(crate) increase_until: f64,
+    /// `getRadius(dtt)` of the tip layers (`dtt` 0 to `tip_layers`), for
+    /// the radii `ceilRadius` skips (`m_ignorable_radii`).
+    pub(crate) tip_radii: Vec<f64>,
+}
+
+const EXPONENTIAL_FACTOR: f64 = 1.5;
+/// `SUPPORT_TREE_EXPONENTIAL_THRESHOLD` (1.5 mm) and
+/// `SUPPORT_TREE_COLLISION_RESOLUTION` (0.5 mm), TreeModelVolumes.hpp:32-34.
+const EXPONENTIAL_THRESHOLD: i64 = 1_500_000;
+const COLLISION_RESOLUTION: i64 = 500_000;
+
+/// `TreeModelVolumes::ceilRadius` (TreeModelVolumes.cpp:853-880) without
+/// the ignorable radii: the smallest radius step at least `radius`.
+fn ceil_radius_raw(r0: i64, radius: i64, ignore: &[i64]) -> i64 {
+    if radius == 0 {
+        return 0;
+    }
+    let mut out = r0;
+    if radius > r0 {
+        let initial = EXPONENTIAL_THRESHOLD - r0;
+        if initial > COLLISION_RESOLUTION {
+            let num_steps = (initial + EXPONENTIAL_THRESHOLD - 1) / EXPONENTIAL_THRESHOLD;
+            let stepsize = initial / num_steps;
+            out += stepsize;
+            for _ in 0..num_steps {
+                if out >= radius && !ignore.contains(&out) {
+                    return out;
+                }
+                out += stepsize;
+            }
+        } else {
+            out += COLLISION_RESOLUTION;
+        }
+        while out < radius || ignore.contains(&out) {
+            out = (out as f64 * EXPONENTIAL_FACTOR) as i64;
+        }
+    }
+    out
+}
+
+/// The radius steps `ceilRadius` can return, up to 60 mm: 0, the tip
+/// radius, then Bambu's ladder (0.4, 1.5, 2.6, 3.9, 5.85 mm, ... for a 0.4
+/// mm tip), less the `m_ignorable_radii` of `precalculate`
+/// (TreeModelVolumes.cpp:188-203): tip steps no tip radius rounds to.
+fn ceil_ladder(s: &VolumeSettings) -> Vec<f64> {
+    let r0 = s.min_radius as i64;
+    let delta = (s.xy - s.xy_min) as i64;
+    let mut possible: Vec<i64> = s.tip_radii.iter().flat_map(|&r| [ceil_radius_raw(r0, r as i64, &[]), ceil_radius_raw(r0, r as i64 + delta, &[])]).collect();
+    possible.sort_unstable();
+    possible.dedup();
+    let mut ignore = Vec::new();
+    let mut r = r0;
+    while r > 0 && r as f64 <= s.increase_until {
+        if !possible.contains(&r) {
+            ignore.push(r);
+        }
+        r = ceil_radius_raw(r0, r + 1, &[]);
+    }
+    let mut radii = vec![0.0];
+    let mut r = ceil_radius_raw(r0, 1, &ignore);
+    while (r as f64) < 60_000_000.0 {
+        radii.push(r as f64);
+        r = ceil_radius_raw(r0, r + 1, &ignore);
+    }
+    radii
 }
 
 impl Volumes {
     pub(crate) fn new(outlines: Vec<Paths>, bed: &[(f64, f64)], s: &VolumeSettings) -> Self {
         let n = outlines.len();
-        // Bambu's `ceilRadius`: the tip radius, then 1.5 mm, then ×1.5.
-        let mut radii = vec![0.0, s.min_radius];
-        let threshold = scaled(1.5) as f64;
-        let mut r = if threshold > s.min_radius { threshold } else { s.min_radius * 1.5 };
-        while r < scaled(60.0) as f64 {
-            radii.push(r);
-            r *= 1.5;
-        }
+        let radii = ceil_ladder(s);
         let bed_path: Paths = if bed.len() >= 3 {
             vec![bed.iter().map(|&(x, y)| nudl_geom::point_mm(x, y)).collect()]
         } else {
@@ -112,8 +170,9 @@ impl Volumes {
             xy_delta: s.xy - s.xy_min,
             z_top: s.z_top,
             z_bottom: s.z_bottom,
-            max_move: s.max_move,
-            max_move_slow: s.max_move_slow,
+            // "to avoid rounding errors" (TreeModelVolumes.cpp:63).
+            max_move: (s.max_move - 2.0).max(0.0),
+            max_move_slow: (s.max_move_slow - 2.0).max(0.0),
             resolution: s.resolution,
             collision: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
             blocked: (0..n).map(|_| OnceLock::new()).collect(),
@@ -205,6 +264,12 @@ impl Volumes {
         self.radii.iter().position(|&x| x >= r).unwrap_or(self.radii.len() - 1)
     }
 
+    /// `getRadiusNextCeil` (TreeModelVolumes.hpp:162-167): the largest
+    /// radius that still rounds up to the same step as `r`.
+    pub(crate) fn radius_next_ceil(&self, r: f64, min_xy: bool) -> f64 {
+        if min_xy { self.ceil_radius(r, true) } else { self.ceil_radius(r, false) - self.xy_delta }
+    }
+
     /// The radius a branch of radius `r` is checked with.
     pub(crate) fn ceil_radius(&self, r: f64, min_xy: bool) -> f64 {
         self.radii[self.key(r, min_xy)]
@@ -269,6 +334,11 @@ impl Volumes {
     }
 
     pub(crate) fn placeable(&self, r: f64, layer: usize) -> &Paths {
+        // Radius 0 is the raw placeable area (TreeModelVolumes.cpp:554-579);
+        // only larger radii are shrunk (calculatePlaceables, :760-766).
+        if r <= 0.0 {
+            return self.placeable0(layer);
+        }
         let k = self.key(r, true);
         self.placeable[k][layer].get_or_init(|| {
             let p = self.placeable0(layer);

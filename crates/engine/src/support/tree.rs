@@ -69,12 +69,6 @@ impl Settings {
         let xy_min = xy.min(xy_overhang);
         let bp_r = sc(7.5) / 2.0;
         let bp_inc = (0.7f64.tan() * layer_h).min(0.5 * line_w);
-        let support_bottom_height = if s.interface_top_layers > 0 && s.interface_bottom_layers != 0 {
-            let n = if s.interface_bottom_layers > 0 { s.interface_bottom_layers as f64 } else { f64::from(s.interface_top_layers) };
-            n * layer_h
-        } else {
-            0.0
-        };
         // Interface flow: the support line width at the layer height.
         let iface_spacing = line_w - layer_h * (1.0 - std::f64::consts::FRAC_PI_4);
         let iface_density = (iface_spacing / (sc(s.interface_spacing) + iface_spacing)).min(1.0);
@@ -94,9 +88,14 @@ impl Settings {
             bp_inc,
             layer_start_bp: ((bp_r - branch_r) / bp_inc) as i64,
             z_top: (sc(s.top_z_distance) / layer_h).round() as usize,
-            z_bottom: (sc(s.bottom_z_distance) / layer_h).round() as usize,
+            // `SlicingParameters::gap_object_support`: the top distance when
+            // the bottom one is not above 0 (Slicing.cpp:115-118).
+            z_bottom: (sc(if s.bottom_z_distance > 0.0 { s.bottom_z_distance } else { s.top_z_distance }) / layer_h).round() as usize,
             roof_layers: s.interface_top_layers as usize,
-            floor_layers: ((support_bottom_height + layer_h / 2.0) / layer_h) as usize,
+            // `TreeSupportSettings::support_floor_layers`: the raw
+            // `support_interface_bottom_layers` (TreeSupportCommon.hpp:75);
+            // bottom contacts only when it is > 0 (TreeSupport3D.cpp:4524).
+            floor_layers: usize::try_from(s.interface_bottom_layers).unwrap_or(0),
             min_dtt_to_model: (sc(1.0) / layer_h).ceil() as usize,
             max_to_model_inc: sc(1.0) / 2.0,
             rests_on_model: !s.on_build_plate_only,
@@ -111,20 +110,21 @@ impl Settings {
         }
     }
 
-    /// `getRadius`.
+    /// `getRadius` (TreeSupportCommon.hpp:541-548): the tip part in integer
+    /// (coord_t x size_t) arithmetic, the whole truncated to coord_t.
     fn radius_at(&self, dtt: usize, efi: f64) -> f64 {
         let base = if dtt <= self.tip_layers {
-            self.min_r + (self.branch_r - self.min_r) * dtt as f64 / self.tip_layers as f64
+            (self.min_r as i64 + (self.branch_r - self.min_r) as i64 * dtt as i64 / self.tip_layers as i64) as f64
         } else {
             self.branch_r + (dtt - self.tip_layers) as f64 * self.r_inc
         };
-        (base + efi * (self.bp_inc - self.r_inc).max(0.0)).floor()
+        (base + efi * (self.bp_inc - self.r_inc).max(0.0)).trunc()
     }
 
     /// `recommendedMinRadius`: wider feet near the bed.
     fn recommended_min_radius(&self, layer: usize) -> f64 {
         let widened = self.layer_start_bp as f64 - layer as f64;
-        if widened > 0.0 { self.branch_r + widened * self.bp_inc } else { 0.0 }
+        if widened > 0.0 { (self.branch_r + widened * self.bp_inc).trunc() } else { 0.0 }
     }
 
     fn effective_dtt(&self, st: &State) -> usize {
@@ -403,8 +403,9 @@ impl Tips<'_> {
     }
 
     fn add_tip(&mut self, p: Point, layer: usize, status: Status, roof: bool, dont_move_until: usize) {
-        let cell = ((self.s.min_r + 1.0) / 10.0).max(1.0);
-        let key = ((p.x as f64 / cell) as i64, (p.y as f64 / cell) as i64);
+        // `p / ((min_radius + 1) / 10)` in coord_t (TreeSupport3D.cpp:845).
+        let cell = ((self.s.min_r as i64 + 1) / 10).max(1);
+        let key = (p.x / cell, p.y / cell);
         if !self.seen[layer].insert(key) {
             return;
         }
@@ -553,33 +554,60 @@ fn increase_single(
         }
     }
     let check = |cur: &State, to_bp: &Paths, to_model: &Paths| if cur.to_bp { area(to_bp) } else { area(to_model) };
+    // increase_single_area (TreeSupport3D.cpp:1520-1587): the radius
+    // catch-up and the wider feet near the bed.
     if set.increase_radius && check(&cur, &to_bp, &to_model) > tiny_area() {
-        // Wider feet near the bed.
-        let foot_inc = (s.bp_inc - s.r_inc).max(0.0);
-        if foot_inc > 0.0 && cur.to_bp {
-            let planned = ((s.recommended_min_radius(below) - s.radius(&cur)) / foot_inc).min(1.0);
-            if planned > 0.0 && s.radius(&cur) >= s.branch_r && s.radius(&cur) >= s.inc_until_r {
-                let next = s.radius_at(cur.eff, cur.efi + planned);
-                if v.ceil_radius(next, set.use_min) <= v.ceil_radius(radius, set.use_min)
-                    || area(&nudl_geom::difference(&increased, v.avoidance(next, below, set.speed, false, set.use_min))) > tiny_area()
-                {
-                    let before = v.ceil_radius(radius, set.use_min);
-                    cur.efi += planned;
-                    radius = s.collision_radius(&cur);
-                    if v.ceil_radius(radius, set.use_min) != before {
-                        to_bp = nudl_geom::difference(&increased, v.avoidance(radius, below, set.speed, false, set.use_min));
-                        if s.rests_on_model {
-                            to_model = nudl_geom::difference(
-                                &increased,
-                                if cur.gracious {
-                                    v.avoidance(radius, below, set.speed, true, set.use_min)
-                                } else {
-                                    v.collision(radius, below, set.use_min)
-                                },
-                            );
-                        }
-                    }
-                }
+        let valid_with = |cur: &State, radius: f64, next: f64| -> bool {
+            if v.ceil_radius(next, set.use_min) <= v.ceil_radius(radius, set.use_min) {
+                return true;
+            }
+            let data = if cur.to_bp {
+                nudl_geom::difference(&increased, v.avoidance(next, below, set.speed, false, set.use_min))
+            } else if s.rests_on_model {
+                nudl_geom::difference(
+                    &increased,
+                    if cur.gracious { v.avoidance(next, below, set.speed, true, set.use_min) } else { v.collision(next, below, set.use_min) },
+                )
+            } else {
+                Paths::new()
+            };
+            area(&data) > tiny_area()
+        };
+        let ceil_before = v.ceil_radius(radius, set.use_min);
+        if s.collision_radius(&cur) < s.inc_until_r && s.collision_radius(&cur) < s.radius(&cur) {
+            let target = s.radius(&cur).min(s.inc_until_r);
+            let mut current_ceil = v.radius_next_ceil(radius, set.use_min);
+            while current_ceil < target && valid_with(&cur, radius, v.radius_next_ceil(current_ceil + 1.0, set.use_min)) {
+                current_ceil = v.radius_next_ceil(current_ceil + 1.0, set.use_min);
+            }
+            let mut eff = cur.eff;
+            while eff + 1 < cur.dtt && s.radius_at(eff + 1, cur.efi) <= current_ceil && s.radius_at(eff + 1, cur.efi) <= s.radius(&cur) {
+                eff += 1;
+            }
+            cur.eff = eff;
+        }
+        radius = s.collision_radius(&cur);
+        let foot = (s.bp_inc - s.r_inc).max(0.0).trunc();
+        let planned = ((s.recommended_min_radius(below) - s.radius(&cur)) / foot).min(1.0);
+        if planned > 0.0
+            && cur.to_bp
+            && s.radius(&cur) >= s.branch_r
+            && s.radius(&cur) >= s.inc_until_r
+            && valid_with(&cur, radius, s.radius_at(cur.eff, cur.efi + planned))
+        {
+            cur.efi += planned;
+            radius = s.collision_radius(&cur);
+        }
+        if ceil_before != v.ceil_radius(radius, set.use_min) {
+            if cur.to_bp {
+                to_bp = nudl_geom::difference(&increased, v.avoidance(radius, below, set.speed, false, set.use_min));
+            }
+            // Every layer merges (`mergelayer`), so the model side is redone too.
+            if s.rests_on_model {
+                to_model = nudl_geom::difference(
+                    &increased,
+                    if cur.gracious { v.avoidance(radius, below, set.speed, true, set.use_min) } else { v.collision(radius, below, set.use_min) },
+                );
             }
         }
     }
@@ -717,7 +745,8 @@ fn merge_states(s: &Settings, a: &State, b: &State, next: Point) -> State {
     let foot = s.bp_inc - s.r_inc;
     if s.bp_inc > 0.0 && foot > 0.0 {
         let r = s.collision_radius(a).max(s.collision_radius(b)) - s.collision_radius(&out);
-        out.efi = (r.abs() / foot).floor();
+        // A double, "often a non integer value" (TreeSupport3D.cpp:1935-1941).
+        out.efi = r.abs() / foot;
     }
     out
 }
@@ -888,6 +917,7 @@ pub(crate) fn generate(
             max_move_slow: s.max_move_slow,
             resolution: s.resolution,
             increase_until: s.inc_until_r,
+            tip_radii: (0..=s.tip_layers).map(|dtt| s.radius_at(dtt, 0.0)).collect(),
         },
     );
     let num_support = num_layers - z_delta;
@@ -1035,7 +1065,7 @@ fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
                     } else if e.st.gracious {
                         land_gracious(s, v, elements, layer, i);
                     } else {
-                        rest_or_drop(s, v, &mut elements[layer][i], layer);
+                        contact_simple(&mut elements[layer][i]);
                     }
                 }
                 // A tip nothing below reached.
@@ -1066,25 +1096,19 @@ fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
     }
 }
 
-/// A branch that does not reach the bed rests on the part here if the part
-/// is within reach under it (`set_to_model_contact_simple`); one that would
-/// end in mid-air is dropped (Bambu places it anyway), and the deletion
-/// travels up its parents.
-fn rest_or_drop(s: &Settings, v: &Volumes, e: &mut Element, layer: usize) {
-    let p = move_inside_if_outside(&e.area, e.st.next_position);
-    let below = (layer - 1).min(v.layer_count() - 1);
-    if inside(v.collision(s.radius(&e.st), below, true), p) {
-        e.st.result = Some(p);
-    } else {
-        e.st.deleted = true;
-    }
+/// `set_to_model_contact_simple` (TreeSupport3D.cpp:2427-2432): a branch
+/// that does not reach the bed is placed where it is, inside its influence
+/// area; `organic_draw_branches` carries its root down to the part
+/// (`bottom_extra_slices`, [`extend_roots`]).
+fn contact_simple(e: &mut Element) {
+    e.st.result = Some(move_inside_if_outside(&e.area, e.st.next_position));
 }
 
 /// `set_to_model_contact_to_model_gracious`: a branch that can rest on the
 /// part gracefully lands on the highest layer, up its own branch to where
 /// it merged, whose influence area still meets a placeable top: the part's
 /// top under the bottom Z gap. What is below that layer is dropped. Without
-/// one it rests as any other ([`rest_or_drop`]).
+/// one it is placed as any other ([`contact_simple`]).
 fn land_gracious(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layer: usize, idx: usize) {
     let mut last = None;
     let (mut l, mut k) = (layer, idx);
@@ -1102,7 +1126,7 @@ fn land_gracious(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layer
     }
     let Some((top, top_idx)) = last else {
         elements[layer][idx].st.gracious = false;
-        rest_or_drop(s, v, &mut elements[layer][idx], layer);
+        contact_simple(&mut elements[layer][idx]);
         return;
     };
     let (mut l, mut k) = (layer, idx);
@@ -1414,31 +1438,65 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layers: &[La
     }
 }
 
-/// Branches that end on the part without a placeable top under them are
-/// carried down until they land on it (Bambu's `bottom_extra_slices`): at
-/// most `5 r / layer height` layers, while what is left of the branch's
-/// circle (outside the part) stays big enough.
-fn extend_roots(s: &Settings, v: &Volumes, elements: &[Vec<Element>], child: &[Vec<Option<u32>>], out: &mut [SupportLayer]) {
-    let layer_h = scaled(0.2) as f64;
+/// `bottom_extra_slices` of `organic_draw_branches` (TreeSupport3D.cpp:
+/// 4528-4582): the root of a branch that rests on the part without a
+/// placeable top under it (not gracious, above layer 0) is carried down from
+/// its slice (already cut by the part's collision and the bed), each layer
+/// minus the part's radius-0 collision there, at most `5 r / layer height`
+/// layers and while what is left keeps `max(0.2 pi r^2, 0.5 pi R^2)`. With
+/// floor layers, each extra slice but the lowest meets the placeable top one
+/// layer under it as a bottom contact. An empty root slice is not carried.
+fn extend_roots(
+    s: &Settings,
+    v: &Volumes,
+    elements: &[Vec<Element>],
+    child: &[Vec<Option<u32>>],
+    layers: &[Layer],
+    out: &mut [SupportLayer],
+) {
+    let layer_h = scaled(layers.get(1).map_or(0.2, |l| l.height)) as f64;
     for (layer, es) in elements.iter().enumerate().skip(1) {
         for (i, e) in es.iter().enumerate() {
-            // Gracious ones landed on a placeable top (`land_gracious`):
-            // Bambu carries down only the others.
-            if e.st.deleted || e.st.gracious || child[layer][i].is_some() {
+            if e.st.deleted || e.st.gracious || child[layer][i].is_some() || layer >= out.len() {
                 continue;
             }
             let Some(p) = e.st.result else { continue };
             let r = s.radius(&e.st);
+            let collision0 = v.collision(0.0, layer.min(v.layer_count() - 1), true);
+            let slice = nudl_geom::intersection(&nudl_geom::difference(&vec![circle(p, r, 25)], collision0), &v.bed);
+            if slice.is_empty() {
+                continue;
+            }
             let stop = (0.2 * std::f64::consts::PI * r * r).max(0.5 * std::f64::consts::PI * s.branch_r * s.branch_r);
             let max_layers = (5.0 * r / layer_h) as usize;
-            let mut rest = vec![circle(p, r, 25)];
+            let mut extra: Vec<Paths> = Vec::new();
+            let mut rest = slice;
             for k in (layer.saturating_sub(max_layers)..layer).rev() {
                 rest = nudl_geom::difference(&rest, v.collision(0.0, k.min(v.layer_count() - 1), false));
                 if area(&rest) < stop {
                     break;
                 }
+                extra.push(rest.clone());
+            }
+            let n = extra.len();
+            for (j, slice) in extra.into_iter().enumerate() {
+                let k = layer - 1 - j;
+                if s.floor_layers > 0 && j + 2 <= n {
+                    // TreeSupport3D.cpp:4573-4576 (one layer under: Bambu's
+                    // index runs from the layer the branch started on).
+                    let placeable = v.placeable(0.0, (layer - 1 - j).min(v.layer_count() - 1));
+                    let contact = nudl_geom::intersection(&slice, placeable);
+                    if !contact.is_empty() {
+                        let mut f = std::mem::take(&mut out[k].floor);
+                        f.extend(contact);
+                        out[k].floor = nudl_geom::union(&f);
+                    }
+                }
+                let mut covered = out[k].roof.clone();
+                covered.extend(out[k].floor.iter().cloned());
+                let add = if covered.is_empty() { slice } else { nudl_geom::difference(&slice, &covered) };
                 let mut b = std::mem::take(&mut out[k].base);
-                b.extend(rest.iter().cloned());
+                b.extend(add);
                 out[k].base = nudl_geom::union(&b);
             }
         }
@@ -1694,11 +1752,12 @@ fn draw(
                         }
                         None => {
                             circles.push(circle(p, r, circle_points));
-                            if layer > 0 && s.floor_layers > 0 {
-                                // A branch standing on the part: floor
-                                // interface where it touches a top.
-                                let c = vec![circle(p, r, circle_points)];
-                                floors.extend(nudl_geom::intersection(&c, &grown(v.placeable(0.0, layer), r)));
+                            if layer > 0 && s.floor_layers > 0 && e.st.gracious {
+                                // A root resting gracefully on the part: its
+                                // slice where it meets the placeable top is
+                                // a bottom contact (TreeSupport3D.cpp:4522-4527;
+                                // the slice is cut by the collision below).
+                                floors.push(circle(p, r, circle_points));
                             }
                         }
                     }
@@ -1722,9 +1781,9 @@ fn draw(
             let floor = if floors.is_empty() {
                 Paths::new()
             } else {
-                let mut away = roof.clone();
-                away.extend(collision0.iter().cloned());
-                nudl_geom::difference(&nudl_geom::union(&floors), &away)
+                let slices = nudl_geom::intersection(&nudl_geom::difference(&nudl_geom::union(&floors), collision0), &v.bed);
+                let contacts = nudl_geom::intersection(&slices, v.placeable(0.0, layer.min(v.layer_count() - 1)));
+                nudl_geom::difference(&contacts, &roof)
             };
             let mut covered = roof.clone();
             covered.extend(floor.iter().cloned());
@@ -1734,7 +1793,7 @@ fn draw(
         .collect();
     out.truncate(num_layers);
     let t = std::time::Instant::now();
-    extend_roots(s, v, elements, &child, &mut out);
+    extend_roots(s, v, elements, &child, layers, &mut out);
     let t_roots = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
     let t_drop = t.elapsed();
@@ -1766,6 +1825,7 @@ mod tests {
             max_move_slow: scaled(0.09) as f64,
             resolution: scaled(0.0125) as f64,
             increase_until: scaled(1.0) as f64,
+            tip_radii: vec![scaled(0.4) as f64],
         }
     }
 
