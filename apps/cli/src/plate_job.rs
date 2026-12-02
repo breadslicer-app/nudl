@@ -158,7 +158,7 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
         .objects
         .iter()
         .map(|o| ObjectKey {
-            settings: nudl_profile::object_overrides(&o.settings),
+            settings: nudl_profile::effective_overrides(&raw, &o.settings),
             ranges: nudl_model::volumes::range_heights(&o.layer_ranges),
         })
         .collect();

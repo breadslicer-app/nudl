@@ -266,6 +266,49 @@ pub fn object_overrides(settings: &[(String, String)]) -> Vec<(String, String)> 
     out
 }
 
+/// [`object_overrides`] that change something over `plate`: an object
+/// option set to the plate's own value (a `layer_height` of 0.2 on a 0.2
+/// plate, Bambu's "Add" at the current value) slices with the plate, so the
+/// G-code is the same as without it. Numbers compare as numbers ("0.20" is
+/// 0.2).
+#[must_use]
+pub fn effective_overrides(plate: &RawConfig, settings: &[(String, String)]) -> Vec<(String, String)> {
+    object_overrides(settings)
+        .into_iter()
+        .filter(|(k, v)| {
+            let mut one = RawConfig::default();
+            if let Some(base) = plate.get(k) {
+                one.set(k, base.clone());
+            }
+            one.apply_object_settings(&[(k.clone(), v.clone())]);
+            !same_value(one.get(k), plate.get(k))
+        })
+        .collect()
+}
+
+/// Two option values alike: equal, or the same numbers entry by entry.
+fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
+    fn texts(v: &Value) -> Vec<String> {
+        match v {
+            Value::Array(a) => a.iter().map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned)).collect(),
+            Value::String(s) => s.split(',').map(str::to_owned).collect(),
+            other => vec![other.to_string()],
+        }
+    }
+    match (a, b) {
+        (Some(a), Some(b)) if a == b => true,
+        (Some(a), Some(b)) => {
+            let (ta, tb) = (texts(a), texts(b));
+            ta.len() == tb.len()
+                && ta.iter().zip(&tb).all(|(x, y)| {
+                    let (x, y) = (x.trim().trim_end_matches('%'), y.trim().trim_end_matches('%'));
+                    x == y || matches!((x.parse::<f64>(), y.parse::<f64>()), (Ok(p), Ok(q)) if (p - q).abs() < 1e-9)
+                })
+        }
+        _ => false,
+    }
+}
+
 impl RawConfig {
     /// Lays an object's own settings over `self`, as `Print::apply` makes
     /// a `PrintObject`'s configuration: only object options
@@ -321,6 +364,19 @@ mod tests {
         assert!(REGION_KEYS.windows(2).all(|w| w[0] < w[1]));
         assert!(is_region_key("wall_loops"));
         assert!(!is_region_key("enable_support"));
+    }
+
+    #[test]
+    fn overrides_at_the_plates_value_change_nothing() {
+        let s = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+        let mut plate = RawConfig::default();
+        plate.set_text("layer_height", "0.2");
+        plate.set_text("enable_support", "0");
+        plate.set_text("brim_width", "5");
+        let o = effective_overrides(&plate, &s(&[("layer_height", "0.20"), ("enable_support", "0"), ("brim_width", "6"), ("seam_position", "back")]));
+        // Only what differs: a new width, and an option the plate lacks.
+        assert_eq!(o, s(&[("brim_width", "6"), ("seam_position", "back")]));
+        assert!(effective_overrides(&plate, &s(&[("layer_height", "0.2")])).is_empty());
     }
 
     #[test]
