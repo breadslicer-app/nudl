@@ -875,7 +875,7 @@ msgstr "Placas siguientes"
 
 #: apps/gui/ui/strings.slint
 msgid "Pack all into fewest plates"
-msgstr "Acomodar todo en menos placas"
+msgstr "Juntar en menos placas"
 
 #: apps/gui/ui/strings.slint
 msgid "Turn objects to fit more"

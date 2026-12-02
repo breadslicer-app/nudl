@@ -1669,10 +1669,30 @@ export component MainWindow inherits Window {
                                 icon: Icons.arrange;
                                 clicked => { root.arrange-plates(); }
                             }
-                            ScCheckBox {
-                                text: Strings.pack-turn;
-                                checked: root.pack-turn;
-                                toggled => { root.pack-turn-changed(self.checked); }
+                            // The label wraps in the narrow panel (the kit's
+                            // checkbox keeps its text on one line).
+                            Rectangle {
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ScCheckBox {
+                                        horizontal-stretch: 0;
+                                        checked: root.pack-turn;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: Strings.pack-turn;
+                                        color: pack-turn-touch.has-hover ? Theme.text : Theme.text-soft;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                pack-turn-touch := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => {
+                                        root.pack-turn = !root.pack-turn;
+                                        root.pack-turn-changed(root.pack-turn);
+                                    }
+                                }
                             }
                         }
                         if root.outside-count > 0: HorizontalLayout {
