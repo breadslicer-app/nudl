@@ -59,6 +59,8 @@ pub(crate) struct Volumes {
     /// [radius][speed (slow, fast, fast safe) x to model][layer], each layer
     /// built from the one below on first use.
     avoidance: Vec<[Vec<OnceLock<Paths>>; 6]>,
+    /// [radius][regular, min XY gap][layer]: `calculateWallRestrictions`.
+    wall: Vec<[Vec<OnceLock<Paths>>; 2]>,
 }
 
 impl std::fmt::Debug for Volumes {
@@ -182,6 +184,7 @@ impl Volumes {
             holefree: (0..k).map(|_| (0..n).map(|_| OnceLock::new()).collect()).collect(),
             increase_until: s.increase_until,
             avoidance: (0..k).map(|_| std::array::from_fn(|_| (0..n).map(|_| OnceLock::new()).collect())).collect(),
+            wall: (0..k).map(|_| std::array::from_fn(|_| (0..n).map(|_| OnceLock::new()).collect())).collect(),
             radii,
         }
     }
@@ -270,6 +273,26 @@ impl Volumes {
         self.radii[self.key(r, min_xy)]
     }
 
+    /// `getWallRestriction` (TreeModelVolumes.cpp:395-420) and
+    /// `calculateWallRestrictions` (:783-851): where the part's wall on
+    /// `layer` (collision at radius 0) meets the collision of radius `r` one
+    /// layer down (with the minimum XY gap), simplified by the resolution.
+    /// An influence area moving through it could pass through a thin wall.
+    pub(crate) fn wall_restriction(&self, r: f64, layer: usize, min_xy: bool) -> &Paths {
+        if layer == 0 {
+            return self.collision(r, layer, min_xy);
+        }
+        let min_xy = min_xy && self.xy_delta > 0.0;
+        // `ceilRadius(orig_radius)`, then `getCollision(radius, layer - 1, true)`.
+        let k = self.key(r, true);
+        self.wall[k][usize::from(min_xy)][layer].get_or_init(|| {
+            super::hybrid::polygons_simplify(
+                &nudl_geom::intersection(self.collision(0.0, layer, min_xy), self.collision_key(k, layer - 1)),
+                self.resolution,
+            )
+        })
+    }
+
     pub(crate) fn collision(&self, r: f64, layer: usize, min_xy: bool) -> &Paths {
         self.collision_key(self.key(r, min_xy), layer)
     }
@@ -300,7 +323,8 @@ impl Volumes {
                 }
                 nudl_geom::union(&src)
             });
-            all.extend(nudl_geom::offset(window, r + self.xy_min, Join::Miter));
+            // TreeModelVolumes.cpp:483 and :536: `jtMiter, 1.2`.
+            all.extend(nudl_geom::offset_miter(window, r + self.xy_min, 1.2));
             for i in 1..=self.z_top {
                 let l = layer + i;
                 if l >= n {
@@ -308,7 +332,7 @@ impl Volumes {
                 }
                 let half = if self.z_top == 1 { 0.5 } else { 0.0 };
                 let range = self.xy_min - (i as f64 - half) * self.xy_min / self.z_top as f64;
-                all.extend(nudl_geom::offset(blocked(l), r + range, Join::Miter));
+                all.extend(nudl_geom::offset_miter(blocked(l), r + range, 1.2));
             }
             nudl_geom::simplify(&nudl_geom::union(&all), self.resolution, true)
         })
@@ -340,7 +364,8 @@ impl Volumes {
             if p.is_empty() {
                 return Paths::new();
             }
-            nudl_geom::offset(p, -(self.radii[k] + self.xy_min + self.xy_delta), Join::Miter)
+            // TreeModelVolumes.cpp:760-766: `jtMiter, 1.2`.
+            nudl_geom::offset_miter(p, -(self.radii[k] + self.xy_min + self.xy_delta), 1.2)
         })
     }
 

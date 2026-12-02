@@ -478,7 +478,7 @@ pub(crate) fn polygons_simplify(p: &Paths, tol: f64) -> Paths {
 }
 
 /// `safe_union`.
-pub(super) fn safe_union(p: &Paths) -> Paths {
+pub(crate) fn safe_union(p: &Paths) -> Paths {
     if p.is_empty() {
         return Paths::new();
     }
@@ -498,7 +498,7 @@ pub(super) fn safe_union(p: &Paths) -> Paths {
 
 /// `safe_offset_inc`: grows `me` by `distance` in steps of at most
 /// `safe_step`, keeping out of `collision` after each step.
-pub(super) fn safe_offset_inc(me: &Paths, distance: i64, collision: &Paths, safe_step: i64, last_step_without_check: i64, min_amount_offset: usize) -> Paths {
+pub(crate) fn safe_offset_inc(me: &Paths, distance: i64, collision: &Paths, safe_step: i64, last_step_without_check: i64, min_amount_offset: usize) -> Paths {
     let mut do_final_difference = last_step_without_check == 0;
     let mut ret = safe_union(me);
     let trimmed = || -> Paths {

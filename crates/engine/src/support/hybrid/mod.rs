@@ -40,7 +40,7 @@ mod data;
 mod draw;
 mod drop;
 mod geo;
-pub(crate) use geo::polygons_simplify;
+pub(crate) use geo::{polygons_simplify, safe_offset_inc, safe_union};
 mod mst;
 mod overhangs;
 mod paths;

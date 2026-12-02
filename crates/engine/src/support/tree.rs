@@ -56,6 +56,11 @@ pub(crate) struct Settings {
     pub(crate) resolution: f64,
     /// The support's line width.
     pub(crate) line_w: f64,
+    /// `TreeSupportMeshGroupSettings::min_feature_size`:
+    /// `scaled<coord_t>(config.min_feature_size.value)`
+    /// (TreeSupportCommon.hpp:51), the raw percentage taken as mm (25 % gives
+    /// 25 mm), as Bambu does.
+    pub(crate) min_feature_size: f64,
 }
 
 impl Settings {
@@ -136,6 +141,7 @@ impl Settings {
             min_roof_area: sc(1.0) * sc(1.0),
             resolution: sc(cfg.resolution),
             line_w,
+            min_feature_size: sc(cfg.arachne.min_feature_size).trunc(),
         }
     }
 
@@ -231,9 +237,8 @@ fn grown(paths: &Paths, by: f64) -> Paths {
     if by <= 0.0 || paths.is_empty() {
         return paths.clone();
     }
-    // Bambu simplifies grown influence areas by 0.025 mm
-    // (`polygons_simplify(increased, 0.025)`); round joins would otherwise
-    // pile up vertices layer after layer.
+    // Stands for the `safe_offset_inc` of `intersect_small_with_bigger`
+    // (round-two item, #4); the growth itself uses the ported one.
     nudl_geom::simplify(&nudl_geom::offset(paths, by, Join::Round), scaled(0.025) as f64, true)
 }
 
@@ -499,7 +504,7 @@ impl Tips<'_> {
 
     fn forbidden(&self, layer: usize) -> Paths {
         let c = self.v.collision(self.s.min_r, layer, true);
-        nudl_geom::offset(c, scaled(0.005) as f64, Join::Miter)
+        nudl_geom::offset_miter(c, scaled(0.005) as f64, 1.2)
     }
 
     /// `sample_overhang_area`.
@@ -739,17 +744,60 @@ fn increase_one(s: &Settings, v: &Volumes, layer: usize, idx: usize, parent: &El
     if elem_dtt < st.dont_move_until && st.can_use_safe {
         order.insert(0, Increase { speed: Speed::Slow, distance: 0.0, increase_radius: true, no_error: true, use_min: false, moving: false });
     }
+    // TreeSupport3D.cpp:1667-1669, :1698-1700, :1797-1818: the moves are
+    // `safe_offset_inc` steps kept out of the wall restriction, so an area
+    // cannot pass through a thin wall; `polygons_simplify(increased, 0.025)`
+    // in `increase_single_area` (:1491) discards its result, so nothing else
+    // simplifies them.
+    let radius = radius_parent;
+    let wall = v.wall_restriction(radius, layer, st.use_min_xy);
+    let safe = (if st.use_min_xy { s.xy_min } else { s.xy }) + if s.z_top.min(s.z_bottom) > 0 { s.min_feature_size } else { 0.0 };
+    let (radius_i, safe_i) = (radius as i64, safe as i64);
+    let independent = radius_i / safe_i - i64::from(((s.max_move + extra_speed) as i64) < radius_i + safe_i)
+        > {
+            // `round_up_divide`.
+            let d = (extra_speed + extra_slow + s.max_move_slow) as i64;
+            (d + safe_i - 1) / safe_i
+        };
+    let safe_offset = |me: &Paths, distance: f64, last: i64, min_amount: usize| {
+        super::hybrid::safe_offset_inc(me, distance as i64, wall, safe_i, last, min_amount)
+    };
     let mut offset_slow: Option<Paths> = None;
     let mut offset_fast: Option<Paths> = None;
     for set in &order {
         let relevant = if !set.no_error {
-            grown(&parent.area, (s.max_move + extra_speed) * 1.5)
+            // The error case (:1830-1835): the area and its outline grown by
+            // 0.005 mm, moved by 1.5 times the fast speed (`overspeed`, :1478-1487).
+            let mut lines = parent.area.clone();
+            for l in &mut lines {
+                if let Some(&f) = l.first() {
+                    l.push(f);
+                }
+            }
+            let mut base = parent.area.clone();
+            base.extend(nudl_geom::offset_polylines_miter(&lines, scaled(0.005) as f64, 1.2));
+            let base = super::hybrid::safe_union(&base);
+            safe_offset(&base, (s.max_move + extra_speed) * 1.5, safe_i + radius_i, 1)
         } else if !set.moving {
             parent.area.clone()
-        } else if set.distance == slow {
-            offset_slow.get_or_insert_with(|| grown(&parent.area, slow)).clone()
         } else {
-            offset_fast.get_or_insert_with(|| grown(&parent.area, fast)).clone()
+            if offset_slow.is_none() && (set.distance == slow || !independent) {
+                offset_slow = Some(safe_offset(&parent.area, extra_speed + extra_slow + s.max_move_slow, if independent { safe_i + radius_i } else { 0 }, 2));
+            }
+            if set.distance == slow {
+                offset_slow.clone().unwrap_or_default()
+            } else {
+                offset_fast
+                    .get_or_insert_with(|| {
+                        if independent {
+                            safe_offset(&parent.area, extra_speed + s.max_move, safe_i + radius_i, 1)
+                        } else {
+                            let delta_slow_fast = s.max_move - (s.max_move_slow + extra_slow);
+                            safe_offset(offset_slow.as_ref().unwrap_or(&parent.area), delta_slow_fast, safe_i + radius_i, 1)
+                        }
+                    })
+                    .clone()
+            }
         };
         if let Some((mut cur, to_bp, to_model, increased)) = increase_single(s, v, set, layer, parent, &relevant) {
             if set.moving {
@@ -765,13 +813,8 @@ fn increase_one(s: &Settings, v: &Volumes, layer: usize, idx: usize, parent: &El
             let mut influence = nudl_geom::difference(&increased, v.collision(radius, layer - 1, cur.use_min_xy));
             influence.extend(to_bp.iter().cloned());
             influence.extend(to_model.iter().cloned());
+            // `max_influence_area` (:1883-1885): unioned, not simplified.
             let influence = nudl_geom::union(&influence);
-            // A branch that does not move keeps its parent's area as it is
-            // (Bambu: `increased = parent.influence_area`). A tip's area is
-            // a 0.01 mm circle: simplified by 0.025 mm it collapsed to a
-            // sliver nothing could grow from, so the branch stopped there
-            // and its tip hung in mid-air.
-            let influence = if set.moving { nudl_geom::simplify(&influence, scaled(0.025) as f64, true) } else { influence };
             if influence.is_empty() {
                 return None;
             }
@@ -872,7 +915,7 @@ fn try_merge(s: &Settings, v: &Volumes, layer: usize, dst: &mut Merging, src: &m
     if area(&intersect) <= tiny_area() {
         return false;
     }
-    if area(&nudl_geom::offset(&intersect, -(scaled(0.025) as f64), Join::Miter)) <= tiny_area() {
+    if area(&nudl_geom::offset_miter(&intersect, -(scaled(0.025) as f64), 1.2)) <= tiny_area() {
         return false;
     }
     let next = move_inside_if_outside(&intersect, dst.st.next_position);

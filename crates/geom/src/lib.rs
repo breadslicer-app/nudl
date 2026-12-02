@@ -258,6 +258,27 @@ pub fn offset(paths: &Paths, delta: f64, join: Join) -> Paths {
     )
 }
 
+/// Offsets closed paths by `delta` units with mitered joins cut at `limit`
+/// times the distance (libslic3r's `offset(..., jtMiter, limit)`).
+#[must_use]
+pub fn offset_miter(paths: &Paths, delta: f64, limit: f64) -> Paths {
+    if paths.is_empty() {
+        return Paths::new();
+    }
+    inflate_paths_64(paths, delta, JoinType::Miter, EndType::Polygon, limit, ARC_TOLERANCE)
+}
+
+/// [`offset_polylines`] with mitered joins cut at `limit` times the
+/// distance (libslic3r's `offset(Polylines, delta, jtMiter, limit)`, open
+/// butt ends).
+#[must_use]
+pub fn offset_polylines_miter(paths: &Paths, delta: f64, limit: f64) -> Paths {
+    if paths.is_empty() {
+        return Paths::new();
+    }
+    inflate_paths_64(paths, delta, JoinType::Miter, EndType::Butt, limit, ARC_TOLERANCE)
+}
+
 /// Grows open polylines by `delta` units on each side, with flat (butt)
 /// ends: the area a line of width `2 * delta` covers.
 #[must_use]

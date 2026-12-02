@@ -338,6 +338,41 @@ fn roofs_over_a_holed_top_stand_on_branches() {
     }
 }
 
+/// The review's Benchy at 0.10 mm layers: the tips under the cabin roof's
+/// lip at Z 33.8 joined a branch that went for the bed down a channel the
+/// avoidance closed (its to-bed area 0.004, 0.003, ... 0 mm^2) and was
+/// deleted at Z 13, leaving its roof over nothing. With
+/// `increase_areas_one_layer`'s moves as Bambu's (`safe_offset_inc` against
+/// the wall restriction, no extra simplify) it stands on branches. Needs
+/// `.local/models/3DBenchy.stl` (skipped without it).
+#[test]
+fn benchy_at_a_tenth_of_a_millimetre_has_no_roof_over_nothing() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/models/3DBenchy.stl");
+    if !path.exists() {
+        eprintln!("skipped: {} missing", path.display());
+        return;
+    }
+    let loaded = sc_mesh_formats::load_mesh_from_path(&path, None, None).unwrap();
+    let mut mesh = loaded.graph.merge_meshes().unwrap().unwrap();
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in &mesh.vertices {
+        for a in 0..3 {
+            lo[a] = lo[a].min(v[a]);
+            hi[a] = hi[a].max(v[a]);
+        }
+    }
+    let shift = [128.0 - (lo[0] + hi[0]) / 2.0, 128.0 - (lo[1] + hi[1]) / 2.0, -lo[2]];
+    for v in &mut mesh.vertices {
+        for (a, d) in shift.iter().enumerate() {
+            v[a] += d;
+        }
+    }
+    let print = slice(&mesh, &config_with(&[("enable_support", "1"), ("layer_height", "0.10")])).unwrap();
+    // `nudl check`'s limit: more than 5 mm of support over nothing on a layer.
+    let floating: Vec<(usize, f64)> = floating_support(&print).into_iter().filter(|&(_, mm)| mm > 5.0).collect();
+    assert!(floating.is_empty(), "support over nothing (layer, mm): {floating:?}");
+}
+
 #[test]
 fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     let mut cfg = a1_config();
