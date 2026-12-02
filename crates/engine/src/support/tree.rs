@@ -1506,182 +1506,6 @@ fn smooth(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layers: &[La
     }
 }
 
-/// Removes, from the bed up, support islands with nothing under them (no
-/// support within 2 mm on the 2 layers below, no part on the layers down to
-/// the top under the bottom Z gap of `z_bottom` layers), so no branch can
-/// start in mid-air whatever went wrong above. Roofs and floors too: a roof
-/// whose tips were all dropped (Bambu keeps it) would otherwise print over
-/// nothing. What is removed is gone for the layers above too.
-///
-/// An island that overlaps something below is kept at once; only the others
-/// are measured against the 2 mm grown union, built from what lies near them.
-fn drop_floating(v: &Volumes, z_bottom: usize, out: &mut [SupportLayer]) {
-    let reach = scaled(2.0) as f64;
-    // Miter offsets reach at most MITER_LIMIT times the distance.
-    let margin = (reach * nudl_geom::MITER_LIMIT) as i64 + 1;
-    let overlaps = |a: &(Point, Point), b: &(Point, Point), m: i64| {
-        a.0.x - m <= b.1.x && b.0.x - m <= a.1.x && a.0.y - m <= b.1.y && b.0.y - m <= a.1.y
-    };
-    for l in 1..out.len() {
-        if out[l].is_empty() {
-            continue;
-        }
-        let mut under: Vec<&Path> = Vec::new();
-        #[allow(clippy::needless_range_loop)]
-        for k in l.saturating_sub(2)..l {
-            under.extend(out[k].base.iter());
-            under.extend(out[k].floor.iter());
-            under.extend(out[k].roof.iter());
-        }
-        // The part's top under the bottom Z gap: `z_bottom` layers between.
-        for k in l.saturating_sub(2.max(z_bottom + 1))..l.min(v.layer_count()) {
-            under.extend(v.outline(k).iter());
-        }
-        if under.is_empty() {
-            out[l] = SupportLayer::default();
-            continue;
-        }
-        let boxes: Vec<(Point, Point)> = under.iter().map(|p| nudl_geom::bounds_of(std::slice::from_ref(*p))).collect();
-        // The islands of `paths` that stand on something, and how many there were.
-        let standing = |paths: &Paths| -> (Vec<Paths>, usize) {
-            let islands = nudl_geom::union_ex(paths);
-            let kept = islands
-                .par_iter()
-                .filter_map(|isl| {
-                    let ip = isl.to_paths();
-                    let ib = bbox_of(&ip);
-                    let near: Paths = under
-                        .iter()
-                        .zip(&boxes)
-                        .filter(|(_, b)| overlaps(&ib, b, 0))
-                        .map(|(p, _)| (*p).clone())
-                        .collect();
-                    if !near.is_empty() && !nudl_geom::intersection(&ip, &nudl_geom::union(&near)).is_empty() {
-                        return Some(ip);
-                    }
-                    let near: Paths = under
-                        .iter()
-                        .zip(&boxes)
-                        .filter(|(_, b)| overlaps(&ib, b, margin))
-                        .map(|(p, _)| (*p).clone())
-                        .collect();
-                    if near.is_empty() {
-                        return None;
-                    }
-                    let grown = nudl_geom::offset(&nudl_geom::union(&near), reach, Join::Miter);
-                    (!nudl_geom::intersection(&ip, &grown).is_empty()).then_some(ip)
-                })
-                .collect();
-            (kept, islands.len())
-        };
-        let base = (!out[l].base.is_empty()).then(|| standing(&out[l].base).0.into_iter().flatten().collect());
-        // Roofs and floors are left as they are unless an island goes.
-        let rest = |paths: &Paths| {
-            let (kept, n) = standing(paths);
-            (kept.len() < n).then(|| kept.into_iter().flatten().collect())
-        };
-        let roof = (!out[l].roof.is_empty()).then(|| rest(&out[l].roof)).flatten();
-        let floor = (!out[l].floor.is_empty()).then(|| rest(&out[l].floor)).flatten();
-        if let Some(b) = base {
-            out[l].base = b;
-        }
-        if let Some(r) = roof {
-            out[l].roof = r;
-        }
-        if let Some(f) = floor {
-            out[l].floor = f;
-        }
-    }
-}
-
-/// Carries down the gaps that open in a branch island over its hollow
-/// inside. A branch island prints as its walls only
-/// (`tree_supports_generate_paths`, as Bambu): where branches merged, their
-/// inside is not printed, and where they part higher up, as a hole between
-/// them (a 2 mm ring 2.5 to 4.65 mm from anything at Z 33.4 in the supported
-/// Benchy's cabin) or a split of the island in two (the wide feet of a tree
-/// near the bed), the new walls would print over nothing. From the top down,
-/// each part of the layer below that this layer leaves open (no branch,
-/// roof, floor or part over it) and that reaches the unprinted core of the
-/// islands below (farther than 2 mm from where their walls print, and from
-/// roofs, floors and the part) is cut out of that layer too, so the
-/// new walls print there and carry them, down to where they stand. Layers
-/// with no such gap are left as they are.
-fn carry_gaps_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
-    let reach = scaled(2.0) as f64;
-    // An island narrower than this has no core.
-    let min_width = 2.0 * (0.5 * line_w + reach);
-    let overlaps = |a: &(Point, Point), b: &(Point, Point), m: f64| {
-        let m = m as i64;
-        a.0.x - m <= b.1.x && b.0.x - m <= a.1.x && a.0.y - m <= b.1.y && b.0.y - m <= a.1.y
-    };
-    let near = |paths: &Paths, bb: &(Point, Point), m: f64| -> Paths {
-        paths.iter().filter(|p| overlaps(&bbox_of(&vec![(*p).clone()]), bb, m)).cloned().collect()
-    };
-    // The first layer is a dense pad: it has no core.
-    for l in (2..out.len()).rev() {
-        if out[l - 1].base.is_empty() {
-            continue;
-        }
-        let below = &out[l - 1];
-        // Only the islands wide enough to have a core are looked at; most
-        // layers have none (no ring of theirs is that wide).
-        let wide_ring = |r: &Path| {
-            let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(r));
-            ((hi.x - lo.x).min(hi.y - lo.y) as f64) > min_width
-        };
-        if !below.base.iter().any(wide_ring) {
-            continue;
-        }
-        let wide: Vec<Paths> = nudl_geom::union_ex(&below.base)
-            .into_iter()
-            .filter(|isl| wide_ring(&isl.contour))
-            .map(|isl| isl.to_paths())
-            .collect();
-        if wide.is_empty() {
-            continue;
-        }
-        let mut hanging = Paths::new();
-        for isl in &wide {
-            // The walls print along the island shrunk by half a line
-            // (`tree_walls`' closing: a slit narrower than a line prints none).
-            let walls = nudl_geom::offset(&nudl_geom::offset(isl, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
-            let core = nudl_geom::offset(&walls, -reach, Join::Miter);
-            if core.is_empty() {
-                continue;
-            }
-            let cb = bbox_of(&core);
-            let margin = reach * nudl_geom::MITER_LIMIT + 1.0;
-            let mut solid = near(&below.roof, &cb, margin);
-            solid.extend(near(&below.floor, &cb, margin));
-            if l - 1 < v.layer_count() {
-                solid.extend(near(v.outline(l - 1), &cb, margin));
-            }
-            let core = if solid.is_empty() { core } else { nudl_geom::difference(&core, &nudl_geom::offset(&solid, reach, Join::Miter)) };
-            if area(&core) <= tiny_area() {
-                continue;
-            }
-            let ib = bbox_of(isl);
-            let mut covered = near(&out[l].base, &ib, 0.0);
-            covered.extend(near(&out[l].roof, &ib, 0.0));
-            covered.extend(near(&out[l].floor, &ib, 0.0));
-            covered.extend(near(v.collision(0.0, l.min(v.layer_count() - 1), true), &ib, 0.0));
-            let open = if covered.is_empty() { isl.clone() } else { nudl_geom::difference(isl, &covered) };
-            let cb = bbox_of(&core);
-            hanging.extend(
-                nudl_geom::union_ex(&open)
-                    .into_iter()
-                    .map(|g| g.to_paths())
-                    .filter(|g| overlaps(&bbox_of(g), &cb, 0.0) && area(&nudl_geom::intersection(g, &core)) > tiny_area())
-                    .flatten(),
-            );
-        }
-        if !hanging.is_empty() {
-            out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
-        }
-    }
-}
-
 /// `organic_draw_branches`' cooling areas (TreeSupport3D.cpp:4342-4362):
 /// where a branch moves sideways by at least 0.2 line widths from one layer
 /// to the next (`overhang_degree >= 2`), the upper node's circle
@@ -1741,7 +1565,7 @@ fn draw(
     // `smooth_outward` by a line width, simplified, then the top contacts and
     // the bottom contacts (themselves minus the top contacts) cut out.
     let simplify = scaled(0.03).min(s.resolution as i64) as f64;
-    let mut out: Vec<SupportLayer> = slices
+    let out: Vec<SupportLayer> = slices
         .into_par_iter()
         .zip(cooldown)
         .enumerate()
@@ -1775,17 +1599,8 @@ fn draw(
             SupportLayer { base, roof, floor, cooldown }
         })
         .collect();
-    let t_finish = t.elapsed();
-    drop_floating(v, s.z_bottom, &mut out);
-    let t_drop = t.elapsed();
-    carry_gaps_down(v, s.line_w, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
-        eprintln!(
-            "support draw: branches {t_branches:?}, finish {:?}, floating {:?}, gaps {:?}",
-            t_finish - t_branches,
-            t_drop - t_finish,
-            t.elapsed() - t_drop
-        );
+        eprintln!("support draw: branches {t_branches:?}, finish {:?}", t.elapsed() - t_branches);
     }
     out
 }
@@ -1936,123 +1751,6 @@ mod tests {
         assert!(!elements[5][0].st.deleted && elements[5][0].st.result.is_none());
     }
 
-    /// A hole that opens in the middle of a merged island (layer 4) is cut
-    /// out of the layers below down to where it stands (the first layer's
-    /// pad); one beside a wall below, or with the part in it, is left.
-    #[test]
-    fn a_hole_opening_inside_an_island_is_carried_down() {
-        let ring = |x: f64, y: f64, side: f64| -> Path {
-            let mut r = square(x, y, side).remove(0);
-            r.reverse();
-            r
-        };
-        let mut part = vec![Paths::new(); 6];
-        part[4] = square(37.0, 37.0, 1.0);
-        let v = Volumes::new(part, &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
-        let line_w = scaled(0.42) as f64;
-        let island = |holes: &[Path]| {
-            let mut p = square(10.0, 10.0, 30.0);
-            p.extend(holes.iter().cloned());
-            p
-        };
-        // Holes: one in the middle, one whose wall prints 1.8 mm from the
-        // island's wall, one around the part.
-        let middle = ring(24.0, 24.0, 2.0);
-        let edge = ring(10.8, 24.0, 1.0);
-        let around = ring(36.0, 36.0, 3.0);
-        let mut out: Vec<SupportLayer> = (0..5).map(|_| SupportLayer { base: island(&[]), ..SupportLayer::default() }).collect();
-        out[4].base = island(&[middle.clone(), edge, around]);
-        carry_gaps_down(&v, line_w, &mut out);
-        let has_hole_at = |p: &Paths, x: f64, y: f64| !inside(p, nudl_geom::point_mm(x, y));
-        for (l, layer) in out.iter().enumerate().take(4).skip(1) {
-            assert!(has_hole_at(&layer.base, 25.0, 25.0), "layer {l}: the middle hole was not carried down");
-            assert!(!has_hole_at(&layer.base, 11.3, 24.5), "layer {l}: the hole by the wall was carried down");
-            assert!(!has_hole_at(&layer.base, 37.5, 37.5), "layer {l}: the hole around the part was carried down");
-        }
-        assert!(!has_hole_at(&out[0].base, 25.0, 25.0), "the first layer's pad was cut");
-    }
-
-    /// An island that splits in two higher up (a 2 mm channel through its
-    /// middle on layer 4): the channel is cut down the layers below, so the
-    /// facing walls print on walls, down to the first layer's pad.
-    #[test]
-    fn a_split_inside_an_island_is_carried_down() {
-        let v = Volumes::new(vec![Paths::new(); 6], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
-        let mut out: Vec<SupportLayer> = (0..5).map(|_| SupportLayer { base: square(10.0, 10.0, 30.0), ..SupportLayer::default() }).collect();
-        let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
-        out[4].base = vec![
-            vec![p(10.0, 10.0), p(24.0, 10.0), p(24.0, 40.0), p(10.0, 40.0)],
-            vec![p(26.0, 10.0), p(40.0, 10.0), p(40.0, 40.0), p(26.0, 40.0)],
-        ];
-        carry_gaps_down(&v, scaled(0.42) as f64, &mut out);
-        for (l, layer) in out.iter().enumerate().take(4) {
-            assert_eq!(inside(&layer.base, p(25.0, 25.0)), l == 0, "layer {l}");
-            assert!(inside(&layer.base, p(20.0, 25.0)) && inside(&layer.base, p(30.0, 25.0)), "layer {l}");
-        }
-    }
-
-    /// The per-island carry (only islands wide enough to have a core, with
-    /// box prefilters) cuts exactly what the whole-layer one did: narrow
-    /// branches, a wide island with a hole opening and one splitting.
-    #[test]
-    fn the_local_carry_matches_the_whole_layer_one() {
-        fn whole_layer(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
-            let reach = scaled(2.0) as f64;
-            for l in (2..out.len()).rev() {
-                if out[l - 1].base.is_empty() {
-                    continue;
-                }
-                let below = &out[l - 1];
-                let walls = nudl_geom::offset(&nudl_geom::offset(&below.base, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
-                let core = nudl_geom::offset(&walls, -reach, Join::Miter);
-                if core.is_empty() {
-                    continue;
-                }
-                let mut covered = out[l].base.clone();
-                covered.extend(out[l].roof.iter().cloned());
-                covered.extend(out[l].floor.iter().cloned());
-                covered.extend(v.collision(0.0, l.min(v.layer_count() - 1), true).iter().cloned());
-                let open = nudl_geom::difference(&out[l - 1].base, &covered);
-                let hanging: Paths = nudl_geom::union_ex(&open)
-                    .into_iter()
-                    .map(|g| g.to_paths())
-                    .filter(|g| area(&nudl_geom::intersection(g, &core)) > tiny_area())
-                    .flatten()
-                    .collect();
-                if !hanging.is_empty() {
-                    out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
-                }
-            }
-        }
-        let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
-        let v = Volumes::new(vec![Paths::new(); 6], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
-        let narrow: Paths = (0..8).map(|k| circle(p(100.0 + 3.0 * f64::from(k), 100.0), scaled(1.0) as f64, 25)).collect();
-        let layer = |top: bool| {
-            let mut base = narrow.clone();
-            base.extend(square(10.0, 10.0, 30.0));
-            if top {
-                let mut hole = square(24.0, 24.0, 2.0).remove(0);
-                hole.reverse();
-                base.push(hole);
-                base.push(vec![p(50.0, 10.0), p(64.0, 10.0), p(64.0, 40.0), p(50.0, 40.0)]);
-                base.push(vec![p(66.0, 10.0), p(80.0, 10.0), p(80.0, 40.0), p(66.0, 40.0)]);
-            } else {
-                base.extend(square(50.0, 10.0, 30.0));
-            }
-            SupportLayer { base: nudl_geom::union(&base), ..SupportLayer::default() }
-        };
-        let make = || -> Vec<SupportLayer> { (0..5).map(|l| layer(l == 4)).collect() };
-        let (mut a, mut b) = (make(), make());
-        carry_gaps_down(&v, scaled(0.42) as f64, &mut a);
-        whole_layer(&v, scaled(0.42) as f64, &mut b);
-        for (l, (x, y)) in a.iter().zip(&b).enumerate() {
-            let diff = |m: &Paths, n: &Paths| area(&nudl_geom::difference(m, n)) + area(&nudl_geom::difference(n, m));
-            assert!(diff(&x.base, &y.base) < tiny_area(), "layer {l}");
-        }
-        // And the cuts happened: the hole and the split reach layer 1.
-        assert!(!inside(&a[1].base, p(25.0, 25.0)) && !inside(&a[1].base, p(65.0, 25.0)));
-    }
-
     /// `polyline_sample_next_point_at_distance` takes a segment the circle
     /// only grazes (`l2_intersection > -SCALED_EPSILON`, 100 nm short), and
     /// the base's tip lines follow `support_angle`.
@@ -2112,32 +1810,5 @@ mod tests {
         assert!((20..50).contains(&pts.len()), "{} tips", pts.len());
         let short = sample_lines(&[vec![p(0.0, 0.0), p(2.0, 0.0)]], d, 1).remove(0);
         assert_eq!(short, vec![p(1.0, 0.0)]);
-    }
-
-    #[test]
-    fn nothing_is_left_over_nothing() {
-        let settings = volume_settings();
-        // No part: a branch at (10, 10) from the bed up, with a roof on
-        // layers 3 and 4; a roof at (50, 50) and a floor at (80, 80) on no
-        // branch.
-        let v = Volumes::new(vec![Paths::new(); 5], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &settings);
-        let mut out: Vec<SupportLayer> = (0..5)
-            .map(|l| SupportLayer { base: if l < 3 { square(10.0, 10.0, 3.0) } else { Paths::new() }, ..SupportLayer::default() })
-            .collect();
-        for layer in &mut out[3..5] {
-            layer.roof = [square(9.0, 9.0, 5.0), square(50.0, 50.0, 5.0)].concat();
-        }
-        out[2].floor = square(80.0, 80.0, 3.0);
-        drop_floating(&v, 1, &mut out);
-        let at = |p: &Paths, x: f64| p.iter().flatten().any(|q| (nudl_geom::unscaled(q.x) - x).abs() < 6.0);
-        for (l, layer) in out.iter().enumerate() {
-            if l < 3 {
-                assert!(at(&layer.base, 10.0), "layer {l}: the branch went");
-            } else {
-                assert!(at(&layer.roof, 10.0), "layer {l}: the roof on the branch went");
-                assert!(!at(&layer.roof, 50.0), "layer {l}: the roof over nothing stayed");
-            }
-        }
-        assert!(out[2].floor.is_empty(), "the floor over nothing stayed");
     }
 }

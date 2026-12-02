@@ -245,11 +245,6 @@ impl Volumes {
         }
     }
 
-    /// The part's outline on `layer`.
-    pub(crate) fn outline(&self, layer: usize) -> &Paths {
-        &self.outlines[layer]
-    }
-
     pub(crate) fn layer_count(&self) -> usize {
         self.outlines.len()
     }
