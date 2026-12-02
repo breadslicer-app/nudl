@@ -1510,6 +1510,10 @@ msgid "the mesh of {} changed beyond a move, turn or mirror."
 msgstr "la malla de {} cambió más allá de mover, girar o reflejar."
 
 #: apps/gui/src/app/bread_save.rs
+msgid "the file holds Breadslicer supports from a draft version of .bread, which deleting objects would break. Save as… a 3MF, or open and save the file in Breadslicer first."
+msgstr "el archivo tiene soportes de Breadslicer de una versión preliminar de .bread, que borrar objetos rompería. Guarda como… un 3MF, o abre y guarda antes el archivo en Breadslicer."
+
+#: apps/gui/src/app/bread_save.rs
 msgid "saving would change data another program keeps in the file, so nothing was written. This is a bug in nudl: please report it."
 msgstr "guardar cambiaría datos que otro programa guarda en el archivo, así que no se escribió nada. Es un error de nudl: repórtalo, por favor."
 

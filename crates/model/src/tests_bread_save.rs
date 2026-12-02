@@ -918,3 +918,36 @@ fn deleting_every_copy_of_a_referenced_part_takes_its_references() {
     assert_eq!(after.scene.roots, vec![1, 2]);
     assert_eq!(worlds(&after)[0], worlds(&original)[1]);
 }
+
+#[test]
+fn draft_supports_are_kept_and_never_renumbered_away() {
+    // Two models and a supports chunk of the draft version 1, which the
+    // crate does not read.
+    let file = BreadFile {
+        scene: Scene {
+            meshes: vec![cube([4.0, 4.0, 4.0], None), cube([5.0, 5.0, 5.0], None)],
+            nodes: vec![leaf(0, Some("A"), None), leaf(1, Some("B"), moved([20.0, 0.0, 0.0]))],
+            roots: vec![0, 1],
+            ..Scene::default()
+        },
+        ..BreadFile::default()
+    };
+    let mut original = bytes(&file);
+    let mut w = BreadWriter::new(Vec::new()).unwrap();
+    w.chunk(SUPPORTS_TAG, 1, b"\x00\x00\x00\x00draft supports").unwrap();
+    original.extend(w.finish().unwrap().split_off(10));
+    let draft = raw(&original, b"SUPP");
+    assert_eq!(draft.len(), 1);
+    // A move keeps it as it was.
+    let mut l = load(original.clone());
+    l.objects[0].placement.position[0] += 3.0;
+    assert_eq!(raw(&save(&l.objects), b"SUPP"), draft);
+    // So does deleting the last model: nothing is renumbered.
+    let mut l = load(original.clone());
+    l.objects.truncate(1);
+    assert_eq!(raw(&save(&l.objects), b"SUPP"), draft);
+    // Deleting the first renumbers the second: refused, not dropped.
+    let mut l = load(original);
+    l.objects.remove(0);
+    assert!(matches!(save_with(&l.objects, &[PlateInfo::default()]), Err(BreadSaveError::DraftChunks)));
+}

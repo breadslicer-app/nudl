@@ -195,6 +195,10 @@ pub enum BreadSaveError {
     /// An object's mesh changed past a turn, scale or mirror since it was
     /// opened. Its name.
     MeshChanged(String),
+    /// The edit renumbers nodes or meshes (a deletion), and the file holds
+    /// Breadslicer's supports or hollows of a draft version of the format,
+    /// which nudl cannot renumber and may not drop (SPEC §7.4).
+    DraftChunks,
     /// The file could not be encoded (a broken scene, a name too long).
     Encode(String),
     /// The edit broke the ownership rules (a bug: nothing is written).
@@ -210,6 +214,7 @@ impl fmt::Display for BreadSaveError {
             Self::NegativeVolumes(n) => write!(f, "negative volumes cannot be cut into a .bread model yet: {}", n.join(", ")),
             Self::SharedCopies(n) => write!(f, "copies sharing one part of the file cannot be moved apart: {}", n.join(", ")),
             Self::MeshChanged(n) => write!(f, "the mesh of {n} changed past a move"),
+            Self::DraftChunks => f.write_str("the file holds supports of a draft .bread version that nudl cannot renumber"),
             Self::Encode(e) => write!(f, "{e}"),
             Self::Violation(v) => write!(f, "the save would change another program's data: {}", v.join("; ")),
             Self::Io(e) => write!(f, "{e}"),
@@ -283,6 +288,14 @@ pub fn save_bread_bytes(input: &SaveInput<'_>) -> Result<SavedBread, BreadSaveEr
     let mut edit = Edit::new(&original, input)?;
     edit.apply()?;
     let Edit { file: edited, remap, renumbered, notes, relinks, .. } = edit;
+    // Breadslicer's draft chunks name nodes by index and are not nudl's to
+    // drop: an edit that renumbers is not written over them.
+    if renumbered
+        && let Some(o) = input.origin
+        && super::splice::has_draft_chunks(&o.bytes)
+    {
+        return Err(BreadSaveError::DraftChunks);
+    }
     let bytes = match input.origin {
         Some(o) => super::splice::splice(&o.bytes, &original, &edited, &remap, !renumbered)
             .map_err(|e| BreadSaveError::Encode(e.to_string()))?,

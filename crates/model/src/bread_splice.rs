@@ -48,6 +48,16 @@ pub(crate) fn raw_chunks(bytes: &[u8]) -> Option<Vec<RawChunk>> {
     Some(out)
 }
 
+/// Whether the file in `bytes` holds a supports or hollows chunk of a
+/// draft version (which the crate skips, and a save keeps as it is).
+pub(crate) fn has_draft_chunks(bytes: &[u8]) -> bool {
+    raw_chunks(bytes).is_some_and(|chunks| {
+        chunks.iter().any(|c| {
+            (c.tag == SUPPORTS_TAG.0 && c.version < SUPPORTS_VERSION) || (c.tag == HOLLOWS_TAG.0 && c.version < HOLLOWS_VERSION)
+        })
+    })
+}
+
 /// One chunk encoded alone: its header and stored bytes.
 fn chunk(tag: ChunkTag, version: u16, payload: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut w = BreadWriter::new(Vec::new())?;
@@ -163,13 +173,12 @@ pub(crate) fn splice(
             SETTINGS_TAG => emit(original.settings == edited.settings, edited.settings.is_some(), &|| {
                 chunk(SETTINGS_TAG, SETTINGS_VERSION, edited.settings.as_deref().unwrap_or_default()).map_err(err)
             })?,
-            SUPPORTS_TAG if c.version < SUPPORTS_VERSION => {
-                // A draft chunk the crate does not read: kept while nothing
-                // is renumbered.
-                emit(keep_unknown, false, &|| Ok(Vec::new()))?;
-            }
-            HOLLOWS_TAG if c.version < HOLLOWS_VERSION => emit(keep_unknown, false, &|| Ok(Vec::new()))?,
-            SUPPORT_PREVIEW_TAG if draft_supports => emit(keep_unknown, false, &|| Ok(Vec::new()))?,
+            // A draft chunk the crate does not read: Breadslicer's, kept as
+            // it is (a save that would renumber what it names is refused
+            // before it gets here, `has_draft_chunks`).
+            SUPPORTS_TAG if c.version < SUPPORTS_VERSION => emit(true, false, &|| Ok(Vec::new()))?,
+            HOLLOWS_TAG if c.version < HOLLOWS_VERSION => emit(true, false, &|| Ok(Vec::new()))?,
+            SUPPORT_PREVIEW_TAG if draft_supports => emit(true, false, &|| Ok(Vec::new()))?,
             SUPPORTS_TAG => emit(original.supports == edited.supports, !edited.supports.is_empty(), &|| {
                 chunk(SUPPORTS_TAG, SUPPORTS_VERSION, &bread_format::encode_supports(&edited.supports, scene).map_err(err)?).map_err(err)
             })?,

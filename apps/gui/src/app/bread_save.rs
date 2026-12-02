@@ -184,6 +184,10 @@ fn save_error_text(e: &BreadSaveError) -> (String, Vec<String>) {
             Vec::new(),
         ),
         BreadSaveError::MeshChanged(name) => (fill(tr("the mesh of {} changed beyond a move, turn or mirror."), &[name]), Vec::new()),
+        BreadSaveError::DraftChunks => (
+            tr("the file holds Breadslicer supports from a draft version of .bread, which deleting objects would break. Save as… a 3MF, or open and save the file in Breadslicer first.").to_owned(),
+            Vec::new(),
+        ),
         BreadSaveError::Violation(v) => (
             tr("saving would change data another program keeps in the file, so nothing was written. This is a bug in nudl: please report it.").to_owned(),
             v.clone(),
