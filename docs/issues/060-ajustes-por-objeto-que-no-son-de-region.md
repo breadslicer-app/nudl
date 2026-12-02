@@ -41,6 +41,10 @@ hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue s
 - Un objeto cuyos rangos cambian su altura de capa tiene altura variable para Bambu (`has_variable_layer_heights`,
   `check_object_layers_fixed`): su árbol por omisión es el hybrid, no el orgánico (que trabaja con una sola altura y
   dejaba ramas en el aire tras un rango de 0,06 mm).
+  `support_style=tree_organic` explícito ahí se rechaza como Bambu ("Variable layer height is not supported with
+  Organic supports.", nombrando el objeto; `nudl_engine::organic_tree_on_variable_layers`).
+- Las opciones de soporte de un objeto se juzgan con todos sus ajustes juntos: un objeto que prende sus soportes con
+  su propio `support_type` lo conserva aunque la placa los tenga apagados (la placa `inter-normal` salía con árbol).
 - G-code: `; LAYER_HEIGHT:` como Bambu (la primera de cada capa igual a Bambu en todos los oráculos; Bambu además la
   escribe en puentes de capas no compartidas: nudl no, para no cambiar las placas de siempre) y `; nudl group: <n>`
   en cada parte de una capa compartida. `nudl check`: `support-floating` sigue el ritmo del propio soporte en cada
@@ -77,11 +81,6 @@ hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue s
   su G-code).
 - Un objeto con opciones de rango que no son de región ni `layer_height` (Bambu las ignora; nudl también, sin aviso).
 - Acomodar usa la separación de soportes de la placa, no la de cada objeto.
-- Con los soportes de la placa apagados, el `support_type` propio de un objeto que prende los suyos se pierde
-  (`effective_overrides` mira cada opción sola, y con la placa sin soporte "no cambia nada"): la placa de prueba
-  `inter-normal` (normal por objeto) sale con árbol, igual que `inter`; con `--set enable_support=1` sale normal.
-- `support_style=tree_organic` con rangos que cambian la altura de capa: Bambu se niega ("Variable layer height is not
-  supported with Organic supports."); nudl lo corta con el árbol orgánico.
 - Ningún archivo real de MakerWorld con ajustes por objeto en `.local` para probar.
 
 ## Criterio de aceptación
