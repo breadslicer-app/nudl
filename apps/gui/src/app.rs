@@ -906,6 +906,8 @@ impl App {
         self.cancel_export_all();
         // Whatever slice is in flight no longer applies.
         self.slicer.submit(Vec::new());
+        // Its plates show one at a time: "All plates" is off for it.
+        self.all_forget();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.gcode.3mf").to_owned();
         let stem = name
             .get(..name.len().saturating_sub(".gcode.3mf".len()))
@@ -2613,6 +2615,7 @@ impl App {
             st.plates.requested.extend(wanted);
         }
         let raw = self.effective();
+        let gate = all.then(|| self.all_gate(&keys));
         let jobs: Vec<Job> = {
             let st = self.st.borrow();
             let active = st.plates.active;
@@ -2639,7 +2642,7 @@ impl App {
                         raw: raw.clone(),
                         bed: st.bed,
                         preview: p == active,
-                        paths: all,
+                        paths: gate.clone(),
                         changed_at,
                         from_paint,
                     })
@@ -2780,6 +2783,7 @@ impl App {
                         eprintln!("[nudl-gui] preview of plate {} rebuilt from its G-code in {ms:.0} ms", number + 1);
                         app.renderer.borrow_mut().set_paths(key, &p.vertices, &p.indices, &p.layer_starts);
                         app.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                        app.all_apply_left_range();
                         app.update_layer_label();
                         app.request_render();
                     });
@@ -2835,19 +2839,26 @@ impl App {
                     self.all_preview_came(&p);
                     return;
                 }
+                if p.left_out.is_some() {
+                    // Built in the background past the room, then picked:
+                    // read back from its package once it is there.
+                    return;
+                }
                 let t = Instant::now();
                 let offset = {
                     let st = self.st.borrow();
                     st.layout().offset(st.plates.active)
                 };
                 self.renderer.borrow_mut().set_paths_offset(offset);
-                self.renderer
-                    .borrow_mut()
-                    .set_paths(p.key, &p.vertices, &p.indices, &p.layer_starts);
                 let all = self.all_on();
                 if all {
-                    self.st.borrow_mut().all.preview_z.insert(p.key, p.layer_z.clone());
+                    // Whatever the cap: others give way.
+                    self.all_upload(p.key, &p.vertices, &p.indices, &p.layer_starts, p.layer_z.clone());
+                    self.renderer.borrow_mut().show_paths(p.key);
                 } else {
+                    self.renderer
+                        .borrow_mut()
+                        .set_paths(p.key, &p.vertices, &p.indices, &p.layer_starts);
                     self.set_layer_count(p.layer_starts.len().saturating_sub(1));
                 }
                 let tower = p.tower.map(|((x0, y0), (x1, y1), h)| Arc::new(crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h])));
@@ -2868,6 +2879,9 @@ impl App {
                 self.st.borrow_mut().layer_z = p.layer_z;
                 if all {
                     self.all_paths_refresh();
+                } else {
+                    // Left "All plates" while it sliced: its heights.
+                    self.all_apply_left_range();
                 }
                 self.update_layer_label();
                 self.request_render();

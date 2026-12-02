@@ -25,7 +25,7 @@
 //! again from the start.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -75,13 +75,57 @@ pub(crate) struct Job {
     pub(crate) name: String,
     /// The plate shown: sliced first, its toolpath preview built.
     pub(crate) preview: bool,
-    /// Build the toolpath preview anyway (every plate's toolpaths are
-    /// shown at once).
-    pub(crate) paths: bool,
+    /// Build the toolpath preview anyway, while this says so and there is
+    /// room on the GPU (every plate's toolpaths are shown at once).
+    pub(crate) paths: Option<Arc<PathsGate>>,
     /// When the change that caused the job happened.
     pub(crate) changed_at: Instant,
     /// The change was to the painted supports.
     pub(crate) from_paint: bool,
+}
+
+/// Whether the jobs of "All plates" still build their previews, and the GPU
+/// room left for them: a preview that would not fit is not built (only
+/// counted, `geometry::toolpath_mesh_bytes`), and once the mode is left none
+/// is (the slices go on). The room is an early guess, set from what is on
+/// the GPU at each submit: the app checks again what it uploads.
+#[derive(Debug)]
+pub(crate) struct PathsGate {
+    open: AtomicBool,
+    left: AtomicI64,
+}
+
+impl PathsGate {
+    pub(crate) fn new(room: u64) -> Arc<Self> {
+        Arc::new(Self { open: AtomicBool::new(true), left: AtomicI64::new(i64::try_from(room).unwrap_or(i64::MAX)) })
+    }
+
+    /// The room left, as the GPU holds it now.
+    pub(crate) fn set_room(&self, room: u64) {
+        self.left.store(i64::try_from(room).unwrap_or(i64::MAX), Ordering::Relaxed);
+    }
+
+    /// The mode was left: no preview more.
+    pub(crate) fn close(&self) {
+        self.open.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.load(Ordering::Relaxed)
+    }
+
+    /// The active plate's preview, built whatever the room: what is left
+    /// for the others (it slices before them).
+    fn spend(&self, bytes: u64) {
+        self.left.fetch_sub(i64::try_from(bytes).unwrap_or(i64::MAX), Ordering::Relaxed);
+    }
+
+    /// Takes `bytes` of the room; `false` (taking nothing) when they do not
+    /// fit.
+    fn take(&self, bytes: u64) -> bool {
+        let b = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |l| (l >= b).then(|| l - b)).is_ok()
+    }
 }
 
 /// The prime tower's box: `(min, max)` corners, mm, and its height.
@@ -114,6 +158,9 @@ pub(crate) struct Preview {
     pub(crate) changed_at: Instant,
     pub(crate) from_paint: bool,
     pub(crate) told: Told,
+    /// Not built: it would take these bytes, past the room left for every
+    /// plate's at once (the mesh is empty).
+    pub(crate) left_out: Option<u64>,
 }
 
 pub(crate) struct Exported {
@@ -499,15 +546,41 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
     });
     let layer_z: Vec<f64> = sliced.print.layers.iter().map(|l| l.print_z).collect();
     // The plate shown's, the plate switched to while it sliced, or every
-    // plate's when they are all shown.
-    if flags.front() || job.paths {
+    // plate's when they are all shown and it fits.
+    let tower_rect = sliced.tower.as_ref().map(|(t, top)| (t.x0, t.y0, t.x0 + t.width, t.y0 + t.depth, *top));
+    let gate = job.paths.as_ref().filter(|g| g.is_open() && !flags.front());
+    let left_out = gate.and_then(|g| {
+        let bytes = geometry::toolpath_mesh_bytes(&sliced.print, tower_rect);
+        (!g.take(bytes)).then_some(bytes)
+    });
+    if let Some(bytes) = left_out {
+        post(Outcome::Preview(Box::new(Preview {
+            key,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            layer_starts: Vec::new(),
+            layer_z: layer_z.clone(),
+            tower,
+            merge_ms: sliced.merge_ms,
+            slice_ms: sliced.slice_ms,
+            build_ms: 0.0,
+            changed_at: job.changed_at,
+            from_paint: job.from_paint,
+            told: told.clone(),
+            left_out: Some(bytes),
+        })));
+    } else if flags.front() || gate.is_some() {
         let t = Instant::now();
         let colours = match (&job.multi, &sliced.plan) {
             (Some(m), Some(plan)) if m.by_filament => Some((plan, m.colours.as_slice())),
             _ => None,
         };
-        let tower_rect = sliced.tower.as_ref().map(|(t, top)| (t.x0, t.y0, t.x0 + t.width, t.y0 + t.depth, *top));
         let (vertices, indices, layer_starts) = geometry::toolpath_mesh(&sliced.print, colours, tower_rect);
+        if flags.front()
+            && let Some(g) = job.paths.as_ref()
+        {
+            g.spend((size_of_val(vertices.as_slice()) + size_of_val(indices.as_slice())) as u64);
+        }
         post(Outcome::Preview(Box::new(Preview {
             key,
             vertices,
@@ -521,6 +594,7 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
             changed_at: job.changed_at,
             from_paint: job.from_paint,
             told: told.clone(),
+            left_out: None,
         })));
     }
     if !wanted() {
@@ -693,6 +767,24 @@ mod tests {
         assert!(!q.submit(vec![J(1, true), J(2, false)]), "promoted once");
         assert!(q.finish(&bg), "no promoted job left: the pool goes back down");
         assert_eq!(q.take(false).map(|(j, _)| j.0), Some(2));
+    }
+
+    /// The room of "All plates": a preview past it is not built, the room
+    /// stays for one that fits; closed, none is.
+    #[test]
+    fn the_gate_takes_only_what_fits() {
+        let g = PathsGate::new(100);
+        assert!(g.take(60));
+        assert!(!g.take(60), "past the room");
+        assert!(g.take(40));
+        assert!(!g.take(1));
+        g.set_room(10);
+        g.spend(4);
+        assert!(!g.take(10), "the active plate's came first");
+        assert!(g.take(6));
+        assert!(g.is_open());
+        g.close();
+        assert!(!g.is_open());
     }
 
     /// The plate shown has its own workers, and the background starts

@@ -79,6 +79,47 @@ pub(super) fn indices_of(steps: &[f64], (lo, hi): (f64, f64)) -> (usize, usize) 
     (lo_i.min(hi_i), hi_i)
 }
 
+/// The range `range` on `steps` when no step lies in it any more (the
+/// tallest plate deleted or lowered, the lowest one gone): moved to the
+/// nearest end, so the slider always shows something. A range holding a step
+/// stays as it is.
+pub(super) fn clamp_range(steps: &[f64], range: (f64, f64)) -> (f64, f64) {
+    let (Some(&first), Some(&last)) = (steps.first(), steps.last()) else { return range };
+    let (lo, hi) = range;
+    if steps.iter().any(|&s| s >= lo - SAME_Z && s <= hi + SAME_Z) {
+        return range;
+    }
+    if lo > last {
+        // Over the top: the top layer.
+        return (last, f64::INFINITY);
+    }
+    if hi < first {
+        // Under the first: the first layer.
+        return (f64::NEG_INFINITY, first);
+    }
+    // Between two steps: the step under it.
+    let s = steps[step_at(steps, hi)];
+    (s, s)
+}
+
+/// The previews to drop so the active plate's fits with the others under
+/// `budget` bytes: the plates furthest down the list first. `shown`: each
+/// plate's number, key and bytes on the GPU, the active one's included.
+pub(super) fn make_room(shown: &[(usize, u64, u64)], active: u64, budget: u64) -> Vec<u64> {
+    let mut total: u64 = shown.iter().map(|s| s.2).sum();
+    let mut order: Vec<&(usize, u64, u64)> = shown.iter().filter(|s| s.1 != active).collect();
+    order.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let mut out = Vec::new();
+    for s in order {
+        if total <= budget {
+            break;
+        }
+        total -= s.2;
+        out.push(s.1);
+    }
+    out
+}
+
 /// The plates "All plates" still has to ask for: every plate's current key
 /// with neither a slice nor a failure (`done`), and whether any of them was
 /// not asked for yet (`requested`). A plate edited has a new key: asked
@@ -263,7 +304,9 @@ impl App {
             let (lo, hi) = (usize::try_from(self.ui.get_layer_lo()).unwrap_or(0), usize::try_from(self.ui.get_layer_hi()).unwrap_or(0));
             let range = if n == 0 { (f64::NEG_INFINITY, f64::INFINITY) } else { range_of(&st.layer_z, lo.min(n - 1), hi.min(n - 1)) };
             drop(st);
-            self.st.borrow_mut().all.range = range;
+            let mut st = self.st.borrow_mut();
+            st.all.range = range;
+            st.all.left_range = None;
         }
         let keys = self.plate_keys();
         // Every plate with something to print, sliced: those not asked yet.
@@ -285,10 +328,24 @@ impl App {
     }
 
     /// Left "All plates": the active plate's layers again, at the heights
-    /// chosen.
+    /// chosen. Its preview not on the GPU (still loading, or never built:
+    /// over the cap) is read back; the slider comes with it.
     fn all_paths_left(self: &Rc<Self>) {
+        if let Some(g) = self.st.borrow_mut().all.gate.take() {
+            // The jobs asked for go on slicing, without previews.
+            g.close();
+        }
+        if self.st.borrow().sliced.is_some() {
+            self.all_forget();
+            return;
+        }
         let key = self.active_key();
         let range = self.st.borrow().all.range;
+        // The other plates' previews down to the few kept for one plate,
+        // now (the last frame's list of every plate's goes too).
+        self.renderer.borrow_mut().set_all(None);
+        self.renderer.borrow_mut().set_pinned(Vec::new());
+        self.ui.set_height_labels(ModelRc::default());
         let shown = key.is_some_and(|k| {
             let offset = {
                 let st = self.st.borrow();
@@ -298,19 +355,94 @@ impl App {
             r.set_paths_offset(offset);
             r.show_paths(k)
         });
-        let n = if shown { self.st.borrow().layer_z.len() } else { 0 };
-        let count = i32::try_from(n).unwrap_or(0);
-        self.ui.set_layer_count(count);
-        if n > 0 {
+        if shown {
+            let n = self.st.borrow().layer_z.len();
+            self.ui.set_layer_count(i32::try_from(n).unwrap_or(0));
+            if n > 0 {
+                let (lo, hi) = indices_of(&self.st.borrow().layer_z, range);
+                self.ui.set_layer_lo(i32::try_from(lo).unwrap_or(0));
+                self.ui.set_layer_hi(i32::try_from(hi).unwrap_or(0));
+            }
+        } else {
+            self.renderer.borrow_mut().clear_paths();
+            self.ui.set_layer_count(0);
+            self.st.borrow_mut().all.left_range = Some(range);
+            if let Some(k) = key {
+                self.all_rebuild_active(k);
+            }
+        }
+        self.update_layer_label();
+        self.request_render();
+    }
+
+    /// The active plate's preview read back from its package, unless it is
+    /// already (an "All plates" read-back in flight lands for it too). No
+    /// slice yet: its preview comes with the slice.
+    fn all_rebuild_active(&self, key: u64) {
+        let job = {
+            let mut st = self.st.borrow_mut();
+            if st.all.rebuilding.contains(&key) {
+                return;
+            }
+            let Some(r) = st.plates.results.get(&key) else { return };
+            if !r.out.package.starts_with(b"PK") {
+                return;
+            }
+            let job = (key, r.out.package.clone(), r.out.plate);
+            st.all.rebuilding.insert(key);
+            job
+        };
+        Self::all_read_back(vec![job]);
+    }
+
+    /// The heights kept from "All plates" on the active plate's layers, once
+    /// its preview is there.
+    pub(super) fn all_apply_left_range(&self) {
+        if self.st.borrow().all.on {
+            return;
+        }
+        let Some(range) = self.st.borrow_mut().all.left_range.take() else { return };
+        let n = self.st.borrow().layer_z.len();
+        if n > 0 && self.ui.get_layer_count() > 0 {
             let (lo, hi) = indices_of(&self.st.borrow().layer_z, range);
             self.ui.set_layer_lo(i32::try_from(lo).unwrap_or(0));
             self.ui.set_layer_hi(i32::try_from(hi).unwrap_or(0));
+            self.update_layer_label();
         }
-        self.ui.set_height_labels(ModelRc::default());
-        // The other plates' previews stay within the budget only.
+    }
+
+    /// Drops the mode's state (a sliced file opened: its plates show one at
+    /// a time, its slider and status bar are its own).
+    pub(super) fn all_forget(&self) {
+        let gate = std::mem::take(&mut self.st.borrow_mut().all).gate;
+        if let Some(g) = gate {
+            g.close();
+        }
+        self.renderer.borrow_mut().set_all(None);
         self.renderer.borrow_mut().set_pinned(Vec::new());
-        self.update_layer_label();
-        self.request_render();
+        self.ui.set_height_labels(ModelRc::default());
+    }
+
+    /// The gate of the jobs "All plates" asks for, its room set from what
+    /// the GPU holds now.
+    pub(super) fn all_gate(&self, keys: &[PlateKey]) -> Arc<crate::slicer::PathsGate> {
+        let room = {
+            let r = self.renderer.borrow();
+            let current: Vec<u64> = keys.iter().flatten().copied().collect();
+            r.shown_budget().saturating_sub(r.shown_bytes(&current))
+        };
+        let mut st = self.st.borrow_mut();
+        match &st.all.gate {
+            Some(g) => {
+                g.set_room(room);
+                g.clone()
+            }
+            None => {
+                let g = crate::slicer::PathsGate::new(room);
+                st.all.gate = Some(g.clone());
+                g
+            }
+        }
     }
 
     /// Plates sliced whose preview is not on the GPU: read back from their
@@ -320,10 +452,13 @@ impl App {
             let mut st = self.st.borrow_mut();
             let renderer = self.renderer.borrow();
             let current: HashSet<u64> = keys.iter().flatten().copied().collect();
+            let active = keys.get(st.plates.active).copied().flatten();
             st.all.rebuilding.retain(|k| current.contains(k));
             let mut jobs = Vec::new();
             for k in &current {
-                if renderer.has_paths(*k) || st.all.rebuilding.contains(k) || st.all.too_big.contains_key(k) {
+                // The active plate is shown whatever the cap.
+                let capped = st.all.too_big.contains_key(k) && active != Some(*k);
+                if renderer.has_paths(*k) || st.all.rebuilding.contains(k) || capped {
                     continue;
                 }
                 let Some(r) = st.plates.results.get(k) else { continue };
@@ -337,6 +472,12 @@ impl App {
             }
             jobs
         };
+        Self::all_read_back(jobs);
+    }
+
+    /// Reads previews back from their packages' G-code, off the UI thread
+    /// (several at once).
+    fn all_read_back(jobs: Vec<(u64, Arc<Vec<u8>>, usize)>) {
         if jobs.is_empty() {
             return;
         }
@@ -354,7 +495,30 @@ impl App {
     fn all_rebuilt(self: &Rc<Self>, done: Rebuilt) {
         self.st.borrow_mut().all.rebuilding.remove(&done.key);
         let Some(p) = done.preview else { return };
-        if !self.all_on() || !self.plate_keys().contains(&Some(done.key)) {
+        if !self.all_on() {
+            // Left meanwhile: still the active plate's, it shows alone.
+            if self.st.borrow().sliced.is_none() && self.active_key() == Some(done.key) {
+                let offset = {
+                    let st = self.st.borrow();
+                    st.layout().offset(st.plates.active)
+                };
+                let mut r = self.renderer.borrow_mut();
+                r.set_paths_offset(offset);
+                r.set_paths(done.key, &p.vertices, &p.indices, &p.layer_starts);
+                drop(r);
+                self.st.borrow_mut().layer_z = p.layer_z;
+                let n = self.st.borrow().layer_z.len();
+                self.ui.set_layer_count(i32::try_from(n).unwrap_or(0));
+                self.ui.set_layer_lo(0);
+                self.ui.set_layer_hi(i32::try_from(n).unwrap_or(1) - 1);
+                self.all_apply_left_range();
+                self.update_layer_label();
+                self.request_render();
+                eprintln!("[nudl-gui] all plates: left; the active plate's preview read back in {:.0} ms, shown alone", done.ms);
+            }
+            return;
+        }
+        if !self.plate_keys().contains(&Some(done.key)) {
             return;
         }
         if self.all_upload(done.key, &p.vertices, &p.indices, &p.layer_starts, p.layer_z) {
@@ -369,6 +533,18 @@ impl App {
     /// one: kept for "All plates" (dropped otherwise: one plate is shown).
     pub(super) fn all_preview_came(self: &Rc<Self>, p: &crate::slicer::Preview) {
         if !self.all_on() || !self.plate_keys().contains(&Some(p.key)) {
+            return;
+        }
+        if let Some(bytes) = p.left_out {
+            // Not built: past the room left (the slicer counted it).
+            let mut st = self.st.borrow_mut();
+            st.all.too_big.insert(p.key, bytes);
+            st.all.skipped += 1;
+            drop(st);
+            eprintln!("[nudl-gui] all plates: a plate's preview of {:.0} MB not built, past the room left", bytes as f64 / 1e6);
+            let keys = self.plate_keys();
+            self.all_paths_update(&keys);
+            self.shot_all_done();
             return;
         }
         let t = Instant::now();
@@ -387,12 +563,27 @@ impl App {
     }
 
     /// Uploads a plate's preview when every plate's together stays under
-    /// the budget; else marks it too big. Returns whether it is on the GPU.
-    fn all_upload(&self, key: u64, vertices: &[crate::render::Vertex], indices: &[u32], starts: &[u32], layer_z: Vec<f64>) -> bool {
+    /// the budget; else marks it too big. The active plate's always goes
+    /// up, the plates furthest down the list giving way. Returns whether it
+    /// is on the GPU.
+    pub(super) fn all_upload(&self, key: u64, vertices: &[crate::render::Vertex], indices: &[u32], starts: &[u32], layer_z: Vec<f64>) -> bool {
         let bytes = (size_of_val(vertices) + size_of_val(indices)) as u64;
-        let current: Vec<u64> = self.plate_keys().into_iter().flatten().collect();
+        let keys = self.plate_keys();
+        let current: Vec<u64> = keys.iter().flatten().copied().collect();
         // Every plate's stays on the GPU while all are shown, drawn or not.
         self.renderer.borrow_mut().set_pinned(current.clone());
+        let active = keys.get(self.st.borrow().plates.active).copied().flatten();
+        if active == Some(key) {
+            let kept = self.renderer.borrow_mut().add_paths(key, vertices, indices, starts);
+            let mut st = self.st.borrow_mut();
+            st.all.too_big.remove(&key);
+            if kept {
+                st.all.preview_z.insert(key, layer_z);
+            }
+            drop(st);
+            self.all_make_room(&keys, key);
+            return kept;
+        }
         let shown: Vec<u64> = current.into_iter().filter(|k| *k != key).collect();
         if !self.renderer.borrow().fits_shown(&shown, bytes) {
             self.st.borrow_mut().all.too_big.insert(key, bytes);
@@ -406,6 +597,35 @@ impl App {
         kept
     }
 
+    /// The active plate's preview went up past the cap: the plates furthest
+    /// down the list give way (marked "not shown").
+    fn all_make_room(&self, keys: &[PlateKey], active: u64) {
+        let (drop, budget) = {
+            let r = self.renderer.borrow();
+            let shown: Vec<(usize, u64, u64)> = keys
+                .iter()
+                .enumerate()
+                .filter_map(|(p, k)| {
+                    let k = (*k)?;
+                    Some((p, k, r.paths_bytes(k)?))
+                })
+                .collect();
+            (make_room(&shown, active, r.shown_budget()), r.shown_budget())
+        };
+        for k in drop {
+            let bytes = self.renderer.borrow().paths_bytes(k).unwrap_or(0);
+            self.renderer.borrow_mut().drop_paths(k);
+            self.st.borrow_mut().all.too_big.insert(k, bytes);
+            eprintln!(
+                "[nudl-gui] all plates: a plate's preview of {:.0} MB gave way to the active plate's (cap {:.0} MB)",
+                bytes as f64 / 1e6,
+                budget as f64 / 1e6
+            );
+        }
+        let current: Vec<u64> = keys.iter().flatten().copied().collect();
+        self.renderer.borrow_mut().set_pinned(current);
+    }
+
     /// The slider (by height), the labels and the result card, from what is
     /// on the GPU now.
     fn all_paths_update(&self, keys: &[PlateKey]) {
@@ -415,6 +635,11 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.all.preview_z.retain(|k, _| current.contains(k));
             st.all.too_big.retain(|k, _| current.contains(k));
+            // The active plate is shown whatever the cap (read back if
+            // need be, below).
+            if let Some(a) = keys.get(st.plates.active).copied().flatten() {
+                st.all.too_big.remove(&a);
+            }
             keys.clone_into(&mut st.all.keys);
         }
         self.renderer.borrow_mut().set_pinned(current.iter().copied().collect());
@@ -439,7 +664,10 @@ impl App {
             let r = self.renderer.borrow();
             heights(current.iter().filter(|k| r.has_paths(**k)).filter_map(|k| Self::plate_z(&st, *k)))
         };
-        let range = self.st.borrow().all.range;
+        // A range out of every plate (the tallest deleted) comes back to the
+        // nearest end.
+        let range = clamp_range(&steps, self.st.borrow().all.range);
+        self.st.borrow_mut().all.range = range;
         let (lo, hi) = indices_of(&steps, range);
         let changed = self.st.borrow().all.steps != steps;
         if changed {
@@ -589,6 +817,14 @@ pub(super) struct AllPlates {
     pub(super) notes: Vec<(String, i32)>,
     /// Each plate's key at the last refresh (what a frame draws).
     pub(super) keys: Vec<PlateKey>,
+    /// Whether the jobs asked for still build previews, and the room left
+    /// (closed when the mode is left).
+    pub(super) gate: Option<Arc<crate::slicer::PathsGate>>,
+    /// Left "All plates" before the active plate's preview was on the GPU:
+    /// the heights to show once it is.
+    pub(super) left_range: Option<(f64, f64)>,
+    /// Previews the slicer did not build, past the room (for the log).
+    pub(super) skipped: usize,
 }
 
 #[cfg(test)]
@@ -668,6 +904,40 @@ mod tests {
         assert_eq!(shown(Some(1), Status::Slicing, Some(&z), false, all), Shown::Layers { lo: 0, hi: 2, last: 2 });
         assert_eq!(shown(Some(1), Status::Ready, Some(&z), false, (-INF, 0.1)), Shown::Starts(0.2));
         assert_eq!(shown(Some(1), Status::NotOk, Some(&z), false, (0.8, INF)), Shown::Ends(0.6));
+    }
+
+    /// A range out of every plate after the tallest one went (Z 12–24 with
+    /// plates of 2 and 6 mm left) comes back to the top layer; under the
+    /// first layer, to the first; between two steps, to the step under it.
+    /// One holding a step stays.
+    #[test]
+    fn a_range_out_of_every_plate_comes_back() {
+        let cubes = heights([[0.2, 0.4, 2.0].as_slice(), [0.2, 3.0, 6.0].as_slice()]);
+        assert_eq!(clamp_range(&cubes, (12.0, 24.0)), (6.0, INF));
+        let (lo, hi) = indices_of(&cubes, clamp_range(&cubes, (12.0, 24.0)));
+        assert_eq!((lo, hi), (cubes.len() - 1, cubes.len() - 1));
+        assert!(layers_in(&[0.2, 3.0, 6.0], 6.0, INF).is_some(), "the tallest left shows its top layer");
+        // Under the first: a plate of 0.12 mm layers went.
+        assert_eq!(clamp_range(&cubes, (-INF, 0.12)), (-INF, 0.2));
+        // Between two steps.
+        assert_eq!(clamp_range(&cubes, (2.5, 2.6)), (2.0, 2.0));
+        // Holding a step, or everything: as it was.
+        assert_eq!(clamp_range(&cubes, (1.0, 2.5)), (1.0, 2.5));
+        assert_eq!(clamp_range(&cubes, (-INF, INF)), (-INF, INF));
+        assert_eq!(clamp_range(&[], (12.0, 24.0)), (12.0, 24.0));
+    }
+
+    /// The active plate's preview over the cap: the plates furthest down
+    /// the list give way until it fits; under the cap none does.
+    #[test]
+    fn the_active_plate_makes_room_from_the_last_plates() {
+        // Plates 1-4, 10 MB each, plate 2 active, cap 25 MB.
+        let shown = [(0, 1, 10), (1, 2, 10), (2, 3, 10), (3, 4, 10)];
+        assert_eq!(make_room(&shown, 2, 25), vec![4, 3]);
+        assert_eq!(make_room(&shown, 4, 25), vec![3, 2]);
+        assert!(make_room(&shown, 2, 40).is_empty());
+        // Even alone over the cap, it stays.
+        assert_eq!(make_room(&[(0, 1, 50), (1, 2, 10)], 1, 25), vec![2]);
     }
 
     /// Which plates are asked for: those with neither a slice nor a
