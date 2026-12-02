@@ -1881,18 +1881,23 @@ fn write_gcode_inner(
         // which is the plate's).
         let mut label_open = false;
         // Bambu writes the height again where a path prints another one
-        // (objects at their own layer heights in one layer).
+        // (objects at their own layer heights in one layer); each group's
+        // part is named for `nudl check` (which paths are whose).
         let mut written_height = layer.height;
         let mut marks = layer.height_marks.iter().peekable();
         for (pi, path) in layer.paths.iter().enumerate() {
-            while let Some(&&(k, h)) = marks.peek()
-                && k <= pi
+            while let Some(&&m) = marks.peek()
+                && m.first <= pi
             {
                 marks.next();
-                if k == pi && (h - written_height).abs() > 1e-6 {
-                    written_height = h;
+                if m.first != pi {
+                    continue;
+                }
+                b.ops.push(Op::Raw(format!("; {}{}\n", nudl_engine::toolpath::GROUP_MARK, m.group)));
+                if (m.height - written_height).abs() > 1e-6 {
+                    written_height = m.height;
                     let mut s = String::from("; LAYER_HEIGHT: ");
-                    push_str_num(&mut s, h);
+                    push_str_num(&mut s, m.height);
                     s.push('\n');
                     b.ops.push(Op::Raw(s));
                 }

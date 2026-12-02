@@ -145,6 +145,7 @@ pub(crate) fn generator(cfg: &PrintConfig) -> Generator {
 #[must_use]
 pub(crate) fn generate_tree_layers(
     outlines: &[ExPolygons],
+    collide: &[ExPolygons],
     layers: &[Layer],
     bbox: (Point, Point),
     bridges: Vec<Vec<(ExPolygons, f64)>>,
@@ -155,14 +156,16 @@ pub(crate) fn generate_tree_layers(
     if !enabled(cfg, paint) || outlines.len() < 3 {
         return Vec::new();
     }
-    hybrid::generate(outlines, layers, bbox, bridges, paint, cfg, style)
+    hybrid::generate(outlines, collide, layers, bbox, bridges, paint, cfg, style)
 }
 
 /// Generates the support for every layer. `outlines` are the part's layers
-/// (polygons with holes), `layers` their heights. Empty when supports are
-/// off or nothing needs them.
+/// (polygons with holes), `layers` their heights; `collide` is what the
+/// support must keep away from on each layer: the part, and on a plate
+/// sliced in groups the other groups' objects too (their overhangs are not
+/// this support's). Empty when supports are off or nothing needs them.
 #[must_use]
-pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], paint: &PaintLayers, cfg: &PrintConfig) -> Vec<SupportLayer> {
+pub(crate) fn generate(outlines: &[ExPolygons], collide: &[ExPolygons], layers: &[Layer], paint: &PaintLayers, cfg: &PrintConfig) -> Vec<SupportLayer> {
     if !enabled(cfg, paint) || outlines.len() < 3 || matches!(generator(cfg), Generator::Tree(_)) {
         return Vec::new();
     }
@@ -190,15 +193,15 @@ pub(crate) fn generate(outlines: &[ExPolygons], layers: &[Layer], paint: &PaintL
         return Vec::new();
     }
     let out = if is_tree(cfg) {
-        tree::generate(outlines, layers, &overhangs, cfg)
+        tree::generate(collide, layers, &overhangs, cfg)
     } else {
-        normal::generate(outlines, layers, &overhangs, &enforced, cfg)
+        normal::generate(collide, layers, &overhangs, &enforced, cfg)
     };
     if out.iter().all(SupportLayer::is_empty) {
         return Vec::new();
     }
     let mut out = out;
-    if let (Some(first), Some(object0)) = (out.first_mut(), outlines.first()) {
+    if let (Some(first), Some(object0)) = (out.first_mut(), collide.first()) {
         expand_first_layer(first, object0, cfg);
     }
     out

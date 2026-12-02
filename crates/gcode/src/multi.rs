@@ -292,7 +292,7 @@ pub fn merge(prints: Vec<(usize, SlicedPrint)>, flush: &[f64], slots: usize) -> 
             let Some((_, l)) = here.iter().find(|(g, _)| g == f) else { continue };
             layer_runs.push((merged.paths.len(), *f));
             let n = merged.paths.len();
-            merged.height_marks.extend(l.height_marks.iter().map(|&(k, h)| (k + n, h)));
+            merged.height_marks.extend(l.height_marks.iter().map(|m| nudl_engine::PartMark { first: m.first + n, ..*m }));
             // Speed caps are parallel to the paths: pad before appending.
             if !l.speed_caps.is_empty() || !merged.speed_caps.is_empty() {
                 merged.speed_caps.resize(merged.paths.len(), 0.0);

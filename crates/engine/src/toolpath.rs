@@ -126,11 +126,12 @@ pub struct LayerToolpaths {
     /// layer heights, how far it is above the layer before (what Bambu's
     /// `; LAYER_HEIGHT:` at the layer change says).
     pub height: f64,
-    /// On such a plate, where each object's part of the layer starts and
-    /// how thick it prints: `(first path index, height)`, in path order
-    /// (Bambu writes `; LAYER_HEIGHT:` again where the height changes).
-    /// Empty on a plate sliced as one.
-    pub height_marks: Vec<(usize, f64)>,
+    /// On such a plate, where each group of objects' part of the layer
+    /// starts, how thick it prints and whose it is, in path order (Bambu
+    /// writes `; LAYER_HEIGHT:` again where the height changes; the group
+    /// tells `nudl check` which paths are which objects'). The skirt and
+    /// brim in front belong to no part. Empty on a plate sliced as one.
+    pub height_marks: Vec<PartMark>,
     /// Extrusions in print order. Consecutive paths of one island stay
     /// together so travel is short.
     pub paths: Vec<ExtrusionPath>,
@@ -156,6 +157,23 @@ pub struct LayerToolpaths {
     /// travel to a support path that stays inside one of them needs no
     /// retraction.
     pub support_islands: nudl_geom::ExPolygons,
+}
+
+/// The comment (after `; `) that starts a group's part of a shared layer
+/// in the G-code, followed by the group's number: `; nudl group: 2`.
+/// `nudl check` reads it to tell the groups' paths apart.
+pub const GROUP_MARK: &str = "nudl group: ";
+
+/// Where a group's part of a shared layer starts (see
+/// [`LayerToolpaths::height_marks`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartMark {
+    /// Its first path's index in the layer.
+    pub first: usize,
+    /// How thick it prints, mm.
+    pub height: f64,
+    /// Its group (the index of its `ObjectGroup`).
+    pub group: usize,
 }
 
 /// The whole sliced plate.

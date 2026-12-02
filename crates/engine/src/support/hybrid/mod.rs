@@ -427,8 +427,10 @@ fn shift_paint(p: &PaintLayers, d: Point) -> PaintLayers {
 /// `slices` are the object's layers, `layers` their heights, `bbox` the
 /// object's XY bounds (min, max) and `bridges` each layer's external
 /// bridges with their angle (degrees).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     slices: &[ExPolygons],
+    collide: &[ExPolygons],
     layers: &[super::Layer],
     bbox: (Point, Point),
     bridges: Vec<Vec<(ExPolygons, f64)>>,
@@ -444,7 +446,11 @@ pub(crate) fn generate(
     // on them, so the generator runs there.
     let c = Point::new((bbox.0.x + bbox.1.x) / 2, (bbox.0.y + bbox.1.y) / 2);
     let back = Point::new(-c.x, -c.y);
+    let same = std::ptr::eq(slices, collide);
     let slices: Vec<ExPolygons> = slices.par_iter().map(|s| shift_ex(s, back)).collect();
+    // What the branches avoid: the part, and on a plate sliced in groups
+    // the other groups' objects.
+    let collide: Option<Vec<ExPolygons>> = (!same).then(|| collide.par_iter().map(|s| shift_ex(s, back)).collect());
     let bridges: Vec<Vec<(ExPolygons, f64)>> = bridges.into_iter().map(|l| l.into_iter().map(|(a, d)| (shift_ex(&a, back), d)).collect()).collect();
     let paint = shift_paint(paint, back);
     let (cx, cy) = (nudl_geom::unscaled(c.x), nudl_geom::unscaled(c.y));
@@ -467,7 +473,7 @@ pub(crate) fn generate(
         bed,
     };
     let paint = &paint;
-    let ts = data::TsData::new(&slices, &obj.height, &obj.bed, cfg.support.object_xy_distance, cfg.support.tree_branch_angle);
+    let ts = data::TsData::new(collide.as_deref().unwrap_or(&slices), &obj.height, &obj.bed, cfg.support.object_xy_distance, cfg.support.tree_branch_angle);
     let detected = overhangs::detect(&obj, &p, paint, &ts.outlines_below);
     let t_detect = t0.elapsed();
     if detected.layers.iter().all(Vec::is_empty) && paint.vertical_enforcers.is_empty() {

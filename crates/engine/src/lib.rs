@@ -51,7 +51,7 @@ pub use fill::{
 };
 pub use nudl_paint::SupportFacets;
 pub use layers::LayerHeightRange;
-pub use toolpath::{ExtrusionPath, LayerToolpaths, Role, SlicedPrint};
+pub use toolpath::{ExtrusionPath, LayerToolpaths, PartMark, Role, SlicedPrint};
 pub use volumes::{Modifier, VolumeShape, Volumes};
 
 /// Why painted supports would not print, as Bambu warns (`Print::validate`:
@@ -289,10 +289,19 @@ pub struct ObjectGroup<'a> {
 /// See [`SliceError`]; [`SliceError::Empty`] when no group prints anything.
 pub fn slice_groups(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel<'_>) -> Result<SlicedPrint, SliceError> {
     if let [g] = groups {
-        let body = slice_body(g, cancel)?;
+        let body = slice_body(g, &[], cancel)?;
         return finish(vec![body], cfg, cancel);
     }
-    let bodies: Vec<Result<Body, SliceError>> = groups.par_iter().map(|g| slice_body(g, cancel)).collect();
+    // Each group's support keeps away from the other groups' objects (as
+    // the plate sliced as one kept it away from every object).
+    let bodies: Vec<Result<Body, SliceError>> = groups
+        .par_iter()
+        .enumerate()
+        .map(|(k, g)| {
+            let others: Vec<&IndexedMesh> = groups.iter().enumerate().filter(|&(j, _)| j != k).map(|(_, o)| o.mesh).collect();
+            slice_body(g, &others, cancel)
+        })
+        .collect();
     let mut kept = Vec::with_capacity(bodies.len());
     let mut empty = Vec::new();
     for (k, b) in bodies.into_iter().enumerate() {
@@ -329,7 +338,7 @@ struct Body {
     timings: Vec<(&'static str, Duration)>,
 }
 
-fn slice_body(group: &ObjectGroup<'_>, cancel: Cancel<'_>) -> Result<Body, SliceError> {
+fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'_>) -> Result<Body, SliceError> {
     let ObjectGroup {
         mesh,
         objects,
@@ -550,7 +559,31 @@ fn slice_body(group: &ObjectGroup<'_>, cancel: Cancel<'_>) -> Result<Body, Slice
     if !paint.is_empty() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
         lap("support paint", &mut timings)?;
     }
-    let support = support::generate(&slices, &support_heights, &painted, cfg);
+    // What the support keeps away from: this group's slices, and the other
+    // groups' objects cut at this group's layers.
+    let collide_owned: Option<Vec<nudl_geom::ExPolygons>> = if others.is_empty() || !support::enabled(cfg, &painted) {
+        None
+    } else {
+        let cuts = others
+            .par_iter()
+            .map(|m| volumes::slice_volume(m, &specs, cfg.resolution, cfg.slice_closing_radius))
+            .collect::<Result<Vec<_>, _>>()?;
+        Some(
+            slices
+                .par_iter()
+                .enumerate()
+                .map(|(i, own)| {
+                    let mut all = nudl_geom::to_paths(own);
+                    for c in &cuts {
+                        all.extend(c.get(i).into_iter().flatten().cloned());
+                    }
+                    nudl_geom::union_ex(&all)
+                })
+                .collect(),
+        )
+    };
+    let collide: &[nudl_geom::ExPolygons] = collide_owned.as_deref().unwrap_or(&slices);
+    let support = support::generate(&slices, collide, &support_heights, &painted, cfg);
     // Bambu's own trees (slim, strong, hybrid) print on layers of their own.
     let tree_layers = if matches!(support::generator(cfg), support::Generator::Tree(_)) {
         let bridges: Vec<Vec<(nudl_geom::ExPolygons, f64)>> = (0..specs.len())
@@ -565,7 +598,7 @@ fn slice_body(group: &ObjectGroup<'_>, cancel: Cancel<'_>) -> Result<Body, Slice
             .collect();
         let ((x0, y0), (x1, y1)) = mesh_xy_bounds(mesh).unwrap_or(((0.0, 0.0), (0.0, 0.0)));
         let bbox = (nudl_geom::point_mm(x0, y0), nudl_geom::point_mm(x1, y1));
-        support::generate_tree_layers(&slices, &support_heights, bbox, bridges, &painted, cfg)
+        support::generate_tree_layers(&slices, collide, &support_heights, bbox, bridges, &painted, cfg)
     } else {
         Vec::new()
     };
@@ -804,7 +837,7 @@ fn merge_by_z(groups: Vec<Vec<LayerToolpaths>>) -> Vec<LayerToolpaths> {
             j += 1;
         }
         let print_z = 0.5 * (order[i].0 + order[j - 1].0);
-        let mut parts: Vec<LayerToolpaths> = order[i..j].iter().filter_map(|&(_, g, k)| groups[g][k].take()).collect();
+        let mut parts: Vec<(usize, LayerToolpaths)> = order[i..j].iter().filter_map(|&(_, g, k)| groups[g][k].take().map(|l| (g, l))).collect();
         // Bambu's layer height marker: the step from the layer below.
         let below = out.last().map_or(0.0, |l: &LayerToolpaths| l.print_z);
         let mut merged = LayerToolpaths {
@@ -817,20 +850,20 @@ fn merge_by_z(groups: Vec<Vec<LayerToolpaths>>) -> Vec<LayerToolpaths> {
             // The part whose first path starts nearest.
             let next = (0..parts.len())
                 .min_by_key(|&k| {
-                    parts[k].paths.first().map_or(i128::MAX, |p| {
+                    parts[k].1.paths.first().map_or(i128::MAX, |p| {
                         let q = p.first_point();
                         let (dx, dy) = (i128::from(q.x - at.x), i128::from(q.y - at.y));
                         dx * dx + dy * dy
                     })
                 })
                 .unwrap_or(0);
-            let l = parts.remove(next);
+            let (group, l) = parts.remove(next);
             if let Some(p) = l.paths.last() {
                 at = p.last_point();
             }
             let n = merged.paths.len();
             if !l.paths.is_empty() {
-                merged.height_marks.push((n, l.height));
+                merged.height_marks.push(PartMark { first: n, height: l.height, group });
             }
             if !l.speed_caps.is_empty() || !merged.speed_caps.is_empty() {
                 merged.speed_caps.resize(n, 0.0);
@@ -979,6 +1012,9 @@ fn add_skirt_and_brim(
                 let rest = layer.paths.split_off(k);
                 insert_zeros(&mut layer.speed_caps, k, brim_paths.len());
                 insert_zeros(&mut layer.overhang_degrees, k, brim_paths.len());
+                for m in layer.height_marks.iter_mut().filter(|m| m.first >= k) {
+                    m.first += brim_paths.len();
+                }
                 layer.paths.extend(brim_paths.iter().cloned());
                 layer.paths.extend(rest);
             }
@@ -989,6 +1025,9 @@ fn add_skirt_and_brim(
         let n = head.len();
         pad_front(&mut layer.speed_caps, n);
         pad_front(&mut layer.overhang_degrees, n);
+        for m in &mut layer.height_marks {
+            m.first += n;
+        }
         head.append(&mut layer.paths);
         layer.paths = head;
     }
