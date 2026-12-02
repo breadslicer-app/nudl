@@ -390,8 +390,10 @@ pub fn range_heights(ranges: &[LayerRange]) -> Vec<(f64, f64, f64)> {
     ranges
         .iter()
         .filter_map(|r| {
+            // Any number: a height that cannot print is refused by the
+            // slicer's checks (`nudl_profile::validate_object_layers`).
             let h = r.settings.iter().rev().find(|(k, _)| k == "layer_height")?.1.trim().parse::<f64>().ok()?;
-            (h > 0.0 && r.max_z > r.min_z).then_some((r.min_z, r.max_z, h))
+            (r.max_z > r.min_z).then_some((r.min_z, r.max_z, h))
         })
         .collect()
 }

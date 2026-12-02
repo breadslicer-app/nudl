@@ -206,11 +206,31 @@ pub struct Analysis {
     /// Timelapse frames in the print body (`M1004 S5`, the A1's shutter),
     /// one per layer when the file has them.
     pub timelapse_frames: usize,
+    /// Where the body extrudes: cells of [`EXTRUDED_CELL`] mm holding an
+    /// extruding move's end.
+    pub extruded_cells: std::collections::HashSet<(i32, i32)>,
     /// Settings the slicer says it did not apply (nudl's header lines
     /// `; not applied by nudl: key = asked (printed: used)`), as written
     /// after the prefix.
     pub not_applied: Vec<String>,
     pub issues: Vec<Issue>,
+}
+
+/// Side of [`Analysis::extruded_cells`], mm.
+pub const EXTRUDED_CELL: f64 = 2.0;
+
+impl Analysis {
+    /// Whether the body extrudes anywhere in `b` (`[min x, min y, max x,
+    /// max y]`, mm; cells it touches count).
+    #[must_use]
+    pub fn extruded_in(&self, b: [f64; 4]) -> bool {
+        let c = |v: f64| (v / EXTRUDED_CELL).floor() as i32;
+        let (x0, y0, x1, y1) = (c(b[0]), c(b[1]), c(b[2]), c(b[3]));
+        if (i64::from(x1 - x0) + 1) * (i64::from(y1 - y0) + 1) > self.extruded_cells.len() as i64 {
+            return self.extruded_cells.iter().any(|&(x, y)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y));
+        }
+        (x0..=x1).any(|x| (y0..=y1).any(|y| self.extruded_cells.contains(&(x, y))))
+    }
 }
 
 /// How nudl's header names a setting it did not apply
@@ -482,6 +502,7 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
                         } else {
                             floating.extrude((x, y), (nx, ny), sup);
                         }
+                        a.extruded_cells.insert(((nx / EXTRUDED_CELL).floor() as i32, (ny / EXTRUDED_CELL).floor() as i32));
                         let ((lx, ly), (hx, hy)) = a.extrusion_bounds;
                         a.extrusion_bounds = (
                             (lx.min(nx).min(x), ly.min(ny).min(y)),

@@ -2366,6 +2366,22 @@ msgid "High- and low-temperature filaments together may clog the nozzle or damag
 msgstr "Filamentos de alta y de baja temperatura juntos pueden tapar la boquilla o dañar la impresora: nudl no los corta, como Bambu Studio."
 
 #: apps/gui/src/slicer.rs
+msgid "{}: its layer height {} mm is not a layer height (it must be above 0)."
+msgstr "{}: su altura de capa de {} mm no es una altura de capa (tiene que ser mayor que 0)."
+
+#: apps/gui/src/slicer.rs
+msgid "{}: its layer height {} mm is more than the nozzle diameter."
+msgstr "{}: su altura de capa de {} mm es mayor que el diámetro de la boquilla."
+
+#: apps/gui/src/slicer.rs
+msgid "The prime tower needs every object at the same layer height ({} has its own): give them one, or print with one filament."
+msgstr "La torre de purga necesita todos los objetos a la misma altura de capa ({} tiene la suya): dales una sola, o imprimí con un filamento."
+
+#: apps/gui/src/slicer.rs
+msgid "Nothing of {} would print: move it onto the bed or check its settings."
+msgstr "No se imprimiría nada de {}: ponelo sobre la cama o revisá sus ajustes."
+
+#: apps/gui/src/slicer.rs
 msgid "Precise outer wall only works with the inner/outer wall order: it is ignored."
 msgstr "La pared exterior precisa solo funciona con el orden de paredes interior/exterior: se ignora."
 
@@ -2376,3 +2392,7 @@ msgstr "Filamentos de temperaturas distintas juntos pueden tapar la boquilla o d
 #: apps/gui/src/slicer.rs
 msgid "{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."
 msgstr "{} es más duro de lo que aguanta la boquilla de {}: la desgasta, y puede gotear y extruir de forma despareja."
+
+#: apps/gui/src/slicer.rs
+msgid "{}: its layer height {} mm is outside the printer's {} to {} mm; it may print poorly."
+msgstr "{}: su altura de capa de {} mm está fuera de los {} a {} mm de la impresora; puede imprimir mal."

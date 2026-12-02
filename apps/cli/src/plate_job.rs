@@ -326,6 +326,15 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
     for (key, members) in keyed {
         let mut graw = raw.clone();
         graw.apply_object_settings(&key.settings);
+        // Its own layer heights first, so a refusal names its objects.
+        let names = members.iter().map(|&i| input.objects[i].name.as_str()).collect::<Vec<_>>().join(", ");
+        let own_height = key.settings.iter().find(|(k, _)| k == "layer_height").map(|(_, v)| v.trim().parse::<f64>().unwrap_or(f64::NAN));
+        let range_heights: Vec<f64> = key.ranges.iter().map(|r| r.2).collect();
+        for w in nudl_profile::validate_object_layers(&graw, &names, own_height, &range_heights).map_err(Stop::Refused)? {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
         for w in nudl_profile::validate(&graw, input.bed, &facts).map_err(Stop::Refused)? {
             if !warnings.contains(&w) {
                 warnings.push(w);
@@ -436,14 +445,32 @@ fn slice_grouped(input: &PlateInput<'_>, mut raw: RawConfig, mut cfg: PrintConfi
                     })
                 })
                 .collect();
-            match nudl_engine::slice_groups(&inputs, &cfg, input.cancel) {
-                Err(nudl_engine::SliceError::Empty) => None,
-                r => Some(r.map(|p| (slot, p))),
+            // The groups this slot slices, by their index in `groups`.
+            let which: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.is_some()).map(|(k, _)| k).collect();
+            if inputs.is_empty() {
+                return None;
             }
+            Some(match nudl_engine::slice_groups(&inputs, &cfg, input.cancel) {
+                Err(nudl_engine::SliceError::Empty) => Err(nudl_engine::SliceError::EmptyGroups(which)),
+                Err(nudl_engine::SliceError::EmptyGroups(e)) => {
+                    Err(nudl_engine::SliceError::EmptyGroups(e.into_iter().filter_map(|k| which.get(k).copied()).collect()))
+                }
+                r => r.map(|p| (slot, p)),
+            })
         })
         .collect::<Result<_, _>>()
         .map_err(|e| match e {
             nudl_engine::SliceError::Cancelled => Stop::Cancelled,
+            // An object that prints nothing is never left out quietly (a
+            // plate where nothing prints at all is `Empty`).
+            nudl_engine::SliceError::EmptyGroups(e) if e.len() == groups.len() && slots.len() == 1 => Stop::Empty,
+            nudl_engine::SliceError::EmptyGroups(e) => Stop::Refused(nudl_profile::Refusal::ObjectsPrintNothing {
+                objects: e
+                    .iter()
+                    .flat_map(|&k| groups[k].members.iter().map(|&i| input.objects[i].name.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }),
             e => Stop::Failed(e.to_string()),
         })?;
     let (print, plan) = match input.multi {

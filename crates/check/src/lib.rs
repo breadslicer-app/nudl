@@ -139,6 +139,7 @@ pub fn check_bytes(bytes: &[u8]) -> Result<Report, CheckError> {
             let own = package::PackageInfo {
                 prediction_s: entry.prediction_s,
                 weight_g: entry.weight_g,
+                objects: entry.objects.clone(),
                 ..package::PackageInfo::default()
             };
             found.push((entry.plate, analysis.issues.iter().cloned().chain(package::cross_check(&own, &analysis)).collect::<Vec<_>>()));

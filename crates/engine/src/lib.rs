@@ -115,6 +115,9 @@ pub enum SliceError {
     Empty,
     /// Stopped early: [`Cancel`] asked for it.
     Cancelled,
+    /// Some of [`slice_groups`]'s groups print nothing while others do:
+    /// their indices (never dropped silently).
+    EmptyGroups(Vec<usize>),
 }
 
 /// Stops a slice early when its result is no longer wanted: checked
@@ -157,6 +160,7 @@ impl std::fmt::Display for SliceError {
             Self::Mesh(e) => write!(f, "the mesh cannot be sliced: {e}"),
             Self::Empty => write!(f, "nothing to print"),
             Self::Cancelled => write!(f, "stopped: no longer wanted"),
+            Self::EmptyGroups(g) => write!(f, "{} group(s) of objects print nothing", g.len()),
         }
     }
 }
@@ -290,15 +294,19 @@ pub fn slice_groups(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cance
     }
     let bodies: Vec<Result<Body, SliceError>> = groups.par_iter().map(|g| slice_body(g, cancel)).collect();
     let mut kept = Vec::with_capacity(bodies.len());
-    for b in bodies {
+    let mut empty = Vec::new();
+    for (k, b) in bodies.into_iter().enumerate() {
         match b {
             Ok(b) => kept.push(b),
-            Err(SliceError::Empty) => {}
+            Err(SliceError::Empty) => empty.push(k),
             Err(e) => return Err(e),
         }
     }
     if kept.is_empty() {
         return Err(SliceError::Empty);
+    }
+    if !empty.is_empty() {
+        return Err(SliceError::EmptyGroups(empty));
     }
     finish(kept, cfg, cancel)
 }

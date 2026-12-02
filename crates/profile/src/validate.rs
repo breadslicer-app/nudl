@@ -33,6 +33,18 @@ pub enum Refusal {
     BedTypeFilament { bed: BedType, filament: usize },
     /// High- and low-temperature filaments together.
     HighLowTemperatures,
+    /// An object's own layer height (or one of its layer ranges', `key`
+    /// `layer_config_ranges`) is not above 0 (Bambu's config `validate`:
+    /// "invalid value").
+    ObjectLayerHeight { object: String, key: &'static str, value: f64 },
+    /// An object's own layer height (or a layer range's) above the nozzle.
+    ObjectLayerAboveNozzle { object: String, key: &'static str, value: f64 },
+    /// Objects of different layer heights with a prime tower (Bambu: "The
+    /// prime tower requires that all objects have the same layer heights").
+    TowerLayerHeights { object: String },
+    /// Objects that print nothing (Bambu: "The following object(s) have
+    /// empty initial layer and can't be printed").
+    ObjectsPrintNothing { objects: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -63,6 +75,16 @@ impl std::fmt::Display for Refusal {
             Self::HighLowTemperatures => f.write_str(
                 "Printing high-temp and low-temp filaments together may cause nozzle clogging or printer damage.",
             ),
+            Self::ObjectLayerHeight { object, key, value } => write!(f, "{object}: invalid value {value} ({key})"),
+            Self::ObjectLayerAboveNozzle { object, key, value } => {
+                write!(f, "{object}: Layer height cannot exceed nozzle diameter ({key} = {value})")
+            }
+            Self::TowerLayerHeights { object } => {
+                write!(f, "The prime tower requires that all objects have the same layer heights ({object})")
+            }
+            Self::ObjectsPrintNothing { objects } => {
+                write!(f, "The following object(s) print nothing and can't be printed: {objects}")
+            }
         }
     }
 }
@@ -70,7 +92,7 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// What Bambu Studio warns about but slices.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PrintWarning {
     /// `precise_outer_wall` with walls not inner/outer: Bambu ignores it.
     PreciseOuterWallIgnored,
@@ -81,6 +103,10 @@ pub enum PrintWarning {
     /// A filament harder on the nozzle than the nozzle (`required_nozzle_HRC`
     /// above the nozzle type's hardness).
     NozzleTooSoft { filament: String, nozzle: String },
+    /// An object's own layer height (or a layer range's) outside the
+    /// printer's `min_layer_height`..`max_layer_height` (Bambu's settings
+    /// warn and slice it as asked).
+    LayerHeightOutsideLimits { object: String, value: f64, min: f64, max: f64 },
 }
 
 impl std::fmt::Display for PrintWarning {
@@ -99,8 +125,67 @@ impl std::fmt::Display for PrintWarning {
                 f,
                 "The hardness of current material ({filament}) exceeds the hardness of the nozzle ({nozzle}). It may cause nozzle wear, leading to material leakage and unstable flow. Please exercise caution when using it."
             ),
+            Self::LayerHeightOutsideLimits { object, value, min, max } => write!(
+                f,
+                "{object}: layer height {value} exceeds the limit in Printer Settings -> Extruder -> Layer height limits ({min} to {max}), this may cause printing quality issues."
+            ),
         }
     }
+}
+
+/// The printer's nozzle and layer height limits, mm: `(nozzle, min, max)`,
+/// as Bambu reads them (`min_layer_height_from_nozzle`: 0 is 0.07, at least
+/// 0.01; `max_layer_height_from_nozzle`: 0 is 3/4 of the nozzle).
+#[must_use]
+pub fn layer_limits(raw: &RawConfig) -> (f64, f64, f64) {
+    let first = |k: &str| entries(raw, k).first().and_then(|s| number(s));
+    let nozzle = first("nozzle_diameter").unwrap_or(0.4);
+    let min = match first("min_layer_height") {
+        Some(m) if m > 0.0 => m.max(0.01),
+        _ => 0.07,
+    };
+    let max = match first("max_layer_height") {
+        Some(m) if m > 0.0 => m,
+        _ => 0.75 * nozzle,
+    }
+    .max(min);
+    (nozzle, min, max)
+}
+
+/// Bambu's checks of an object's own layer height (`layer_height`, when
+/// it sets one) and its layer ranges' heights: not above 0 or above the
+/// nozzle is refused (its config `validate` and `Print::validate`), outside
+/// the printer's limits is warned about (its settings dialog) and sliced
+/// as asked. `object` names it in the message.
+///
+/// # Errors
+///
+/// [`Refusal::ObjectLayerHeight`] or [`Refusal::ObjectLayerAboveNozzle`].
+pub fn validate_object_layers(
+    raw: &RawConfig,
+    object: &str,
+    layer_height: Option<f64>,
+    ranges: &[f64],
+) -> Result<Vec<PrintWarning>, Refusal> {
+    const EPSILON: f64 = 1e-4;
+    let (nozzle, min, max) = layer_limits(raw);
+    let mut warnings = Vec::new();
+    let all = layer_height.map(|h| ("layer_height", h)).into_iter().chain(ranges.iter().map(|&h| ("layer_config_ranges", h)));
+    for (key, value) in all {
+        if value.is_nan() || value <= 0.0 {
+            return Err(Refusal::ObjectLayerHeight { object: object.to_owned(), key, value });
+        }
+        if value > nozzle + EPSILON {
+            return Err(Refusal::ObjectLayerAboveNozzle { object: object.to_owned(), key, value });
+        }
+        if value < min - EPSILON || value > max + EPSILON {
+            let w = PrintWarning::LayerHeightOutsideLimits { object: object.to_owned(), value, min, max };
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// Bambu's filament groups by temperature (`resources/info/filament_info.json`
@@ -379,5 +464,26 @@ mod tests {
         // Bambu checks the hardness only when sending to its own printers.
         assert_eq!(check(&[("required_nozzle_HRC", "40"), ("printer_model", "Creality K1")], &ONE), Ok(Vec::new()));
         assert_eq!(check(&[("brim_type", "brim_ears")], &ONE), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn an_objects_own_layer_heights_are_checked_as_bambus() {
+        // The A1: 0.4 mm nozzle, layers 0.08 to 0.28 mm.
+        let raw = with(&[]);
+        assert_eq!(layer_limits(&raw), (0.4, 0.08, 0.28));
+        let ok = |h: Option<f64>, r: &[f64]| validate_object_layers(&raw, "shelf", h, r);
+        assert_eq!(ok(Some(0.12), &[0.08]), Ok(Vec::new()));
+        // Zero and negative: Bambu's "invalid value", naming the object.
+        assert_eq!(ok(Some(0.0), &[]), Err(Refusal::ObjectLayerHeight { object: "shelf".into(), key: "layer_height", value: 0.0 }));
+        assert!(matches!(ok(Some(-0.1), &[]), Err(Refusal::ObjectLayerHeight { .. })));
+        assert!(matches!(ok(Some(f64::NAN), &[]), Err(Refusal::ObjectLayerHeight { .. })));
+        assert!(matches!(ok(None, &[0.0]), Err(Refusal::ObjectLayerHeight { key: "layer_config_ranges", .. })));
+        // Above the nozzle: refused, for an object and for a range.
+        assert!(matches!(ok(Some(0.9), &[]), Err(Refusal::ObjectLayerAboveNozzle { .. })));
+        assert!(matches!(ok(None, &[0.9]), Err(Refusal::ObjectLayerAboveNozzle { key: "layer_config_ranges", .. })));
+        // Outside the printer's limits: told once, sliced as asked.
+        let w = ok(Some(0.3), &[0.005, 0.005]).unwrap();
+        assert_eq!(w.len(), 2);
+        assert!(w[0].to_string().starts_with("shelf: layer height 0.3"));
     }
 }

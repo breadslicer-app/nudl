@@ -38,6 +38,9 @@ pub struct PlateEntry {
     pub weight_g: Option<f64>,
     /// `bed_type` of its `plate_<n>.json`.
     pub bed_type: Option<String>,
+    /// Its objects as `plate_<n>.json` lists them (`bbox_objects`): name and
+    /// footprint box `[min x, min y, max x, max y]`, mm.
+    pub objects: Vec<(String, [f64; 4])>,
 }
 
 /// What the package says about itself.
@@ -64,6 +67,8 @@ pub struct PackageInfo {
     pub bed_type: Option<String>,
     /// Limits and names read from `project_settings.config`.
     pub settings: Option<Limits>,
+    /// The plate's objects (`PlateEntry::objects`; the first plate's).
+    pub objects: Vec<(String, [f64; 4])>,
 }
 
 /// Whether `bytes` are a zip holding a plate G-code (a sliced package),
@@ -245,6 +250,19 @@ pub fn inspect_each(
             && let Ok(v) = serde_json::from_slice::<Value>(pj)
         {
             entry.bed_type = v.get("bed_type").and_then(Value::as_str).map(str::to_owned);
+            entry.objects = v
+                .get("bbox_objects")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|o| {
+                            let b: Vec<f64> = o.get("bbox")?.as_array()?.iter().filter_map(Value::as_f64).collect();
+                            let name = o.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
+                            (b.len() == 4).then(|| (name, [b[0], b[1], b[2], b[3]]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
         }
         let text = match String::from_utf8(gcode) {
             Ok(t) => t,
@@ -264,6 +282,7 @@ pub fn inspect_each(
             info.prediction_s = entry.prediction_s;
             info.weight_g = entry.weight_g;
             info.bed_type.clone_from(&entry.bed_type);
+            info.objects.clone_from(&entry.objects);
         }
         each(&info, &entry, &text);
         info.plates.push(entry);
@@ -322,6 +341,16 @@ fn plate_block(text: &str, n: u32, several: bool) -> Option<&str> {
 #[must_use]
 pub fn cross_check(info: &PackageInfo, g: &Analysis) -> Vec<Issue> {
     let mut out = Vec::new();
+    // Every object the plate lists prints something inside its box (an
+    // object sliced to nothing left the plate without a word).
+    let missing: Vec<&str> = info.objects.iter().filter(|(_, b)| !g.extruded_in(*b)).map(|(n, _)| n.as_str()).collect();
+    if !missing.is_empty() {
+        out.push(Issue::new(
+            Severity::Error,
+            "object-not-printed",
+            format!("nothing is printed inside the box of {}", missing.join(", ")),
+        ));
+    }
     let near = |a: f64, b: f64, rel: f64| (a - b).abs() <= rel * a.abs().max(b.abs()).max(1e-9);
     if let (Some(w), Some(hw)) = (info.weight_g, g.header.weight_g)
         && !near(w, hw, 0.01)
@@ -486,5 +515,16 @@ mod tests {
         let mut seen = Vec::new();
         inspect_each(&honest, |_, entry, text| seen.push((entry.gcode_size, text.len()))).unwrap();
         assert_eq!(seen, vec![((80 << 20) as u64, 80 << 20)]);
+    }
+
+    #[test]
+    fn an_object_that_prints_nothing_is_an_error() {
+        let mut g = Analysis::default();
+        g.extruded_cells.insert((50, 50));
+        let info = |b: [f64; 4]| PackageInfo { objects: vec![("cube".into(), b)], ..PackageInfo::default() };
+        // Extrusion at X100..102 Y100..102 lies in the first box only.
+        assert!(cross_check(&info([95.0, 95.0, 105.0, 105.0]), &g).iter().all(|i| i.code != "object-not-printed"));
+        let out = cross_check(&info([10.0, 10.0, 20.0, 20.0]), &g);
+        assert!(out.iter().any(|i| i.code == "object-not-printed" && i.severity == Severity::Error), "{out:?}");
     }
 }

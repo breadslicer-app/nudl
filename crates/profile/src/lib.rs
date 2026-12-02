@@ -29,7 +29,7 @@ mod walls;
 pub use regions::{OBJECT_KEYS, OBJECT_KEYS_PLATE_ONLY, REGION_KEYS, is_object_key, is_region_key, object_overrides};
 pub use slots::{MAX_SLOTS, Slot};
 pub use unsupported::{Plate, Substitution};
-pub use validate::{PrintWarning, Refusal, validate};
+pub use validate::{PrintWarning, Refusal, layer_limits, validate, validate_object_layers};
 pub use walls::WallSequence;
 
 /// Kind of a Bambu profile, which is also its sub-folder in the vendor folder.

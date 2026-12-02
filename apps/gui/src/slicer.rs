@@ -661,7 +661,15 @@ fn refusal_text(r: &nudl_profile::Refusal) -> String {
         R::HighLowTemperatures => {
             tr("High- and low-temperature filaments together may clog the nozzle or damage the printer: nudl does not slice them, as Bambu Studio.")
                 .to_owned()
+        }        R::ObjectLayerHeight { object, value, .. } => fill(tr("{}: its layer height {} mm is not a layer height (it must be above 0)."), &[object, value]),
+        R::ObjectLayerAboveNozzle { object, value, .. } => {
+            fill(tr("{}: its layer height {} mm is more than the nozzle diameter."), &[object, value])
         }
+        R::TowerLayerHeights { object } => fill(
+            tr("The prime tower needs every object at the same layer height ({} has its own): give them one, or print with one filament."),
+            &[object],
+        ),
+        R::ObjectsPrintNothing { objects } => fill(tr("Nothing of {} would print: move it onto the bed or check its settings."), &[objects]),
     }
 }
 
@@ -677,6 +685,10 @@ fn warning_text(w: &nudl_profile::PrintWarning) -> String {
         W::NozzleTooSoft { filament, nozzle } => fill(
             tr("{} is harder than the {} nozzle can take: it wears the nozzle, which may leak and print unevenly."),
             &[filament, nozzle],
+        ),
+        W::LayerHeightOutsideLimits { object, value, min, max } => fill(
+            tr("{}: its layer height {} mm is outside the printer's {} to {} mm; it may print poorly."),
+            &[object, value, min, max],
         ),
     }
 }
