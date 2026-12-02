@@ -1409,57 +1409,56 @@ fn drop_floating(v: &Volumes, z_bottom: usize, out: &mut [SupportLayer]) {
     }
 }
 
-/// Carries down the holes that open in a branch island over its hollow
+/// Carries down the gaps that open in a branch island over its hollow
 /// inside. A branch island prints as its walls only
 /// (`tree_supports_generate_paths`, as Bambu): where branches merged, their
-/// inside is not printed, and a hole that opens between them higher up (a
-/// 2 mm ring 2.5 to 4.7 mm from anything at Z 33.4 in the supported Benchy's
-/// cabin) would print its wall over nothing. From the top down, such a hole
-/// is cut out of the island on the layer below too, so its wall prints there
-/// and carries it, down to where it stands on a wall, a roof, a floor or the
-/// part (within 2 mm). A hole the part is in, or whose whole ring already
-/// stands, is left; layers without such a hole are left as they are.
-fn carry_holes_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
+/// inside is not printed, and where they part higher up, as a hole between
+/// them (a 2 mm ring 2.5 to 4.65 mm from anything at Z 33.4 in the supported
+/// Benchy's cabin) or a split of the island in two (the wide feet of a tree
+/// near the bed), the new walls would print over nothing. From the top down,
+/// each part of the layer below that this layer leaves open (no branch,
+/// roof, floor or part over it) and that reaches the unprinted core of the
+/// islands below (farther than 2 mm from where their walls print, and from
+/// roofs, floors and the part) is cut out of that layer too, so the
+/// new walls print there and carry them, down to where they stand. Layers
+/// with no such gap are left as they are.
+fn carry_gaps_down(v: &Volumes, line_w: f64, out: &mut [SupportLayer]) {
     let reach = scaled(2.0) as f64;
-    let step = scaled(0.25) as f64;
     for l in (1..out.len()).rev() {
-        if out[l].base.is_empty() || out[l - 1].base.is_empty() {
-            continue;
-        }
-        let islands = nudl_geom::union_ex(&out[l].base);
-        if islands.iter().all(|i| i.holes.is_empty()) {
+        if out[l - 1].base.is_empty() {
             continue;
         }
         let below = &out[l - 1];
-        // The first layer is a dense pad; the others print the islands'
-        // walls (two on thick branches).
-        let mut printed = if l == 1 {
-            below.base.clone()
-        } else {
-            nudl_geom::difference(&below.base, &nudl_geom::offset(&below.base, -2.0 * line_w, Join::Miter))
-        };
-        printed.extend(below.roof.iter().cloned());
-        printed.extend(below.floor.iter().cloned());
-        if l - 1 < v.layer_count() {
-            printed.extend(v.outline(l - 1).iter().cloned());
+        // The first layer is a dense pad: it has no core.
+        if l == 1 {
+            break;
         }
-        let near = nudl_geom::offset(&nudl_geom::union(&printed), reach, Join::Miter);
-        let part = v.collision(0.0, l.min(v.layer_count() - 1), true);
-        let stands = |ring: &Path| {
-            ring.iter().zip(ring.iter().cycle().skip(1)).all(|(&a, &b)| {
-                let n = (nudl_geom::dist(a, b) / step).ceil().max(1.0) as i64;
-                (0..n).all(|k| inside(&near, Point::new(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n)))
-            })
-        };
-        let hanging: Paths = islands
-            .iter()
-            .flat_map(|isl| isl.holes.iter())
-            .map(|h| h.iter().rev().copied().collect::<Path>())
-            .filter(|h| {
-                let hole = vec![h.clone()];
-                let hole = &hole;
-                nudl_geom::intersection(hole, part).is_empty() && !stands(h) && !nudl_geom::intersection(hole, &out[l - 1].base).is_empty()
-            })
+        // The walls print along the islands shrunk by half a line
+        // (`tree_walls`' closing: a slit narrower than a line prints none).
+        let walls = nudl_geom::offset(&nudl_geom::offset(&below.base, 10.0, Join::Miter), -(10.0 + 0.5 * line_w), Join::Miter);
+        let core = nudl_geom::offset(&walls, -reach, Join::Miter);
+        if core.is_empty() {
+            continue;
+        }
+        let mut solid = below.roof.clone();
+        solid.extend(below.floor.iter().cloned());
+        if l - 1 < v.layer_count() {
+            solid.extend(v.outline(l - 1).iter().cloned());
+        }
+        let core = if solid.is_empty() { core } else { nudl_geom::difference(&core, &nudl_geom::offset(&solid, reach, Join::Miter)) };
+        if area(&core) <= tiny_area() {
+            continue;
+        }
+        let mut covered = out[l].base.clone();
+        covered.extend(out[l].roof.iter().cloned());
+        covered.extend(out[l].floor.iter().cloned());
+        covered.extend(v.collision(0.0, l.min(v.layer_count() - 1), true).iter().cloned());
+        let open = nudl_geom::difference(&out[l - 1].base, &covered);
+        let hanging: Paths = nudl_geom::union_ex(&open)
+            .into_iter()
+            .map(|g| g.to_paths())
+            .filter(|g| area(&nudl_geom::intersection(g, &core)) > tiny_area())
+            .flatten()
             .collect();
         if !hanging.is_empty() {
             out[l - 1].base = nudl_geom::difference(&out[l - 1].base, &hanging);
@@ -1583,7 +1582,7 @@ fn draw(
     extend_roots(s, v, elements, &child, &mut out);
     let t_roots = t.elapsed();
     drop_floating(v, s.z_bottom, &mut out);
-    carry_holes_down(v, s.line_w, &mut out);
+    carry_gaps_down(v, s.line_w, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
         eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
     }
@@ -1679,21 +1678,40 @@ mod tests {
             p.extend(holes.iter().cloned());
             p
         };
-        // Holes: one in the middle, one 0.5 mm from the island's edge, one
-        // around the part.
+        // Holes: one in the middle, one whose wall prints 1.8 mm from the
+        // island's wall, one around the part.
         let middle = ring(24.0, 24.0, 2.0);
-        let edge = ring(10.8, 24.0, 2.0);
+        let edge = ring(10.8, 24.0, 1.0);
         let around = ring(36.0, 36.0, 3.0);
         let mut out: Vec<SupportLayer> = (0..5).map(|_| SupportLayer { base: island(&[]), ..SupportLayer::default() }).collect();
         out[4].base = island(&[middle.clone(), edge, around]);
-        carry_holes_down(&v, line_w, &mut out);
+        carry_gaps_down(&v, line_w, &mut out);
         let has_hole_at = |p: &Paths, x: f64, y: f64| !inside(p, nudl_geom::point_mm(x, y));
         for l in 1..4 {
             assert!(has_hole_at(&out[l].base, 25.0, 25.0), "layer {l}: the middle hole was not carried down");
-            assert!(!has_hole_at(&out[l].base, 11.8, 25.0), "layer {l}: the hole by the wall was carried down");
+            assert!(!has_hole_at(&out[l].base, 11.3, 24.5), "layer {l}: the hole by the wall was carried down");
             assert!(!has_hole_at(&out[l].base, 37.5, 37.5), "layer {l}: the hole around the part was carried down");
         }
         assert!(!has_hole_at(&out[0].base, 25.0, 25.0), "the first layer's pad was cut");
+    }
+
+    /// An island that splits in two higher up (a 2 mm channel through its
+    /// middle on layer 4): the channel is cut down the layers below, so the
+    /// facing walls print on walls, down to the first layer's pad.
+    #[test]
+    fn a_split_inside_an_island_is_carried_down() {
+        let v = Volumes::new(vec![Paths::new(); 6], &[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], &volume_settings());
+        let mut out: Vec<SupportLayer> = (0..5).map(|_| SupportLayer { base: square(10.0, 10.0, 30.0), ..SupportLayer::default() }).collect();
+        let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+        out[4].base = vec![
+            vec![p(10.0, 10.0), p(24.0, 10.0), p(24.0, 40.0), p(10.0, 40.0)],
+            vec![p(26.0, 10.0), p(40.0, 10.0), p(40.0, 40.0), p(26.0, 40.0)],
+        ];
+        carry_gaps_down(&v, scaled(0.42) as f64, &mut out);
+        for (l, layer) in out.iter().enumerate().take(4) {
+            assert_eq!(inside(&layer.base, p(25.0, 25.0)), l == 0, "layer {l}");
+            assert!(inside(&layer.base, p(20.0, 25.0)) && inside(&layer.base, p(30.0, 25.0)), "layer {l}");
+        }
     }
 
     #[test]
