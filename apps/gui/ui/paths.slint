@@ -241,26 +241,22 @@ export component AllPlatesResult inherits VerticalLayout {
             horizontal-stretch: 1;
         }
     }
-    HorizontalLayout {
-        spacing: 6px;
-        ScButton {
-            text: Strings.export-all;
-            icon: Icons.export;
-            kind: ButtonKind.primary;
-            button-height: 32px;
-            horizontal-stretch: 1;
-            enabled: root.count-text != "0/0";
-            clicked => { root.export-all(); }
-        }
-        ScButton {
-            // The active plate, by name: never every plate.
-            text: Strings.send-plate-named(root.active-row.number);
-            icon: Icons.printer;
-            button-height: 32px;
-            horizontal-stretch: 1;
-            enabled: root.can-send && root.bambu-printer;
-            clicked => { root.send(); }
-        }
+    // One above the other: what each acts on is in its label, in full.
+    ScButton {
+        text: Strings.export-all;
+        icon: Icons.export;
+        kind: ButtonKind.primary;
+        button-height: 32px;
+        enabled: root.count-text != "0/0";
+        clicked => { root.export-all(); }
+    }
+    ScButton {
+        // The active plate, by number: never every plate.
+        text: Strings.send-plate-named(root.active-row.number);
+        icon: Icons.printer;
+        button-height: 32px;
+        enabled: root.can-send && root.bambu-printer;
+        clicked => { root.send(); }
     }
     Text {
         text: Strings.all-plates-send-note;

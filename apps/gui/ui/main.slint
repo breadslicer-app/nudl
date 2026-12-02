@@ -354,7 +354,8 @@ export component MainWindow inherits Window {
     // The phone's 3D view: under its top bar, about half the screen with
     // the settings panel open, all of it but the panel's grip when folded.
     property <length> phone-bar: 52px;
-    property <length> phone-result-bar: 76px;
+    // Two rows in "All plates": the totals and the verdict, then the buttons.
+    property <length> phone-result-bar: root.all-paths ? 128px : 76px;
     // The phone's plate strip under the top bar (once there is a model).
     property <length> phone-strip: root.has-model && (!root.sliced-file || root.plates.length > 1) ? 48px : 0px;
     property <length> phone-avail: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom - root.phone-bar - root.phone-strip - root.phone-result-bar;
@@ -3573,14 +3574,14 @@ export component MainWindow inherits Window {
 
             // The result and what to do with it.
             Rectangle {
-                height: 76px;
+                height: root.phone-result-bar;
                 background: Theme.chrome;
                 Rectangle {
                     y: 0;
                     height: 1px;
                     background: Theme.border;
                 }
-                HorizontalLayout {
+                if !root.all-paths: HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 10px;
                     spacing: 8px;
@@ -3588,32 +3589,7 @@ export component MainWindow inherits Window {
                         alignment: center;
                         spacing: 4px;
                         horizontal-stretch: 1;
-                        // Every plate's: the totals (the switch above says
-                        // "All plates"), the plates sliced while some slice.
-                        if root.all-paths: Text {
-                            text: (root.all-busy ? Strings.slicing + " " + root.all-count-text + (root.all-time-text != "" ? " · " : "") : "")
-                                + (root.all-time-text != "" ? root.all-time-text + " · " + root.all-weight-text : "");
-                            font-size: Theme.font-lg;
-                            font-weight: 600;
-                            color: Theme.text;
-                            overflow: elide;
-                        }
-                        if root.all-paths && root.all-has-verdict: HorizontalLayout {
-                            spacing: 6px;
-                            Dot {
-                                tint: root.all-verdict-ok ? Theme.success : Theme.danger;
-                                y: (parent.height - self.height) / 2;
-                            }
-                            Text {
-                                text: (root.all-verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
-                                    + (root.all-verdict-detail != "" ? " · " + root.all-verdict-detail : "");
-                                font-size: Theme.font-sm;
-                                color: root.all-verdict-ok ? Theme.success : Theme.danger;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                        }
-                        if !root.all-paths: Text {
+                        Text {
                             text: (root.several-plates ? root.active-row.number + " · " : "")
                                 + (root.busy ? Strings.slicing
                                 : root.time-text != "" ? root.time-text + " · " + root.weight-text
@@ -3623,7 +3599,7 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                             overflow: elide;
                         }
-                        if root.has-verdict && !root.busy && !root.all-paths: HorizontalLayout {
+                        if root.has-verdict && !root.busy: HorizontalLayout {
                             spacing: 6px;
                             Dot {
                                 tint: root.verdict-ok ? Theme.success : Theme.danger;
@@ -3639,30 +3615,79 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    // "All plates": Save saves them all; Share shares the
-                    // active plate, named.
                     ScButton {
                         y: (parent.height - self.height) / 2;
-                        text: root.all-paths ? Strings.save-all : Strings.phone-save;
+                        text: Strings.phone-save;
                         icon: Icons.save;
                         button-height: 48px;
-                        enabled: root.all-paths ? root.all-count-text != "0/0" : root.can-export;
-                        clicked => {
-                            if (root.all-paths) {
-                                root.export-all();
-                            } else {
-                                root.export-package();
-                            }
-                        }
+                        enabled: root.can-export;
+                        clicked => { root.export-package(); }
                     }
                     ScButton {
                         y: (parent.height - self.height) / 2;
-                        text: root.all-paths ? Strings.share-plate-named(root.active-row.number) : Strings.share;
+                        text: Strings.share;
                         icon: Icons.export;
                         kind: ButtonKind.primary;
                         button-height: 48px;
                         enabled: root.can-export;
                         clicked => { root.share-package(); }
+                    }
+                }
+                // Every plate's: the totals (the switch above says "All
+                // plates"; while some slice, how many are done) and the
+                // verdict over every plate, then "Save all" and "Share plate
+                // N" (the active plate's alone), each label in full.
+                if root.all-paths: VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 4px;
+                    Text {
+                        text: (root.all-busy ? Strings.slicing + " " + root.all-count-text + (root.all-time-text != "" ? " · " : "") : "")
+                            + (root.all-time-text != "" ? root.all-time-text + " · " + root.all-weight-text : "");
+                        font-size: Theme.font-lg;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        min-height: 18px;
+                        if root.all-has-verdict: Dot {
+                            tint: root.all-verdict-ok ? Theme.success : Theme.danger;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            text: !root.all-has-verdict ? ""
+                                : (root.all-verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                + (root.all-verdict-detail != "" ? " · " + root.all-verdict-detail : "");
+                            font-size: Theme.font-sm;
+                            color: root.all-verdict-ok ? Theme.success : Theme.danger;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-top: 4px;
+                        ScButton {
+                            text: Strings.save-all;
+                            icon: Icons.save;
+                            button-height: 44px;
+                            horizontal-stretch: 1;
+                            enabled: root.all-count-text != "0/0";
+                            clicked => { root.export-all(); }
+                        }
+                        ScButton {
+                            text: Strings.share-plate-named(root.active-row.number);
+                            icon: Icons.export;
+                            kind: ButtonKind.primary;
+                            button-height: 44px;
+                            horizontal-stretch: 1;
+                            enabled: root.can-export;
+                            clicked => { root.share-package(); }
+                        }
                     }
                 }
             }
