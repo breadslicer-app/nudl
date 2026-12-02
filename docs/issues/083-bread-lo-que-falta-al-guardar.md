@@ -40,9 +40,14 @@ Breadslicer; cada entrada de `PROG`, `SURF` y `VOLM` es del programa que nombra.
 - **Pintura en modelos ahuecados:** nudl pinta el original macizo; `SURF` pinta la hoja, que muestra el hueco. Se
   avisa y no se guarda. Haría falta pintar sobre el hueco, o que la SPEC permita pintura sobre el original de
   `HOLW`.
-- **Copias por referencia (subárboles):** copias que comparten una hoja por referencias se mueven juntas; moverlas
-  por separado o borrar una sola no se puede escribir sin deshacer la referencia (error que lo dice), y comparten
-  pintura, volúmenes y ajustes (aviso).
+- **Copias por referencia (subárboles):** cada copia se mueve en el marco del nodo compartido; si las copias no
+  coinciden ahí, cada una se mueve en su propia referencia. Mover una sola pieza de un grupo referenciado no tiene
+  nodo propio donde escribirse (error que lo dice); las copias comparten pintura, volúmenes y ajustes (aviso).
+- **Trozos de borrador de Breadslicer** (`SUPP`/`HOLW` versión 1): se guardan tal cual; un guardado que renumeraría
+  nodos (borrar objetos) se rechaza, porque nudl no puede renumerarlos ni puede tirarlos. Pregunta para
+  BREADFORMAT: ¿la SPEC debería dejar que otro programa los quite al renumerar, como a los trozos desconocidos?
+- **Límites al abrir:** 32 referencias anidadas, 256 nodos de profundidad, 20 000 hojas mostradas y un millón de
+  nodos visitados por archivo; 2 000 000 de triángulos de volúmenes (`VOLM`) en total.
 - **Mallas reconstruidas al abrir** (una reparación que cambió las caras): su pintura y sus filamentos por cara no
   se pueden escribir sobre la malla de la hoja (aviso). Escribir la malla reparada en la hoja (cambio permitido:
   la malla es de todos) dejaría vieja la pintura de los otros programas.
