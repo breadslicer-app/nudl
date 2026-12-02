@@ -10,26 +10,45 @@ parámetros, borde, balsa, generador de paredes, costura, etc. por objeto, y los
 (`layer_config_ranges.xml`) pueden cambiar la altura de capa (`layer_height_profile_from_ranges` +
 `generate_object_layers`). La altura de la primera capa (`initial_layer_print_height`) es de `PrintConfig`, de la
 placa: Bambu no la toma por objeto. `GCode::collect_layers_to_print` ordena las capas de todos los objetos por Z y une
-las que difieren menos de `EPSILON`. Falda y borde se hacen para toda la placa; el borde de cada objeto sigue su
-`brim_type`, `brim_width` y `brim_object_gap`.
+las que difieren menos de `EPSILON`; `; LAYER_HEIGHT:` es el paso desde la capa anterior y se repite donde un camino
+imprime con otra altura. Falda y borde se hacen para toda la placa (la falda rodea las capas de todos los objetos
+hasta la Z de la capa `skirt_height` más alta); el borde de cada objeto sigue su `brim_type`, `brim_width` y
+`brim_object_gap`. Con torre de purga, `Print::validate` rechaza objetos de distinta altura de capa (su CLI devuelve
+-51). Su `ConflictChecker` rechaza caminos de objetos distintos que se cruzan.
 
 ## nudl hoy (hecho)
-- `nudl_profile::OBJECT_KEYS` es el `PrintObjectConfig` de Bambu. Los objetos con opciones de objeto propias
-  (`object_overrides`) o con rangos de altura propia (`nudl_model::volumes::range_heights`) se cortan aparte:
+- `nudl_profile::OBJECT_KEYS` es el `PrintObjectConfig` de Bambu. Los objetos con opciones de objeto propias que
+  cambian algo (`effective_overrides`: un valor igual al de la placa, o el valor por omisión que el corte lee, no
+  separa el objeto) o con rangos de altura propia (`nudl_model::volumes::range_heights`) se cortan aparte:
   `plate_job.rs` los agrupa por esos ajustes (los objetos sin ajustes siguen juntos, como siempre) y cada grupo usa
   su configuración (las comprobaciones de Bambu y la tabla de lo no aplicado, por grupo); `nudl_engine::slice_groups`
   corta cada grupo en sus capas (rangos: `layers::plan_ranges`, port de Bambu), las une por Z como Bambu y hace la
-  falda y el borde de la placa con el borde de cada objeto. Un solo grupo es el corte de antes, byte a byte
-  (`scripts/regression_md5.sh`: 61 casos idénticos). `nudl slice` manda esos archivos por el camino de placas.
+  falda y el borde de la placa con el borde de cada objeto. El soporte de un grupo esquiva los objetos de los demás
+  grupos. Un solo grupo es el corte de antes, byte a byte (`scripts/regression_md5.sh`: 61 casos idénticos).
+  `nudl slice` (también con `--filaments`) manda esos archivos por el camino de placas.
+- Alturas de capa: ≤ 0 o mayor que la boquilla (del objeto o de un rango) se rechaza nombrando el objeto; fuera de
+  `min_layer_height`..`max_layer_height` de la impresora se avisa y se corta como se pidió (como avisa Bambu; un
+  rango por encima de la boquilla es regla propia de nudl, Bambu no lo valida). Un objeto que no imprime nada se
+  rechaza; `nudl check` da error `object-not-printed` si un objeto de la placa no tiene nada impreso.
+- Torre de purga con objetos de distinta altura: se rechaza como Bambu; sin torre corta (oráculo de dos filamentos).
+- G-code: `; LAYER_HEIGHT:` como Bambu (la primera de cada capa igual a Bambu en todos los oráculos; Bambu además la
+  escribe en puentes de capas no compartidas: nudl no, para no cambiar las placas de siempre) y `; nudl group: <n>`
+  en cada parte de una capa compartida. `nudl check`: `support-floating` compara el soporte con su propia altura de
+  capa (sin falsas alarmas en capas intercaladas, ni en los árboles de Bambu) y `objects-collide` es el
+  `ConflictChecker` de Bambu (No imprimir). El veredicto de la app sale en su idioma.
 - Las opciones de región de un objeto siguen como modificadores prisma.
 - App: tarjeta "ESTE OBJETO" del inspector (y la hoja del objeto en el celular): ver, editar, quitar y agregar altura
-  de capa, perímetros, densidad de relleno, soportes, tipo de soporte, borde y ancho del borde; los rangos se ven y se
+  de capa (dentro de los límites de la impresora), perímetros, densidad de relleno, soportes, tipo de soporte, borde
+  y ancho del borde, en uno o en todos los objetos seleccionados (un solo paso de deshacer); los rangos se ven y se
   quitan. La lista marca los objetos con ajustes propios. Guardar en 3MF y `.bread` (PROG) los escribe; Bambu los lee
   (su CLI corta el 3MF guardado con la altura editada). Vista de recorridos: cada recorrido con su propio grosor.
-- Oráculos (`scripts/make_object_settings_models.py`, `scripts/layers_by_object.py`): obj-mixed (0,12 con soporte,
-  0,28, pin con borde exterior de 6 mm, cubo sin ajustes), obj-heights (lo mismo sin soporte), obj-ranges (rango de
-  6 a 14 mm a 0,08) y 6 Benchys con ajustes distintos: capas por objeto iguales a Bambu en todos; gramos −0,1 %,
-  +0,3 % y −0,2 %; obj-mixed +3,3 % solo por el cuerpo del soporte en árbol (#4: sin soporte +0,6 %).
+- Pruebas: `apps/cli/src/plate_job_tests.rs` corta placas reales y revisa el G-code (Z sube, E por mm según la
+  altura marcada, marcadores, torre por paso de Z, nada de soporte dentro de otro objeto, `nudl check`).
+- Oráculos (`scripts/make_object_settings_models.py`, `scripts/layers_by_object.py`,
+  `scripts/height_markers.py`): obj-mixed, obj-heights, obj-ranges, 6 Benchys, el 3MF guardado por la app,
+  obj-heights con falda de 3 capas y con dos filamentos sin torre: capas por objeto iguales a Bambu en todos; gramos
+  +0,3 %, +0,7 %, −0,2 %, +0,3 % y +0,3 %; obj-mixed y el guardado +3,3 % y +3,0 % solo por el cuerpo del soporte en
+  árbol (#4).
 
 ## Lo que falta
 - Opciones de objeto que el escritor imprime con el valor de la placa (`OBJECT_KEYS_PLATE_ONLY`, se avisan):
@@ -42,8 +61,9 @@ las que difieren menos de `EPSILON`. Falda y borde se hacen para toda la placa; 
   `top_one_wall_type`, `apply_scarf_seam_on_circles` y `scarf_angle_threshold` (#49), `mmu_segmented_region_*`.
 - Orden de los objetos dentro de una capa compartida: nudl encadena por cercanía; Bambu usa
   `chain_print_object_instances` desde la torre de purga.
+- `; LAYER_HEIGHT:` en cada camino de otra altura (puentes) como Bambu, también en placas de un solo grupo (cambia
+  su G-code).
 - Un objeto con opciones de rango que no son de región ni `layer_height` (Bambu las ignora; nudl también, sin aviso).
-- Varios filamentos con ajustes por objeto: cortan bien (cada ranura por grupos) pero no hay oráculo.
 - Acomodar usa la separación de soportes de la placa, no la de cada objeto.
 - Ningún archivo real de MakerWorld con ajustes por objeto en `.local` para probar.
 
