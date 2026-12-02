@@ -891,48 +891,44 @@ pub(crate) fn generate(
 fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
     let n = elements.len();
     for layer in 0..n {
-        let (lower, upper) = elements.split_at_mut(layer + 1);
-        let here = &mut lower[layer];
-        let mut above = upper.first_mut();
-        if let Some(a) = above.as_deref_mut() {
-            for e in a.iter_mut() {
+        if layer + 1 < n {
+            for e in &mut elements[layer + 1] {
                 e.st.marked = false;
             }
         }
-        for e in here.iter_mut() {
-            if layer == 0 {
-                e.st.result = Some(move_inside_if_outside(&e.area, e.st.next_position));
-            } else if e.st.result.is_none() {
-                if e.st.to_bp || (e.st.dtt < s.min_dtt_to_model && !e.st.supports_roof) {
-                    e.st.deleted = true;
-                } else {
-                    // Rests on the part here, if the part is within reach
-                    // under it; a branch ending in mid-air is dropped (and
-                    // the deletion travels up its parents).
-                    let p = move_inside_if_outside(&e.area, e.st.next_position);
-                    let below = (layer - 1).min(v.layer_count() - 1);
-                    if inside(v.collision(s.radius(&e.st), below, true), p) {
-                        e.st.result = Some(p);
-                    } else {
+        for i in 0..elements[layer].len() {
+            // Elements a landing below already dropped only pass that on.
+            if !elements[layer][i].st.deleted {
+                let e = &mut elements[layer][i];
+                if layer == 0 {
+                    e.st.result = Some(move_inside_if_outside(&e.area, e.st.next_position));
+                } else if e.st.result.is_none() {
+                    if e.st.to_bp || (e.st.dtt < s.min_dtt_to_model && !e.st.supports_roof) {
                         e.st.deleted = true;
+                    } else if e.st.gracious {
+                        land_gracious(s, v, elements, layer, i);
+                    } else {
+                        rest_or_drop(s, v, &mut elements[layer][i], layer);
                     }
                 }
+                // A tip nothing below reached.
+                let e = &mut elements[layer][i];
+                if layer > 0 && !e.st.deleted && !e.st.marked && e.st.target_height == layer {
+                    e.st.deleted = true;
+                }
             }
-            // A tip nothing below reached.
-            if layer > 0 && !e.st.deleted && !e.st.marked && e.st.target_height == layer {
-                e.st.deleted = true;
-            }
+            let (lower, upper) = elements.split_at_mut(layer + 1);
+            let e = &lower[layer][i];
+            let Some(above) = upper.first_mut() else { continue };
             if e.st.deleted {
-                if let Some(a) = above.as_deref_mut() {
-                    for &p in &e.parents {
-                        a[p as usize].st.result = None;
-                    }
+                for &p in &e.parents {
+                    above[p as usize].st.result = None;
                 }
                 continue;
             }
-            if let (Some(a), Some(r)) = (above.as_deref_mut(), e.st.result) {
+            if let Some(r) = e.st.result {
                 for &p in &e.parents {
-                    let pe = &mut a[p as usize];
+                    let pe = &mut above[p as usize];
                     if pe.st.result.is_none() {
                         pe.st.result = Some(move_inside_if_outside(&pe.area, r));
                     }
@@ -941,6 +937,55 @@ fn create_nodes(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>]) {
             }
         }
     }
+}
+
+/// A branch that does not reach the bed rests on the part here if the part
+/// is within reach under it (`set_to_model_contact_simple`); one that would
+/// end in mid-air is dropped (Bambu places it anyway), and the deletion
+/// travels up its parents.
+fn rest_or_drop(s: &Settings, v: &Volumes, e: &mut Element, layer: usize) {
+    let p = move_inside_if_outside(&e.area, e.st.next_position);
+    let below = (layer - 1).min(v.layer_count() - 1);
+    if inside(v.collision(s.radius(&e.st), below, true), p) {
+        e.st.result = Some(p);
+    } else {
+        e.st.deleted = true;
+    }
+}
+
+/// `set_to_model_contact_to_model_gracious`: a branch that can rest on the
+/// part gracefully lands on the highest layer, up its own branch to where
+/// it merged, whose influence area still meets a placeable top: the part's
+/// top under the bottom Z gap. What is below that layer is dropped. Without
+/// one it rests as any other ([`rest_or_drop`]).
+fn land_gracious(s: &Settings, v: &Volumes, elements: &mut [Vec<Element>], layer: usize, idx: usize) {
+    let mut last = None;
+    let (mut l, mut k) = (layer, idx);
+    while l < elements.len() && l < v.layer_count() {
+        let e = &elements[l][k];
+        if nudl_geom::intersection(&e.area, v.placeable(s.collision_radius(&e.st), l)).is_empty() {
+            break;
+        }
+        last = Some((l, k));
+        if e.parents.len() != 1 {
+            break;
+        }
+        k = e.parents[0] as usize;
+        l += 1;
+    }
+    let Some((top, top_idx)) = last else {
+        elements[layer][idx].st.gracious = false;
+        rest_or_drop(s, v, &mut elements[layer][idx], layer);
+        return;
+    };
+    let (mut l, mut k) = (layer, idx);
+    while (l, k) != (top, top_idx) {
+        elements[l][k].st.deleted = true;
+        k = elements[l][k].parents[0] as usize;
+        l += 1;
+    }
+    let e = &mut elements[top][top_idx];
+    e.st.result = Some(move_inside_if_outside(&e.area, e.st.next_position));
 }
 
 /// The lines of one layer's collision outline, in mm, bucketed on a uniform
@@ -1250,10 +1295,9 @@ fn extend_roots(s: &Settings, v: &Volumes, elements: &[Vec<Element>], child: &[V
     let layer_h = scaled(0.2) as f64;
     for (layer, es) in elements.iter().enumerate().skip(1) {
         for (i, e) in es.iter().enumerate() {
-            // Gracious ones too: Bambu searches down for their landing
-            // (`set_to_model_contact_to_model_gracious`); this stops where
-            // the part is, which is the same place.
-            if e.st.deleted || child[layer][i].is_some() {
+            // Gracious ones landed on a placeable top (`land_gracious`):
+            // Bambu carries down only the others.
+            if e.st.deleted || e.st.gracious || child[layer][i].is_some() {
                 continue;
             }
             let Some(p) = e.st.result else { continue };
@@ -1275,14 +1319,15 @@ fn extend_roots(s: &Settings, v: &Volumes, elements: &[Vec<Element>], child: &[V
 }
 
 /// Removes, from the bed up, support islands with nothing under them (no
-/// support and no part within 2 mm on the 2 layers below), so no branch can
+/// support within 2 mm on the 2 layers below, no part on the layers down to
+/// the top under the bottom Z gap of `z_bottom` layers), so no branch can
 /// start in mid-air whatever went wrong above. Roofs and floors too: a roof
 /// whose tips were all dropped (Bambu keeps it) would otherwise print over
 /// nothing. What is removed is gone for the layers above too.
 ///
 /// An island that overlaps something below is kept at once; only the others
 /// are measured against the 2 mm grown union, built from what lies near them.
-fn drop_floating(v: &Volumes, out: &mut [SupportLayer]) {
+fn drop_floating(v: &Volumes, z_bottom: usize, out: &mut [SupportLayer]) {
     let reach = scaled(2.0) as f64;
     // Miter offsets reach at most MITER_LIMIT times the distance.
     let margin = (reach * nudl_geom::MITER_LIMIT) as i64 + 1;
@@ -1299,9 +1344,10 @@ fn drop_floating(v: &Volumes, out: &mut [SupportLayer]) {
             under.extend(out[k].base.iter());
             under.extend(out[k].floor.iter());
             under.extend(out[k].roof.iter());
-            if k < v.layer_count() {
-                under.extend(v.outline(k).iter());
-            }
+        }
+        // The part's top under the bottom Z gap: `z_bottom` layers between.
+        for k in l.saturating_sub(2.max(z_bottom + 1))..l.min(v.layer_count()) {
+            under.extend(v.outline(k).iter());
         }
         if under.is_empty() {
             out[l] = SupportLayer::default();
@@ -1455,7 +1501,16 @@ fn draw(
             } else {
                 Paths::new()
             };
-            let floor = if floors.is_empty() { Paths::new() } else { nudl_geom::difference(&nudl_geom::union(&floors), &roof) };
+            // Bambu's floor is the root's slice once the part's collision is
+            // cut away: none in the bottom Z gap, where it would print on
+            // the part.
+            let floor = if floors.is_empty() {
+                Paths::new()
+            } else {
+                let mut away = roof.clone();
+                away.extend(collision0.iter().cloned());
+                nudl_geom::difference(&nudl_geom::union(&floors), &away)
+            };
             let mut covered = roof.clone();
             covered.extend(floor.iter().cloned());
             let base = if covered.is_empty() { base } else { nudl_geom::difference(&base, &covered) };
@@ -1466,7 +1521,7 @@ fn draw(
     let t = std::time::Instant::now();
     extend_roots(s, v, elements, &child, &mut out);
     let t_roots = t.elapsed();
-    drop_floating(v, &mut out);
+    drop_floating(v, s.z_bottom, &mut out);
     if std::env::var_os("NUDL_SUPPORT_DEBUG").is_some() {
         eprintln!("support draw: roots {t_roots:?}, floating {:?}", t.elapsed() - t_roots);
     }
@@ -1483,9 +1538,8 @@ mod tests {
         vec![vec![p(x, y), p(x + side, y), p(x + side, y + side), p(x, y + side)]]
     }
 
-    #[test]
-    fn nothing_is_left_over_nothing() {
-        let settings = VolumeSettings {
+    fn volume_settings() -> VolumeSettings {
+        VolumeSettings {
             min_radius: scaled(0.4) as f64,
             xy: scaled(0.35) as f64,
             xy_min: scaled(0.2) as f64,
@@ -1494,7 +1548,59 @@ mod tests {
             max_move: scaled(0.2) as f64,
             max_move_slow: scaled(0.09) as f64,
             resolution: scaled(0.0125) as f64,
+        }
+    }
+
+    /// A branch over a part's top (layers 0..=2) from a tip on layer 5: it
+    /// lands on the highest layer whose area still meets a placeable top
+    /// (layer 4, over the bottom Z gap layer 3), and what is below goes.
+    #[test]
+    fn a_gracious_branch_lands_as_high_as_it_can() {
+        let cfg = PrintConfig::from_raw(
+            &nudl_profile::bundled::a1_standard_pla().unwrap().merged(),
+            nudl_profile::BedType::TexturedPei,
+        )
+        .unwrap();
+        let s = Settings::new(&cfg);
+        let part = square(100.0, 100.0, 20.0);
+        let outlines = vec![part.clone(), part.clone(), part, Paths::new(), Paths::new(), Paths::new(), Paths::new()];
+        let v = Volumes::new(outlines, &[(0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)], &volume_settings());
+        let at = nudl_geom::point_mm(110.0, 110.0);
+        let element = |layer: usize, parents: Vec<u32>| Element {
+            st: State {
+                target_height: 5,
+                next_position: at,
+                layer,
+                eff: 5 - layer,
+                dtt: 5 - layer,
+                to_bp: false,
+                gracious: true,
+                efi: 0.0,
+                use_min_xy: false,
+                supports_roof: true,
+                dont_move_until: 0,
+                can_use_safe: false,
+                increased_to_model_radius: 0.0,
+                result: None,
+                marked: false,
+                deleted: false,
+            },
+            parents,
+            area: vec![circle(at, scaled(1.0) as f64, 25)],
         };
+        let mut elements: Vec<Vec<Element>> = (0..6).map(|_| Vec::new()).collect();
+        for l in 3..6 {
+            elements[l].push(element(l, if l < 5 { vec![0] } else { Vec::new() }));
+        }
+        land_gracious(&s, &v, &mut elements, 3, 0);
+        assert!(elements[3][0].st.deleted);
+        assert!(!elements[4][0].st.deleted && elements[4][0].st.result == Some(at));
+        assert!(!elements[5][0].st.deleted && elements[5][0].st.result.is_none());
+    }
+
+    #[test]
+    fn nothing_is_left_over_nothing() {
+        let settings = volume_settings();
         // No part: a branch at (10, 10) from the bed up, with a roof on
         // layers 3 and 4; a roof at (50, 50) and a floor at (80, 80) on no
         // branch.
@@ -1506,7 +1612,7 @@ mod tests {
             layer.roof = [square(9.0, 9.0, 5.0), square(50.0, 50.0, 5.0)].concat();
         }
         out[2].floor = square(80.0, 80.0, 3.0);
-        drop_floating(&v, &mut out);
+        drop_floating(&v, 1, &mut out);
         let at = |p: &Paths, x: f64| p.iter().flatten().any(|q| (nudl_geom::unscaled(q.x) - x).abs() < 6.0);
         for (l, layer) in out.iter().enumerate() {
             if l < 3 {

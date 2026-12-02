@@ -265,6 +265,37 @@ fn support_never_starts_in_mid_air() {
     }
 }
 
+/// The tree's branches that land on the cavity's floor (top at Z 2.0) keep
+/// Bambu's bottom Z gap: nothing on layer 2.2 over the floor, the first
+/// support at 2.4 (a floor interface printed on the part at 2.2 fused to it).
+#[test]
+fn tree_support_keeps_the_bottom_gap_on_the_part() {
+    let floor = cuboid([100.0, 120.0, 0.0], [130.0, 140.0, 2.0]);
+    let column = cuboid([100.0, 120.0, 2.0], [105.0, 140.0, 10.0]);
+    let slab = cuboid([100.0, 120.0, 10.0], [130.0, 140.0, 12.0]);
+    let print = slice(&merge(merge(floor, &column), &slab), &config_with(&[("enable_support", "1")])).unwrap();
+    let over_floor = |layer: usize| -> f64 {
+        let mut mm = 0.0;
+        for p in print.layers[layer].paths.iter().filter(|p| p.role.is_support()) {
+            for w in p.points.windows(2) {
+                let (a, b) = ((nudl_geom::unscaled(w[0].x), nudl_geom::unscaled(w[0].y)), (nudl_geom::unscaled(w[1].x), nudl_geom::unscaled(w[1].y)));
+                let n = ((b.0 - a.0).hypot(b.1 - a.1) / 0.1).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = (k as f64 + 0.5) / n as f64;
+                    let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                    if (106.0..129.0).contains(&x) && (121.0..139.0).contains(&y) {
+                        mm += (b.0 - a.0).hypot(b.1 - a.1) / n as f64;
+                    }
+                }
+            }
+        }
+        mm
+    };
+    assert!((print.layers[9].print_z - 2.0).abs() < 1e-6);
+    assert!(over_floor(10) < 1e-9, "{} mm of support on the floor at Z 2.2", over_floor(10));
+    assert!(over_floor(11) > 10.0, "no branch stands on the floor at Z 2.4");
+}
+
 #[test]
 fn adaptive_layers_thicken_on_vertical_walls_in_steps() {
     let mut cfg = a1_config();

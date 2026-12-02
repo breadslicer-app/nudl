@@ -22,8 +22,8 @@
 //!
 //! What is simpler than Bambu here, and may make the result differ a little:
 //! the hole-free ("safe") avoidance is the fast one, moves are not limited by
-//! wall restrictions, branches resting on the part end where they first can
-//! (Bambu's "gracious" search is not ported), and branches are drawn as tube
+//! wall restrictions, a branch that cannot rest gracefully on the part is
+//! dropped where Bambu places it anyway, and branches are drawn as tube
 //! slices per layer instead of slicing a branch mesh.
 //!
 //! Painted supports (a 3MF's `paint_supports`, `nudl-paint`) are sliced to
