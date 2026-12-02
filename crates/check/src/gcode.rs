@@ -739,18 +739,27 @@ pub fn analyze(text: &str, settings: Option<&Limits>) -> Analysis {
 }
 
 /// Support printed over nothing: extrusions on a 1 mm grid, each cell
-/// keeping the highest Z printed there; support must stand within 2 mm of
-/// something printed at most two of its own layers below (the layer height
-/// its `; LAYER_HEIGHT:` marker gives: on a plate whose objects print at
-/// their own heights, an object's support is checked against that object's
-/// layers, not the other objects' thinner layers in between). Tree branches
-/// lean and shift where they merge, but not that far; Bambu's own trees
-/// pass.
+/// keeping the highest Z of the part printed there and the last two Zs of
+/// support. Support must stand within 2 mm of something below it:
+/// - the part, at most two of the support's own layers down (the height its
+///   `; LAYER_HEIGHT:` marker gives; support standing on the part leaves a
+///   Z gap layer), or
+/// - support, at most two of its layers down, in step with that support:
+///   a step more than 1.5 times the cell's previous support step is a
+///   layer of support missing, unless the layer one step below has support
+///   within 10 mm (a sparse interface layer bridged).
+///
+/// So an object's support is judged by its own layers, not by another
+/// object's thinner layers in between, nor by the object's layers between
+/// support layers of their own height. Tree branches lean and shift where
+/// they merge, but not that far; Bambu's own trees pass.
 #[derive(Default)]
 struct FloatingSupport {
-    /// Highest Z printed in each cell on the layers done.
-    top: std::collections::HashMap<(i32, i32), f64>,
-    here: std::collections::HashMap<(i32, i32), f64>,
+    /// Each cell on the layers done: the part's highest Z, the last support
+    /// Z and the one before.
+    top: std::collections::HashMap<(i32, i32), (f64, f64, f64)>,
+    /// This layer's: the part's and the support's Z.
+    here: std::collections::HashMap<(i32, i32), (f64, f64)>,
     /// The layer being printed: its Z and the height of what prints now.
     z: f64,
     height: f64,
@@ -767,6 +776,12 @@ const FLOAT_CELL: f64 = 1.0;
 const FLOAT_LIMIT_MM: f64 = 5.0;
 /// How many cells around count as "under it".
 const FLOAT_REACH: i32 = 2;
+/// How far a sparse support layer below may be (cells) for the support
+/// above to bridge it.
+const FLOAT_BRIDGE: i32 = 10;
+/// The largest bottom Z gap between the part and support standing on it
+/// taken for granted, mm.
+const BOTTOM_GAP: f64 = 0.35;
 
 impl FloatingSupport {
     fn cell(x: f64, y: f64) -> (i32, i32) {
@@ -790,11 +805,34 @@ impl FloatingSupport {
     }
 
     fn supported(&self, c: (i32, i32)) -> bool {
-        // Two layers down (support standing on the part leaves a Z gap
-        // layer), with a little room for rounding.
-        let lowest = self.z - 2.0 * self.height - 0.011;
-        (-FLOAT_REACH..=FLOAT_REACH).any(|dx| {
-            (-FLOAT_REACH..=FLOAT_REACH).any(|dy| self.top.get(&(c.0 + dx, c.1 + dy)).is_some_and(|&t| t >= lowest))
+        const ROUND: f64 = 0.011;
+        let z = self.z;
+        let two = z - 2.0 * self.height - ROUND;
+        // On the part, the support's bottom Z gap (Bambu's
+        // `support_bottom_z_distance`, 0.2 mm by default, up to 0.35) need
+        // not be a whole number of the support's layers: on another object
+        // at its own heights it seldom is.
+        let on_part = z - (2.0 * self.height).max(self.height + BOTTOM_GAP) - ROUND;
+        let around = |reach: i32| (-reach..=reach).flat_map(move |dx| (-reach..=reach).map(move |dy| (c.0 + dx, c.1 + dy)));
+        let mut steps: Vec<f64> = Vec::new();
+        for k in around(FLOAT_REACH) {
+            let Some(&(part, last, before)) = self.top.get(&k) else { continue };
+            if part >= on_part {
+                return true;
+            }
+            if last >= two {
+                // In step with the support below, or bridging a sparse layer.
+                let step = z - last;
+                let previous = last - before;
+                if !previous.is_finite() || step <= 1.5 * previous + ROUND {
+                    return true;
+                }
+                steps.push(previous);
+            }
+        }
+        steps.iter().any(|&previous| {
+            let below = z - previous - ROUND;
+            around(FLOAT_BRIDGE).any(|k| self.top.get(&k).is_some_and(|&(_, last, _)| last >= below && last < z - ROUND))
         })
     }
 
@@ -806,7 +844,12 @@ impl FloatingSupport {
             let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
             let c = Self::cell(x, y);
             let z = self.z;
-            self.here.entry(c).and_modify(|v| *v = v.max(z)).or_insert(z);
+            let e = self.here.entry(c).or_insert((f64::NEG_INFINITY, f64::NEG_INFINITY));
+            if support {
+                e.1 = e.1.max(z);
+            } else {
+                e.0 = e.0.max(z);
+            }
             if support && self.above_first && !self.supported(c) {
                 self.floating_mm += len / (steps + 1) as f64;
                 self.at.get_or_insert((x, y));
@@ -825,8 +868,12 @@ impl FloatingSupport {
         if !self.here.is_empty() {
             self.above_first = true;
         }
-        for (c, z) in self.here.drain() {
-            self.top.entry(c).and_modify(|v| *v = v.max(z)).or_insert(z);
+        for (c, (part, sup)) in self.here.drain() {
+            let e = self.top.entry(c).or_insert((f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+            e.0 = e.0.max(part);
+            if sup > e.1 + 1e-6 {
+                (e.1, e.2) = (sup, e.1);
+            }
         }
         self.floating_mm = 0.0;
         self.at = None;
@@ -1489,5 +1536,77 @@ G1 X{} Y{} F30000
         layers[0].1.truncate(1);
         layers[0].1[0] = (0.2, "Outer wall", wall(10.0));
         assert!(floating(&analyze(&layered(&layers), None)));
+    }
+
+    #[test]
+    fn a_missing_support_layer_is_caught() {
+        let floating = |a: &Analysis| codes(a).contains(&"support-floating");
+        let line = |y: f64| vec![(10.0, y), (60.0, y)];
+        let z = |k: u32| (f64::from(k + 1) * 0.2 * 1000.0).round() / 1000.0;
+        // A support column (far from the part) on every layer, one missing.
+        let column = |missing: Option<u32>| {
+            (0..12)
+                .map(|k| {
+                    let mut parts = vec![(0.2, "Outer wall", line(10.0))];
+                    if Some(k) != missing {
+                        parts.push((0.2, "Support", line(80.0)));
+                    }
+                    (z(k), parts)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!floating(&analyze(&layered(&column(None)), None)));
+        assert!(floating(&analyze(&layered(&column(Some(6))), None)));
+        // A sparse interface layer (short pieces up to 9 mm apart) bridged by
+        // the one above: Bambu prints that.
+        let mut sparse = column(None);
+        sparse[6].1.truncate(1);
+        for x in [10.0, 28.0, 46.0, 58.0] {
+            sparse[6].1.push((0.2, "Support interface", vec![(x, 80.0), (x + 2.0, 80.0)]));
+        }
+        sparse[7].1[1] = (0.2, "Support interface", line(80.0));
+        assert!(!floating(&analyze(&layered(&sparse), None)));
+        // Support on layers of its own (0.28 mm) between the part's 0.2 mm
+        // layers: in step with itself.
+        let mm = |v: f64| (v * 1000.0).round() / 1000.0;
+        let part_z: Vec<f64> = (1..=30u32).map(|k| mm(0.2 * f64::from(k))).collect();
+        let support_z: Vec<f64> = (0..21u32).map(|k| mm(0.2 + 0.28 * f64::from(k))).collect();
+        let mut all: Vec<f64> = part_z.iter().chain(&support_z).copied().collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let own: Vec<(f64, Vec<Part<'_>>)> = all
+            .iter()
+            .map(|&zl| {
+                let mut parts = Vec::new();
+                if part_z.iter().any(|p| (p - zl).abs() < 1e-6) {
+                    parts.push((0.2, "Outer wall", line(10.0)));
+                }
+                if support_z.iter().any(|s| (s - zl).abs() < 1e-6) {
+                    parts.push((0.28, "Support", line(80.0)));
+                }
+                (zl, parts)
+            })
+            .collect();
+        assert!(!floating(&analyze(&layered(&own), None)));
+        // One of those support layers missing: caught.
+        let gap: Vec<(f64, Vec<Part<'_>>)> = own
+            .iter()
+            .map(|(zl, parts)| {
+                let keep: Vec<Part<'_>> = parts.iter().filter(|p| !((zl - support_z[10]).abs() < 1e-6 && p.1 == "Support")).cloned().collect();
+                (*zl, keep)
+            })
+            .collect();
+        assert!(floating(&analyze(&layered(&gap), None)));
+        // Support of a 0.12 mm object standing on another object's top at
+        // Z 2.0 with Bambu's 0.2 mm bottom gap (first support layer to 2.32).
+        let mut on_top = vec![(0.2, vec![(0.2, "Outer wall", line(10.0))])];
+        for k in 1..10u32 {
+            on_top.push((0.2 + 0.2 * f64::from(k), vec![(0.2, "Top surface", line(80.0))]));
+        }
+        for k in 0..5u32 {
+            let zs = ((2.32 + 0.12 * f64::from(k)) * 1000.0).round() / 1000.0;
+            on_top.push((zs, vec![(0.12, "Support", line(80.0))]));
+        }
+        assert!(!floating(&analyze(&layered(&on_top), None)));
     }
 }
