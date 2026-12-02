@@ -39,6 +39,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#63](063-timelapse-suave.md) Timelapse suave (`timelapse_type = 1`) (depende de #61)
 - [#64](064-menu-de-calibracion.md) Menú Calibración: flujo, avance de presión, temperatura, retracción, VFA (depende de #48)
 - [#81](081-saltar-objetos-etiquetas-m624.md) Saltar objetos en la impresora: etiquetas `M624`/`M625` en el G-code
+- [#86](086-voladizos-sin-detectar-en-figuras.md) Voladizos sin detectar en figuras: 63–74% menos soporte que Bambu
 
 ## M2 · Rellenos propios de nudl
 
