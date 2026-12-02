@@ -73,8 +73,11 @@ pub(crate) struct Job {
     pub(crate) raw: RawConfig,
     pub(crate) bed: BedType,
     pub(crate) name: String,
-    /// Build the toolpath preview: the plate shown.
+    /// The plate shown: sliced first, its toolpath preview built.
     pub(crate) preview: bool,
+    /// Build the toolpath preview anyway (every plate's toolpaths are
+    /// shown at once).
+    pub(crate) paths: bool,
     /// When the change that caused the job happened.
     pub(crate) changed_at: Instant,
     /// The change was to the painted supports.
@@ -495,8 +498,9 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
         ((x0, y0), (x1, y1), sliced.print.layers.get(*top).map_or(0.0, |l| l.print_z))
     });
     let layer_z: Vec<f64> = sliced.print.layers.iter().map(|l| l.print_z).collect();
-    // The plate shown's, or the plate switched to while it sliced.
-    if flags.front() {
+    // The plate shown's, the plate switched to while it sliced, or every
+    // plate's when they are all shown.
+    if flags.front() || job.paths {
         let t = Instant::now();
         let colours = match (&job.multi, &sliced.plan) {
             (Some(m), Some(plan)) if m.by_filament => Some((plan, m.colours.as_slice())),

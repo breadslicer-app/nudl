@@ -672,6 +672,8 @@ impl App {
                         // Behind, the label ends before the row.
                         let name_room = if after_label { room.min(tx - TOOLS_GAP - x - LABEL_NUMBER) } else { room };
                         let info = &st.plates.list[p];
+                        // "All plates": what its toolpaths show.
+                        let (note, note_kind) = st.all.notes.get(p).filter(|_| st.all.on).cloned().unwrap_or_default();
                         Some(crate::PlateLabel {
                             x,
                             y,
@@ -687,6 +689,8 @@ impl App {
                             tools_down: down,
                             locked: info.locked,
                             empty: by_plate.get(p).is_none_or(Vec::is_empty),
+                            note: note.into(),
+                            note_kind,
                         })
                     })
                     .collect();
@@ -741,7 +745,9 @@ const LABEL_CHAR: f32 = 6.0;
 /// The box a plate label takes on screen, `(x0, y0, x1, y1)`.
 fn label_box(l: &crate::PlateLabel) -> (f32, f32, f32, f32) {
     let name = if l.faded { 0.0 } else { (l.label.chars().count() as f32 * LABEL_CHAR).min(l.width) };
-    (l.x, l.y - LABEL_HEIGHT, l.x + LABEL_NUMBER + name, l.y)
+    // "All plates": its note after the name ("62/240", "Slicing…").
+    let note = if l.note.is_empty() { 0.0 } else { LABEL_CHAR * (l.note.chars().count() as f32 + 1.0) };
+    (l.x, l.y - LABEL_HEIGHT, l.x + LABEL_NUMBER + name + note, l.y)
 }
 
 /// Fades the labels that would cover one already placed (the active
@@ -779,6 +785,8 @@ mod label_tests {
             tools_down: false,
             locked: false,
             empty: false,
+            note: "".into(),
+            note_kind: 0,
         }
     }
 

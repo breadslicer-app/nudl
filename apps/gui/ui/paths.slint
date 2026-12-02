@@ -1,0 +1,271 @@
+// "All plates" in the Toolpaths view (`apps/gui/src/app/all_plates.rs`):
+// the slider by height and the result card over every plate.
+
+import { Theme } from "kit/theme.slint";
+import { Icons } from "kit/icons.slint";
+import { ButtonKind, ScButton, ScProgress, StatTile } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+import { PlateRow, StatusDot } from "plates.slint";
+
+// The layer ruler of "All plates" (the kit's LayerRuler, by height): each
+// step is a height some plate prints at, the ends and the tag say it in mm.
+export component HeightRuler inherits Rectangle {
+    in property <int> count;
+    in-out property <float> value;
+    // Each step's height, "12.40".
+    in property <[string]> labels;
+    in property <bool> enabled: true;
+    callback changed(float);
+
+    property <int> last: Math.max(0, root.count - 1);
+    property <length> inset: 8px;
+    property <length> travel: root.height - 2 * root.inset;
+    property <length> track-x: root.width - 10px;
+    property <length> label-right: root.track-x - 12px;
+
+    function y-of(step: float) -> length {
+        return root.last > 0 ? root.inset + (1 - step / root.last) * root.travel : root.inset + root.travel;
+    }
+    function step-at(y: length) -> float {
+        return root.last > 0
+            ? Math.round(Math.clamp(1 - (y - root.inset) / root.travel, 0, 1) * root.last) : 0;
+    }
+    function text-of(step: int) -> string {
+        return step < root.labels.length ? root.labels[step] : "";
+    }
+
+    min-width: 92px;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: slider;
+    accessible-label: Strings.height-slider;
+    accessible-value: root.text-of(Math.round(root.value)) + " mm";
+
+    Rectangle {
+        x: root.track-x - 1px;
+        y: root.inset;
+        width: 2px;
+        height: root.travel;
+        background: Theme.border-strong;
+    }
+    Rectangle {
+        x: root.track-x - 1px;
+        y: root.y-of(root.value);
+        width: 2px;
+        height: root.inset + root.travel - self.y;
+        background: Theme.text-muted;
+    }
+    for step in [0, root.last]: Rectangle {
+        x: root.track-x - 10px;
+        y: root.y-of(step);
+        width: 9px;
+        height: 1px;
+        background: Theme.text-muted;
+    }
+    for step in [0, root.last]: Text {
+        visible: root.count > 0 && (step == 0 || root.last > 0);
+        x: root.label-right - self.width;
+        y: root.y-of(step) - self.height / 2;
+        text: root.text-of(step);
+        font-family: Theme.mono;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-soft;
+    }
+    Rectangle {
+        x: root.track-x - self.width / 2;
+        y: root.y-of(root.value) - self.height / 2;
+        width: 14px;
+        height: 6px;
+        border-radius: 1px;
+        background: touch.pressed || touch.has-hover ? Theme.action-hover : Theme.action;
+    }
+    if root.count > 0: Rectangle {
+        x: root.label-right - self.width + 4px;
+        y: root.y-of(root.value) - self.height / 2;
+        width: tag.preferred-width + 10px;
+        height: 22px;
+        border-radius: Theme.radius-sm;
+        background: Theme.chrome;
+        border-width: 1px;
+        border-color: Theme.indicator;
+        tag := Text {
+            text: "Z " + root.text-of(Math.round(root.value));
+            font-family: Theme.mono;
+            font-size: 13px;
+            font-weight: 700;
+            color: Theme.indicator;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled && root.count > 0;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.value = root.step-at(self.mouse-y);
+                root.changed(root.value);
+            }
+        }
+        moved => {
+            if self.pressed {
+                let at = root.step-at(self.mouse-y);
+                if at != root.value {
+                    root.value = at;
+                    root.changed(at);
+                }
+            }
+        }
+        scroll-event(event) => {
+            let at = Math.clamp(root.value + (event.delta-y > 0 ? 1 : event.delta-y < 0 ? -1 : 0), 0, root.last);
+            if at != root.value {
+                root.value = at;
+                root.changed(at);
+            }
+            accept
+        }
+    }
+}
+
+// The result card's body in "All plates" (desktop): the totals, each
+// plate's line (a click makes it the active one), the verdict over every
+// plate, "Export all plates" and "Send" of the active plate, named.
+export component AllPlatesResult inherits VerticalLayout {
+    in property <[PlateRow]> plates;
+    in property <PlateRow> active-row;
+    in property <string> time-text;
+    in property <string> weight-text;
+    in property <string> count-text;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <bool> has-verdict;
+    in property <bool> verdict-ok;
+    in property <string> verdict-detail;
+    // The active plate's slice is there (what Send sends).
+    in property <bool> can-send;
+    in property <bool> bambu-printer;
+    callback picked(int);
+    callback export-all();
+    callback send();
+
+    spacing: 8px;
+    if root.busy: ScProgress { progress: root.progress; }
+    HorizontalLayout {
+        spacing: 6px;
+        StatTile {
+            value: root.time-text != "" ? root.time-text : "—";
+            caption: Strings.total-time;
+        }
+        StatTile {
+            value: root.weight-text != "" ? root.weight-text : "—";
+            caption: Strings.total-filament;
+        }
+        StatTile {
+            value: root.count-text;
+            caption: Strings.plates-sliced;
+        }
+    }
+    // Each plate: its dot, name, time and weight.
+    Rectangle {
+        height: Math.min(root.plates.length * 24px, 120px);
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius;
+        clip: true;
+        Flickable {
+            content-height: root.plates.length * 24px;
+            for p[i] in root.plates: Rectangle {
+                y: i * 24px;
+                height: 24px;
+                background: p.active ? Theme.hover : row-touch.has-hover ? Theme.raised : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    StatusDot {
+                        status: p.status;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Text {
+                        text: p.number;
+                        width: 18px;
+                        font-family: Theme.mono;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        color: p.active ? Theme.accent : Theme.text-faint;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: p.label;
+                        font-size: Theme.font-sm;
+                        color: p.active ? Theme.text : Theme.text-soft;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: p.status == 2 ? Strings.slicing : p.status == 5 ? Strings.plate-failed : p.status == 0 ? Strings.plate-empty : p.detail;
+                        font-family: Theme.mono;
+                        font-size: Theme.font-xs;
+                        color: p.status == 5 || p.status == 4 ? Theme.danger : Theme.text-muted;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+                row-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(i); }
+                }
+            }
+        }
+    }
+    if root.has-verdict: HorizontalLayout {
+        spacing: 8px;
+        min-height: 22px;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: root.verdict-ok ? Theme.success : Theme.danger;
+        }
+        Text {
+            text: (root.verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                + (root.verdict-detail != "" ? " · " + root.verdict-detail : "");
+            font-size: Theme.font;
+            font-weight: 600;
+            color: root.verdict-ok ? Theme.success : Theme.danger;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        ScButton {
+            text: Strings.export-all;
+            icon: Icons.export;
+            kind: ButtonKind.primary;
+            button-height: 32px;
+            horizontal-stretch: 1;
+            enabled: root.count-text != "0/0";
+            clicked => { root.export-all(); }
+        }
+        ScButton {
+            // The active plate, by name: never every plate.
+            text: Strings.send-plate-named(root.active-row.number);
+            icon: Icons.printer;
+            button-height: 32px;
+            horizontal-stretch: 1;
+            enabled: root.can-send && root.bambu-printer;
+            clicked => { root.send(); }
+        }
+    }
+    Text {
+        text: Strings.all-plates-send-note;
+        font-size: Theme.font-xs;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}

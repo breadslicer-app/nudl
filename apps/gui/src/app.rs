@@ -1,5 +1,7 @@
 //! The window's state and every UI callback.
 
+mod all_plates;
+mod all_plates_shots;
 mod below_shots;
 mod box_select;
 mod bread_save;
@@ -317,6 +319,8 @@ struct State {
     export_plate_pending: bool,
     /// Where "Export all" writes, without asking (`--screenshot`).
     export_all_path: Option<PathBuf>,
+    /// "All plates" in the Toolpaths view (`app/all_plates.rs`).
+    all: all_plates::AllPlates,
 }
 
 /// Screenshots taken in turn for `--screenshot <dir>`.
@@ -344,6 +348,9 @@ struct Shots {
     /// `--only below`: the plate from above and from under the bed
     /// (`app/below_shots.rs`).
     only_below: bool,
+    /// `--only allplates`: every plate's toolpaths at once
+    /// (`app/all_plates_shots.rs`).
+    only_all: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -352,6 +359,8 @@ struct Shots {
     alone_ms: Vec<f64>,
     /// The next step waits for every plate to be sliced.
     wait_all: bool,
+    /// The next step waits for every plate's toolpaths ("All plates").
+    wait_all_paths: bool,
     /// When "Slice all" was pressed (the log says how long every plate
     /// took).
     slice_all_at: Option<Instant>,
@@ -377,6 +386,8 @@ const LINK_SHOTS: u32 = 500;
 const SETTINGS_SHOTS: u32 = 600;
 /// The first step of `--only below`.
 const BELOW_SHOTS: u32 = 700;
+/// The first step of `--only allplates`.
+const ALL_SHOTS: u32 = 800;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -507,6 +518,7 @@ impl App {
                 export_all_pending: false,
                 export_plate_pending: false,
                 export_all_path: None,
+                all: all_plates::AllPlates::default(),
             }),
             catalog: RefCell::new(catalog),
             slicer,
@@ -533,10 +545,12 @@ impl App {
                 only_link: only == 6,
                 only_settings: only == 7,
                 only_below: only == 8,
+                only_all: only == 9,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
                 wait_all: false,
+                wait_all_paths: false,
                 slice_all_at: None,
                 wait_slice: false,
                 sub: 0,
@@ -551,6 +565,7 @@ impl App {
             app.ui.set_advanced(st.saved.advanced);
             app.ui.global::<crate::ui::Project>().set_bambu(st.saved.bambu_compatible);
             app.ui.set_pack_turn(st.saved.pack_turn);
+            app.ui.set_all_plates(st.saved.all_plates);
         }
         app.ui.set_send_available(printer::AVAILABLE);
         app.ui.set_max_plates(i32::try_from(MAX_PLATES).unwrap_or(36));
@@ -701,13 +716,18 @@ impl App {
             app.refresh_settings();
         });
         cb!(on_preview_changed, |app| {
+            app.all_paths_refresh();
             app.update_layer_label();
             app.request_render();
         });
         cb!(on_layers_changed, |app| {
+            if app.all_on() {
+                app.all_layers_moved();
+            }
             app.update_layer_label();
             app.request_render();
         });
+        cb!(on_all_plates_picked, |app, on: bool| app.all_plates_picked(on));
         cb!(on_viewport_changed, |app| app.request_render());
         cb!(on_pointer, |app, kind: i32, button: i32, x: f32, y: f32, shift: bool, ctrl: bool| {
             app.pointer(kind, button, x, y, gizmo_input::Keys { shift, ctrl });
@@ -2584,8 +2604,10 @@ impl App {
             }
         }
         let keys = self.plate_keys();
-        // "Export all" waits: a plate edited meanwhile slices again too.
-        if self.st.borrow().export_all_pending {
+        // "Export all" waits, or every plate is shown: a plate edited
+        // meanwhile slices again too.
+        let all = self.all_on();
+        if self.st.borrow().export_all_pending || all {
             let mut st = self.st.borrow_mut();
             let wanted = plates::export_wants(&keys, &st.plates.results, &st.plates.failed);
             st.plates.requested.extend(wanted);
@@ -2617,6 +2639,7 @@ impl App {
                         raw: raw.clone(),
                         bed: st.bed,
                         preview: p == active,
+                        paths: all,
                         changed_at,
                         from_paint,
                     })
@@ -2674,9 +2697,12 @@ impl App {
             (None, None) => self.forget_notice("plate-told"),
             (Some(_), None) => {}
         }
+        let all = self.all_on();
         let Some((time_s, grams, changes, slot_grams, layers, ok, finding, layer_z, tower, package, number)) = shown else {
             self.renderer.borrow_mut().clear_paths();
-            self.ui.set_layer_count(0);
+            if !all {
+                self.ui.set_layer_count(0);
+            }
             self.ui.set_time_text(SharedString::new());
             self.ui.set_weight_text(SharedString::new());
             self.ui.set_layers_text(SharedString::new());
@@ -2695,10 +2721,11 @@ impl App {
             if had_tower {
                 self.upload_model();
             }
-            if key.is_none() {
+            if key.is_none() && !all {
                 self.ui.set_show_paths(false);
             }
             self.show_busy();
+            self.all_paths_refresh();
             self.request_render();
             return;
         };
@@ -2730,7 +2757,11 @@ impl App {
             st.layout().offset(st.plates.active)
         };
         self.renderer.borrow_mut().set_paths_offset(offset);
-        if self.renderer.borrow_mut().show_paths(key) {
+        if all {
+            // Every plate's: by height, their previews read back there.
+            self.renderer.borrow_mut().show_paths(key);
+            self.all_paths_refresh();
+        } else if self.renderer.borrow_mut().show_paths(key) {
             self.set_layer_count(shown_layers);
         } else if package.starts_with(b"PK") {
             // Not on the GPU any more: rebuilt from its G-code, off the UI
@@ -2743,7 +2774,7 @@ impl App {
                 let _ = slint::invoke_from_event_loop(move || {
                     with_app(|app| {
                         let Some(p) = preview else { return };
-                        if app.active_key() != Some(key) {
+                        if app.active_key() != Some(key) || app.all_on() {
                             return;
                         }
                         eprintln!("[nudl-gui] preview of plate {} rebuilt from its G-code in {ms:.0} ms", number + 1);
@@ -2800,6 +2831,8 @@ impl App {
         match outcome {
             Outcome::Preview(p) => {
                 if self.active_key() != Some(p.key) {
+                    // Another plate's: for "All plates".
+                    self.all_preview_came(&p);
                     return;
                 }
                 let t = Instant::now();
@@ -2811,7 +2844,12 @@ impl App {
                 self.renderer
                     .borrow_mut()
                     .set_paths(p.key, &p.vertices, &p.indices, &p.layer_starts);
-                self.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                let all = self.all_on();
+                if all {
+                    self.st.borrow_mut().all.preview_z.insert(p.key, p.layer_z.clone());
+                } else {
+                    self.set_layer_count(p.layer_starts.len().saturating_sub(1));
+                }
                 let tower = p.tower.map(|((x0, y0), (x1, y1), h)| Arc::new(crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h])));
                 let tower_changed = tower.is_some() || self.st.borrow().tower.is_some();
                 self.st.borrow_mut().tower = tower;
@@ -2828,6 +2866,9 @@ impl App {
                 }
                 self.show_told(&p.told);
                 self.st.borrow_mut().layer_z = p.layer_z;
+                if all {
+                    self.all_paths_refresh();
+                }
                 self.update_layer_label();
                 self.request_render();
                 let (n, bytes) = self.renderer.borrow().preview_memory();
@@ -2882,7 +2923,11 @@ impl App {
                 self.refresh_plate_rows();
                 self.export_all_when_ready();
                 self.show_busy();
+                if !active {
+                    self.all_paths_refresh();
+                }
                 self.shot_plates_done();
+                self.shot_all_done();
             }
             Outcome::Failed { key, message } => {
                 self.st.borrow_mut().plates.failed.insert(key, message.clone());
@@ -2897,6 +2942,8 @@ impl App {
                 self.refresh_plate_rows();
                 self.export_all_when_ready();
                 self.show_busy();
+                self.all_paths_refresh();
+                self.shot_all_done();
             }
         }
     }
@@ -3411,6 +3458,10 @@ impl App {
     // ---------- 3D view ----------
 
     fn update_layer_label(&self) {
+        if let Some(text) = self.all_layer_label() {
+            self.ui.set_layer_label(text.into());
+            return;
+        }
         let st = self.st.borrow();
         let n = st.layer_z.len();
         if n == 0 {
@@ -3590,6 +3641,13 @@ impl App {
                     self.toggle_selected(i);
                 }
             }
+            // Every plate's toolpaths: a click or tap on a plate makes it the
+            // active one (what "Send" sends, the card's plate).
+            Some(Drag::View { button: 0, moved: false, x, y, .. }) if self.all_on() => {
+                if let Some(p) = self.plate_under(x, y) {
+                    self.plate_clicked(p);
+                }
+            }
             // The phone: a tap selects what is under it, or nothing; a tap
             // on another plate's floor makes it the active one.
             Some(Drag::View { moved: false, tap: Some(hit), x, y, .. }) => {
@@ -3710,6 +3768,8 @@ impl App {
             ),
         };
         let gizmo = self.gizmo_frame();
+        let all = self.all_shown();
+        self.renderer.borrow_mut().set_all(all);
         self.renderer.borrow_mut().set_gizmo(gizmo);
         let texture = self
             .renderer
@@ -3752,6 +3812,9 @@ impl App {
                 }
                 if s.only_below {
                     s.step = BELOW_SHOTS;
+                }
+                if s.only_all {
+                    s.step = ALL_SHOTS;
                 }
             }
             self.next_shot(Duration::from_millis(600));
@@ -3975,6 +4038,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= ALL_SHOTS {
+            self.all_shot(step - ALL_SHOTS, &save);
+            return;
+        }
         if step >= BELOW_SHOTS {
             self.below_shot(step - BELOW_SHOTS, &save);
             return;

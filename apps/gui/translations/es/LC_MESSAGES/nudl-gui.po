@@ -662,6 +662,50 @@ msgid "From layer"
 msgstr "Desde capa"
 
 #: apps/gui/ui/strings.slint
+msgid "This plate"
+msgstr "Esta placa"
+
+#: apps/gui/ui/strings.slint
+msgid "All plates"
+msgstr "Todas las placas"
+
+#: apps/gui/ui/strings.slint
+msgid "From Z"
+msgstr "Desde Z"
+
+#: apps/gui/ui/strings.slint
+msgid "Height shown"
+msgstr "Altura mostrada"
+
+#: apps/gui/ui/strings.slint
+msgid "total time"
+msgstr "tiempo total"
+
+#: apps/gui/ui/strings.slint
+msgid "total filament"
+msgstr "filamento total"
+
+#: apps/gui/ui/strings.slint
+msgid "plates sliced"
+msgstr "placas cortadas"
+
+#: apps/gui/ui/strings.slint
+msgid "Export saves every plate in one file. Send prints the active plate only (amber; click a plate to pick it)."
+msgstr "Exportar guarda todas las placas en un archivo. Enviar imprime solo la placa activa (en ámbar; haz clic en una placa para elegirla)."
+
+#: apps/gui/ui/strings.slint
+msgid "Save all"
+msgstr "Guardar todas"
+
+#: apps/gui/ui/strings.slint
+msgid "Send plate {}"
+msgstr "Enviar placa {}"
+
+#: apps/gui/ui/strings.slint
+msgid "Share plate {}"
+msgstr "Compartir placa {}"
+
+#: apps/gui/ui/strings.slint
 msgid "time"
 msgstr "tiempo"
 
@@ -1481,6 +1525,38 @@ msgstr "Abrir los links de MakerWorld en nudl"
 msgid "MakerWorld's \"Open in Bambu Studio\" button opens the model in nudl instead."
 msgstr "El botón \"Abrir en Bambu Studio\" de MakerWorld abre el modelo en nudl."
 
+#: apps/gui/src/app/all_plates.rs
+msgid "Loading…"
+msgstr "Cargando…"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "Not shown: too many toolpaths at once"
+msgstr "No se muestra: demasiados recorridos a la vez"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "Starts at {} mm"
+msgstr "Empieza a {} mm"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "Ends at {} mm"
+msgstr "Termina a {} mm"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "Plate {}"
+msgstr "Placa {}"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "{} could not be sliced"
+msgstr "{} no se pudo cortar"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "all {} plates"
+msgstr "las {} placas"
+
+#: apps/gui/src/app/all_plates.rs
+msgid "Z {}–{} mm of {}–{} · {} plates"
+msgstr "Z {}–{} mm de {}–{} · {} placas"
+
 #: apps/gui/src/app/bread_save.rs
 msgid "Project saved to {}"
 msgstr "Proyecto guardado en {}"
@@ -1748,10 +1824,6 @@ msgstr "No entra ninguna copia más en la cama."
 #: apps/gui/src/app/phone_edit.rs
 msgid "Added {} copies to fill the bed."
 msgstr "Se agregaron {} copias para llenar la cama."
-
-#: apps/gui/src/app/plates.rs
-msgid "Plate {}"
-msgstr "Placa {}"
 
 #: apps/gui/src/app/plates.rs
 msgid "A project has at most {} plates."

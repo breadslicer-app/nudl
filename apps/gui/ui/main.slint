@@ -16,6 +16,7 @@ import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { Download, NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
+import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
@@ -68,6 +69,10 @@ export struct PlateLabel {
     tools-down: bool,
     locked: bool,
     empty: bool,
+    // "All plates" in the Toolpaths view: what its toolpaths show ("62/240",
+    // "Slicing…") and its kind: 0 plain, 1 under way, 2 wrong.
+    note: string,
+    note-kind: int,
 }
 
 // One AMS slot of the FILAMENTOS section.
@@ -530,6 +535,23 @@ export component MainWindow inherits Window {
 
     // Preview.
     in-out property <bool> show-paths;
+    // The Toolpaths view shows every plate's toolpaths, each on its plate
+    // (remembered; `app/all_plates.rs`): in effect with several plates of a
+    // project.
+    in-out property <bool> all-plates;
+    property <bool> all-paths: root.show-paths && root.all-plates && root.several-plates && !root.sliced-file;
+    callback all-plates-picked(bool);
+    // "All plates": the slider's steps, each a height ("12.40"), and the
+    // result over every plate.
+    in property <[string]> height-labels;
+    in property <string> all-time-text;
+    in property <string> all-weight-text;
+    in property <string> all-count-text;
+    in property <bool> all-busy;
+    in property <float> all-progress;
+    in property <bool> all-has-verdict;
+    in property <bool> all-verdict-ok;
+    in property <string> all-verdict-detail;
     in property <int> layer-count;
     in-out property <int> layer-lo;
     in-out property <int> layer-hi;
@@ -1875,9 +1897,9 @@ export component MainWindow inherits Window {
                     // Each plate's number and name at its back left corner,
                     // and Bambu's tools beside it: arrange, orient, lock,
                     // delete; the pencil renames it here.
-                    if root.several-plates && !root.show-paths: Rectangle {
+                    if root.several-plates && (!root.show-paths || root.all-paths): Rectangle {
                         for l in root.plate-labels: Rectangle {
-                                visible: l.tools && !root.sliced-file;
+                                visible: l.tools && !root.sliced-file && !root.show-paths;
                                 x: l.tools-x + (l.tools-down ? 6px : 0px);
                                 y: l.tools-y;
                                 width: l.tools-down ? 22px : 97px;
@@ -1962,7 +1984,14 @@ export component MainWindow inherits Window {
                                         keys.focus();
                                     }
                                 }
-                                if l.tools && !l.faded && !root.sliced-file && root.renaming-plate != l.number - 1: Rectangle {
+                                if !l.faded && l.note != "": Text {
+                                    text: l.note;
+                                    font-family: Theme.mono;
+                                    font-size: Theme.font-xs;
+                                    color: l.note-kind == 2 ? Theme.danger : l.note-kind == 1 ? Theme.warning : Theme.text-soft;
+                                    vertical-alignment: center;
+                                }
+                                if l.tools && !l.faded && !root.sliced-file && !root.show-paths && root.renaming-plate != l.number - 1: Rectangle {
                                     width: 16px;
                                     height: 16px;
                                     y: 1px;
@@ -2032,8 +2061,45 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // This plate's toolpaths or every plate's.
+                    if root.show-paths && root.several-plates && !root.sliced-file: Rectangle {
+                        x: 12px;
+                        y: 48px;
+                        width: 220px;
+                        height: 26px;
+                        Segmented {
+                            width: parent.width;
+                            options: Strings.plate-scope;
+                            current: root.all-plates ? 1 : 0;
+                            picked(i) => {
+                                root.all-plates-picked(i == 1);
+                                keys.focus();
+                            }
+                        }
+                    }
+
+                    // Every plate's: the heights shown.
+                    if root.all-paths && root.layer-count > 0: Rectangle {
+                        x: parent.width - self.width - 8px;
+                        y: 48px;
+                        width: 92px;
+                        height: parent.height - 96px;
+                        HeightRuler {
+                            width: parent.width;
+                            height: parent.height;
+                            count: root.layer-count;
+                            labels: root.height-labels;
+                            value <=> root.hi-f;
+                            changed(v) => {
+                                root.layer-hi = Math.round(v);
+                                if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
+                                root.layers-changed();
+                            }
+                        }
+                    }
+
                     // The top layer shown: Breadslicer's layer ruler.
-                    if root.show-paths && root.layer-count > 0: Rectangle {
+                    if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                         x: parent.width - self.width - 8px;
                         y: 48px;
                         width: 92px;
@@ -2083,7 +2149,7 @@ export component MainWindow inherits Window {
                             padding-right: 10px;
                             spacing: 10px;
                             Text {
-                                text: Strings.from;
+                                text: root.all-paths ? Strings.from-height : Strings.from;
                                 font-family: Theme.mono;
                                 font-size: Theme.font-xs;
                                 color: Theme.text-soft;
@@ -2101,8 +2167,8 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: root.layer-lo;
-                                width: 28px;
+                                text: root.all-paths ? (root.layer-lo < root.height-labels.length ? root.height-labels[root.layer-lo] : "") : "\{root.layer-lo}";
+                                width: root.all-paths ? 40px : 28px;
                                 font-family: Theme.mono;
                                 font-size: Theme.font-xs;
                                 color: Theme.text;
@@ -2605,10 +2671,27 @@ export component MainWindow inherits Window {
                             padding: 12px;
                             padding-top: 8px;
                             Card {
-                                title: Strings.result-section + (root.several-plates ? " · " + root.active-row.short : "");
-                                note: root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
-                                if root.busy: ScProgress { indeterminate: true; }
-                                HorizontalLayout {
+                                title: Strings.result-section + (root.all-paths ? " · " + Strings.all-plates : root.several-plates ? " · " + root.active-row.short : "");
+                                note: root.all-paths ? (root.all-busy ? Strings.slicing : "") : root.busy ? Strings.slicing : !root.has-verdict ? Strings.not-sliced : "";
+                                if root.all-paths: AllPlatesResult {
+                                    plates: root.plates;
+                                    active-row: root.active-row;
+                                    time-text: root.all-time-text;
+                                    weight-text: root.all-weight-text;
+                                    count-text: root.all-count-text;
+                                    busy: root.all-busy;
+                                    progress: root.all-progress;
+                                    has-verdict: root.all-has-verdict;
+                                    verdict-ok: root.all-verdict-ok;
+                                    verdict-detail: root.all-verdict-detail;
+                                    can-send: root.can-export;
+                                    bambu-printer: root.bambu-printer;
+                                    picked(i) => { root.plate-clicked(i); }
+                                    export-all => { root.export-all(); }
+                                    send => { root.show-printer(); }
+                                }
+                                if root.busy && !root.all-paths: ScProgress { indeterminate: true; }
+                                if !root.all-paths: HorizontalLayout {
                                     spacing: 6px;
                                     StatTile {
                                         value: root.time-text != "" ? root.time-text : "—";
@@ -2623,13 +2706,13 @@ export component MainWindow inherits Window {
                                         caption: Strings.layer-count;
                                     }
                                 }
-                                if root.changes-text != "": Text {
+                                if root.changes-text != "" && !root.all-paths: Text {
                                     text: root.changes-text;
                                     font-size: Theme.font-sm;
                                     color: Theme.text-muted;
                                     wrap: word-wrap;
                                 }
-                                if root.has-verdict: HorizontalLayout {
+                                if root.has-verdict && !root.all-paths: HorizontalLayout {
                                     spacing: 8px;
                                     min-height: 22px;
                                     Dot {
@@ -2655,7 +2738,7 @@ export component MainWindow inherits Window {
                                     enabled: root.can-export;
                                     clicked => { root.export-package(); }
                                 }
-                                if root.several-plates: HorizontalLayout {
+                                if root.several-plates && !root.all-paths: HorizontalLayout {
                                     spacing: 6px;
                                     ScButton {
                                         text: root.sliced-file ? Strings.export-short : Strings.export-plate;
@@ -2675,7 +2758,7 @@ export component MainWindow inherits Window {
                                         clicked => { root.show-printer(); }
                                     }
                                 }
-                                if root.several-plates && !root.sliced-file: HorizontalLayout {
+                                if root.several-plates && !root.sliced-file && !root.all-paths: HorizontalLayout {
                                     spacing: 6px;
                                     ScButton {
                                         text: root.plates-stale > 0 ? Strings.slice-all + " (" + root.plates-stale + ")" : Strings.slice-all;
@@ -2694,7 +2777,7 @@ export component MainWindow inherits Window {
                                         clicked => { root.export-all(); }
                                     }
                                 }
-                                if !root.busy && root.active-row.status == 5 && !root.sliced-file: ScButton {
+                                if !root.busy && root.active-row.status == 5 && !root.sliced-file && !root.all-paths: ScButton {
                                     text: Strings.slice-plate;
                                     icon: Icons.slice;
                                     button-height: 32px;
@@ -2990,6 +3073,20 @@ export component MainWindow inherits Window {
                         picked(i) => { root.show-view(i == 1); }
                     }
                 }
+                // This plate's toolpaths or every plate's.
+                if root.has-model && root.show-paths && root.several-plates && !root.sliced-file: Rectangle {
+                    x: 10px;
+                    y: 52px;
+                    width: 220px;
+                    height: 36px;
+                    Segmented {
+                        width: parent.width;
+                        height: parent.height;
+                        options: Strings.plate-scope;
+                        current: root.all-plates ? 1 : 0;
+                        picked(i) => { root.all-plates-picked(i == 1); }
+                    }
+                }
                 // Every object selected, and arrange them all (Bambu's
                 // arrange: the objects never pile up).
                 if root.has-model && !root.show-paths && !root.sliced-file: HorizontalLayout {
@@ -3024,8 +3121,27 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // The heights shown, every plate's.
+                if root.all-paths && root.layer-count > 0: Rectangle {
+                    x: parent.width - self.width - 4px;
+                    y: 54px;
+                    width: 96px;
+                    height: parent.height - 96px;
+                    HeightRuler {
+                        width: parent.width;
+                        height: parent.height;
+                        count: root.layer-count;
+                        labels: root.height-labels;
+                        value <=> root.hi-f;
+                        changed(v) => {
+                            root.layer-hi = Math.round(v);
+                            if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
+                            root.layers-changed();
+                        }
+                    }
+                }
                 // The top layer shown.
-                if root.show-paths && root.layer-count > 0: Rectangle {
+                if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                     x: parent.width - self.width - 4px;
                     y: 54px;
                     width: 96px;
@@ -3062,7 +3178,7 @@ export component MainWindow inherits Window {
                 }
 
                 // Each plate's number and name at its back left corner.
-                if root.several-plates && !root.show-paths: Rectangle {
+                if root.several-plates && (!root.show-paths || root.all-paths): Rectangle {
                     for l in root.plate-labels: Rectangle {
                         x: l.x;
                         y: l.y - self.height;
@@ -3086,6 +3202,13 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                                 max-width: min(l.width, 120px);
+                            }
+                            if !l.faded && l.note != "": Text {
+                                text: l.note;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-sm;
+                                color: l.note-kind == 2 ? Theme.danger : l.note-kind == 1 ? Theme.warning : Theme.text-soft;
+                                vertical-alignment: center;
                             }
                         }
                     }
@@ -3465,7 +3588,32 @@ export component MainWindow inherits Window {
                         alignment: center;
                         spacing: 4px;
                         horizontal-stretch: 1;
-                        Text {
+                        // Every plate's: the totals (the switch above says
+                        // "All plates"), the plates sliced while some slice.
+                        if root.all-paths: Text {
+                            text: (root.all-busy ? Strings.slicing + " " + root.all-count-text + (root.all-time-text != "" ? " · " : "") : "")
+                                + (root.all-time-text != "" ? root.all-time-text + " · " + root.all-weight-text : "");
+                            font-size: Theme.font-lg;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        if root.all-paths && root.all-has-verdict: HorizontalLayout {
+                            spacing: 6px;
+                            Dot {
+                                tint: root.all-verdict-ok ? Theme.success : Theme.danger;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                text: (root.all-verdict-ok ? Strings.ok-to-print : Strings.do-not-print)
+                                    + (root.all-verdict-detail != "" ? " · " + root.all-verdict-detail : "");
+                                font-size: Theme.font-sm;
+                                color: root.all-verdict-ok ? Theme.success : Theme.danger;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        if !root.all-paths: Text {
                             text: (root.several-plates ? root.active-row.number + " · " : "")
                                 + (root.busy ? Strings.slicing
                                 : root.time-text != "" ? root.time-text + " · " + root.weight-text
@@ -3475,7 +3623,7 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                             overflow: elide;
                         }
-                        if root.has-verdict && !root.busy: HorizontalLayout {
+                        if root.has-verdict && !root.busy && !root.all-paths: HorizontalLayout {
                             spacing: 6px;
                             Dot {
                                 tint: root.verdict-ok ? Theme.success : Theme.danger;
@@ -3491,17 +3639,25 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                    // "All plates": Save saves them all; Share shares the
+                    // active plate, named.
                     ScButton {
                         y: (parent.height - self.height) / 2;
-                        text: Strings.phone-save;
+                        text: root.all-paths ? Strings.save-all : Strings.phone-save;
                         icon: Icons.save;
                         button-height: 48px;
-                        enabled: root.can-export;
-                        clicked => { root.export-package(); }
+                        enabled: root.all-paths ? root.all-count-text != "0/0" : root.can-export;
+                        clicked => {
+                            if (root.all-paths) {
+                                root.export-all();
+                            } else {
+                                root.export-package();
+                            }
+                        }
                     }
                     ScButton {
                         y: (parent.height - self.height) / 2;
-                        text: Strings.share;
+                        text: root.all-paths ? Strings.share-plate-named(root.active-row.number) : Strings.share;
                         icon: Icons.export;
                         kind: ButtonKind.primary;
                         button-height: 48px;

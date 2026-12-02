@@ -161,6 +161,22 @@ export global Strings {
     out property <string> model-view: @tr("Model");
     out property <string> paths-view: @tr("Toolpaths");
     out property <string> from: @tr("From layer");
+    // "All plates" in the Toolpaths view (`ui/paths.slint`).
+    out property <[string]> plate-scope: [@tr("This plate"), @tr("All plates")];
+    out property <string> all-plates: @tr("All plates");
+    out property <string> from-height: @tr("From Z");
+    out property <string> height-slider: @tr("Height shown");
+    out property <string> total-time: @tr("total time");
+    out property <string> total-filament: @tr("total filament");
+    out property <string> plates-sliced: @tr("plates sliced");
+    out property <string> all-plates-send-note: @tr("Export saves every plate in one file. Send prints the active plate only (amber; click a plate to pick it).");
+    out property <string> save-all: @tr("Save all");
+    pure public function send-plate-named(number: int) -> string {
+        return @tr("Send plate {}", number);
+    }
+    pure public function share-plate-named(number: int) -> string {
+        return @tr("Share plate {}", number);
+    }
     out property <string> time: @tr("time");
     out property <string> weight: @tr("filament");
     out property <string> layer-count: @tr("layers");

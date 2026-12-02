@@ -1,8 +1,9 @@
 //! What the app remembers between sessions, in `state.json` of the app's
 //! folder (`platform::data_dir`, `%APPDATA%\nudl` on the desktop):
 //! the Lite/Avanzado mode, the plate type, the window size, the user's
-//! overrides for each process profile, the AMS filament slots and how
-//! projects are saved ("Bambu Studio compatible"). The profiles last used are kept by
+//! overrides for each process profile, the AMS filament slots, how
+//! projects are saved ("Bambu Studio compatible") and whether the Toolpaths
+//! view shows every plate. The profiles last used are kept by
 //! the catalog (`used_profiles.json`).
 
 use std::collections::BTreeMap;
@@ -27,6 +28,9 @@ pub(crate) struct Saved {
     pub(crate) bambu_compatible: bool,
     /// "Pack all into fewest plates" turns objects to fit more.
     pub(crate) pack_turn: bool,
+    /// The Toolpaths view shows every plate's toolpaths ("All plates"),
+    /// not the active plate's alone.
+    pub(crate) all_plates: bool,
 }
 
 impl Default for Saved {
@@ -40,6 +44,7 @@ impl Default for Saved {
             slot1_colour: String::new(),
             bambu_compatible: true,
             pack_turn: true,
+            all_plates: false,
         }
     }
 }
@@ -94,6 +99,7 @@ impl Saved {
             slot1_colour: v["slot1_colour"].as_str().unwrap_or("").to_owned(),
             bambu_compatible: v["bambu_compatible"].as_bool().unwrap_or(true),
             pack_turn: v["pack_turn"].as_bool().unwrap_or(true),
+            all_plates: v["all_plates"].as_bool().unwrap_or(false),
         }
     }
 
@@ -111,6 +117,7 @@ impl Saved {
             "slot1_colour": self.slot1_colour,
             "bambu_compatible": self.bambu_compatible,
             "pack_turn": self.pack_turn,
+            "all_plates": self.all_plates,
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
