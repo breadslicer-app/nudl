@@ -663,18 +663,18 @@ impl App {
     }
 
     /// Saves the project at `path` (picked): a `.bread` file or a 3MF, by
-    /// its name.
-    pub(super) fn write_picked(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) {
+    /// its name. The save's token ([`App::save_begin`]).
+    pub(super) fn write_picked(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) -> u64 {
         if nudl_model::bread::is_bread_file(&path) {
-            self.write_bread(objects, path);
+            self.write_bread(objects, path)
         } else {
-            self.write_project(objects, path);
+            self.write_project(objects, path)
         }
     }
 
     /// Writes the project with its plates in the background ("Bambu Studio
     /// compatible": see [`project_meta`]) and says how it went.
-    pub(super) fn write_project(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) {
+    pub(super) fn write_project(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) -> u64 {
         // A screenshot run also reads it back, to check the round trip.
         let check = self.shots.borrow().is_some();
         let (plates, plate_of, layout, bambu, bed) = {
@@ -692,6 +692,7 @@ impl App {
         let settings = bambu.then(|| nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name()));
         // What the save holds, for the project to be unchanged after it.
         let at = self.st.borrow().history.mark();
+        let token = self.save_begin();
         std::thread::spawn(move || {
             let t = Instant::now();
             let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
@@ -715,9 +716,9 @@ impl App {
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
                     if res.is_ok() {
-                        app.project_saved(at);
+                        app.project_saved(at, token);
                     } else {
-                        app.save_failed();
+                        app.save_failed(token);
                     }
                     let text = match res {
                         Ok(()) => {
@@ -739,6 +740,7 @@ impl App {
                 });
             });
         });
+        token
     }
 
     // ---------- Screenshots (--screenshot) ----------

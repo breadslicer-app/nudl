@@ -41,6 +41,8 @@ use slint::ComponentHandle as _;
 
 use super::history::Mark;
 use super::{App, open, with_app};
+use crate::i18n::tr;
+use crate::notices::Level;
 
 /// Bambu's defaults (`AppConfig::set_defaults`: `backup_switch` on,
 /// `backup_interval` 10 seconds).
@@ -61,13 +63,6 @@ struct Own {
     dir: PathBuf,
     /// `lock.txt`, open for the session (Windows: shared with no one).
     lock: Option<std::fs::File>,
-}
-
-/// What closing does once answered: go on (`then`) or stay
-/// (`cancelled`).
-pub(crate) struct Close {
-    then: Box<dyn FnOnce()>,
-    cancelled: Box<dyn FnOnce()>,
 }
 
 /// A backup a session left behind.
@@ -166,7 +161,35 @@ impl Side {
     }
 }
 
-/// The session's backups and the close prompt.
+/// What the prompt is asked for: closing nudl, or putting another project
+/// in place of this one (Bambu asks the same in `close_with_confirm`
+/// before `load_project` and `new_project`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ends {
+    Quit,
+    Replace,
+}
+
+/// What the answer goes on with: `then`, or `cancelled` when the person
+/// stays.
+pub(crate) struct Close {
+    then: Box<dyn FnOnce()>,
+    cancelled: Box<dyn FnOnce()>,
+    ends: Ends,
+}
+
+/// A backup being restored, until it lands.
+struct Restoring {
+    /// Its copy in this session's folder, the file opening.
+    file: PathBuf,
+    side: Side,
+    /// The folder it came from: deleted once the restore landed.
+    from: PathBuf,
+    /// The open's batch.
+    batch: u64,
+}
+
+/// The session's backups and the prompts.
 #[derive(Default)]
 pub(super) struct Backups {
     /// Where every session's folder is (`None`: no backups, a screenshot
@@ -175,16 +198,22 @@ pub(super) struct Backups {
     own: Option<Own>,
     /// A backup being written.
     writing: Option<std::thread::JoinHandle<()>>,
-    /// Saves so far: a backup begun before one is older than the save.
-    saves: u64,
-    /// The close prompt is up.
+    /// Bumped when the backup is deleted: a write begun before is not this
+    /// project's.
+    epoch: u64,
+    /// The saves under way (their tokens), and the next token.
+    saving: Vec<u64>,
+    next_save: u64,
+    /// The prompt is up.
     closing: Option<Close>,
-    /// Its Save is under way: closes once saved.
-    after_save: Option<Close>,
+    /// The prompt's Save under way: its token. It goes on once that save
+    /// is done and the project has no changes left.
+    after_save: Option<(u64, Close)>,
+    /// nudl closes once the saves under way are done.
+    quitting: Option<Close>,
     /// The backup the restore prompt offers.
     offered: Option<Found>,
-    /// A backup restored, loading: its file and what rides beside it.
-    restoring: Option<(PathBuf, Side)>,
+    restoring: Option<Restoring>,
     /// Closed cleanly: nothing more is written.
     ended: bool,
 }
@@ -302,11 +331,11 @@ impl App {
             )
         };
         let Some(dir) = self.own_dir() else { return };
-        let saves = self.backup.borrow().saves;
+        let epoch = self.backup.borrow().epoch;
         let spawned = std::thread::Builder::new().name("backup".into()).spawn(move || {
             let t = Instant::now();
             let res = write_backup(&dir, &objects, &plates, &plate_of, layout, &name).map(|()| (objects.len(), t.elapsed().as_secs_f64() * 1000.0));
-            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.backup_written(at, saves, res)));
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.backup_written(at, epoch, res)));
         });
         match spawned {
             Ok(h) => self.backup.borrow_mut().writing = Some(h),
@@ -315,17 +344,20 @@ impl App {
     }
 
     /// A backup was written (or not).
-    fn backup_written(&self, at: Mark, saves: u64, res: Result<(usize, f64), String>) {
+    fn backup_written(&self, at: Mark, epoch: u64, res: Result<(usize, f64), String>) {
+        let changed = self.project_changed();
         let mut b = self.backup.borrow_mut();
         if let Some(h) = b.writing.take() {
             let _ = h.join();
         }
-        if b.ended {
+        // Ended, or the backup deleted since it began: not this project's
+        // (its file went with it).
+        if b.ended || epoch != b.epoch {
             return;
         }
         match res {
-            // Saved meanwhile: the save holds the project; the backup goes.
-            Ok(_) if saves != b.saves => {
+            // Saved meanwhile with everything: the save holds the project.
+            Ok(_) if !changed => {
                 if let Some(own) = &b.own {
                     remove_project(&own.dir);
                 }
@@ -359,85 +391,184 @@ impl App {
         }
     }
 
-    /// The project was saved as it was at `at` (a 3MF or a `.bread`): it
-    /// has no changes, the backup's project goes (Bambu's `save_project`:
-    /// `remove_backup(model, false)`), and a close waiting for the save
-    /// goes on.
-    pub(super) fn project_saved(&self, at: Mark) {
-        self.st.borrow_mut().history.saved(at);
-        let close = {
-            let mut b = self.backup.borrow_mut();
-            b.saves += 1;
-            if let Some(own) = &b.own {
-                remove_project(&own.dir);
-            }
-            b.after_save.take()
-        };
-        if let Some(close) = close {
-            self.close_clean();
-            (close.then)();
-        }
+    /// A save begins: its token, for [`project_saved`](Self::project_saved)
+    /// or [`save_failed`](Self::save_failed). Closing waits for it.
+    pub(super) fn save_begin(&self) -> u64 {
+        let mut b = self.backup.borrow_mut();
+        b.next_save += 1;
+        let token = b.next_save;
+        b.saving.push(token);
+        token
     }
 
-    /// A save failed (or was not made): a close waiting for it does not
-    /// happen (Bambu's `close_with_confirm`: `save_project` → cancel).
-    pub(super) fn save_failed(&self) {
-        let close = self.backup.borrow_mut().after_save.take();
-        if let Some(close) = close {
+    /// Save `token` wrote the project as it was at `at` (a 3MF or a
+    /// `.bread`). With nothing changed since, the backup's project goes
+    /// (Bambu's `save_project`: `remove_backup(model, false)`); a prompt
+    /// waiting for this save goes on, or stays if the project changed while
+    /// it saved.
+    pub(super) fn project_saved(&self, at: Mark, token: u64) {
+        self.st.borrow_mut().history.saved(at);
+        let changed = self.project_changed();
+        let mine = {
+            let mut b = self.backup.borrow_mut();
+            b.saving.retain(|&t| t != token);
+            if !changed && let Some(own) = &b.own {
+                remove_project(&own.dir);
+            }
+            if b.after_save.as_ref().is_some_and(|(t, _)| *t == token) { b.after_save.take().map(|(_, c)| c) } else { None }
+        };
+        if let Some(close) = mine {
+            if changed {
+                (close.cancelled)();
+            } else {
+                self.finish(close);
+            }
+        }
+        self.saves_settled(true);
+    }
+
+    /// Save `token` failed (or was not made): a prompt waiting for it does
+    /// not go on (Bambu's `close_with_confirm`: `save_project` → cancel),
+    /// nor does a close waiting for the saves.
+    pub(super) fn save_failed(&self, token: u64) {
+        let mine = {
+            let mut b = self.backup.borrow_mut();
+            b.saving.retain(|&t| t != token);
+            if b.after_save.as_ref().is_some_and(|(t, _)| *t == token) { b.after_save.take().map(|(_, c)| c) } else { None }
+        };
+        if let Some(close) = mine {
+            (close.cancelled)();
+        }
+        self.saves_settled(false);
+    }
+
+    /// A save ended: a close waiting for the saves goes on when none is left
+    /// (`ok`), or stays when one failed (what it failed to save is still on
+    /// the plate, and its error is told).
+    fn saves_settled(&self, ok: bool) {
+        let close = {
+            let mut b = self.backup.borrow_mut();
+            if !b.saving.is_empty() && ok {
+                return;
+            }
+            b.quitting.take()
+        };
+        let Some(close) = close else { return };
+        self.ui.set_hint(slint::SharedString::new());
+        if ok {
+            self.close_clean();
+            (close.then)();
+        } else {
             (close.cancelled)();
         }
     }
 
     /// nudl is about to close (the window, an update's installer): with
     /// changes not saved, asks first (Bambu's `close_with_confirm`); then
-    /// `then`, or `cancelled` when the person stays.
+    /// `then`, once every save under way is done, or `cancelled` when the
+    /// person stays.
     pub(crate) fn confirm_close(self: &Rc<Self>, then: Box<dyn FnOnce()>, cancelled: Box<dyn FnOnce()>) {
+        self.confirm(Close { then, cancelled, ends: Ends::Quit });
+    }
+
+    /// Another project is about to take this one's place (opened in place,
+    /// a restore): with changes not saved, asks first, as Bambu's
+    /// `load_project` and `new_project` do (`close_with_confirm`); then the
+    /// backup goes (`set_backup_path("")`) and `then` opens it.
+    pub(super) fn confirm_replace(self: &Rc<Self>, then: Box<dyn FnOnce()>, cancelled: Box<dyn FnOnce()>) {
+        // Screenshot runs other than the backup's open files on edited
+        // plates as part of their script: never asked.
+        let script = self.shots.borrow().as_ref().is_some_and(|s| !s.only_backup);
+        let close = Close { then, cancelled, ends: Ends::Replace };
+        if script {
+            self.finish(close);
+            return;
+        }
+        self.confirm(close);
+    }
+
+    fn confirm(self: &Rc<Self>, close: Close) {
         {
             let b = self.backup.borrow();
-            // Asked already, or saving for it: that one decides.
-            if b.closing.is_some() || b.after_save.is_some() {
+            // Asked already, or saving or closing for it: that one decides.
+            if b.closing.is_some() || b.after_save.is_some() || b.quitting.is_some() {
                 drop(b);
-                cancelled();
+                (close.cancelled)();
                 return;
             }
         }
         if !self.project_changed() {
-            self.close_clean();
-            then();
+            self.finish(close);
             return;
         }
-        self.backup.borrow_mut().closing = Some(Close { then, cancelled });
+        self.backup.borrow_mut().closing = Some(close);
         self.ui.invoke_show_close_ask();
     }
 
-    /// The close prompt's answer: 0 Save, 1 Don't save, else Cancel.
+    /// The prompt's answer: 0 Save, 1 Don't save, else Cancel.
     pub(super) fn close_answer(self: &Rc<Self>, answer: i32) {
         self.ui.invoke_hide_close_ask();
         let Some(close) = self.backup.borrow_mut().closing.take() else { return };
         match answer {
             0 => self.close_save(close),
-            1 => {
-                self.close_clean();
-                (close.then)();
-            }
+            1 => self.finish(close),
             _ => (close.cancelled)(),
         }
     }
 
-    /// Save, then close: back into the `.bread` the project came from
+    /// Goes on with what was asked: closing waits for the saves under way
+    /// (the window stays and says so), then the session's backup goes; a
+    /// replace deletes the backup and opens.
+    fn finish(&self, close: Close) {
+        match close.ends {
+            Ends::Replace => {
+                self.drop_backup();
+                (close.then)();
+            }
+            Ends::Quit => {
+                if self.backup.borrow().saving.is_empty() {
+                    self.close_clean();
+                    (close.then)();
+                } else {
+                    self.backup.borrow_mut().quitting = Some(close);
+                    self.ui.set_hint(tr("Saving the project before closing…").into());
+                    eprintln!("[nudl-gui] backup: closing once the saves under way are done");
+                }
+            }
+        }
+    }
+
+    /// Save, then go on: back into the `.bread` the project came from
     /// (desktop), else where the person says (Bambu's `save_project` with
-    /// no file yet: "Save as"); no file picked, nothing closes.
+    /// no file yet: "Save as"); no file picked, nothing goes on.
     fn close_save(self: &Rc<Self>, close: Close) {
         let here = !cfg!(target_os = "android") && self.st.borrow().bread.as_ref().is_some_and(|o| o.path.is_some());
-        self.backup.borrow_mut().after_save = Some(close);
-        if here {
-            self.save_project_here();
-            return;
+        let token = if here {
+            self.save_project_here()
+        } else {
+            self.pick_project_path().map(|(objects, path)| self.write_picked(objects, path))
+        };
+        match token {
+            Some(t) => self.backup.borrow_mut().after_save = Some((t, close)),
+            None => (close.cancelled)(),
         }
-        match self.pick_project_path() {
-            Some((objects, path)) => self.write_picked(objects, path),
-            None => self.save_failed(),
+    }
+
+    /// The project's backup goes (another project takes its place): the
+    /// folder and its lock stay for the next one.
+    fn drop_backup(&self) {
+        let dir = {
+            let mut b = self.backup.borrow_mut();
+            if let Some(h) = b.writing.take() {
+                let _ = h.join();
+            }
+            b.epoch += 1;
+            b.own.as_ref().map(|o| o.dir.clone())
+        };
+        if let Some(dir) = dir {
+            remove_project(&dir);
         }
+        self.st.borrow_mut().history.backup_dropped();
     }
 
     /// Closing for good: this session's backup goes (Bambu's
@@ -487,7 +618,8 @@ impl App {
     }
 
     /// The restore prompt's answer: Restore opens the backup in place of
-    /// the plate, as a project with changes; Discard deletes it.
+    /// the plate (asked first when the plate has changes), as a project
+    /// with changes; Discard deletes it.
     pub(super) fn restore_answer(self: &Rc<Self>, restore: bool) {
         self.ui.invoke_hide_restore_ask();
         let Some(found) = self.backup.borrow_mut().offered.take() else { return };
@@ -496,36 +628,69 @@ impl App {
             eprintln!("[nudl-gui] backup: discarded {}", found.dir.display());
             return;
         }
-        // Into this session's folder first: its own backup replaces it, and
-        // until then a crash finds it there.
+        let weak = Rc::downgrade(self);
+        // Cancelled: the backup stays where it is, offered at the next start.
+        self.confirm_replace(
+            Box::new(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.restore_open(found);
+                }
+            }),
+            Box::new(|| {}),
+        );
+    }
+
+    /// Opens a copy of the backup from this session's folder: the session
+    /// it came from keeps its own until the restore has landed.
+    fn restore_open(self: &Rc<Self>, found: Found) {
         let Some(dir) = self.own_dir() else { return };
         let to = dir.join(RESTORED);
-        if std::fs::rename(&found.file, &to).is_err() && std::fs::copy(&found.file, &to).is_err() {
-            eprintln!("[nudl-gui] backup: cannot take {}", found.file.display());
+        if let Err(e) = std::fs::copy(&found.file, &to) {
+            eprintln!("[nudl-gui] backup: cannot take {} ({e})", found.file.display());
+            self.restore_failed();
             return;
         }
-        let _ = std::fs::remove_dir_all(&found.dir);
-        self.backup.borrow_mut().restoring = Some((to.clone(), found.side));
-        self.open_backup(to);
+        let batch = self.open_backup(to.clone());
+        self.backup.borrow_mut().restoring = Some(Restoring { file: to, side: found.side, from: found.dir, batch });
+    }
+
+    /// A batch of files was opened: the restore it was, if it did not land,
+    /// failed. Its backup stays where it was, offered at the next start.
+    pub(super) fn restore_batch_done(&self, batch: u64) {
+        let failed = {
+            let mut b = self.backup.borrow_mut();
+            if b.restoring.as_ref().is_some_and(|r| r.batch == batch) { b.restoring.take() } else { None }
+        };
+        if let Some(r) = failed {
+            let _ = std::fs::remove_file(&r.file);
+            eprintln!("[nudl-gui] backup: the restore did not open; {} kept", r.from.display());
+            self.restore_failed();
+        }
+    }
+
+    fn restore_failed(&self) {
+        self.notify(Level::Error, restore_failed_text());
     }
 
     /// A model landed: a backup restored is the project it was, with
     /// changes (Bambu's `load_project(..., load_restore)`), backed up again
-    /// soon (`backup_soon`); a project opened alone in place has none
-    /// (`up_to_date(true, false)`); models imported or added are changes.
+    /// soon (`backup_soon`), and the session it came from lets it go; a
+    /// project opened alone in place has none (`up_to_date(true, false)`);
+    /// models imported or added are changes.
     pub(super) fn project_landed(self: &Rc<Self>, source: &open::Source, replace: bool) {
         let restored = {
             let mut b = self.backup.borrow_mut();
-            if b.restoring.as_ref().is_some_and(|(file, _)| *file == source.first) { b.restoring.take() } else { None }
+            if b.restoring.as_ref().is_some_and(|r| r.file == source.first) { b.restoring.take() } else { None }
         };
-        if let Some((_, side)) = restored {
+        if let Some(r) = restored {
             {
                 let mut guard = self.st.borrow_mut();
                 let st = &mut *guard;
                 let slots = st.extra_slots.len() + 1;
-                side.apply(&mut st.objects, slots);
-                st.project = Some(side.name);
+                r.side.apply(&mut st.objects, slots);
+                st.project = Some(r.side.name);
             }
+            let _ = std::fs::remove_dir_all(&r.from);
             eprintln!("[nudl-gui] backup: restored {} object(s)", self.st.borrow().objects.len());
             self.plate_changed();
             self.backup_now();
@@ -551,20 +716,26 @@ impl App {
         self.backup.borrow().writing.is_some()
     }
 
-    /// Whether the close prompt and the restore prompt are up.
-    pub(super) fn backup_shot_asking(&self) -> (bool, bool) {
+    /// Whether the prompt and the restore prompt are up, and whether a
+    /// close waits for saves.
+    pub(super) fn backup_shot_asking(&self) -> (bool, bool, bool) {
         let b = self.backup.borrow();
-        (b.closing.is_some(), b.offered.is_some())
+        (b.closing.is_some(), b.offered.is_some(), b.quitting.is_some())
     }
 
-    /// The close prompt's Save with `path` as the file picked.
+    /// Whether a restore is loading.
+    pub(super) fn backup_shot_restoring(&self) -> bool {
+        self.backup.borrow().restoring.is_some()
+    }
+
+    /// The prompt's Save with `path` as the file picked.
     pub(super) fn backup_shot_save_close(&self, path: PathBuf) {
         self.ui.invoke_hide_close_ask();
         let close = self.backup.borrow_mut().closing.take();
         let Some(close) = close else { return };
-        self.backup.borrow_mut().after_save = Some(close);
         let objects = self.st.borrow().objects.clone();
-        self.write_picked(objects, path);
+        let token = self.write_picked(objects, path);
+        self.backup.borrow_mut().after_save = Some((token, close));
     }
 
     /// The screenshot run's crash: the session lets its folder go as a
@@ -578,6 +749,11 @@ impl App {
         std::fs::rename(&own.dir, &to).ok()?;
         Some(to)
     }
+}
+
+/// What a restore that did not open tells.
+pub(super) fn restore_failed_text() -> &'static str {
+    tr("Could not restore the project: its backup is kept and offered again the next time nudl opens.")
 }
 
 /// Makes `dir` with `lock.txt` held open in it (the pid in it, as

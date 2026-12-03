@@ -1685,6 +1685,14 @@ msgstr "las {} placas"
 msgid "Z {}–{} mm of {}–{} · {} plates"
 msgstr "Z {}–{} mm de {}–{} · {} placas"
 
+#: apps/gui/src/app/backup.rs
+msgid "Saving the project before closing…"
+msgstr "Guardando el proyecto antes de cerrar…"
+
+#: apps/gui/src/app/backup.rs
+msgid "Could not restore the project: its backup is kept and offered again the next time nudl opens."
+msgstr "No se pudo recuperar el proyecto: su copia de respaldo se guarda y se vuelve a ofrecer la próxima vez que abras nudl."
+
 #: apps/gui/src/app/bread_save.rs
 msgid "Project saved to {}"
 msgstr "Proyecto guardado en {}"

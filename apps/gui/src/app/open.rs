@@ -188,13 +188,16 @@ impl App {
     }
 
     /// Opens a project's backup in place of the plate, each object where
-    /// the backup has it (`backup.rs`).
-    pub(super) fn open_backup(self: &Rc<Self>, path: PathBuf) {
-        self.open_batch(vec![path], true, true);
+    /// the backup has it (`backup.rs`, which asked first): its batch.
+    pub(super) fn open_backup(self: &Rc<Self>, path: PathBuf) -> u64 {
+        self.open_models(vec![path], true, true)
     }
 
     /// [`open_many`](Self::open_many); `as_saved`: a project comes back
-    /// exactly as written (a backup).
+    /// exactly as written (a backup). Models opened in place of the plate,
+    /// or a sliced file (which opens alone, in place of the plate), ask
+    /// first when the project has changes not saved (`confirm_replace`,
+    /// Bambu's `load_project`); models added do not.
     fn open_batch(self: &Rc<Self>, paths: Vec<PathBuf>, replace: bool, as_saved: bool) {
         // Presets, from the picker, a drop, "Abrir con" or "Compartir".
         // Absolute, so files named from the current folder still name it.
@@ -208,6 +211,25 @@ impl App {
         if models.is_empty() {
             return;
         }
+        let replaces = replace || models.iter().all(|p| crate::sliced::is_sliced_name(p));
+        if replaces {
+            let weak = Rc::downgrade(self);
+            self.confirm_replace(
+                Box::new(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.open_models(models, replace, as_saved);
+                    }
+                }),
+                Box::new(|| {}),
+            );
+            return;
+        }
+        self.open_models(models, replace, as_saved);
+    }
+
+    /// Loads `models` off the UI thread as one batch, landing in turn: its
+    /// id.
+    fn open_models(self: &Rc<Self>, models: Vec<PathBuf>, replace: bool, as_saved: bool) -> u64 {
         let center = self.bed_center();
         let layout = self.st.borrow().layout();
         let t = Instant::now();
@@ -239,6 +261,7 @@ impl App {
                 with_app(|app| app.load_done(id, batch, ms));
             });
         });
+        id
     }
 
     /// Batch `id` is loaded: it and every batch after it that is ready land,
@@ -255,8 +278,10 @@ impl App {
                 let mut st = self.st.borrow_mut();
                 if st.loads.queue.front().is_some_and(|p| p.done.is_some()) { st.loads.queue.pop_front() } else { None }
             };
-            let Some(PendingLoad { replace, done: Some((batch, ms)), .. }) = ready else { break };
+            let Some(PendingLoad { id, replace, done: Some((batch, ms)) }) = ready else { break };
             self.land(batch, replace, ms);
+            // A restore that did not land keeps its backup (`backup.rs`).
+            self.restore_batch_done(id);
         }
     }
 

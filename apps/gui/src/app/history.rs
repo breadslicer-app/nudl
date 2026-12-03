@@ -158,6 +158,13 @@ impl SceneHistory {
         }
     }
 
+    /// The backup was deleted (the project replaced, or closed): no state
+    /// is backed up, so a plate still shown is written again.
+    pub(super) fn backup_dropped(&mut self) {
+        // `now` counts up from 0: it never gets here.
+        self.backed_up = u64::MAX;
+    }
+
     /// Whether the project has changes not saved (Bambu's
     /// `!Plater::up_to_date(false, false)`): an empty plate never has.
     pub(super) fn changed(&self, empty: bool) -> bool {
@@ -441,6 +448,11 @@ mod tests {
         h.saved(h.mark());
         h.clear();
         assert!(h.changed(false));
+        // The backup deleted under a plate still shown: written again.
+        h.backed_up(h.mark());
+        assert!(!h.needs_backup(false));
+        h.backup_dropped();
+        assert!(h.needs_backup(false));
     }
 
     #[test]

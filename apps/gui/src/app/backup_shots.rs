@@ -1,10 +1,14 @@
 //! `--screenshot <dir> --only backup --open <model>` (issue #87; also
 //! `--phone`, `--lang es`): every kind of edit marks the project changed
-//! and a save clears it, the backup is written, the session "crashes" and
-//! its backup is offered at start (`backup-restore.png`), restored and
-//! compared with the scene it was, then the close prompt
-//! (`backup-close.png`) answered Cancel, Don't save, and Save. The run's
-//! backups are in `<dir>/backup`. `backup shot:` lines say ok or WRONG.
+//! and a save clears it, the backup is written, the session "crashes"
+//! beside a newer one whose backup does not open (offered, kept when it
+//! fails, offered again, discarded), the real one is offered
+//! (`backup-restore.png`), restored and compared with the scene it was;
+//! opening a project in place asks (Cancel, Don't save) and adding does
+//! not; then the close prompt (`backup-close.png`) answered Cancel, Don't
+//! save (also while a save is under way) and Save (with an older save
+//! ending first). The run's backups are in `<dir>/backup`. `backup shot:`
+//! lines say ok or WRONG.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -22,6 +26,8 @@ struct Expect {
     plates: Vec<PlateInfo>,
     name: Option<String>,
     crashed: PathBuf,
+    /// A newer session's backup that does not open.
+    corrupt: PathBuf,
 }
 
 thread_local! {
@@ -30,6 +36,8 @@ thread_local! {
     static CLOSED: Rc<Cell<u8>> = Rc::new(Cell::new(0));
     /// Polls of the step waiting for something.
     static TRIES: Cell<u32> = const { Cell::new(0) };
+    /// A save under way (as Ctrl+S's): what it holds and its token.
+    static SAVE: Cell<Option<(super::history::Mark, u64)>> = const { Cell::new(None) };
 }
 
 /// Whether to poll again: `waiting` and fewer than 100 polls (20 s) so far.
@@ -178,7 +186,12 @@ impl App {
                     let _ = slint::quit_event_loop();
                     return;
                 };
-                EXPECT.with(|e| *e.borrow_mut() = Some(Expect { objects: expect.0, plates: expect.1, name: expect.2, crashed }));
+                // And a newer one whose project does not open.
+                let corrupt = crashed.with_file_name("1-corrupt");
+                let _ = std::fs::create_dir_all(&corrupt);
+                let _ = std::fs::write(corrupt.join("project.3mf"), b"not a 3MF");
+                let _ = std::fs::write(corrupt.join("backup.json"), r#"{"name":"corrupt"}"#);
+                EXPECT.with(|e| *e.borrow_mut() = Some(Expect { objects: expect.0, plates: expect.1, name: expect.2, crashed, corrupt }));
                 // A new start: an empty plate, then the check at start.
                 {
                     let mut st = self.st.borrow_mut();
@@ -191,15 +204,43 @@ impl App {
                 self.forget_scene_history();
                 self.plate_changed();
                 self.restore_check();
-                wait = Duration::from_millis(800);
+                wait = Duration::from_millis(300);
             }
             4 => {
+                // The newest, the one that does not open: restored.
+                let offered = self.ui.get_restore_name().to_string();
+                self.restore_answer(true);
+                let kept = EXPECT.with(|e| e.borrow().as_ref().is_some_and(|x| x.corrupt.join("project.3mf").is_file()));
+                eprintln!("[nudl-gui] backup shot: offered the newest {}, kept until it lands {}", ok(offered == "corrupt"), ok(kept && self.backup_shot_restoring()));
+            }
+            5 => {
+                if again(busy || self.backup_shot_restoring()) {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                let corrupt = EXPECT.with(|e| e.borrow().as_ref().map(|x| x.corrupt.clone())).unwrap_or_default();
+                let told = self.notices.borrow().history().any(|n| n.title() == super::backup::restore_failed_text());
+                eprintln!(
+                    "[nudl-gui] backup shot: a restore that does not open keeps its backup {}, told {}, plate empty {}",
+                    ok(corrupt.join("project.3mf").is_file()),
+                    ok(told),
+                    ok(self.st.borrow().objects.is_empty())
+                );
+                // Offered again; discarded; then the real one.
+                self.restore_check();
+                let again_offered = self.ui.get_restore_name() == "corrupt" && self.backup_shot_asking().1;
+                self.restore_answer(false);
+                eprintln!("[nudl-gui] backup shot: offered again {}, discarded {}", ok(again_offered), ok(!corrupt.exists()));
+                self.restore_check();
+                wait = Duration::from_millis(800);
+            }
+            6 => {
                 save(&format!("{prefix}-restore.png"));
                 eprintln!("[nudl-gui] backup shot: restore prompt up {}", ok(self.backup_shot_asking().1));
                 self.restore_answer(true);
                 wait = Duration::from_millis(300);
             }
-            5 => {
+            7 => {
                 if again(busy || self.st.borrow().objects.is_empty()) {
                     self.next_shot(Duration::from_millis(200));
                     return;
@@ -213,23 +254,56 @@ impl App {
                     ok(!expect.crashed.exists())
                 );
             }
-            6 => {
+            8 => {
                 if again(self.backup_writing()) {
                     self.next_shot(Duration::from_millis(200));
                     return;
                 }
-                let own = self.backup_dir();
-                let replaced = own.as_ref().is_some_and(|d| d.join("project.3mf").is_file() && !d.join("restore.3mf").exists());
+                let own = self.backup_dir().unwrap_or_default();
+                let backup = own.join("project.3mf");
+                let replaced = backup.is_file() && !own.join("restore.3mf").exists();
                 eprintln!("[nudl-gui] backup shot: restored, backed up again {}", ok(replaced));
+                // Opening a project in place of one with changes asks first.
+                let n = self.st.borrow().objects.len();
+                self.open_many(vec![dir.join("saved.3mf")], true);
+                let asked = self.backup_shot_asking().0;
+                self.close_answer(2);
+                let kept = self.st.borrow().loads.idle() && self.st.borrow().objects.len() == n && backup.is_file();
+                eprintln!("[nudl-gui] backup shot: open in place asks {}, Cancel keeps the plate and its backup {}", ok(asked), ok(kept));
+                // Adding a model is no replace: not asked.
+                self.open_many(vec![dir.join("saved.3mf")], false);
+                eprintln!("[nudl-gui] backup shot: adding does not ask {}", ok(!self.backup_shot_asking().0 && !self.st.borrow().loads.idle()));
+            }
+            9 => {
+                if again(busy) {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                let added = self.st.borrow().objects.len();
+                self.open_many(vec![dir.join("saved.3mf")], true);
+                let asked = self.backup_shot_asking().0;
+                self.close_answer(1);
+                let gone = self.backup_dir().is_some_and(|d| !d.join("project.3mf").exists());
+                eprintln!("[nudl-gui] backup shot: asked again ({added} objects) {}, Don't save drops the old backup at once {}", ok(asked), ok(gone));
+            }
+            10 => {
+                if again(busy || self.st.borrow().objects.len() != 1) {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                eprintln!("[nudl-gui] backup shot: the project opened in its place, unchanged {}", ok(!self.project_changed()));
+                self.select(Some(0));
+                self.transform_edited("x", 60.0);
                 let (then, cancelled) = close_probe();
                 self.confirm_close(then, cancelled);
                 wait = Duration::from_millis(800);
             }
-            7 => {
+            11 => {
                 save(&format!("{prefix}-close.png"));
                 let up = self.backup_shot_asking().0;
                 self.close_answer(2);
-                eprintln!("[nudl-gui] backup shot: close prompt up {}, Cancel stays {}", ok(up), ok(closed() == 2 && self.backup_dir().is_some()));
+                eprintln!("[nudl-gui] backup shot: close prompt up {}, Cancel stays {}", ok(up), ok(closed() == 2));
+                self.backup_now();
                 let (then, cancelled) = close_probe();
                 self.confirm_close(then, cancelled);
                 let own = self.backup_dir();
@@ -242,24 +316,52 @@ impl App {
                 let (then, cancelled) = close_probe();
                 self.confirm_close(then, cancelled);
                 eprintln!("[nudl-gui] backup shot: unchanged closes without asking {}", ok(closed() == 1 && !self.backup_shot_asking().0));
-                // Changed again: Save (here to a file, as if picked), then closes.
+                // Don't save while a save (Ctrl+S) is under way: closes once it is done.
                 self.backup_resume();
-                self.select(Some(0));
-                self.transform_edited("x", 45.0);
+                self.transform_edited("x", 70.0);
+                let (at, token) = (self.st.borrow().history.mark(), self.save_begin());
+                let (then, cancelled) = close_probe();
+                self.confirm_close(then, cancelled);
+                self.close_answer(1);
+                let waits = closed() == 0 && self.backup_shot_asking().2;
+                self.project_saved(at, token);
+                eprintln!("[nudl-gui] backup shot: Don't save waits for a save under way {}, then closes {}", ok(waits), ok(closed() == 1));
+                // A save (Ctrl+S), an edit after it, then the prompt's Save:
+                // the first save's end neither closes nor drops the backup.
+                self.backup_resume();
+                self.transform_edited("x", 80.0);
+                let first = (self.st.borrow().history.mark(), self.save_begin());
+                SAVE.with(|s| s.set(Some(first)));
+                self.transform_edited("x", 90.0);
                 self.backup_now();
+            }
+            12 => {
+                if again(self.backup_writing()) {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                let backup = self.backup_dir().map(|d| d.join("project.3mf")).unwrap_or_default();
                 let (then, cancelled) = close_probe();
                 self.confirm_close(then, cancelled);
                 self.backup_shot_save_close(dir.join("close-saved.3mf"));
-                eprintln!("[nudl-gui] backup shot: Save waits for the save {}", ok(closed() == 0));
+                if let Some((at, token)) = SAVE.with(Cell::take) {
+                    self.project_saved(at, token);
+                }
+                eprintln!(
+                    "[nudl-gui] backup shot: an older save ends: still open {}, changes kept {}, backup kept {}",
+                    ok(closed() == 0),
+                    ok(self.project_changed()),
+                    ok(backup.is_file())
+                );
             }
-            8 => {
+            13 => {
                 if again(closed() == 0) {
                     self.next_shot(Duration::from_millis(200));
                     return;
                 }
                 eprintln!(
                     "[nudl-gui] backup shot: Save saved and closed {}, unchanged {}, backup removed {}",
-                    ok(closed() == 1),
+                    ok(closed() == 1 && dir.join("close-saved.3mf").is_file()),
                     ok(!self.project_changed()),
                     ok(self.backup_dir().is_none())
                 );

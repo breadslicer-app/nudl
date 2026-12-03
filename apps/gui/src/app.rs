@@ -827,7 +827,9 @@ impl App {
         cb!(on_paint_undo, |app| app.paint_undo(false));
         cb!(on_paint_redo, |app| app.paint_undo(true));
         cb!(on_save_project, |app| app.save_project());
-        cb!(on_save_project_here, |app| app.save_project_here());
+        cb!(on_save_project_here, |app| {
+            app.save_project_here();
+        });
         {
             let weak = Rc::downgrade(self);
             self.ui.global::<crate::ui::Project>().on_bambu_toggled(move |on| {
