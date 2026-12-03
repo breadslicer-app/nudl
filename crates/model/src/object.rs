@@ -79,6 +79,10 @@ pub struct Object {
     pub settings: Arc<Settings>,
     /// Its layer range settings (`layer_config_ranges.xml`).
     pub layer_ranges: Arc<Vec<LayerRange>>,
+    /// Its variable layer height profile (Bambu's
+    /// `ModelObject::layer_height_profile`, `Metadata/layer_heights_profile.txt`):
+    /// `z, h` pairs from its bottom; empty when none.
+    pub layer_height_profile: Arc<Vec<f64>>,
     /// What the repair on opening changed in its mesh, when it had errors
     /// ([`crate::repair_for_slicing`]).
     pub repaired: Option<crate::Repaired>,
@@ -121,6 +125,7 @@ impl Object {
             volumes: Arc::default(),
             settings: Arc::default(),
             layer_ranges: Arc::default(),
+            layer_height_profile: Arc::default(),
             repaired: None,
             brim_ears: false,
             bread: None,
@@ -576,6 +581,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         if let Some(s) = settings {
             object.settings = Arc::new(s.settings.clone());
             object.layer_ranges = Arc::new(s.layer_ranges.clone());
+            object.layer_height_profile = Arc::new(s.layer_height_profile.clone());
         }
         objects.push(object);
         items.push(i);

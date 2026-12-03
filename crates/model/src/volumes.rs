@@ -89,6 +89,9 @@ pub struct ObjectSettings {
     pub settings: Settings,
     pub parts: Vec<PartSettings>,
     pub layer_ranges: Vec<LayerRange>,
+    /// Its variable layer height profile (`Metadata/layer_heights_profile.txt`):
+    /// Bambu's `z, h` pairs from the object's bottom; empty when none.
+    pub layer_height_profile: Vec<f64>,
 }
 
 /// Metadata keys that are not print options.
@@ -141,8 +144,109 @@ pub fn read_3mf_settings(path: &Path) -> Option<Vec<ObjectSettings>> {
             }
         }
     }
+    // So are the layer height profiles (`m_layer_heights_profiles`).
+    if let Ok(text) = nudl_zip::text(&mut zip, PROFILE_FILE, nudl_zip::MAX_TEXT, &mut budget) {
+        for (index, profile) in parse_profiles(&text) {
+            if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
+                by_id.entry(id.clone()).or_default().layer_height_profile = profile;
+            }
+        }
+    }
     Some(build.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect())
 }
+
+/// Bambu's `BBS_LAYER_HEIGHTS_PROFILE_FILE`.
+pub(crate) const PROFILE_FILE: &str = "Metadata/layer_heights_profile.txt";
+
+/// Bambu's `_add_layer_height_profile_file_to_archive` line for one object
+/// (1-based `object_id` among the model's objects): `object_id=N|z;h;...`
+/// with `%f` numbers. `None` for a profile Bambu does not write.
+#[must_use]
+pub(crate) fn profile_line(object_id: usize, profile: &[f64]) -> Option<String> {
+    if profile.len() < 4 || !profile.len().is_multiple_of(2) {
+        return None;
+    }
+    let values: Vec<String> = profile.iter().map(|v| format!("{v:.6}")).collect();
+    Some(format!("object_id={object_id}|{}", values.join(";")))
+}
+
+/// Bambu's `_extract_layer_heights_profile_config_from_archive`: each line's
+/// 1-based object index and its profile; lines it rejects (a bad id, a
+/// duplicate, 4 values or fewer, an odd count) are left out.
+#[must_use]
+pub(crate) fn parse_profiles(text: &str) -> Vec<(usize, Vec<f64>)> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut out: Vec<(usize, Vec<f64>)> = Vec::new();
+    for object in text.split('\n') {
+        let data: Vec<&str> = object.split('|').collect();
+        let [id, values] = data[..] else { continue };
+        let id_parts: Vec<&str> = id.split('=').collect();
+        let [_, id] = id_parts[..] else { continue };
+        let id = atoi(id);
+        if id <= 0 {
+            continue;
+        }
+        let id = id.unsigned_abs() as usize;
+        if out.iter().any(|(k, _)| *k == id) {
+            continue;
+        }
+        let values: Vec<&str> = values.split(';').collect();
+        if values.len() <= 4 || !values.len().is_multiple_of(2) {
+            continue;
+        }
+        out.push((id, values.iter().map(|v| atof(v)).collect()));
+    }
+    out
+}
+
+/// C's `atoi`: leading spaces, a sign and digits; 0 when none.
+fn atoi(s: &str) -> i64 {
+    let t = s.trim_start();
+    let (neg, digits) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let end = digits.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(digits.len());
+    let n: i64 = digits[..end].parse().unwrap_or(0);
+    if neg { -n } else { n }
+}
+
+/// C's `atof` for the numbers Bambu writes: the longest number at the start
+/// (after spaces), 0 when none.
+fn atof(s: &str) -> f64 {
+    let t = s.trim_start();
+    let b = t.as_bytes();
+    let mut end = 0;
+    if matches!(b.first(), Some(b'-' | b'+')) {
+        end = 1;
+    }
+    while end < b.len() && (b[end].is_ascii_digit() || b[end] == b'.') {
+        end += 1;
+    }
+    if end < b.len() && matches!(b[end], b'e' | b'E') {
+        let mut e = end + 1;
+        if e < b.len() && matches!(b[e], b'-' | b'+') {
+            e += 1;
+        }
+        if e < b.len() && b[e].is_ascii_digit() {
+            while e < b.len() && b[e].is_ascii_digit() {
+                e += 1;
+            }
+            end = e;
+        }
+    }
+    // A trailing dot or sign alone parses as far as it is a number.
+    let mut cut = end;
+    while cut > 0 {
+        if let Ok(v) = t[..cut].parse::<f64>() {
+            return v;
+        }
+        cut -= 1;
+    }
+    0.0
+}
+
 
 /// `object id` -> its settings and parts.
 pub(crate) fn parse_settings(text: &str) -> HashMap<String, ObjectSettings> {
@@ -398,12 +502,13 @@ pub fn range_heights(ranges: &[LayerRange]) -> Vec<(f64, f64, f64)> {
         .collect()
 }
 
-/// Whether an object's own settings or layer ranges make it slice apart
-/// from the plate's other objects: an object option it applies
-/// (`nudl_profile::object_overrides`) or a layer range of its own height.
+/// Whether an object's own settings, layer ranges or layer height profile
+/// make it slice apart from the plate's other objects: an object option it
+/// applies (`nudl_profile::object_overrides`), a layer range of its own
+/// height or a variable layer height profile.
 #[must_use]
-pub fn has_object_settings(settings: &[(String, String)], ranges: &[LayerRange]) -> bool {
-    !nudl_profile::object_overrides(settings).is_empty() || !range_heights(ranges).is_empty()
+pub fn has_object_settings(settings: &[(String, String)], ranges: &[LayerRange], profile: &[f64]) -> bool {
+    !nudl_profile::object_overrides(settings).is_empty() || !range_heights(ranges).is_empty() || !profile.is_empty()
 }
 
 /// The kind of each of an object's `parts` leaves: from the file's part
@@ -464,14 +569,31 @@ mod tests {
         let s = |pairs: &[(&str, &str)]| -> Settings { pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
         let range = |lo: f64, hi: f64, pairs: &[(&str, &str)]| LayerRange { min_z: lo, max_z: hi, settings: s(pairs) };
         // Region options alone keep an object with the plate.
-        assert!(!has_object_settings(&s(&[("sparse_infill_density", "30%")]), &[]));
-        assert!(has_object_settings(&s(&[("enable_support", "1")]), &[]));
+        assert!(!has_object_settings(&s(&[("sparse_infill_density", "30%")]), &[], &[]));
+        assert!(has_object_settings(&s(&[("enable_support", "1")]), &[], &[]));
         let ranges = [range(2.0, 5.0, &[("sparse_infill_density", "40%")]), range(5.0, 8.0, &[("layer_height", "0.08")])];
         assert_eq!(range_heights(&ranges), vec![(5.0, 8.0, 0.08)]);
-        assert!(has_object_settings(&[], &ranges));
+        assert!(has_object_settings(&[], &ranges, &[]));
         // What only the plate's settings print with is told.
         let told = object_only_settings([("a", &s(&[("support_speed", "40"), ("layer_height", "0.1")])[..], &[][..])]);
         assert_eq!(told, vec![("a".to_owned(), vec!["support_speed".to_owned()])]);
+    }
+
+    #[test]
+    fn reads_layer_height_profiles_as_bambu() {
+        // Bambu's reader: a line per object, `|` then `;`-separated
+        // numbers; a bad id, a duplicate, 4 values or fewer, an odd count
+        // are left out.
+        let text = concat!(
+            "object_id=2|0.000000;0.200000;0.2;0.2;48.000000;0.207444\n",
+            "object_id=0|0;0.2;0.2;0.2;1;0.2\n",
+            "object_id=2|0;0.2;0.2;0.2;1;0.2\n",
+            "object_id=3|0;0.2;1;0.2\n",
+            "object_id=4|0;0.2;0.2;0.2;1\n",
+        );
+        assert_eq!(parse_profiles(text), vec![(2, vec![0.0, 0.2, 0.2, 0.2, 48.0, 0.207_444])]);
+        assert_eq!(profile_line(1, &[0.0, 0.2, 48.0, 0.207_444_4]).as_deref(), Some("object_id=1|0.000000;0.200000;48.000000;0.207444"));
+        assert_eq!(profile_line(1, &[0.0, 0.2]), None);
     }
 
     #[test]

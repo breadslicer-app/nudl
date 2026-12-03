@@ -136,7 +136,7 @@ fn subtype(kind: VolumeKind) -> &'static str {
 fn has_model_settings(objects: &[Object]) -> bool {
     objects
         .iter()
-        .any(|o| !o.volumes.is_empty() || !o.settings.is_empty() || !o.layer_ranges.is_empty())
+        .any(|o| !o.volumes.is_empty() || !o.settings.is_empty() || !o.layer_ranges.is_empty() || !o.layer_height_profile.is_empty())
 }
 
 /// The model's object resources in file order, each with its components'
@@ -169,16 +169,18 @@ fn written_objects(model: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
     (objects, build)
 }
 
-/// `model_settings.config` and `layer_config_ranges.xml` (empty when no
-/// object has layer ranges) for `objects`, written as the 3MF `model`
-/// (their build items in order), with the plates listed when given.
-fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_>>) -> (String, String) {
+/// `model_settings.config`, `layer_config_ranges.xml` (empty when no
+/// object has layer ranges) and `layer_heights_profile.txt` (empty when no
+/// object has a profile) for `objects`, written as the 3MF `model` (their
+/// build items in order), with the plates listed when given.
+fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_>>) -> (String, String, String) {
     let (resources, build) = written_objects(model);
     let meta = |out: &mut String, indent: &str, key: &str, value: &str| {
         let _ = writeln!(out, r#"{indent}<metadata key="{}" value="{}"/>"#, escape(key), escape(value));
     };
     let mut config = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     let mut ranges = String::new();
+    let mut profiles = String::new();
     for (o, id) in objects.iter().zip(&build) {
         let Some(index) = resources.iter().position(|(r, _)| r == id) else { continue };
         let components = &resources[index].1;
@@ -212,6 +214,11 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
             }
             ranges.push_str("  </object>\n");
         }
+        // Bambu's `_add_layer_height_profile_file_to_archive`, keyed the same.
+        if let Some(line) = crate::volumes::profile_line(index + 1, &o.layer_height_profile) {
+            profiles.push_str(&line);
+            profiles.push('\n');
+        }
     }
     if let Some(p) = plates {
         config.push_str(&crate::plates::plates_config(p.plates, &build, p.plate_of));
@@ -220,7 +227,7 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
     if !ranges.is_empty() {
         ranges = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n{ranges}</objects>\n");
     }
-    (config, ranges)
+    (config, ranges, profiles)
 }
 
 /// The 3MF package in `package` with the model's settings files and
@@ -239,7 +246,7 @@ fn add_model_settings(
     let mut source = zip::ZipArchive::new(Cursor::new(package)).map_err(|e| err(&e))?;
     let mut model = String::new();
     source.by_name(MODEL).map_err(|e| err(&e))?.read_to_string(&mut model).map_err(|e| err(&e))?;
-    let (config, ranges) = if has_model_settings(objects) || plates.is_some() { model_settings(objects, &model, plates) } else { Default::default() };
+    let (config, ranges, profiles) = if has_model_settings(objects) || plates.is_some() { model_settings(objects, &model, plates) } else { Default::default() };
     let bed = plates.map(|p| crate::plates::bed_file(&p.layout, parked)).unwrap_or_default();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -255,6 +262,7 @@ fn add_model_settings(
     let files = [
         ("Metadata/model_settings.config", config.as_bytes()),
         ("Metadata/layer_config_ranges.xml", ranges.as_bytes()),
+        (crate::volumes::PROFILE_FILE, profiles.as_bytes()),
         (crate::plates::BED_FILE, bed.as_bytes()),
     ];
     for (name, bytes) in files.iter().copied().chain(meta.files.iter().copied()) {

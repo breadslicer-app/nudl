@@ -372,7 +372,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         paint,
         volumes: bed_volumes,
         object_only,
-        own_settings: settings.as_ref().is_some_and(|all| all.iter().any(|s| volumes::has_object_settings(&s.settings, &s.layer_ranges))),
+        own_settings: settings.as_ref().is_some_and(|all| all.iter().any(|s| volumes::has_object_settings(&s.settings, &s.layer_ranges, &s.layer_height_profile))),
         notes,
         brim_ear_points: !ears.is_empty(),
     })
@@ -394,7 +394,7 @@ fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
         paint,
         volumes: Vec::new(),
         object_only: Vec::new(),
-        own_settings: objects.iter().any(|o| volumes::has_object_settings(&o.settings, &o.layer_ranges)),
+        own_settings: objects.iter().any(|o| volumes::has_object_settings(&o.settings, &o.layer_ranges, &o.layer_height_profile)),
         notes,
         brim_ear_points: objects.iter().any(|o| o.brim_ears),
     }

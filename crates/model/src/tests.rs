@@ -633,3 +633,22 @@ fn a_one_plate_project_opens_as_before() {
     assert_eq!(p.plates.len(), 1);
     assert_eq!(p.objects[0].placement, before[0].placement);
 }
+
+/// An object's variable layer height profile goes into
+/// `Metadata/layer_heights_profile.txt` as Bambu writes it (`object_id=N|`,
+/// `%f` numbers, keyed by the object's 1-based index) and comes back.
+#[test]
+fn a_saved_project_keeps_the_layer_height_profile() {
+    let plain = Object::new("plain".into(), cuboid([10.0, 10.0, 10.0]), [60.0, 60.0]);
+    let mut varied = Object::new("varied".into(), cuboid([10.0, 10.0, 10.0]), [160.0, 60.0]);
+    varied.layer_height_profile = std::sync::Arc::new(vec![0.0, 0.2, 0.2, 0.2, 0.2, 0.123_456_7, 10.0, 0.28]);
+    let path = std::env::temp_dir().join(format!("nudl-model-profile-{}.3mf", std::process::id()));
+    save_project(&[plain, varied], &path).expect("save");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let text = nudl_zip::text(&mut zip, "Metadata/layer_heights_profile.txt", nudl_zip::MAX_TEXT, &mut nudl_zip::Budget::default()).unwrap();
+    assert_eq!(text, "object_id=2|0.000000;0.200000;0.200000;0.200000;0.200000;0.123457;10.000000;0.280000\n");
+    let back = load_objects(&path, [128.0, 128.0]).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    assert!(back[0].layer_height_profile.is_empty());
+    assert_eq!(*back[1].layer_height_profile, vec![0.0, 0.2, 0.2, 0.2, 0.2, 0.123_457, 10.0, 0.28]);
+}
