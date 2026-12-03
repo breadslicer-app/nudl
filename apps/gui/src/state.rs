@@ -147,12 +147,14 @@ impl Saved {
     }
 
     /// Writes the state file at `path`. The recent files another nudl
-    /// noted there since this one read it stay (`recent::merge`).
+    /// noted there since this one read it stay (`recent::merge`). A file
+    /// that does not read (gone, held by another program) counts as the list
+    /// this one last saw, never as an empty one: that would wipe the list.
     pub(crate) fn save_to(&mut self, path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let theirs = read(path).map(|v| recent::from_json(&v["recent"])).unwrap_or_default();
+        let theirs = read(path).map_or_else(|| self.recent_base.clone(), |v| recent::from_json(&v["recent"]));
         self.recent = recent::merge(&self.recent_base, &self.recent, theirs);
         self.recent_base.clone_from(&self.recent);
         let v = json!({
@@ -170,8 +172,30 @@ impl Saved {
             "recent": recent::to_json(&self.recent),
             "start_dialog": self.start_dialog,
         });
-        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+        if let Err(e) = write_whole(path, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()) {
+            eprintln!("[nudl-gui] state: not saved ({e})");
+        }
     }
+}
+
+/// Writes `bytes` to `path` whole: into a file beside it, then renamed over
+/// it, so a nudl that reads it meanwhile (another window, one starting)
+/// finds the old file or the new one, never a half-written one. A rename
+/// that keeps failing (another program holding the file) writes in place.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, bytes)?;
+    for attempt in 0..5 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(_) if attempt < 4 => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => {}
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::write(path, bytes)
 }
 
 #[cfg(test)]
@@ -225,6 +249,37 @@ mod tests {
         first.save_to(&path);
         second.save_to(&path);
         assert_eq!(names(&Saved::load_from(&path).recent), ["/m/second.3mf"]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A state file that does not read when saving (another window caught
+    /// mid-write before writes were whole, a program holding it, deleted)
+    /// keeps the list: it is merged with what this window last saw, not
+    /// with nothing.
+    #[test]
+    fn a_state_file_that_does_not_read_keeps_the_recent_files() {
+        let path = temp("unreadable");
+        let mut s = Saved::default();
+        recent::remember(&mut s.recent, PathBuf::from("/m/a.3mf"), 5);
+        recent::remember(&mut s.recent, PathBuf::from("/m/b.stl"), 9);
+        s.save_to(&path);
+        // Half written, then gone: saved again with nothing changed here.
+        std::fs::write(&path, b"{\"recent\": [").unwrap();
+        s.save_to(&path);
+        assert_eq!(names(&Saved::load_from(&path).recent), ["/m/b.stl", "/m/a.3mf"]);
+        std::fs::remove_file(&path).unwrap();
+        s.save_to(&path);
+        assert_eq!(names(&s.recent), ["/m/b.stl", "/m/a.3mf"]);
+        assert_eq!(names(&Saved::load_from(&path).recent), ["/m/b.stl", "/m/a.3mf"]);
+        // A file noted meanwhile still comes in, one taken off stays off.
+        recent::remember(&mut s.recent, PathBuf::from("/m/c.obj"), 12);
+        recent::forget(&mut s.recent, Path::new("/m/a.3mf"));
+        std::fs::write(&path, b"").unwrap();
+        s.save_to(&path);
+        assert_eq!(names(&Saved::load_from(&path).recent), ["/m/c.obj", "/m/b.stl"]);
+        // Written whole: nothing is left beside it.
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from("state.json")]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
