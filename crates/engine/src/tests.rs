@@ -836,3 +836,34 @@ fn groups_sliced_a_few_at_a_time_print_the_same() {
     assert_eq!(by(1), all);
     assert_eq!(by(2), all);
 }
+
+/// An object's layer height profile spans the whole object: a filament's
+/// part of it that stops lower (its own mesh, as several filaments slice)
+/// still prints on the profile's layers (Bambu's `object_print_z_height`).
+#[test]
+fn a_profile_holds_for_a_part_lower_than_the_object() {
+    let cfg = a1_config();
+    let base = cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 10.0]);
+    let object = crate::PlateObject {
+        footprint: vec![[100.0, 100.0], [120.0, 100.0], [120.0, 120.0], [100.0, 120.0]],
+        bounds: ([100.0, 100.0, 0.0], [120.0, 120.0, 20.0]),
+    };
+    let none = crate::SupportFacets::default();
+    let vols = crate::Volumes::default();
+    let profile = [0.0, 0.2, 0.2, 0.2, 0.2, 0.08, 20.0, 0.08];
+    let group = crate::ObjectGroup {
+        mesh: &base,
+        objects: std::slice::from_ref(&object),
+        paint: &none,
+        volumes: &vols,
+        cfg: &cfg,
+        layer_ranges: &[],
+        layer_profile: &profile,
+    };
+    let print = crate::slice_groups(&[group], &cfg, crate::Cancel::NEVER).unwrap();
+    // 0.2, then 0.08 mm layers up to the base's top at 10 mm.
+    assert!((print.layers[1].print_z - 0.28).abs() < 1e-6, "{}", print.layers[1].print_z);
+    assert!(print.layers.windows(2).skip(1).all(|w| (w[1].print_z - w[0].print_z - 0.08).abs() < 1e-6));
+    assert!((print.layers.last().unwrap().print_z - 10.0).abs() < 0.08);
+}
+

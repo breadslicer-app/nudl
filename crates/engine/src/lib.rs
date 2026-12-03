@@ -408,9 +408,13 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let profile = layers::object_profile(max_z, cfg, layer_profile, layer_ranges);
+    // A layer height profile spans the whole object (Bambu's
+    // `object_print_z_height`), which one filament's part of it may not
+    // reach.
+    let object_top = objects.iter().map(|o| o.bounds.1[2]).fold(max_z, f64::max);
+    let profile = layers::object_profile(object_top, cfg, layer_profile, layer_ranges);
     let specs = if let Some(profile) = &profile {
-        layers::plan_profile(max_z, cfg, profile)
+        layers::plan_profile(object_top, cfg, profile)
     } else if cfg.adaptive_layers {
         layers::plan_adaptive(mesh, max_z, cfg)
     } else {
@@ -424,7 +428,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     // whose default tree is then the hybrid one: the organic tree works with
     // one height (its branches started in mid-air past a 0.06 mm range).
     let variable;
-    let cfg = if profile.is_some() && !cfg.adaptive_layer_height && !layers::layers_fixed(max_z, cfg, layer_profile, layer_ranges) {
+    let cfg = if profile.is_some() && !cfg.adaptive_layer_height && !layers::layers_fixed(object_top, cfg, layer_profile, layer_ranges) {
         variable = PrintConfig { adaptive_layer_height: true, ..cfg.clone() };
         &variable
     } else {
