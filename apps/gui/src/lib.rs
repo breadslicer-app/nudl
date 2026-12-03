@@ -302,7 +302,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "allplates" => 9,
                     "objects" => 10,
                     "layers" => 11,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects or layers, got {what:?}")),
+                    "backup" => 12,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers or backup, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),
@@ -343,7 +344,7 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
 /// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
-/// [--only paint|plates|priority|pack|notices|link|settings|below] [--link <link>
+/// [--only paint|plates|priority|pack|notices|link|settings|below|allplates|objects|layers|backup] [--link <link>
 /// [--link-answer yes|no]]] [--export <file.gcode.3mf>] [--lang en|es]
 /// [--makerworld-links on|off|status]`, or `nudl-gui <MakerWorld link>`
 /// alone.
@@ -354,7 +355,8 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
 /// preview (up to layer `n`, else half the layers), a plate of several
 /// objects, the printer dialog and support painting (scripted strokes, the
 /// smart fill, the supports sliced) into `<dir>`, and quits; `--only paint`
-/// takes the painting shots only. `--phone` shows the Android layout in a
+/// takes the painting shots only (`--only backup`: the close and restore
+/// prompts, `app/backup_shots.rs`). `--phone` shows the Android layout in a
 /// phone-sized window (with `--screenshot`: its own shots); `--pair` pairs
 /// its Impresoras tab with a bridge's ticket (implies `--phone`). `--export`
 /// slices the model as the app does (from the default profiles, whatever

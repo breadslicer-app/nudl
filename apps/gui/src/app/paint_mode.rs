@@ -518,6 +518,9 @@ impl App {
             if let Some(before) = before {
                 self.st.borrow_mut().paint_logged = true;
                 self.record_step(before);
+            } else {
+                // The session's step is taken: the project changed all the same.
+                self.touch_scene();
             }
             self.st.borrow_mut().paint_changed_at = Some(Instant::now());
             self.refresh_brush();
@@ -544,6 +547,7 @@ impl App {
             }
             st.paint_changed_at = Some(Instant::now());
         }
+        self.touch_scene();
         self.paint_upload();
         self.refresh_brush();
         self.schedule_slice();
@@ -578,6 +582,8 @@ impl App {
             if let Some(before) = before {
                 self.st.borrow_mut().paint_logged = true;
                 self.record_step(before);
+            } else {
+                self.touch_scene();
             }
             self.schedule_slice();
         }
@@ -624,10 +630,18 @@ impl App {
     /// supports, volumes, plates) or a `.bread` file, as the save panel
     /// says (the dialog offers both; the name's extension decides).
     pub(super) fn save_project(&self) {
+        if let Some((objects, path)) = self.pick_project_path() {
+            self.write_picked(objects, path);
+        }
+    }
+
+    /// Where to save the project, asked (the file dialog: 3MF or `.bread`,
+    /// the save panel's choice first), with its objects as they are.
+    pub(super) fn pick_project_path(&self) -> Option<(Vec<nudl_model::Object>, std::path::PathBuf)> {
         let (objects, stem) = {
             let st = self.st.borrow();
             if st.objects.is_empty() {
-                return;
+                return None;
             }
             let name = st.project.clone().unwrap_or_else(|| plate_name(&st.objects));
             let stem = std::path::Path::new(&name)
@@ -644,9 +658,13 @@ impl App {
         } else {
             [(&mf, "3mf"), (&bread, "bread")]
         };
-        let Some(path) = crate::platform::project_path(&format!("{stem}.{}", kinds[0].1), &kinds) else {
-            return;
-        };
+        let path = crate::platform::project_path(&format!("{stem}.{}", kinds[0].1), &kinds)?;
+        Some((objects, path))
+    }
+
+    /// Saves the project at `path` (picked): a `.bread` file or a 3MF, by
+    /// its name.
+    pub(super) fn write_picked(&self, objects: Vec<nudl_model::Object>, path: std::path::PathBuf) {
         if nudl_model::bread::is_bread_file(&path) {
             self.write_bread(objects, path);
         } else {
@@ -672,6 +690,8 @@ impl App {
         // For Bambu Studio to open it as its own project: its settings,
         // from the profiles in use.
         let settings = bambu.then(|| nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name()));
+        // What the save holds, for the project to be unchanged after it.
+        let at = self.st.borrow().history.mark();
         std::thread::spawn(move || {
             let t = Instant::now();
             let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
@@ -694,6 +714,11 @@ impl App {
             }
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
+                    if res.is_ok() {
+                        app.project_saved(at);
+                    } else {
+                        app.save_failed();
+                    }
                     let text = match res {
                         Ok(()) => {
                             eprintln!("[nudl-gui] project saved: {} in {took:.0} ms", path.display());

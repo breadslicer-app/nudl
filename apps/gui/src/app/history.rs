@@ -16,6 +16,15 @@
 //! A snapshot holds the plates too (their names and which is active), so
 //! adding, deleting and renaming plates undo as any edit; a plate's slice
 //! comes back with it (`app/plates.rs` keeps slices by content).
+//!
+//! The history also says whether the project has changes not saved, and
+//! not backed up (issue #87), as Bambu's undo stack does: each state of the
+//! plate has a number no other state had (Bambu's snapshot time,
+//! `UndoRedo::StackImpl::m_active_snapshot_time`), and the project is
+//! unchanged while the plate is at the state last saved
+//! (`Plater::priv::up_to_date`, `has_real_change_from`): undoing back to it
+//! is unchanged again. A change that is no step (the settings, Bambu's
+//! `put_other_changes`) counts until the next save.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,13 +47,38 @@ pub(super) struct Snapshot {
     pub(super) selection: Vec<usize>,
     pub(super) plates: Vec<PlateInfo>,
     pub(super) active: usize,
+    /// The state's number (set when it is kept as a step).
+    pub(super) time: u64,
 }
 
-/// The undo and redo stacks.
+/// The project at one point, to say later that it was saved or backed up
+/// then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    time: u64,
+    other: u64,
+}
+
+/// The undo and redo stacks, and where the plate stands against its last
+/// save and backup.
 #[derive(Debug, Default)]
 pub(super) struct SceneHistory {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// The plate's state now (Bambu's `active_snapshot_time`).
+    now: u64,
+    /// The last number given to a state.
+    last: u64,
+    /// The state last saved and last backed up (`m_saved_timestamp`,
+    /// `m_backup_timestamp`).
+    saved: u64,
+    backed_up: u64,
+    /// Changes that are no step since the save and since the backup
+    /// (`m_other_changes`, `m_other_changes_backup`), and how many there
+    /// have been.
+    other: bool,
+    other_backup: bool,
+    others: u64,
 }
 
 impl SceneHistory {
@@ -55,26 +89,85 @@ impl SceneHistory {
 
     /// An edit is about to change the plate from `before`: it can be undone,
     /// and what was undone can no longer be redone.
-    pub(super) fn record(&mut self, before: Snapshot) {
+    pub(super) fn record(&mut self, mut before: Snapshot) {
+        before.time = self.now;
         self.undo.push(before);
         if self.undo.len() > DEPTH {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.touch();
     }
 
     /// The plate to go back to, `current` kept for redo.
-    pub(super) fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
+    pub(super) fn undo(&mut self, mut current: Snapshot) -> Option<Snapshot> {
         let back = self.undo.pop()?;
+        current.time = self.now;
         self.redo.push(current);
+        self.now = back.time;
         Some(back)
     }
 
     /// The plate to go forward to, `current` kept for undo.
-    pub(super) fn redo(&mut self, current: Snapshot) -> Option<Snapshot> {
+    pub(super) fn redo(&mut self, mut current: Snapshot) -> Option<Snapshot> {
         let next = self.redo.pop()?;
+        current.time = self.now;
         self.undo.push(current);
+        self.now = next.time;
         Some(next)
+    }
+
+    /// The plate changed with no step of its own (a stroke of a painting
+    /// session, which is one step): a state no other was.
+    pub(super) fn touch(&mut self) {
+        self.last += 1;
+        self.now = self.last;
+    }
+
+    /// A change outside the plate's steps (the settings): Bambu's
+    /// `put_other_changes`.
+    pub(super) fn put_other_changes(&mut self) {
+        self.other = true;
+        self.other_backup = true;
+        self.others += 1;
+    }
+
+    /// The project as it is now, for [`saved`](Self::saved) or
+    /// [`backed_up`](Self::backed_up) once written.
+    pub(super) fn mark(&self) -> Mark {
+        Mark { time: self.now, other: self.others }
+    }
+
+    /// The project was saved as it was at `at`: unchanged while the plate
+    /// stays there, and backed up too (Bambu's `save_project`:
+    /// `up_to_date(true, false)` and `up_to_date(true, true)`). A change
+    /// to the settings since `at` still counts.
+    pub(super) fn saved(&mut self, at: Mark) {
+        self.saved = at.time;
+        if self.others == at.other {
+            self.other = false;
+        }
+        self.backed_up(at);
+    }
+
+    /// A backup holds the project as it was at `at`.
+    pub(super) fn backed_up(&mut self, at: Mark) {
+        self.backed_up = at.time;
+        if self.others == at.other {
+            self.other_backup = false;
+        }
+    }
+
+    /// Whether the project has changes not saved (Bambu's
+    /// `!Plater::up_to_date(false, false)`): an empty plate never has.
+    pub(super) fn changed(&self, empty: bool) -> bool {
+        !empty && (self.now != self.saved || self.other)
+    }
+
+    /// Whether the project has changes the backup lacks
+    /// (`!Plater::up_to_date(false, true)`).
+    pub(super) fn needs_backup(&self, empty: bool) -> bool {
+        !empty && (self.now != self.backed_up || self.other_backup)
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -85,9 +178,11 @@ impl SceneHistory {
         !self.redo.is_empty()
     }
 
+    /// A new plate: no steps, and a state no other was.
     pub(super) fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.touch();
     }
 }
 
@@ -134,6 +229,7 @@ impl App {
             selection: st.selection.clone(),
             plates: st.plates.list.clone(),
             active: st.plates.active,
+            time: 0,
         }
     }
 
@@ -157,6 +253,26 @@ impl App {
         self.layer_paint_abort();
         self.st.borrow_mut().history.clear();
         self.refresh_history();
+    }
+
+    /// Whether the project has changes not saved (Bambu's
+    /// `Plater::is_project_dirty`, as `close_with_confirm` asks it).
+    pub(crate) fn project_changed(&self) -> bool {
+        let st = self.st.borrow();
+        st.history.changed(st.objects.is_empty())
+    }
+
+    /// The settings changed (a profile, a filament, a value, the plate
+    /// type): the project has changes until saved, as Bambu's
+    /// `update_project_dirty_from_presets` (`put_other_changes`).
+    pub(super) fn put_other_changes(&self) {
+        self.st.borrow_mut().history.put_other_changes();
+    }
+
+    /// The plate changed with no step of its own (a stroke of a painting
+    /// session after its first, a painting undo).
+    pub(super) fn touch_scene(&self) {
+        self.st.borrow_mut().history.touch();
     }
 
     pub(super) fn refresh_history(&self) {
@@ -230,6 +346,7 @@ mod tests {
             selection,
             plates: vec![PlateInfo::default()],
             active: 0,
+            time: 0,
         }
     }
 
@@ -256,6 +373,74 @@ mod tests {
         // A new edit: the redo is gone.
         h.record(fwd);
         assert!(!h.can_redo());
+    }
+
+    /// Bambu's `up_to_date`: unchanged at the state saved, undoing back to
+    /// it unchanged again, a new edit after undoing past it changed for
+    /// good; an empty plate never asks.
+    #[test]
+    fn the_project_is_unchanged_at_the_state_saved() {
+        let mut h = SceneHistory::default();
+        assert!(!h.changed(false), "a new project");
+        // An edit: changed; saved: not.
+        h.record(snap(&[10.0], vec![]));
+        assert!(h.changed(false));
+        assert!(!h.changed(true), "an empty plate has nothing to save");
+        h.saved(h.mark());
+        assert!(!h.changed(false));
+        // Two edits, then both undone: back at the save.
+        h.record(snap(&[20.0], vec![]));
+        h.record(snap(&[30.0], vec![]));
+        assert!(h.changed(false));
+        let a = h.undo(snap(&[40.0], vec![])).unwrap();
+        assert!(h.changed(false));
+        let b = h.undo(a).unwrap();
+        assert!(!h.changed(false), "undone back to the save");
+        // Redone: changed again; undone: not.
+        let c = h.redo(b).unwrap();
+        assert!(h.changed(false));
+        let d = h.undo(c).unwrap();
+        assert!(!h.changed(false));
+        // Undo past the save, then a new edit: the saved state can't come back.
+        let e = h.undo(d).unwrap();
+        assert!(h.changed(false));
+        h.record(e);
+        assert!(h.changed(false));
+        let f = h.undo(snap(&[50.0], vec![])).unwrap();
+        assert!(h.changed(false), "{:?}", xs(&f));
+        // A change with no step (a painting stroke) is a change.
+        h.saved(h.mark());
+        h.touch();
+        assert!(h.changed(false));
+    }
+
+    /// The settings (Bambu's `put_other_changes`) count until the save,
+    /// and the backup has its own mark.
+    #[test]
+    fn settings_count_until_saved_and_the_backup_has_its_own_mark() {
+        let mut h = SceneHistory::default();
+        h.put_other_changes();
+        assert!(h.changed(false) && h.needs_backup(false));
+        h.backed_up(h.mark());
+        assert!(h.changed(false) && !h.needs_backup(false));
+        h.saved(h.mark());
+        assert!(!h.changed(false) && !h.needs_backup(false));
+        // A save that began before a change of settings leaves it to count.
+        let at = h.mark();
+        h.put_other_changes();
+        h.saved(at);
+        assert!(h.changed(false) && h.needs_backup(false));
+        // An edit while a backup was being written: still to back up.
+        let at = h.mark();
+        h.record(snap(&[1.0], vec![]));
+        h.backed_up(at);
+        assert!(h.needs_backup(false));
+        h.backed_up(h.mark());
+        assert!(!h.needs_backup(false) && h.changed(false));
+        // A new plate (opened in place): a state of its own.
+        h.saved(h.mark());
+        h.clear();
+        assert!(h.changed(false));
     }
 
     #[test]

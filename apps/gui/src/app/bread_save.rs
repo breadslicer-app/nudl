@@ -52,10 +52,11 @@ impl App {
                 (st.objects.clone(), st.plates.list.clone(), st.bread.clone(), st.layout())
             };
             let t = Instant::now();
+            let at = self.st.borrow().history.mark();
             let res = save_bread(&SaveInput { objects: &objects, plates: &plates, origin: from.as_ref() }, path);
             let took = t.elapsed().as_secs_f64() * 1000.0;
             let ok = res.is_ok();
-            self.bread_saved(&objects, from.as_ref(), path.to_path_buf(), res, took);
+            self.bread_saved(&objects, from.as_ref(), path.to_path_buf(), res, took, at);
             let back = ok.then(|| nudl_model::plates::load_project(path, &layout).ok()).flatten();
             let same = back.as_ref().is_some_and(|b| {
                 b.placed
@@ -78,9 +79,9 @@ impl App {
     /// from the file it came from when it came from one, and says how it
     /// went.
     pub(super) fn write_bread(&self, objects: Vec<Object>, path: PathBuf) {
-        let (plates, from) = {
+        let (plates, from, at) = {
             let st = self.st.borrow();
-            (st.plates.list.clone(), st.bread.clone())
+            (st.plates.list.clone(), st.bread.clone(), st.history.mark())
         };
         std::thread::spawn(move || {
             let t = Instant::now();
@@ -88,15 +89,25 @@ impl App {
             let res = save_bread(&input, &path);
             let took = t.elapsed().as_secs_f64() * 1000.0;
             let _ = slint::invoke_from_event_loop(move || {
-                with_app(|app| app.bread_saved(&objects, from.as_ref(), path, res, took));
+                with_app(|app| app.bread_saved(&objects, from.as_ref(), path, res, took, at));
             });
         });
     }
 
-    fn bread_saved(&self, objects: &[Object], from: Option<&Arc<BreadOrigin>>, path: PathBuf, res: Result<SavedBread, BreadSaveError>, took: f64) {
+    /// A `.bread` save ended; `at`: the project it holds.
+    fn bread_saved(
+        &self,
+        objects: &[Object],
+        from: Option<&Arc<BreadOrigin>>,
+        path: PathBuf,
+        res: Result<SavedBread, BreadSaveError>,
+        took: f64,
+        at: super::history::Mark,
+    ) {
         let saved = match res {
             Ok(saved) => saved,
             Err(e) => {
+                self.save_failed();
                 eprintln!("[nudl-gui] .bread not saved: {e}");
                 let (text, details) = save_error_text(&e);
                 let title = format!("{}{text}", self.ui.global::<crate::Strings>().get_project_not_saved());
@@ -132,6 +143,7 @@ impl App {
             st.bread = Some(origin);
         }
         self.show_bread_origin(false);
+        self.project_saved(at);
         // No file dialog on Android: the file is shared from the app's folder.
         #[cfg(target_os = "android")]
         if let Some(note) = crate::platform::share_package(&saved.bytes, path.file_name().and_then(|n| n.to_str()).unwrap_or("project.bread")) {

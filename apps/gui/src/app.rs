@@ -2,6 +2,9 @@
 
 mod all_plates;
 mod all_plates_shots;
+mod backup;
+pub(crate) use backup::DEFAULT_INTERVAL as BACKUP_INTERVAL;
+mod backup_shots;
 mod below_shots;
 mod box_select;
 mod bread_save;
@@ -61,6 +64,30 @@ thread_local! {
 /// exited with a stray code (2170, 122) instead of 0.
 pub(crate) fn release() -> Option<Rc<App>> {
     APP.with(|a| a.borrow_mut().take())
+}
+
+/// nudl is about to close from elsewhere (an update's installer): asked
+/// as the window's close is ([`App::confirm_close`]).
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) fn confirm_close(then: Box<dyn FnOnce()>, cancelled: Box<dyn FnOnce()>) {
+    let app = APP.with(|a| a.borrow().clone());
+    match app {
+        Some(app) => app.confirm_close(then, cancelled),
+        None => then(),
+    }
+}
+
+/// The project's backup now, if it changed (Android: nudl going to the
+/// background, an update installing over it).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn backup_now() {
+    with_app(|app| app.backup_now());
+}
+
+/// A close that did not happen after all: backups go on.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) fn backup_resume() {
+    with_app(|app| app.backup_resume());
 }
 
 /// Runs `f` with the app, on the UI thread.
@@ -356,6 +383,8 @@ struct Shots {
     /// `--only objects`: an object's own settings (`app/object_settings.rs`).
     only_objects: bool,
     only_layers: bool,
+    /// `--only backup`: the close and restore prompts (`backup_shots.rs`).
+    only_backup: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -397,6 +426,8 @@ const ALL_SHOTS: u32 = 800;
 const OBJECT_SHOTS: u32 = 900;
 /// The first step of `--only layers`.
 const LAYER_SHOTS: u32 = 1000;
+/// The first step of `--only backup`.
+const BACKUP_SHOTS: u32 = 1100;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -435,6 +466,10 @@ pub(crate) struct App {
     layer_stroke: RefCell<Option<layer_profile::Stroke>>,
     layer_timer: slint::Timer,
     layer_band: Cell<f64>,
+    /// The project's backup and the close prompt (`backup.rs`), and the
+    /// backup's timer.
+    backup: RefCell<backup::Backups>,
+    backup_timer: slint::Timer,
 }
 
 impl App {
@@ -449,6 +484,13 @@ impl App {
     ) -> Rc<Self> {
         let screenshot_dir = screenshot.as_ref().map(|(d, _, _)| d.clone());
         let fresh = screenshot_dir.is_some() || export.is_some();
+        // Backups go to nudl's folder; a screenshot run keeps its own beside
+        // its shots (`--only backup`), the others and `--export` none.
+        let backup_root = match (&screenshot_dir, &export) {
+            (_, Some(_)) => None,
+            (Some(dir), None) => screenshot.as_ref().is_some_and(|s| s.2 == 12).then(|| dir.join("backup")),
+            (None, None) => crate::platform::data_dir().map(|d| d.join("backup")),
+        };
         let slicer = Slicer::spawn(|outcome| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_outcome(outcome)));
         });
@@ -548,6 +590,8 @@ impl App {
             layer_stroke: RefCell::new(None),
             layer_timer: slint::Timer::default(),
             layer_band: Cell::new(layer_profile::BAND_WIDTH),
+            backup: RefCell::new(backup::Backups::default()),
+            backup_timer: slint::Timer::default(),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -565,6 +609,7 @@ impl App {
                 only_all: only == 9,
                 only_objects: only == 10,
                 only_layers: only == 11,
+                only_backup: only == 12,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -597,6 +642,7 @@ impl App {
         app.refresh_bed();
         app.refresh_scene();
         app.start_status_polling();
+        app.backup_install(backup_root, !fresh);
         // A new language: redo the texts Rust put in the window (a note
         // already shown stays as it was).
         crate::i18n::on_change(|| {
@@ -675,6 +721,7 @@ impl App {
                     st.saved.plate = BedType::ALL.iter().position(|b| *b == bed).unwrap_or(0);
                 }
             }
+            app.put_other_changes();
             app.persist();
             app.settings_changed();
         });
@@ -1258,6 +1305,7 @@ impl App {
             self.settle_bread();
         }
         self.show_bread_origin(replace || first_new == 0);
+        self.project_landed(source, replace);
         // Nothing prints on the active plate: no first preview to time.
         if self.active_key().is_none() && !self.st.borrow().arranging {
             self.st.borrow_mut().opened_at = None;
@@ -2425,6 +2473,7 @@ impl App {
             self.refresh_profiles();
             return;
         }
+        self.put_other_changes();
         if k == 0 {
             let mut switched = Vec::new();
             for j in [1, 2] {
@@ -2536,6 +2585,7 @@ impl App {
     }
 
     fn overrides_changed(self: &Rc<Self>) {
+        self.put_other_changes();
         self.persist();
         self.refresh_settings();
         self.settings_changed();
@@ -3878,6 +3928,9 @@ impl App {
                 if s.only_layers {
                     s.step = LAYER_SHOTS;
                 }
+                if s.only_backup {
+                    s.step = BACKUP_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4014,10 +4067,10 @@ impl App {
             (false, 1) => {
                 save("settings.png");
                 // "Check when nudl opens": the dialog's second section row
-                // (a 520 px card a third down the window).
+                // (a 520 x 654 px card a third down the window).
                 let updater = self.ui.global::<crate::ui::Updater>();
                 let before = updater.get_auto();
-                let top = ((size.height - 567.0) / 3.0).max(48.0);
+                let top = ((size.height - 654.0) / 3.0).max(48.0);
                 click(size.width / 2.0 - 233.0, top + 173.0);
                 let after = updater.get_auto();
                 eprintln!(
@@ -4100,6 +4153,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= BACKUP_SHOTS {
+            self.backup_shot(step - BACKUP_SHOTS, &save);
+            return;
+        }
         if step >= LAYER_SHOTS {
             self.layers_shot(step - LAYER_SHOTS, &save);
             return;
@@ -4698,11 +4755,18 @@ enum Opened {
     Sliced(Box<crate::sliced::SlicedFile>),
 }
 
-/// Opens `path` off the UI thread: a model's objects (a project's plates
-/// with them; one plate's objects centred on `center`), or a sliced package
-/// (by its name, or a 3MF with no model that holds a plate G-code). Errors
-/// are in the interface's language, for the note.
+/// [`open_file_as`] as a file the person opens.
+#[cfg(test)]
 fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64; 2]) -> Result<Opened, String> {
+    open_file_as(path, layout, center, false)
+}
+
+/// Opens `path` off the UI thread: a model's objects (a project's plates
+/// with them; one plate's objects centred on `center`, unless `as_saved`:
+/// a backup's stand where it has them, `load_project_as_saved`), or a
+/// sliced package (by its name, or a 3MF with no model that holds a plate
+/// G-code). Errors are in the interface's language, for the note.
+fn open_file_as(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64; 2], as_saved: bool) -> Result<Opened, String> {
     // A mesh with errors goes to Caliper first when it is installed (as in
     // Breadslicer; nothing on Android).
     nudl_model::use_caliper(true);
@@ -4713,7 +4777,13 @@ fn open_file(path: &Path, layout: &nudl_model::plates::PlateLayout, center: [f64
     }
     // A project's filament changes and painted colours, read beside it.
     let (loaded, colours) = rayon::join(
-        || nudl_model::plates::load_project(path, layout),
+        || {
+            if as_saved {
+                nudl_model::plates::load_project_as_saved(path, layout)
+            } else {
+                nudl_model::plates::load_project(path, layout)
+            }
+        },
         || nudl_model::is_project_file(path).then(|| nudl_model::filaments::read_3mf_colours(path)),
     );
     match loaded {
@@ -5009,6 +5079,7 @@ impl App {
     }
 
     fn slots_changed(self: &Rc<Self>) {
+        self.put_other_changes();
         {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;

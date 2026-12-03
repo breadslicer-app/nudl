@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::{App, LoadedProject, Opened, open_file, with_app};
+use super::{App, LoadedProject, Opened, open_file_as, with_app};
 use crate::i18n::{fill, tr};
 use crate::notices::Level;
 
@@ -184,6 +184,18 @@ impl App {
     /// parallel off the UI thread and land together (`replace`: in place of
     /// the plate), arranged once.
     pub(crate) fn open_many(self: &Rc<Self>, paths: Vec<PathBuf>, replace: bool) {
+        self.open_batch(paths, replace, false);
+    }
+
+    /// Opens a project's backup in place of the plate, each object where
+    /// the backup has it (`backup.rs`).
+    pub(super) fn open_backup(self: &Rc<Self>, path: PathBuf) {
+        self.open_batch(vec![path], true, true);
+    }
+
+    /// [`open_many`](Self::open_many); `as_saved`: a project comes back
+    /// exactly as written (a backup).
+    fn open_batch(self: &Rc<Self>, paths: Vec<PathBuf>, replace: bool, as_saved: bool) {
         // Presets, from the picker, a drop, "Abrir con" or "Compartir".
         // Absolute, so files named from the current folder still name it.
         let (profiles, models): (Vec<PathBuf>, Vec<PathBuf>) = paths
@@ -218,7 +230,8 @@ impl App {
                 let failed = Batch { errors: vec![tr("Opening stopped unexpectedly.").to_owned()], ..Batch::default() };
                 let _ = slint::invoke_from_event_loop(move || with_app(|app| app.load_done(id, failed, 0.0)));
             });
-            let opened: Vec<Result<Opened, String>> = models.par_iter().map(|p| open_guarded(p, || open_file(p, &layout, center))).collect();
+            let opened: Vec<Result<Opened, String>> =
+                models.par_iter().map(|p| open_guarded(p, || open_file_as(p, &layout, center, as_saved))).collect();
             let batch = Batch::gather(&models, opened);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             answer.disarm();
@@ -301,6 +314,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::open_file;
 
     /// A binary STL of a cube of `size` mm.
     fn cube_stl(path: &Path, size: f32) {

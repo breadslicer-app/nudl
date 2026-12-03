@@ -93,6 +93,9 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
     let makerworld = files.join("makerworld-link");
     let weak = Rc::downgrade(&nudl);
     let poll = slint::Timer::default();
+    // In front at the last poll: going to the background backs the project
+    // up (Android may end nudl there without a word, `app/backup.rs`).
+    let was_front = std::cell::Cell::new(true);
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
         let Some(nudl) = weak.upgrade() else { return };
         // Everything picked or shared at once opens as one batch, in place
@@ -116,6 +119,9 @@ fn run(app: AndroidApp, started: Instant) -> Result<(), Box<dyn Error>> {
             env.call_method(activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?.z()
         }) {
             crate::remote::set_foreground(front);
+            if was_front.replace(front) && !front {
+                nudl.backup_now();
+            }
         }
     });
     nudl.request_render();

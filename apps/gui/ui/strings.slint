@@ -425,6 +425,19 @@ export global Strings {
     out property <string> language-note: @tr("The language of nudl's menus, panels and messages.");
     out property <string> makerworld-links: @tr("Open MakerWorld links in nudl");
     out property <string> makerworld-note: @tr("MakerWorld's \"Open in Bambu Studio\" button opens the model in nudl instead.");
+    // Changes not saved and the project's backup (`ui/backup.slint`,
+    // Bambu's close_with_confirm, restore prompt and Auto-Backup).
+    out property <string> close-ask-title: @tr("Unsaved changes");
+    out property <string> close-ask-text: @tr("The current project has unsaved changes, save it before continuing?");
+    out property <string> close-save: @tr("Save");
+    out property <string> close-discard: @tr("Don't save");
+    out property <string> restore-title: @tr("Restore project");
+    out property <string> restore-text: @tr("It seems nudl was not closed properly. Would you like to restore your last unsaved project?\nIf a project is open and you click \"Restore\", it will be closed.");
+    out property <string> restore-yes: @tr("Restore");
+    out property <string> restore-no: @tr("Discard");
+    out property <string> backup-switch: @tr("Auto-backup");
+    out property <string> backup-note: @tr("Backs up your project periodically, to restore it after a crash or a forced close.");
+    out property <string> backup-every: @tr("Every");
 }
 
 // The language picker (`src/i18n.rs` fills `names`, each in its own language).

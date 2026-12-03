@@ -1617,6 +1617,46 @@ msgstr "Abrir los links de MakerWorld en nudl"
 msgid "MakerWorld's \"Open in Bambu Studio\" button opens the model in nudl instead."
 msgstr "El botón \"Abrir en Bambu Studio\" de MakerWorld abre el modelo en nudl."
 
+#: apps/gui/ui/strings.slint
+msgid "Unsaved changes"
+msgstr "Cambios sin guardar"
+
+#: apps/gui/ui/strings.slint
+msgid "The current project has unsaved changes, save it before continuing?"
+msgstr "El proyecto tiene cambios sin guardar. ¿Guardarlo antes de seguir?"
+
+#: apps/gui/ui/strings.slint
+msgid "Don't save"
+msgstr "No guardar"
+
+#: apps/gui/ui/strings.slint
+msgid "Restore project"
+msgstr "Recuperar el proyecto"
+
+#: apps/gui/ui/strings.slint
+msgid "It seems nudl was not closed properly. Would you like to restore your last unsaved project?\nIf a project is open and you click \"Restore\", it will be closed."
+msgstr "Parece que nudl no se cerró bien. ¿Querés recuperar el último proyecto sin guardar?\nSi hay un proyecto abierto y tocás \"Recuperar\", se cierra."
+
+#: apps/gui/ui/strings.slint
+msgid "Restore"
+msgstr "Recuperar"
+
+#: apps/gui/ui/strings.slint
+msgid "Discard"
+msgstr "Descartar"
+
+#: apps/gui/ui/strings.slint
+msgid "Auto-backup"
+msgstr "Copia de respaldo automática"
+
+#: apps/gui/ui/strings.slint
+msgid "Backs up your project periodically, to restore it after a crash or a forced close."
+msgstr "Guarda una copia del proyecto cada tanto, para recuperarlo si nudl se cierra de golpe o lo cierran a la fuerza."
+
+#: apps/gui/ui/strings.slint
+msgid "Every"
+msgstr "Cada"
+
 #: apps/gui/src/app/all_plates.rs
 msgid "Loading…"
 msgstr "Cargando…"

@@ -1,6 +1,7 @@
 // nudl's settings: what the app does, apart from printing (`apps/gui/src`
-// drives the globals in `update.slint`): updates, how projects are saved,
-// MakerWorld's links (desktop Windows only) and the language. The desktop
+// drives the globals in `update.slint` and `backup.slint`): updates, how
+// projects are saved and backed up, MakerWorld's links (desktop Windows
+// only) and the language. The desktop
 // opens them from the top bar's gear as a dialog (`SettingsPanel`); the
 // phone shows the same sections at the end of its Profiles tab
 // (`PhoneSettings`), without what is Windows-only. Each setting says in a
@@ -8,10 +9,11 @@
 
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
-import { Icon, ScButton, ScCheckBox, Segmented, ToolTipState } from "kit/controls.slint";
+import { Icon, NumberField, ScButton, ScCheckBox, Segmented, ToolTipState } from "kit/controls.slint";
 import { Language, Strings } from "strings.slint";
-import { SwitchRow } from "phone.slint";
+import { NumberRow, SwitchRow } from "phone.slint";
 import { MakerWorld, Project, Updater } from "update.slint";
+import { Backup } from "backup.slint";
 import { NudlIcons } from "icons.slint";
 
 // The top bar's gear: opens Settings.
@@ -175,6 +177,25 @@ export component SettingsPanel inherits Rectangle {
                 checked <=> Project.bambu;
                 toggled(on) => { Project.bambu-toggled(on); }
             }
+            // Bambu's "Auto-Backup ... every N seconds".
+            Switch {
+                text: Strings.backup-switch;
+                note: Strings.backup-note;
+                checked <=> Backup.on;
+                toggled(on) => { Backup.toggled(on); }
+            }
+            HorizontalLayout {
+                padding-left: 22px;
+                NumberField {
+                    label: Strings.backup-every;
+                    unit: "s";
+                    value: Backup.interval;
+                    decimals: 0;
+                    enabled: Backup.on;
+                    field-width: 80px;
+                    committed(v) => { Backup.interval-edited(v); }
+                }
+            }
         }
 
         if MakerWorld.available: VerticalLayout {
@@ -282,6 +303,21 @@ export component PhoneSettings inherits VerticalLayout {
         toggled(on) => { Project.bambu-toggled(on); }
     }
     PhoneNote { text: Project.bambu ? Strings.bambu-compatible-on : Strings.bambu-compatible-off; }
+    SwitchRow {
+        label: Strings.backup-switch;
+        checked <=> Backup.on;
+        toggled(on) => { Backup.toggled(on); }
+    }
+    PhoneNote { text: Strings.backup-note; }
+    if Backup.on: NumberRow {
+        label: Strings.backup-every;
+        unit: "s";
+        value: Backup.interval;
+        step: 5;
+        minimum: 0;
+        decimals: 0;
+        edited(v) => { Backup.interval-edited(v); }
+    }
 
     PhoneHeading { text: Strings.language; }
     Rectangle {

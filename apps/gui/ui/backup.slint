@@ -1,0 +1,106 @@
+// Changes not saved and the project's backup (`apps/gui/src/app/backup.rs`,
+// Bambu Studio's `close_with_confirm` and auto-backup): the settings'
+// switch and interval, and the two questions, asked over the dimmed window
+// (`main.slint` shows them): Save / Don't save / Cancel before nudl closes
+// with changes, and Restore / Discard at start when a session ended without
+// closing.
+
+import { Theme } from "kit/theme.slint";
+import { ButtonKind, ScButton } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+// The project's backup (Bambu's `backup_switch`, `backup_interval`).
+export global Backup {
+    in-out property <bool> on: true;
+    // Seconds between backups (0: none on their own).
+    in-out property <int> interval: 10;
+    callback toggled(bool);
+    callback interval-edited(float);
+}
+
+// A question with its answers, the first the one Enter means.
+export component AskPanel inherits Rectangle {
+    in property <bool> phone;
+    in property <string> title;
+    in property <string> text;
+    // A line in bold under the text (the project's name), when any.
+    in property <string> detail;
+    in property <string> first;
+    in property <string> second;
+    // Empty: two answers.
+    in property <string> third;
+    callback answered(int);
+    background: Theme.raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+    // A click on the card is not one on the backdrop behind it.
+    TouchArea { }
+    VerticalLayout {
+        padding: root.phone ? 20px : 18px;
+        // Wrapped lines under-ask for their height: room below the last.
+        padding-bottom: root.phone ? 20px : 18px;
+        spacing: 12px;
+        Text {
+            text: root.title;
+            font-size: Theme.font-lg;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.text;
+            font-size: root.phone ? Theme.font-lg : Theme.font;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: root.phone ? Theme.font-lg : Theme.font;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+        // Desktop: the answers in a row, the first on the right. Phone: one
+        // under the other, the first on top, each as wide as the card.
+        if !root.phone: HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if root.third != "": ScButton {
+                text: root.third;
+                kind: ButtonKind.ghost;
+                clicked => { root.answered(2); }
+            }
+            ScButton {
+                text: root.second;
+                clicked => { root.answered(1); }
+            }
+            ScButton {
+                text: root.first;
+                kind: ButtonKind.primary;
+                ring: true;
+                clicked => { root.answered(0); }
+            }
+        }
+        if root.phone: VerticalLayout {
+            spacing: 8px;
+            ScButton {
+                text: root.first;
+                kind: ButtonKind.primary;
+                button-height: 44px;
+                clicked => { root.answered(0); }
+            }
+            ScButton {
+                text: root.second;
+                button-height: 44px;
+                clicked => { root.answered(1); }
+            }
+            if root.third != "": ScButton {
+                text: root.third;
+                kind: ButtonKind.ghost;
+                button-height: 44px;
+                clicked => { root.answered(2); }
+            }
+        }
+    }
+}

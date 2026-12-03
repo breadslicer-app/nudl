@@ -13,6 +13,7 @@ import { Language, Strings } from "strings.slint";
 import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow, SwitchRow, TapButton, ViewChip } from "phone.slint";
 import { MakerWorld, Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton } from "update.slint";
 import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
+import { AskPanel, Backup } from "backup.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { ObjectSetting, ObjectSettings } from "object_settings.slint";
@@ -22,7 +23,7 @@ import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { Backup, Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -702,6 +703,13 @@ export component MainWindow inherits Window {
     callback save-project();
     // Back into the .bread file the project came from.
     callback save-project-here();
+    // nudl is closing with changes not saved (`backup.rs`): 0 Save, 1 Don't
+    // save, 2 Cancel.
+    callback close-answer(int);
+    // A session ended without closing: restore its backup (true) or discard it.
+    callback restore-answer(bool);
+    // The project the restore prompt offers.
+    in property <string> restore-name;
     callback notice-dismiss(int);
     callback notice-toggle(int);
     callback notices-hover(bool);
@@ -782,6 +790,24 @@ export component MainWindow inherits Window {
     public function close-settings() {
         root.settings-shown = false;
         settings-popup.close();
+    }
+
+    /// Asks Save / Don't save / Cancel before closing (`backup.rs`).
+    public function show-close-ask() {
+        close-ask-popup.show();
+    }
+
+    public function hide-close-ask() {
+        close-ask-popup.close();
+    }
+
+    /// Offers the backup a session left behind (`backup.rs`).
+    public function show-restore-ask() {
+        restore-ask-popup.show();
+    }
+
+    public function hide-restore-ask() {
+        restore-ask-popup.close();
     }
 
     /// Closes the popups (for the screenshot run).
@@ -1009,6 +1035,86 @@ export component MainWindow inherits Window {
                     x: (parent.width - self.width) / 2;
                     y: max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
                     close => { root.close-settings(); }
+                }
+            }
+        }
+    }
+
+    // Closing with changes not saved: Save / Don't save / Cancel over the
+    // dimmed window; Escape and the backdrop cancel.
+    close-ask-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close-answer(2);
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    root.close-answer(0);
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: #00000099;
+                TouchArea {
+                    clicked => { root.close-answer(2); }
+                }
+                AskPanel {
+                    phone: root.phone;
+                    title: Strings.close-ask-title;
+                    text: Strings.close-ask-text;
+                    first: Strings.close-save;
+                    second: Strings.close-discard;
+                    third: Strings.save-cancel;
+                    width: root.phone ? root.width - 24px : min(460px, root.width - 32px);
+                    height: self.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: root.phone ? parent.height - self.height - root.safe-area-insets.bottom - 12px : max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
+                    answered(i) => { root.close-answer(i); }
+                }
+            }
+        }
+    }
+
+    // A session ended without closing: Restore / Discard. Only the buttons
+    // answer (Escape or a stray click must not delete a backup).
+    restore-ask-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Return {
+                    root.restore-answer(true);
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: #00000099;
+                TouchArea { }
+                AskPanel {
+                    phone: root.phone;
+                    title: Strings.restore-title;
+                    text: Strings.restore-text;
+                    detail: root.restore-name;
+                    first: Strings.restore-yes;
+                    second: Strings.restore-no;
+                    width: root.phone ? root.width - 24px : min(460px, root.width - 32px);
+                    height: self.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: root.phone ? parent.height - self.height - root.safe-area-insets.bottom - 12px : max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
+                    answered(i) => { root.restore-answer(i == 0); }
                 }
             }
         }

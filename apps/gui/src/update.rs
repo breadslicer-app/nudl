@@ -404,9 +404,20 @@ fn clicked() {
 }
 
 /// Desktop: the installer starts and nudl closes (the installer closes what
-/// is still running and stops the bridge itself).
+/// is still running and stops the bridge itself). Closing asks first when
+/// the project has changes not saved, as the window's close does
+/// (`app/backup.rs`); Cancel keeps nudl and the button.
 #[cfg(not(target_os = "android"))]
 fn run_installer(newer: Newer, path: PathBuf) {
+    let back = (newer.clone(), path.clone());
+    crate::app::confirm_close(
+        Box::new(move || start_installer(newer, path)),
+        Box::new(move || set_stage(Stage::Ready(back.0, back.1))),
+    );
+}
+
+#[cfg(not(target_os = "android"))]
+fn start_installer(newer: Newer, path: PathBuf) {
     eprintln!("[nudl-gui] update: installing {} ({})", newer.version, path.display());
     match std::process::Command::new(&path).spawn() {
         Ok(_) => {
@@ -414,6 +425,8 @@ fn run_installer(newer: Newer, path: PathBuf) {
         }
         Err(e) => {
             eprintln!("[nudl-gui] update: the installer did not start ({e})");
+            // nudl stays: its backups go on.
+            crate::app::backup_resume();
             set_stage(Stage::Ready(newer, path));
             say_notice(crate::notices::Level::Error, |t| t.get_update_no_start());
         }
@@ -433,6 +446,9 @@ fn run_installer(newer: Newer, path: PathBuf) {
         return;
     }
     eprintln!("[nudl-gui] update: installing {} ({})", newer.version, path.display());
+    // The new version replaces this process without a close: the project's
+    // backup first, offered back at the next start (`app/backup.rs`).
+    crate::app::backup_now();
     match phone::install_apk(&path) {
         Ok(()) => set_stage(Stage::Ready(newer, path)),
         Err(e) => {

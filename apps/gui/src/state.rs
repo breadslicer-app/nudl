@@ -2,8 +2,10 @@
 //! folder (`platform::data_dir`, `%APPDATA%\nudl` on the desktop):
 //! the Lite/Avanzado mode, the plate type, the window size, the user's
 //! overrides for each process profile, the AMS filament slots, how
-//! projects are saved ("Bambu Studio compatible") and whether the Toolpaths
-//! view shows every plate. The profiles last used are kept by
+//! projects are saved ("Bambu Studio compatible"), whether the Toolpaths
+//! view shows every plate and the project's backup (its switch and
+//! interval, Bambu's `backup_switch`/`backup_interval`). The profiles last
+//! used are kept by
 //! the catalog (`used_profiles.json`).
 
 use std::collections::BTreeMap;
@@ -31,6 +33,10 @@ pub(crate) struct Saved {
     /// The Toolpaths view shows every plate's toolpaths ("All plates"),
     /// not the active plate's alone.
     pub(crate) all_plates: bool,
+    /// The project is backed up every `backup_interval` seconds while it
+    /// has changes (Bambu's `backup_switch`, on by default).
+    pub(crate) backup: bool,
+    pub(crate) backup_interval: u32,
 }
 
 impl Default for Saved {
@@ -45,6 +51,8 @@ impl Default for Saved {
             bambu_compatible: true,
             pack_turn: true,
             all_plates: false,
+            backup: true,
+            backup_interval: crate::app::BACKUP_INTERVAL,
         }
     }
 }
@@ -100,6 +108,11 @@ impl Saved {
             bambu_compatible: v["bambu_compatible"].as_bool().unwrap_or(true),
             pack_turn: v["pack_turn"].as_bool().unwrap_or(true),
             all_plates: v["all_plates"].as_bool().unwrap_or(false),
+            backup: v["backup"].as_bool().unwrap_or(true),
+            backup_interval: v["backup_interval"]
+                .as_u64()
+                .and_then(|s| u32::try_from(s).ok())
+                .unwrap_or(crate::app::BACKUP_INTERVAL),
         }
     }
 
@@ -118,6 +131,8 @@ impl Saved {
             "bambu_compatible": self.bambu_compatible,
             "pack_turn": self.pack_turn,
             "all_plates": self.all_plates,
+            "backup": self.backup,
+            "backup_interval": self.backup_interval,
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
