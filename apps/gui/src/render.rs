@@ -246,7 +246,9 @@ fn vs_paths(@builtin(vertex_index) vid: u32, @location(0) start: vec3<f32>, @loc
         }
     } else {
         // No segment before: the wedge folds onto the start's left and
-        // right corners (Bambu's CPU copy of the shader, `do_export`).
+        // right corners (Bambu's CPU copy of the shader, `do_export`), so
+        // its triangles have no area. `base_pos` is the end's here.
+        position = start_pos - half_height * up;
         if (vid == 8u) {
             position = position - half_width * right_dir;
             normal = -right_dir;
@@ -553,12 +555,23 @@ const PREVIEW_BUDGET: u64 = 96 << 20;
 /// What every plate's toolpaths shown at once may take on the GPU, bytes:
 /// a plate past it is not shown with the others (`Renderer::fits_shown`).
 /// It counts the buffers as uploaded (`GpuPaths::bytes`), and a preview
-/// not uploaded yet by its vertices and indices, the same bytes (a single
-/// layer over [`CHUNK_MAX`] is cut, so never fewer).
+/// not uploaded yet by its segments, the same bytes (a single layer over
+/// [`CHUNK_MAX`] is cut, so never fewer). The phone's is
+/// [`PHONE_SHOWN_BUDGET`].
 #[cfg(not(target_os = "android"))]
 pub(crate) const SHOWN_BUDGET: u64 = 1536 << 20;
 #[cfg(target_os = "android")]
-pub(crate) const SHOWN_BUDGET: u64 = 512 << 20;
+pub(crate) const SHOWN_BUDGET: u64 = PHONE_SHOWN_BUDGET;
+/// The segments every plate's toolpaths shown at once may hold on the
+/// phone: what its 512 MiB held as 200-byte boxes before #88. A segment now
+/// draws 16 triangles where a box drew 6 (~2.7 times the load per
+/// segment), so the phone shows no more segments than before; raise it only
+/// after measuring on a real phone.
+#[cfg(any(target_os = "android", test))]
+const PHONE_SHOWN_SEGMENTS: u64 = (512 << 20) / 200;
+/// [`PHONE_SHOWN_SEGMENTS`] in bytes.
+#[cfg(any(target_os = "android", test))]
+const PHONE_SHOWN_BUDGET: u64 = PHONE_SHOWN_SEGMENTS * size_of::<PathSegment>() as u64;
 /// One plate offset in the shifts' buffer (a `vec4<f32>`), before the
 /// device's uniform offset alignment.
 const SHIFT_SIZE: u64 = 16;
@@ -1761,6 +1774,119 @@ mod tests {
         r.set_paths(1, &[first, PathSegment { prev: [128.0, 128.0], ..turn }], &[0, 2]);
         let px = frame(&mut r, &above, PATHS);
         assert!(!red(pixel(&px, &above, outside)), "broken: {:?}", pixel(&px, &above, outside));
+    }
+
+    /// The phone shows at most the segments it showed before #88: 512 MiB
+    /// of 200-byte boxes.
+    #[test]
+    fn the_phone_shows_no_more_segments_than_before() {
+        assert_eq!(PHONE_SHOWN_SEGMENTS, 2_684_354);
+        assert_eq!(PHONE_SHOWN_BUDGET, 2_684_354 * size_of::<PathSegment>() as u64);
+        #[cfg(target_os = "android")]
+        assert_eq!(SHOWN_BUDGET, PHONE_SHOWN_BUDGET);
+    }
+
+    /// The pixels `vs_paths` and `fs_paths` cover drawing only the joint's
+    /// wedge (the last 4 triangles of [`PRISM_INDICES`]) of `segments`, seen
+    /// by `camera`: the shader's own vertices, nothing else drawn.
+    fn wedge_pixels(r: &mut Renderer, segments: &[PathSegment], camera: &OrbitCamera) -> usize {
+        // A frame first: the uniforms and plate 1's offset.
+        r.set_paths(1, segments, &[0, u32::try_from(segments.len()).unwrap_or(0)]);
+        frame(r, camera, PATHS);
+        let target = |format, label| {
+            r.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+        };
+        let msaa = target(COLOR_FORMAT, "wedge msaa").create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = target(DEPTH_FORMAT, "wedge depth").create_view(&wgpu::TextureViewDescriptor::default());
+        let out = r.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("wedge"),
+            size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let resolve = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let buf = r.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("wedge segments"),
+            contents: bytemuck::cast_slice(segments),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let read = r.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wedge readback"),
+            size: u64::from(SIZE * SIZE * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wedge"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&resolve),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&r.paths_pipeline);
+            pass.set_bind_group(0, &r.bind_group, &[]);
+            pass.set_bind_group(1, &r.shift_group, &[0]);
+            pass.set_index_buffer(r.prism.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw_indexed(36..48, 0, 0..u32::try_from(segments.len()).unwrap_or(0));
+        }
+        enc.copy_texture_to_buffer(
+            out.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 4), rows_per_image: Some(SIZE) },
+            },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        r.queue.submit([enc.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        r.wait_idle();
+        let px = read.slice(..).get_mapped_range().expect("mapped").to_vec();
+        px.as_chunks::<4>().0.iter().filter(|c| c[3] > 0).count()
+    }
+
+    /// A segment with none before draws its wedge folded onto its start's
+    /// corners, flat: no pixel (Bambu's `do_export`). Joined at a corner,
+    /// the wedge shows.
+    #[test]
+    fn an_unjoined_segment_draws_no_wedge() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut r = Renderer::new(device, queue, &[]);
+        let c = [230, 40, 40, 255];
+        let alone = PathSegment { start: [100.0, 128.0, 0.4], end: [156.0, 128.0], prev: [100.0, 128.0], size: [4.0, 0.4], color: c };
+        let first = PathSegment { start: [100.0, 128.0, 0.4], end: [128.0, 128.0], prev: [100.0, 128.0], size: [4.0, 0.4], color: c };
+        let turn = PathSegment { start: [128.0, 128.0, 0.4], end: [128.0, 156.0], prev: [100.0, 128.0], size: [4.0, 0.4], color: c };
+        let camera = OrbitCamera { target: Vec3::new(128.0, 135.0, 0.2), yaw: -1.2, pitch: 1.0, distance: 120.0 };
+        assert_eq!(wedge_pixels(&mut r, &[alone], &camera), 0, "an unjoined segment drew a wedge");
+        assert!(wedge_pixels(&mut r, &[first, turn], &camera) > 0, "the joint's wedge drew nothing");
     }
 
     /// Two layers, a red sheet under a green one, over `lo`..`hi` on plate 1.
