@@ -30,6 +30,12 @@ Breadslicer dibuja su propia barra de título en Windows (#507, #151 de SoulCraf
 - `ui/main.slint`: `custom-chrome`, `window-maximized`, los callbacks, `no-frame`, el área de arrastre con doble clic,
   los botones (`CaptionButton` del kit) siempre al borde derecho y los bordes al final del árbol del escritorio. El
   título y el ícono de la ventana siguen puestos para la barra de tareas.
+- Revisión: el botón de maximizar quedaba un paso atrás cuando Windows cambiaba el estado (Win+Abajo, arrastrar la
+  barra hacia abajo): en Slint 1.18 el filtro de eventos de winit corre antes de que Slint actualice su propio
+  `is_maximized`, así que `note_size` leía el estado anterior; la ventana restaurada quedaba sin bordes para
+  redimensionar y con el ícono de Restaurar. Ahora lee el de winit (`with_winit_window`, que winit pone en `WM_SIZE`
+  antes de mandar `Resized`) y no lee nada mientras está minimizada (una ventana maximizada vuelve maximizada). La
+  corrida maximiza y restaura con `ShowWindow`, como Windows; con la lectura vieja da WRONG en esos dos pasos.
 - Cerrar desde la barra pasa por la pregunta de #87 (`confirm_close`: Guardar / No guardar / Cancelar), probado:
   con cambios pregunta, Cancelar deja la ventana, No guardar cierra la app.
 - La barra de nudl plegada, con los anchos medidos (`--only titlebar`, inglés y español, con y sin el botón de
@@ -37,8 +43,15 @@ Breadslicer dibuja su propia barra de título en Windows (#507, #151 de SoulCraf
   ventana en inglés, 978 en español, con los botones de la ventana); `bar-compact` bajo 1000 px, costados de 220 y el
   nombre hasta 140 (858 en español); `bar-narrow` bajo 940 px, sin el nombre del modelo, costados sin ancho mínimo y
   separación de 10. El nombre de la impresora se recorta antes que el engranaje y el botón de actualización, que
-  siempre se ven (plegada, el costado derecho no tiene tope y el nombre de la impresora sí, 150 px). Bajo 940 con el
-  botón de actualización la barra angosta muestra más del nombre de la impresora que la compacta.
+  siempre se ven: el costado derecho no tiene tope (el nombre de la impresora sí: 280 px, 150 plegada). Bajo 940 con
+  el botón de actualización la barra angosta muestra más del nombre de la impresora que la compacta.
+- Revisión: con una etiqueta de actualización larga (`NUDL_UPDATE_DEMO=9.9.9-rc.1234567`, o "Descargando la
+  actualización · 45% · Cancelar") el engranaje quedaba cortado a todo ancho desde 1000 px: el costado derecho tenía
+  tope de 280 px en la barra ancha. Sacar el tope no alcanzaba: un `min-width` explícito reemplaza el mínimo de lo que
+  el costado tiene, así que a 1000 px el costado seguía más angosto que el botón y el engranaje. Cada costado es ahora
+  un `VerticalLayout` con un separador de alto 0 cuyo `preferred-width` es el ancho del pliegue (280, 220, 0): con
+  lugar, los costados toman ese ancho y las pestañas quedan centradas; sin lugar, ceden hasta lo que contienen. De
+  paso "nudl" ya no queda debajo de la primera pestaña en la barra angosta con una etiqueta larga.
 - La ventana del escritorio no baja de 820 px de ancho (`desktop-min-width`): antes la barra la sostenía en ~820
   (inglés) y ahora, recortada, ya no; sin eso bajaba a 616 y la vista 3D desaparecía.
 - `kit/framed-window.slint` sincronizado con el script (`scripts/sync_breadslicer_kit.sh`, que le cambia el ícono por
@@ -47,12 +60,14 @@ Breadslicer dibuja su propia barra de título en Windows (#507, #151 de SoulCraf
 - Pruebas: `window_chrome::tests` (cada borde da su dirección, en el orden de `main.slint`; nada más da una).
 - Capturas: `nudl-gui --screenshot <dir> --only titlebar [--open <modelo>] [--lang es]` (con `APPDATA` en una
   carpeta temporal; `NUDL_UPDATE_DEMO=<versión>` muestra el botón de actualización): `titlebar-bar-<ancho>.png` (la
-  franja de la barra en 1920, 1600, 1280, 1000, 999, 960, 940, 939, 880 y el mínimo), `titlebar-wide.png`,
-  `titlebar-compact.png`, `titlebar-narrow.png`, `titlebar-min.png`, `titlebar-maximized.png` y
-  `titlebar-close.png`. Las líneas `titlebar shot:` dicen ok/WRONG: el contenido entra a la izquierda de los botones,
-  Cerrar está dibujado en el borde derecho (a cada ancho y maximizada), Maximizar/Restaurar sigue a la ventana (por el
-  botón y por fuera), Minimizar minimiza, Cerrar con cambios pregunta y Cancelar la deja; la corrida termina con el
-  Cerrar de la barra y No guardar.
+  franja de la barra en 1920, 1600, 1280, 1000, 999, 960, 940, 939, 880 y el mínimo), `titlebar-bar-long-<ancho>.png`
+  (lo mismo con la etiqueta de 45 caracteres de la descarga en español), `titlebar-wide.png`,
+  `titlebar-compact.png`, `titlebar-narrow.png`, `titlebar-min.png`, `titlebar-maximized.png`,
+  `titlebar-restored.png` y `titlebar-close.png`. Las líneas `titlebar shot:` dicen ok/WRONG: el contenido entra a la
+  izquierda de los botones; el engranaje está dentro de ese lugar, a la derecha de las pestañas y centrado en la
+  barra; Cerrar está dibujado en el borde derecho (a cada ancho y maximizada); Maximizar/Restaurar sigue a la ventana
+  por el botón y por Windows (`ShowWindow`), también al volver de minimizada; Cerrar con cambios pregunta y Cancelar
+  la deja; la corrida termina con el Cerrar de la barra y No guardar.
 - `--only start`: el clic "afuera" del diálogo pasa a 12 px del borde en el escritorio (a 4 px caía en el borde que
   redimensiona).
 
@@ -66,6 +81,13 @@ Breadslicer dibuja su propia barra de título en Windows (#507, #151 de SoulCraf
   de respaldo, #87) y el `.po` no tiene contextos.
 
 ## Falta
+- Mientras hay un popup abierto (Ajustes, las preguntas al cerrar y de recuperar, el panel para emparejar, el fondo
+  del diálogo de inicio) la barra y los bordes no responden al mouse: así funcionan los popups de Slint, y Breadslicer
+  hace lo mismo. Lo peor es el panel para emparejar (`main.slint`, `PcPairPanel`): la barra se ve viva pero no
+  responde.
+- La franja que redimensiona tapa los 5 px de arriba de las pestañas y de los botones de la ventana, y la esquina de
+  10×10 la parte de arriba a la derecha de Cerrar (igual que en Breadslicer).
+- El nombre del objeto en "Este objeto" se sale del panel a 1600 px (no es de la barra).
 - Probar a mano lo que una corrida no puede hacer sin mover el mouse de verdad: arrastrar la ventana, ajustarla a un
   borde o arriba (Windows snap), el doble clic en la barra y redimensionar desde bordes y esquinas.
 - Sin el menú de ajuste de Windows 11 al pasar sobre Maximizar ni el menú de la ventana con Alt+Espacio (tampoco en
