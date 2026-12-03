@@ -91,6 +91,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#83](083-bread-lo-que-falta-al-guardar.md) `.bread`: lo que falta al guardar (volúmenes negativos, soportes de Breadslicer al mover, pintura en ahuecados) (depende de #71)
 - [#84](084-vista-desde-abajo-de-la-cama.md) Vista desde abajo de la cama: probarla en un celular real
 - [#85](085-recorridos-de-todas-las-placas.md) Recorridos de todas las placas a la vez: probarlo en un celular real, `.gcode.3mf` de varias placas
+- [#87](087-cambios-sin-guardar-y-copia-de-respaldo.md) Cambios sin guardar: preguntar al cerrar y copia de respaldo para recuperar tras un cierre forzado
 
 ## Probar `nudl send` en Solo LAN
 
