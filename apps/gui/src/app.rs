@@ -18,6 +18,7 @@ pub(crate) use notify::notify_global;
 mod open;
 mod pack;
 mod paint_mode;
+mod paths_shots;
 mod phone_edit;
 mod plate_shots;
 mod plates;
@@ -385,6 +386,8 @@ struct Shots {
     only_layers: bool,
     /// `--only backup`: the close and restore prompts (`backup_shots.rs`).
     only_backup: bool,
+    /// `--only paths`: the toolpaths whole and close up (`paths_shots.rs`).
+    only_paths: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -428,6 +431,8 @@ const OBJECT_SHOTS: u32 = 900;
 const LAYER_SHOTS: u32 = 1000;
 /// The first step of `--only backup`.
 const BACKUP_SHOTS: u32 = 1100;
+/// The first step of `--only paths`.
+const PATHS_SHOTS: u32 = 1200;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -610,6 +615,7 @@ impl App {
                 only_objects: only == 10,
                 only_layers: only == 11,
                 only_backup: only == 12,
+                only_paths: only == 13,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -3933,6 +3939,9 @@ impl App {
                 if s.only_backup {
                     s.step = BACKUP_SHOTS;
                 }
+                if s.only_paths {
+                    s.step = PATHS_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4155,6 +4164,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= PATHS_SHOTS {
+            self.paths_shot(step - PATHS_SHOTS, &save);
+            return;
+        }
         if step >= BACKUP_SHOTS {
             self.backup_shot(step - BACKUP_SHOTS, &save);
             return;
