@@ -20,6 +20,8 @@ use crate::notices::Level;
 pub(super) struct PendingLoad {
     id: u64,
     replace: bool,
+    /// Its files go into the recent files once they land (not a backup's).
+    note: bool,
     done: Option<(Batch, f64)>,
 }
 
@@ -63,6 +65,9 @@ pub(super) struct Batch {
     /// Sliced packages left out of a batch of models (a sliced file opens
     /// alone).
     left_out: Vec<String>,
+    /// The files that came onto the plate, in the order given (the recent
+    /// files).
+    opened: Vec<PathBuf>,
 }
 
 impl Batch {
@@ -94,6 +99,7 @@ impl Batch {
         let mut merged: Option<LoadedProject> = None;
         let mut project_file = false;
         let mut first: Option<PathBuf> = None;
+        let model_paths: Vec<PathBuf> = models.iter().map(|(path, _)| path.to_path_buf()).collect();
         for (path, p) in models {
             project_file |= nudl_model::is_project_file(path);
             first.get_or_insert_with(|| path.to_path_buf());
@@ -118,6 +124,11 @@ impl Batch {
             c.other += c.tool_changes.len();
             c.tool_changes.clear();
         }
+        batch.opened = match (&merged, &batch.sliced) {
+            (Some(_), _) => model_paths,
+            (None, Some((path, _))) => vec![path.clone()],
+            (None, None) => Vec::new(),
+        };
         if let (Some(m), Some(first)) = (merged, first) {
             let paths_with_objects: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
             let name = project_name(&first, files, &paths_with_objects);
@@ -238,9 +249,10 @@ impl App {
             st.opened_at.get_or_insert(t);
             let id = st.loads.next;
             st.loads.next += 1;
-            st.loads.queue.push_back(PendingLoad { id, replace, done: None });
+            st.loads.queue.push_back(PendingLoad { id, replace, note: !as_saved, done: None });
             id
         };
+        self.start_loading(true);
         if models.len() > 1 {
             self.ui.set_hint(fill(tr("Opening {} files…"), &[&models.len()]).into());
         }
@@ -278,16 +290,24 @@ impl App {
                 let mut st = self.st.borrow_mut();
                 if st.loads.queue.front().is_some_and(|p| p.done.is_some()) { st.loads.queue.pop_front() } else { None }
             };
-            let Some(PendingLoad { id, replace, done: Some((batch, ms)) }) = ready else { break };
+            let Some(PendingLoad { id, replace, note, done: Some((batch, ms)) }) = ready else { break };
+            // Newest first: the batch's first file ends first in the list.
+            let opened: Vec<PathBuf> = if note { batch.opened.iter().rev().cloned().collect() } else { Vec::new() };
             self.land(batch, replace, ms);
+            for path in &opened {
+                self.note_recent(path);
+            }
             // A restore that did not land keeps its backup (`backup.rs`).
             self.restore_batch_done(id);
+        }
+        if self.st.borrow().loads.idle() {
+            self.start_loading(false);
         }
     }
 
     /// Puts a loaded batch on the plate.
     fn land(self: &Rc<Self>, batch: Batch, replace: bool, ms: f64) {
-        let Batch { model, sliced, errors, left_out } = batch;
+        let Batch { model, sliced, errors, left_out, .. } = batch;
         if model.is_some() || sliced.is_some() {
             self.ui.set_hint(slint::SharedString::new());
         }
@@ -383,6 +403,7 @@ mod tests {
         assert_eq!(got, ["obj_1_轴.stl_1", "obj_14_短轴", "obj_4_1"]);
         assert_eq!(project.world.len(), 3);
         assert_eq!(source.name, "仿真羽毛扇子_stls");
+        assert_eq!(batch.opened, paths, "every file that brought objects is a recent file, in order");
         // One file: its stem.
         let one = Batch::gather(&paths[..1], vec![open_file(&paths[0], &layout, [128.0, 128.0])]);
         assert_eq!(one.model.expect("model").0.name, "obj_1_轴.stl_1");
@@ -391,6 +412,7 @@ mod tests {
         let with_missing = vec![paths[0].clone(), missing.clone()];
         let opened = with_missing.iter().map(|p| open_file(p, &layout, [128.0, 128.0])).collect();
         let b = Batch::gather(&with_missing, opened);
+        assert_eq!(b.opened, [paths[0].clone()], "a file that did not open is no recent file");
         assert_eq!(b.model.expect("model").1.objects.len(), 1);
         assert_eq!(b.errors.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);

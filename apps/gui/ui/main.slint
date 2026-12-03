@@ -14,6 +14,7 @@ import { ActionChip, NumberRow, PanelGrip, PhoneTabs, PickRow, SheetRow, StepRow
 import { MakerWorld, Project, SaveProjectPanel, Updater, UpdateBanner, UpdateButton } from "update.slint";
 import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
 import { AskPanel, Backup } from "backup.slint";
+import { RecentFileRow, Start, StartLayer, StartOpen } from "start.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { ObjectSetting, ObjectSettings } from "object_settings.slint";
@@ -23,7 +24,7 @@ import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Backup, Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Strings, Updater }
+export { Backup, Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, RecentFileRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Start, StartOpen, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -4414,6 +4415,31 @@ export component MainWindow inherits Window {
             width: parent.width - 16px;
         }
     }
+
+    // The start dialog (`start.slint`), over both layouts and under the
+    // messages (popups): a question asked while it shows sits over it.
+    start-layer := StartLayer {
+        width: 100%;
+        height: 100%;
+        phone: root.phone;
+        mark: Mark.noodles;
+        inset-top: root.safe-area-insets.top;
+        inset-bottom: root.safe-area-insets.bottom;
+    }
+
+    // A model on the plate, however it came (opened, dropped, an undo of
+    // the delete that emptied it), ends the start dialog.
+    changed has-model => {
+        if (root.has-model) {
+            Start.open = false;
+        }
+    }
+    changed start-shown => {
+        if (!root.start-shown && !root.phone) {
+            keys.focus();
+        }
+    }
+    property <bool> start-shown: Start.open;
 
     ToolTip {
         window-width: root.width;

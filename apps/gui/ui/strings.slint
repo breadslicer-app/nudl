@@ -271,6 +271,37 @@ export global Strings {
     out property <string> delete-all: @tr("Delete all");
     out property <string> delete-all-ask: @tr("Delete every object on the plate?");
     // With several plates "Delete all" takes the plate shown's objects.
+    // The start dialog (`start.slint`), Breadslicer's texts.
+    out property <string> start-subtitle: @tr("Start something new, or pick up where you left off.");
+    out property <string> start-section: @tr("START");
+    out property <string> start-reopen: @tr("Reopen last file");
+    out property <string> start-open-project: @tr("Open project…");
+    out property <string> start-open-project-detail: @tr("3MF or .bread");
+    out property <string> start-import: @tr("Import model…");
+    out property <string> start-import-detail: @tr("STL, OBJ or 3MF");
+    out property <string> start-open-phone: @tr("Open a file…");
+    out property <string> start-open-phone-detail: @tr("3MF, .bread, STL or OBJ");
+    out property <string> start-empty: @tr("New empty plate");
+    out property <string> start-empty-detail: @tr("Drop a model on the plate later");
+    out property <string> start-empty-detail-phone: @tr("Open a model on the plate later");
+    out property <string> start-recent: @tr("RECENT");
+    out property <string> start-none: @tr("No recent files yet");
+    out property <string> start-none-hint: @tr("Files you open or save show up here.");
+    out property <string> start-dont-show: @tr("Don't show at startup");
+    out property <string> start-back-on: @tr("Turn it back on in Settings (the gear)");
+    out property <string> start-back-on-phone: @tr("Turn it back on in the Profiles tab, under App settings");
+    out property <string> settings-start: @tr("Start");
+    out property <string> start-switch: @tr("Show the start window when nudl opens");
+    out property <string> start-switch-note: @tr("Your recent files and the ways to start, when nudl opens without a file and when the plate is emptied.");
+    pure public function start-not-found(folder: string) -> string {
+        return @tr("Not found: {}", folder);
+    }
+    pure public function start-show-folder(name: string) -> string {
+        return @tr("Show {} in its folder", name);
+    }
+    pure public function start-remove(name: string) -> string {
+        return @tr("Remove {} from the list", name);
+    }
     pure public function delete-plate-ask(plate: string) -> string {
         return @tr("Delete every object on {}? The other plates stay.", plate);
     }

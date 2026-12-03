@@ -30,6 +30,7 @@ mod printer;
 #[cfg(target_os = "android")]
 #[path = "printer_off.rs"]
 mod printer;
+mod recent;
 mod remote;
 mod render;
 mod scan;
@@ -304,7 +305,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "layers" => 11,
                     "backup" => 12,
                     "paths" => 13,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup or paths, got {what:?}")),
+                    "start" => 14,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths or start, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),
@@ -345,7 +347,7 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
 /// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
-/// [--only paint|plates|priority|pack|notices|link|settings|below|allplates|objects|layers|backup|paths] [--link <link>
+/// [--only paint|plates|priority|pack|notices|link|settings|below|allplates|objects|layers|backup|paths|start] [--link <link>
 /// [--link-answer yes|no]]] [--export <file.gcode.3mf>] [--lang en|es]
 /// [--makerworld-links on|off|status]`, or `nudl-gui <MakerWorld link>`
 /// alone.
@@ -414,6 +416,10 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
         app.ui().window().set_size(slint::LogicalSize::new(PHONE_SIZE.0, PHONE_SIZE.1));
     } else if !shots && let Some((w, h)) = app.saved_window() {
         app.ui().window().set_size(slint::PhysicalSize::new(w, h));
+    }
+    // Opened with files or a link: no start dialog at this launch.
+    if !cli.open.is_empty() || cli.link.is_some() {
+        app.launched_with_files();
     }
     if !cli.open.is_empty() {
         app.open_many(cli.open, true);

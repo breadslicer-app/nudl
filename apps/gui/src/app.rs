@@ -23,6 +23,12 @@ mod phone_edit;
 mod plate_shots;
 mod plates;
 mod selection;
+mod start;
+mod start_shots;
+// The desktop's export dialog notes what it wrote (the phone saves to
+// Downloads, which it cannot open again by path).
+#[cfg(not(target_os = "android"))]
+pub(crate) use start::note as note_recent;
 mod transform;
 
 use std::cell::{Cell, RefCell};
@@ -388,6 +394,8 @@ struct Shots {
     only_backup: bool,
     /// `--only paths`: the toolpaths whole and close up (`paths_shots.rs`).
     only_paths: bool,
+    /// `--only start`: the start dialog (`start_shots.rs`).
+    only_start: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -433,6 +441,8 @@ const LAYER_SHOTS: u32 = 1000;
 const BACKUP_SHOTS: u32 = 1100;
 /// The first step of `--only paths`.
 const PATHS_SHOTS: u32 = 1200;
+/// The first step of `--only start`.
+const START_SHOTS: u32 = 1300;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -475,6 +485,8 @@ pub(crate) struct App {
     /// backup's timer.
     backup: RefCell<backup::Backups>,
     backup_timer: slint::Timer,
+    /// The start dialog and its recent files (`start.rs`).
+    start: RefCell<start::StartDialog>,
 }
 
 impl App {
@@ -489,6 +501,13 @@ impl App {
     ) -> Rc<Self> {
         let screenshot_dir = screenshot.as_ref().map(|(d, _, _)| d.clone());
         let fresh = screenshot_dir.is_some() || export.is_some();
+        // An `--export` run opens and writes files of its own: none is a
+        // recent file.
+        let notes = export.is_none();
+        // Screenshot runs but `--only start` never see it: it would cover
+        // their scripts.
+        let start_off = screenshot.as_ref().is_some_and(|s| s.2 != 14);
+        let start_shots = screenshot.as_ref().is_some_and(|s| s.2 == 14);
         // Backups go to nudl's folder; a screenshot run keeps its own beside
         // its shots (`--only backup`), the others and `--export` none.
         let backup_root = match (&screenshot_dir, &export) {
@@ -597,6 +616,7 @@ impl App {
             layer_band: Cell::new(layer_profile::BAND_WIDTH),
             backup: RefCell::new(backup::Backups::default()),
             backup_timer: slint::Timer::default(),
+            start: RefCell::new(start::StartDialog::default()),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -616,6 +636,7 @@ impl App {
                 only_layers: only == 11,
                 only_backup: only == 12,
                 only_paths: only == 13,
+                only_start: only == 14,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -641,6 +662,16 @@ impl App {
         app.ui.set_max_plates(i32::try_from(MAX_PLATES).unwrap_or(36));
         app.ui.set_has_sample(crate::platform::sample_model().is_some());
         app.wire();
+        app.start_install(notes, start_off);
+        // `--only start` opens nothing: its shots begin once the window is up.
+        if start_shots {
+            let weak = Rc::downgrade(&app);
+            slint::Timer::single_shot(Duration::from_millis(300), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.maybe_start_screenshots();
+                }
+            });
+        }
         app.restore_slots();
         app.refresh_profiles();
         app.refresh_settings();
@@ -658,6 +689,7 @@ impl App {
                 app.refresh_printers();
                 app.refresh_scene();
                 app.update_layer_label();
+                app.start_refresh();
             });
         });
         app
@@ -841,7 +873,7 @@ impl App {
             self.ui.global::<crate::ui::Project>().on_bambu_toggled(move |on| {
                 if let Some(app) = weak.upgrade() {
                     app.st.borrow_mut().saved.bambu_compatible = on;
-                    app.st.borrow().saved.save();
+                    app.st.borrow_mut().saved.save();
                 }
             });
         }
@@ -1807,6 +1839,8 @@ impl App {
         if removed {
             self.paint_forget_history();
             self.plate_changed();
+            // The last object gone: the start dialog comes back.
+            self.start_when_emptied();
         }
     }
 
@@ -3942,6 +3976,9 @@ impl App {
                 if s.only_paths {
                     s.step = PATHS_SHOTS;
                 }
+                if s.only_start {
+                    s.step = START_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4078,10 +4115,10 @@ impl App {
             (false, 1) => {
                 save("settings.png");
                 // "Check when nudl opens": the dialog's second section row
-                // (a 520 x 654 px card a third down the window).
+                // (a 520 x 765 px card a third down the window).
                 let updater = self.ui.global::<crate::ui::Updater>();
                 let before = updater.get_auto();
-                let top = ((size.height - 654.0) / 3.0).max(48.0);
+                let top = ((size.height - 765.0) / 3.0).max(48.0);
                 click(size.width / 2.0 - 233.0, top + 173.0);
                 let after = updater.get_auto();
                 eprintln!(
@@ -4164,6 +4201,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= START_SHOTS {
+            self.start_shot(step - START_SHOTS, &dir, &save);
+            return;
+        }
         if step >= PATHS_SHOTS {
             self.paths_shot(step - PATHS_SHOTS, &save);
             return;

@@ -1050,6 +1050,102 @@ msgid "Delete every object on the plate?"
 msgstr "¿Borrar todos los objetos de la placa?"
 
 #: apps/gui/ui/strings.slint
+msgid "Start something new, or pick up where you left off."
+msgstr "Empezá algo nuevo o seguí donde lo dejaste."
+
+#: apps/gui/ui/strings.slint
+msgid "START"
+msgstr "EMPEZAR"
+
+#: apps/gui/ui/strings.slint
+msgid "Reopen last file"
+msgstr "Reabrir el último archivo"
+
+#: apps/gui/ui/strings.slint
+msgid "Open project…"
+msgstr "Abrir proyecto…"
+
+#: apps/gui/ui/strings.slint
+msgid "3MF or .bread"
+msgstr "3MF o .bread"
+
+#: apps/gui/ui/strings.slint
+msgid "Import model…"
+msgstr "Importar modelo…"
+
+#: apps/gui/ui/strings.slint
+msgid "STL, OBJ or 3MF"
+msgstr "STL, OBJ o 3MF"
+
+#: apps/gui/ui/strings.slint
+msgid "Open a file…"
+msgstr "Abrir un archivo…"
+
+#: apps/gui/ui/strings.slint
+msgid "3MF, .bread, STL or OBJ"
+msgstr "3MF, .bread, STL u OBJ"
+
+#: apps/gui/ui/strings.slint
+msgid "New empty plate"
+msgstr "Placa vacía"
+
+#: apps/gui/ui/strings.slint
+msgid "Drop a model on the plate later"
+msgstr "Soltá un modelo cuando quieras"
+
+#: apps/gui/ui/strings.slint
+msgid "Open a model on the plate later"
+msgstr "Abrí un modelo cuando quieras"
+
+#: apps/gui/ui/strings.slint
+msgid "RECENT"
+msgstr "RECIENTES"
+
+#: apps/gui/ui/strings.slint
+msgid "No recent files yet"
+msgstr "Todavía no hay archivos recientes"
+
+#: apps/gui/ui/strings.slint
+msgid "Files you open or save show up here."
+msgstr "Los archivos que abras o guardes aparecen acá."
+
+#: apps/gui/ui/strings.slint
+msgid "Don't show at startup"
+msgstr "No mostrar al iniciar"
+
+#: apps/gui/ui/strings.slint
+msgid "Turn it back on in Settings (the gear)"
+msgstr "Se vuelve a activar en Ajustes (el engranaje)"
+
+#: apps/gui/ui/strings.slint
+msgid "Turn it back on in the Profiles tab, under App settings"
+msgstr "Se vuelve a activar en la pestaña Perfiles, en Ajustes de la app"
+
+#: apps/gui/ui/strings.slint
+msgid "Start"
+msgstr "Inicio"
+
+#: apps/gui/ui/strings.slint
+msgid "Show the start window when nudl opens"
+msgstr "Mostrar la ventana de inicio al abrir nudl"
+
+#: apps/gui/ui/strings.slint
+msgid "Your recent files and the ways to start, when nudl opens without a file and when the plate is emptied."
+msgstr "Tus archivos recientes y las formas de empezar, cuando nudl abre sin un archivo y cuando se vacía la placa."
+
+#: apps/gui/ui/strings.slint
+msgid "Not found: {}"
+msgstr "No está: {}"
+
+#: apps/gui/ui/strings.slint
+msgid "Show {} in its folder"
+msgstr "Mostrar {} en su carpeta"
+
+#: apps/gui/ui/strings.slint
+msgid "Remove {} from the list"
+msgstr "Quitar {} de la lista"
+
+#: apps/gui/ui/strings.slint
 msgid "Delete every object on {}? The other plates stay."
 msgstr "¿Borrar todos los objetos de {}? Las demás placas quedan."
 
@@ -2552,6 +2648,18 @@ msgstr "No se pudo abrir Bambu Connect: {}"
 #: apps/gui/src/printer_off.rs
 msgid "On the phone, the printers are in the Printers tab (through nudl on your PC)."
 msgstr "En el celular, las impresoras están en la pestaña Impresoras (a través de nudl en tu PC)."
+
+#: apps/gui/src/recent.rs
+msgid "Today, {}"
+msgstr "Hoy, {}"
+
+#: apps/gui/src/recent.rs
+msgid "Yesterday"
+msgstr "Ayer"
+
+#: apps/gui/src/recent.rs
+msgid "{} days ago"
+msgstr "Hace {} días"
 
 #: apps/gui/src/remote.rs
 msgid "no connection to the PC"

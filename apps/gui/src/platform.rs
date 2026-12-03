@@ -82,6 +82,70 @@ pub(crate) fn pick_models() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Asks for files to open, the dialog led by projects (`project`: 3MF and
+/// `.bread` first, the start dialog's "Open project…") or by models (its
+/// "Import model…"); every kind nudl opens is offered either way. Android:
+/// the system picker, as [`pick_models`].
+#[cfg(not(target_os = "android"))]
+pub(crate) fn pick_models_led(project: bool) -> Vec<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    let dialog = if project { dialog.add_filter(crate::i18n::tr("Projects"), &["3mf", "bread"]) } else { dialog };
+    dialog.add_filter(crate::i18n::tr("3D models"), &["stl", "obj", "3mf", "bread"]).pick_files().unwrap_or_default()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn pick_models_led(_project: bool) -> Vec<PathBuf> {
+    pick_models()
+}
+
+/// Shows `path` in the system's file browser, selected (Breadslicer's
+/// `show_in_folder::reveal`); its folder when the file is gone.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn reveal(path: &Path) -> std::io::Result<()> {
+    use std::process::Command;
+    let folder = path.parent().filter(|f| f.is_dir());
+    let mut command = if path.is_file() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            let mut c = Command::new("explorer");
+            c.raw_arg(format!("/select,\"{}\"", path.display()));
+            c
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut c = Command::new("open");
+            c.arg("-R").arg(path);
+            c
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let mut c = Command::new("xdg-open");
+            c.arg(folder.unwrap_or(Path::new(".")));
+            c
+        }
+    } else {
+        let folder = folder.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let mut c = Command::new(if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        c.arg(folder);
+        c
+    };
+    command.spawn().map(drop)
+}
+
+/// The phone has no file browser for nudl's own files (the dialog offers
+/// no button for it).
+#[cfg(target_os = "android")]
+pub(crate) fn reveal(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
 /// Saves the sliced package as `file_name`: where it went, or why it could
 /// not; `None` when the user cancelled.
 #[cfg(not(target_os = "android"))]
@@ -93,7 +157,11 @@ pub(crate) fn save_package(bytes: &[u8], file_name: &str) -> Option<Result<Strin
     };
     let path = dialog.set_file_name(file_name).save_file()?;
     Some(match std::fs::write(&path, bytes) {
-        Ok(()) => Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&path.display()])),
+        Ok(()) => {
+            // A package nudl opens again (a `.gcode.3mf`): a recent file.
+            crate::app::note_recent(&path);
+            Ok(crate::i18n::fill(crate::i18n::tr("Saved to {}"), &[&path.display()]))
+        }
         Err(e) => Err(crate::i18n::fill(crate::i18n::tr("Could not save: {}"), &[&e])),
     })
 }

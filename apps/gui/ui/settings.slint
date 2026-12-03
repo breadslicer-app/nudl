@@ -1,7 +1,7 @@
 // nudl's settings: what the app does, apart from printing (`apps/gui/src`
 // drives the globals in `update.slint` and `backup.slint`): updates, how
 // projects are saved and backed up, MakerWorld's links (desktop Windows
-// only) and the language. The desktop
+// only), the start dialog and the language. The desktop
 // opens them from the top bar's gear as a dialog (`SettingsPanel`); the
 // phone shows the same sections at the end of its Profiles tab
 // (`PhoneSettings`), without what is Windows-only. Each setting says in a
@@ -14,6 +14,7 @@ import { Language, Strings } from "strings.slint";
 import { NumberRow, SwitchRow } from "phone.slint";
 import { MakerWorld, Project, Updater } from "update.slint";
 import { Backup } from "backup.slint";
+import { Start } from "start.slint";
 import { NudlIcons } from "icons.slint";
 
 // The top bar's gear: opens Settings.
@@ -213,6 +214,19 @@ export component SettingsPanel inherits Rectangle {
             }
         }
 
+        // The start dialog (`start.slint`): Breadslicer's "Show the start
+        // window" preference.
+        VerticalLayout {
+            spacing: 10px;
+            Heading { text: Strings.settings-start; }
+            Switch {
+                text: Strings.start-switch;
+                note: Strings.start-switch-note;
+                checked <=> Start.show-at-startup;
+                toggled(on) => { Start.show-at-startup-toggled(on); }
+            }
+        }
+
         VerticalLayout {
             spacing: 10px;
             Heading { text: Strings.language; }
@@ -318,6 +332,14 @@ export component PhoneSettings inherits VerticalLayout {
         decimals: 0;
         edited(v) => { Backup.interval-edited(v); }
     }
+
+    PhoneHeading { text: Strings.settings-start; }
+    SwitchRow {
+        label: Strings.start-switch;
+        checked <=> Start.show-at-startup;
+        toggled(on) => { Start.show-at-startup-toggled(on); }
+    }
+    PhoneNote { text: Strings.start-switch-note; }
 
     PhoneHeading { text: Strings.language; }
     Rectangle {

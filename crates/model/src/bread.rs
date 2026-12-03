@@ -623,6 +623,31 @@ pub fn unpacked_size(input: &mut (impl std::io::Read + std::io::Seek)) -> Option
     Some(total)
 }
 
+/// The largest thumbnail [`read_thumbnail`] takes, packed or unpacked
+/// (a 512 px RGBA PNG at worst is about 1 MiB).
+const MAX_THUMBNAIL: u64 = 4 << 20;
+
+/// The PNG thumbnail of the `.bread` file at `path`: its first chunk, where
+/// writers put it (Breadslicer's `read_bread_thumbnail`), never the meshes.
+/// `None` when the first chunk is something else, or larger than a
+/// thumbnail (its header is read first, so a forged length costs nothing).
+#[must_use]
+pub fn read_thumbnail(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 10 + CHUNK_HEAD as usize];
+    file.read_exact(&mut head).ok()?;
+    let chunk = &head[10..];
+    let raw = u64::from_le_bytes(chunk[6..14].try_into().ok()?);
+    let stored = u64::from_le_bytes(chunk[14..22].try_into().ok()?);
+    if chunk[..4] != bread_format::THUMBNAIL_TAG.0 || raw > MAX_THUMBNAIL || stored > MAX_THUMBNAIL {
+        return None;
+    }
+    let mut reader = bread_format::BreadReader::new(std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
+    let chunk = reader.next_chunk().ok()??;
+    (chunk.tag == bread_format::THUMBNAIL_TAG).then_some(chunk.payload)
+}
+
 /// Whether `bytes`, a whole `.bread` file, holds a chunk tagged `tag` of any
 /// version (the crate skips a draft supports chunk without saying so). Reads
 /// the chunk headers only (SPEC §4.2).

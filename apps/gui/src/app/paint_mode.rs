@@ -717,6 +717,7 @@ impl App {
                 with_app(|app| {
                     if res.is_ok() {
                         app.project_saved(at, token);
+                        app.note_recent(&path);
                     } else {
                         app.save_failed(token);
                     }

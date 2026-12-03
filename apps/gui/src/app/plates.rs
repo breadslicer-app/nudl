@@ -685,6 +685,10 @@ impl App {
         );
         self.clear_hint_later();
         self.plate_changed();
+        // Its objects were the last ones: the start dialog comes back.
+        if gone > 0 {
+            self.start_when_emptied();
+        }
     }
 
     /// A plate's action from its menu, the list's tools or the phone's sheet.

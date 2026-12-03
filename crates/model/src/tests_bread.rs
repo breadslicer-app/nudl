@@ -496,3 +496,35 @@ fn a_file_that_unpacks_past_the_limit_is_refused_before_decoding() {
     let refused = read_bread(&raw, "cube", [128.0, 128.0]).unwrap_err();
     assert!(refused.0.contains("unpacks to 5 GB"), "{}", refused.0);
 }
+
+/// The start dialog's picture of a `.bread`: its first chunk when that is a
+/// thumbnail, nothing when the file starts with something else or claims a
+/// thumbnail larger than one can be.
+#[test]
+fn a_thumbnail_is_read_from_the_first_chunk_only() {
+    use bread_format::{ChunkTag, THUMBNAIL_TAG};
+    let dir = std::env::temp_dir().join(format!("nudl-bread-thumb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, chunks: &[(ChunkTag, &[u8])]| {
+        let mut w = BreadWriter::new(Vec::new()).unwrap();
+        for (tag, payload) in chunks {
+            w.chunk(*tag, 1, payload).unwrap();
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, w.finish().unwrap()).unwrap();
+        path
+    };
+    let png = b"\x89PNG not really".to_vec();
+    let with = write("with.bread", &[(THUMBNAIL_TAG, &png), (ChunkTag(*b"SCNE"), &[7; 4096])]);
+    assert_eq!(read_thumbnail(&with), Some(png.clone()));
+    let later = write("later.bread", &[(ChunkTag(*b"SCNE"), &[7; 64]), (THUMBNAIL_TAG, &png)]);
+    assert_eq!(read_thumbnail(&later), None);
+    // A header that claims 5 GB is refused before anything is read.
+    let mut forged = std::fs::read(&with).unwrap();
+    forged[16..24].copy_from_slice(&(5u64 << 30).to_le_bytes());
+    let forged_path = dir.join("forged.bread");
+    std::fs::write(&forged_path, forged).unwrap();
+    assert_eq!(read_thumbnail(&forged_path), None);
+    assert_eq!(read_thumbnail(&dir.join("missing.bread")), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

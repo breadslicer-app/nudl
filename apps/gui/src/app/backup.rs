@@ -605,12 +605,19 @@ impl App {
             let b = self.backup.borrow();
             (b.root.clone(), b.own.as_ref().map(|o| o.dir.clone()))
         };
-        let Some(root) = root else { return };
+        // Nothing to ask: the start dialog goes on at once (`start.rs`).
+        let Some(root) = root else {
+            self.start_at_launch(super::start::Recovery::NothingAsked);
+            return;
+        };
         let (found, empty) = find_restore(&root, own.as_deref());
         for dir in empty {
             let _ = std::fs::remove_dir_all(dir);
         }
-        let Some(found) = found else { return };
+        let Some(found) = found else {
+            self.start_at_launch(super::start::Recovery::NothingAsked);
+            return;
+        };
         eprintln!("[nudl-gui] backup: found {} ({})", found.file.display(), found.side.name);
         self.ui.set_restore_name(found.side.name.clone().into());
         self.backup.borrow_mut().offered = Some(found);
@@ -623,6 +630,8 @@ impl App {
     pub(super) fn restore_answer(self: &Rc<Self>, restore: bool) {
         self.ui.invoke_hide_restore_ask();
         let Some(found) = self.backup.borrow_mut().offered.take() else { return };
+        // Answered: the start dialog, unless the backup comes back.
+        self.start_at_launch(super::start::Recovery::Answered { restored: restore });
         if !restore {
             let _ = std::fs::remove_dir_all(&found.dir);
             eprintln!("[nudl-gui] backup: discarded {}", found.dir.display());
@@ -702,6 +711,19 @@ impl App {
             let at = st.history.mark();
             st.history.saved(at);
         }
+    }
+
+    /// A save is under way (the start dialog does not cover it).
+    pub(super) fn backup_saving(&self) -> bool {
+        let b = self.backup.borrow();
+        !b.saving.is_empty() || b.quitting.is_some()
+    }
+
+    /// A question of this file is open: Save / Don't save, or Restore /
+    /// Discard (the start dialog does not cover it).
+    pub(super) fn backup_asking(&self) -> bool {
+        let b = self.backup.borrow();
+        b.closing.is_some() || b.offered.is_some() || b.after_save.is_some()
     }
 
     // ---------- Screenshots (--only backup) ----------

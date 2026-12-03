@@ -149,6 +149,7 @@ impl App {
         }
         self.show_bread_origin(false);
         self.project_saved(at, token);
+        self.note_recent(&path);
         // No file dialog on Android: the file is shared from the app's folder.
         #[cfg(target_os = "android")]
         if let Some(note) = crate::platform::share_package(&saved.bytes, path.file_name().and_then(|n| n.to_str()).unwrap_or("project.bread")) {

@@ -23,6 +23,8 @@ workspace = true
 [dependencies]
 mimalloc.workspace = true
 bytemuck = { version = "1.18", features = ["derive"] }
+# The recent files' dates in local time (`src/recent.rs`); already in the tree.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 glam = "0.32.1"
 nudl-check.workspace = true
 nudl-engine.workspace = true
@@ -32,6 +34,8 @@ nudl-model.workspace = true
 nudl-profile.workspace = true
 nudl-zip.workspace = true
 pollster = "0.4"
+# The recent files' pictures, any PNG a 3MF or `.bread` carries (`app/start.rs`); already in the tree (Slint's images).
+png = "0.18"
 # "Leer QR" (`src/scan.rs`): quirc in pure Rust (reads blurred camera frames rqrr misses, ~4x faster).
 quircs = "0.10"
 rayon.workspace = true

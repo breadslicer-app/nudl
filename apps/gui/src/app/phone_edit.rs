@@ -520,6 +520,10 @@ impl App {
         self.ui.set_lay_mode(false);
         self.ui.set_show_paths(false);
         self.plate_changed();
+        // The plate emptied: the start dialog comes back.
+        if !gone.is_empty() {
+            self.start_when_emptied();
+        }
     }
 
     /// `--screenshot` on the phone: drives the selected object as fingers

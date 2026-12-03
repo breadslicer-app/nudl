@@ -93,6 +93,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#85](085-recorridos-de-todas-las-placas.md) Recorridos de todas las placas a la vez: probarlo en un celular real, `.gcode.3mf` de varias placas
 - [#87](087-cambios-sin-guardar-y-copia-de-respaldo.md) Cambios sin guardar: preguntar al cerrar y copia de respaldo para recuperar tras un cierre forzado
 - [#88](088-recorridos-como-cordones-de-bambu.md) Recorridos dibujados como los cordones de Bambu (geometría y luz del visor de G-code)
+- [#89](089-dialogo-de-inicio.md) Diálogo de inicio con archivos recientes: imagen en los 3MF de nudl, probarlo en un celular real
 
 ## Probar `nudl send` en Solo LAN
 
