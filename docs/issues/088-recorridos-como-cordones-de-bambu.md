@@ -56,6 +56,15 @@ normales suavizadas) si no. Lo que el usuario ve en Bambu es el avanzado, así q
   las esquinas del final del anterior; un cambio de función sin viaje no corta, un viaje y una capa nueva sí),
   `the_section_is_a_rhombus_capped_at_both_ends`, `a_closed_path_draws_its_closing_segment`, y en GPU
   `render::tests::the_joint_fills_the_outside_of_a_corner` (el exterior de una esquina se pinta solo con la unión).
+- Teléfono: un segmento dibuja 16 triángulos donde una caja dibujaba 6, unas 2,7 veces la carga por segmento. El
+  presupuesto de todas las placas a la vez en Android queda en los segmentos que mostraba antes (512 MiB de cajas
+  de 200 bytes: `PHONE_SHOWN_SEGMENTS` = 2 684 354, por `size_of::<PathSegment>()`, ~102 MiB), así que el celular
+  no muestra más placas que antes; subirlo solo después de medir en un celular real. El escritorio sigue en 1,5 GiB.
+  Prueba: `render::tests::the_phone_shows_no_more_segments_than_before`.
+- Un segmento sin anterior pliega su cuña sobre las esquinas del inicio (triángulos sin área, como `do_export`);
+  antes el shader la plegaba sobre las del final y dibujaba 4 triángulos de más. Prueba en GPU con el shader real:
+  `render::tests::an_unjoined_segment_draws_no_wedge` (dibuja solo la cuña: ningún píxel sin anterior; falla con
+  el shader de antes).
 - Capturas: `nudl-gui --screenshot <dir> --only paths [--phone] --open <modelo>` (`paths-plate.png`,
   `paths-close.png`, `paths-closer.png` y líneas `paths shot:` con bytes y tiempos de cuadro).
 
@@ -73,12 +82,12 @@ normales suavizadas) si no. Lo que el usuario ve en Bambu es el avanzado, así q
   un archivo ahí reescribe la configuración del usuario.
 
 ## Falta
-- Costo por cuadro en el teléfono: un segmento son 16 triángulos (antes 6) y 40 bytes (antes 200). Los
-  presupuestos siguen en bytes, así que el de todas las placas a la vez deja mostrar 5 veces más segmentos que
-  antes: en el teléfono, 512 MB son ~13 M segmentos, ~215 M triángulos por cuadro (antes ~2,7 M y ~16 M). En el
-  escritorio el cuadro no empeoró hasta 36 placas; en un teléfono real no está medido. Propuesta: medir en el
-  celular y, si hace falta, que `SHOWN_BUDGET` en Android cuente segmentos (o bajarlo a ~110 MB, el mismo techo
-  de segmentos que antes) en lugar de dejar de dibujar detalle.
+- Medir en un celular real el costo por cuadro de todas las placas a la vez, y solo después subir
+  `PHONE_SHOWN_SEGMENTS` (ver Hecho).
+- Un `.gcode.3mf` leído une a través de una retracción y vuelta en el lugar (`sliced.rs` sigue el mismo recorrido)
+  y de un movimiento solo en Z (`geometry::toolpath_mesh` compara solo X e Y), donde Bambu corta el recorrido.
+- `--only paths` no termina con un `.gcode.3mf`: `paths_shots.rs` espera que haya objetos en la placa, y un
+  archivo cortado no trae ninguno.
 - Lo que Bambu hace en el mismo shader y nudl no tiene: gris neutro para las capas de abajo con "solo la capa de
   arriba", colores por rango (velocidad, ancho, altura...), viajes y retracciones (#72).
 - Visto de paso, sin tocar: `cargo clippy` avisa un import sin usar en `libs/print-primitives`
