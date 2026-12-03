@@ -57,6 +57,17 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   que falta no abre, Escape y un clic afuera cierran, la × saca uno, la casilla lo apaga en Ajustes y el interruptor
   lo prende, abrir un reciente lo oculta mientras carga y lo cierra al llegar (y lo pone primero en la lista), Borrar
   todo lo trae de vuelta y deshacer lo cierra.
+- Revisión: un `state.json` que no se puede leer al guardar (otra ventana a mitad de escribirlo, un antivirus o
+  OneDrive que lo tiene tomado, borrado) ya no vacía la lista: se mezcla con la última lista que vio esta ventana
+  (`Saved::save_to`). Y `state.json` se escribe entero: a un archivo al lado y renombrado encima, así una ventana
+  que arranca nunca lee uno a medias y vuelve a los valores por defecto (si el renombre falla 5 veces, se escribe
+  en el lugar). Prueba: `state::tests::a_state_file_that_does_not_read_keeps_the_recent_files`.
+- Revisión: un link de MakerWorld que llega al arrancar el celular (el sondeo del buzón, a los 300 ms, antes de la
+  revisión de la copia a los 500 ms) cuenta como archivo abierto: el diálogo no tapa la descarga ni su Cancelar
+  (antes, tocar un reciente lo abría y después la descarga lo reemplazaba). Una descarga en curso también es un
+  trabajo que impide que vuelva al vaciar la placa, y el diálogo se oculta mientras descarga, como mientras carga.
+  Pruebas: `app::start::tests::a_link_downloading_keeps_the_dialog_away`,
+  `app::link::tests::a_running_download_is_seen`.
 
 ## Desviaciones
 - No la página de inicio de Bambu Studio sino el diálogo de Breadslicer (pedido así).
@@ -78,3 +89,14 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
 - En el celular un proyecto guardado queda en la carpeta de la app y entra en la lista; lo que se guarda en Descargas
   (G-code) no, porque no hay una ruta para volver a abrirlo.
 - Exportar todas las placas a una carpeta (otras marcas, un `.gcode` por placa) no anota nada: nudl no abre `.gcode`.
+- "Mostrar en la carpeta" mira `is_file`/`is_dir` en el hilo de la interfaz (`platform::reveal`): una carpeta de red
+  que no responde congela la ventana. Breadslicer tiene el mismo código; pasarlo a un hilo.
+- Resultados viejos del hilo: `seen` no se borra al mostrar, todos los resultados llegan juntos al final, y un hilo
+  anterior puede pisar a uno más nuevo. Llevar un número de revisión por tanda y descartar las viejas.
+- El error de un archivo que no se pudo abrir desde el diálogo queda debajo de la capa oscura (el diálogo vuelve a
+  mostrarse al terminar la carga fallida).
+- El tooltip del engranaje queda mal puesto después de pasar sobre una pestaña: el kit nuevo pone
+  `ToolTipState.below` y `button-left`, y `settings.slint` (`SettingsButton`) no los vuelve a poner.
+- Abrir una tanda de N archivos escribe `state.json` N veces (una por archivo anotado): anotarlos juntos.
+- Los modelos descargados de MakerWorld (`%LOCALAPPDATA%\nudl\downloads`) entran como recientes y aparecen como "No
+  está" cuando `fetch::forget_old` los borra: dejarlos fuera de la lista, o anotar el link.

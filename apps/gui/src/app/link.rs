@@ -47,6 +47,12 @@ enum GiveUp {
     Stalled,
 }
 
+/// Whether a link's model is downloading (the start dialog keeps away
+/// meanwhile, `start.rs`).
+pub(super) fn downloading() -> bool {
+    RUNNING.with(|r| r.borrow().is_some())
+}
+
 /// Where downloads go: `%LOCALAPPDATA%\nudl\downloads` (the phone's files).
 fn downloads_dir() -> PathBuf {
     #[cfg(target_os = "android")]
@@ -114,6 +120,7 @@ impl App {
             super::with_app(|app| app.show_download());
         });
         RUNNING.with(|r| *r.borrow_mut() = Some(Running { id, progress: progress.clone(), name, host, _timer: timer, shot: false }));
+        self.start_busy_changed();
         self.show_download();
         let dir = downloads_dir();
         let spawned = std::thread::Builder::new().name("link-download".into()).spawn(move || {
@@ -143,6 +150,7 @@ impl App {
     fn give_up(self: &Rc<Self>, why: GiveUp) {
         let Some(run) = RUNNING.with(|r| r.borrow_mut().take()) else { return };
         run.progress.cancel.store(true, Ordering::SeqCst);
+        self.start_busy_changed();
         eprintln!("[nudl-gui] link: download {} given up ({why:?})", run.id);
         self.ui.global::<Download>().set_text("".into());
         match why {
@@ -196,6 +204,7 @@ impl App {
         }
         let name = RUNNING.with(|r| r.borrow_mut().take()).map(|run| run.name).unwrap_or_default();
         self.ui.global::<Download>().set_text("".into());
+        self.start_busy_changed();
         match result {
             Ok(path) => {
                 // File > Open: one batch, in place of the plate.
@@ -252,6 +261,26 @@ fn failure(fail: &Fail) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A download running is what the start dialog keeps away from
+    /// (`start::opened_at_launch`, `start::Jobs`): it counts from the start
+    /// of the download to its end.
+    #[test]
+    fn a_running_download_is_seen() {
+        assert!(!downloading());
+        let run = Running {
+            id: 1,
+            progress: Arc::new(Progress::default()),
+            name: "a.3mf".into(),
+            host: "makerworld.com".into(),
+            _timer: slint::Timer::default(),
+            shot: false,
+        };
+        RUNNING.with(|r| *r.borrow_mut() = Some(run));
+        assert!(downloading());
+        RUNNING.with(|r| r.borrow_mut().take());
+        assert!(!downloading());
+    }
 
     #[test]
     fn an_expired_link_says_to_click_again() {

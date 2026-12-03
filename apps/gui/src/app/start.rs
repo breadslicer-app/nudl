@@ -44,6 +44,34 @@ pub(crate) fn shows_at_launch(opened_with_files: bool, show_at_startup: bool, re
     !opened_with_files && show_at_startup && recovery != Recovery::Answered { restored: true }
 }
 
+/// Whether this launch opened something already: files or a link given on
+/// the command line, a file loading (the phone's inbox), a MakerWorld link
+/// downloading (the phone's link arrives by the inbox poll, before the
+/// backup check: the dialog must not cover its progress and Cancel).
+pub(crate) fn opened_at_launch(given: bool, loading: bool, downloading: bool) -> bool {
+    given || loading || downloading
+}
+
+/// What runs that the start dialog must not cover.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Jobs {
+    pub(crate) arranging: bool,
+    pub(crate) filling: bool,
+    pub(crate) packing: bool,
+    pub(crate) loading: bool,
+    pub(crate) exporting_all: bool,
+    pub(crate) saving: bool,
+    /// A MakerWorld link's model downloading (`link.rs`).
+    pub(crate) downloading: bool,
+}
+
+impl Jobs {
+    pub(crate) fn any(self) -> bool {
+        let Self { arranging, filling, packing, loading, exporting_all, saving, downloading } = self;
+        arranging || filling || packing || loading || exporting_all || saving || downloading
+    }
+}
+
 /// Whether the start dialog shows again once the person emptied the plate:
 /// it is the same dialog, so "Don't show at startup" keeps it away here too,
 /// and it never covers a job still running or a question.
@@ -139,7 +167,7 @@ impl App {
         if self.start.borrow().off {
             return;
         }
-        let opened = self.start.borrow().launched_with_files || !self.st.borrow().loads.idle();
+        let opened = opened_at_launch(self.start.borrow().launched_with_files, !self.st.borrow().loads.idle(), super::link::downloading());
         if shows_at_launch(opened, self.st.borrow().saved.start_dialog, recovery) {
             self.start_show();
         }
@@ -151,10 +179,7 @@ impl App {
         if self.start.borrow().off || !self.st.borrow().objects.is_empty() {
             return;
         }
-        let job = {
-            let st = self.st.borrow();
-            st.arranging || st.filling || st.pack_cancel.is_some() || !st.loads.idle() || st.export_all_pending
-        } || self.backup_saving();
+        let job = self.start_jobs().any();
         if shows_when_emptied(self.st.borrow().saved.start_dialog, job, self.backup_asking()) {
             self.start_show();
         }
@@ -165,7 +190,7 @@ impl App {
     pub(super) fn start_show(self: &Rc<Self>) {
         {
             let st = self.st.borrow();
-            if !st.objects.is_empty() || st.sliced.is_some() || !st.loads.idle() {
+            if !st.objects.is_empty() || st.sliced.is_some() || !st.loads.idle() || super::link::downloading() {
                 return;
             }
         }
@@ -182,9 +207,26 @@ impl App {
         self.ui.global::<Start>().get_open()
     }
 
-    /// A file is loading (or no longer): the dialog hides meanwhile.
-    pub(super) fn start_loading(&self, loading: bool) {
-        self.ui.global::<Start>().set_loading(loading);
+    /// What runs now that the dialog must not come over.
+    fn start_jobs(&self) -> Jobs {
+        let st = self.st.borrow();
+        Jobs {
+            arranging: st.arranging,
+            filling: st.filling,
+            packing: st.pack_cancel.is_some(),
+            loading: !st.loads.idle(),
+            exporting_all: st.export_all_pending,
+            saving: self.backup_saving(),
+            downloading: super::link::downloading(),
+        }
+    }
+
+    /// A file began or ended loading, a link's download began or ended: the
+    /// dialog hides while either runs, and shows again (if still open) once
+    /// both are done.
+    pub(super) fn start_busy_changed(&self) {
+        let busy = !self.st.borrow().loads.idle() || super::link::downloading();
+        self.ui.global::<Start>().set_loading(busy);
     }
 
     /// Checks the listed files on a worker, then shows what it found.
@@ -413,6 +455,22 @@ mod tests {
     fn a_backup_restored_skips_the_dialog_and_one_discarded_does_not() {
         assert!(!shows_at_launch(false, true, Recovery::Answered { restored: true }));
         assert!(shows_at_launch(false, true, Recovery::Answered { restored: false }));
+    }
+
+    /// A MakerWorld link downloading at start (the phone's inbox) is a file
+    /// opened: no dialog over its progress; nor when the plate empties
+    /// while it downloads.
+    #[test]
+    fn a_link_downloading_keeps_the_dialog_away() {
+        let opened = opened_at_launch(false, false, true);
+        assert!(opened);
+        assert!(!shows_at_launch(opened, true, Recovery::NothingAsked));
+        assert!(!shows_at_launch(opened_at_launch(false, true, false), true, Recovery::NothingAsked));
+        assert!(shows_at_launch(opened_at_launch(false, false, false), true, Recovery::NothingAsked));
+        let jobs = Jobs { downloading: true, ..Jobs::default() };
+        assert!(jobs.any());
+        assert!(!shows_when_emptied(true, jobs.any(), false));
+        assert!(!Jobs::default().any());
     }
 
     #[test]

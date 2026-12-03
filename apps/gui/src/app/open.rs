@@ -252,7 +252,7 @@ impl App {
             st.loads.queue.push_back(PendingLoad { id, replace, note: !as_saved, done: None });
             id
         };
-        self.start_loading(true);
+        self.start_busy_changed();
         if models.len() > 1 {
             self.ui.set_hint(fill(tr("Opening {} files…"), &[&models.len()]).into());
         }
@@ -300,9 +300,7 @@ impl App {
             // A restore that did not land keeps its backup (`backup.rs`).
             self.restore_batch_done(id);
         }
-        if self.st.borrow().loads.idle() {
-            self.start_loading(false);
-        }
+        self.start_busy_changed();
     }
 
     /// Puts a loaded batch on the plate.

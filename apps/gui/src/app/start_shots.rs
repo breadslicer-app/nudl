@@ -256,7 +256,8 @@ fn make(path: &Path, made: Made) -> std::io::Result<()> {
     }
 }
 
-/// A 3MF holding a 20 mm cube and, when given, a first plate's picture.
+/// A 3MF that opens, holding a 20 mm cube and, when given, a first plate's
+/// picture.
 fn write_3mf(path: &Path, picture: Option<&[u8]>) -> std::io::Result<()> {
     use std::io::Write as _;
     const MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -271,8 +272,14 @@ fn write_3mf(path: &Path, picture: Option<&[u8]>) -> std::io::Result<()> {
  </triangles></mesh></object></resources>
  <build><item objectid="1"/></build>
 </model>"#;
+    const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>"#;
+    const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path)?);
     let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("[Content_Types].xml", options)?;
+    zip.write_all(TYPES.as_bytes())?;
+    zip.start_file("_rels/.rels", options)?;
+    zip.write_all(RELS.as_bytes())?;
     zip.start_file("3D/3dmodel.model", options)?;
     zip.write_all(MODEL.as_bytes())?;
     if let Some(png) = picture {
