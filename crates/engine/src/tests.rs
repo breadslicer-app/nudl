@@ -867,3 +867,25 @@ fn a_profile_holds_for_a_part_lower_than_the_object() {
     assert!((print.layers.last().unwrap().print_z - 10.0).abs() < 0.08);
 }
 
+/// Bambu's prime tower check: objects on the same layers pass (a profile
+/// that gives the plain layers too), different ones do not, and a shorter
+/// object is compared only as far as it goes.
+#[test]
+fn the_prime_tower_check_compares_generated_layers_as_bambu() {
+    use crate::layer_profile::{ObjectLayering, tower_layering_differs};
+    let cfg = a1_config();
+    let fine = config_with(&[("layer_height", "0.12")]);
+    let o = |cfg, height, profile| ObjectLayering { cfg, height, profile, ranges: &[] };
+    // A profile of the plain layers: same layers, not refused.
+    let plain = [0.0, 0.2, 0.2, 0.2, 20.0, 0.2];
+    assert_eq!(tower_layering_differs(&[o(&cfg, 20.0, &plain), o(&cfg, 20.0, &[])]), None);
+    // A profile that no longer fits its object (another height) is not used.
+    assert_eq!(tower_layering_differs(&[o(&cfg, 10.0, &plain), o(&cfg, 20.0, &[])]), None);
+    // Another layer height, or variable layers on one only: refused.
+    assert_eq!(tower_layering_differs(&[o(&cfg, 20.0, &[]), o(&fine, 20.0, &[])]), Some(1));
+    let varied = [0.0, 0.2, 0.2, 0.2, 0.2, 0.1, 20.0, 0.1];
+    assert_eq!(tower_layering_differs(&[o(&cfg, 20.0, &varied), o(&cfg, 20.0, &[])]), Some(1));
+    // A shorter object on the same layers as far as it goes.
+    let short = [0.0, 0.2, 0.2, 0.2, 0.2, 0.1, 10.0, 0.1];
+    assert_eq!(tower_layering_differs(&[o(&cfg, 20.0, &varied), o(&cfg, 10.0, &short)]), None);
+}

@@ -396,20 +396,25 @@ fn slice_grouped(
         groups.push(Group { raw: graw, cfg: gcfg, members, ranges, profile: key.profile.clone() });
     }
     // Bambu's `Print::validate`: a prime tower (on, several filaments)
-    // needs every object on the same layers (same layer height, the same
-    // layer ranges and profile); it refuses otherwise.
+    // needs every object on the same layers (the same first layer and layer
+    // height, and with layer ranges or a profile the same layers as the
+    // tallest object as far as both go); it refuses otherwise.
     if input.multi.is_some_and(|m| m.slot_raws.len() > 1) && raw.bool_or("enable_prime_tower", false) {
-        let layering = |g: &Group| (g.cfg.layer_height, g.ranges.iter().map(|r| (r.min_z, r.max_z, r.height)).collect::<Vec<_>>());
-        let first = layering(&groups[0]);
-        if let Some(g) = groups.iter().find(|g| {
-            let (h, r) = layering(g);
-            (h - first.0).abs() > 1e-4
-                || r.len() != first.1.len()
-                || r.iter().zip(&first.1).any(|(a, b)| (a.0 - b.0).abs() > 1e-4 || (a.1 - b.1).abs() > 1e-4 || (a.2 - b.2).abs() > 1e-4)
-                || g.profile != groups[0].profile
-        }) {
-            let names = g.members.iter().map(|&i| input.objects[i].name.as_str()).collect::<Vec<_>>().join(", ");
-            return Err(Stop::Refused(nudl_profile::Refusal::TowerLayerHeights { object: names }));
+        // Each object with its group's configuration, ranges and profile,
+        // in the plate's order (Bambu's `m_objects`).
+        let mut layering: Vec<(usize, nudl_engine::layer_profile::ObjectLayering<'_>)> = groups
+            .iter()
+            .flat_map(|g| {
+                g.members.iter().map(move |&i| {
+                    (i, nudl_engine::layer_profile::ObjectLayering { cfg: &g.cfg, height: input.meshes[i].max[2], profile: &g.profile, ranges: &g.ranges })
+                })
+            })
+            .collect();
+        layering.sort_by_key(|(i, _)| *i);
+        let objects: Vec<_> = layering.iter().map(|(_, o)| *o).collect();
+        if let Some(k) = nudl_engine::layer_profile::tower_layering_differs(&objects) {
+            let name = input.objects[layering[k].0].name.clone();
+            return Err(Stop::Refused(nudl_profile::Refusal::TowerLayerHeights { object: name }));
         }
     }
     // Per slot, each group's meshes, objects, paint and volumes.

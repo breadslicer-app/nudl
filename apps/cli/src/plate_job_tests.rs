@@ -469,3 +469,24 @@ fn settings_that_change_nothing_do_not_split_the_plate() {
     let body = |g: &str| g.lines().filter(|l| !l.starts_with("; not applied by nudl")).map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(body(&gcode), body(&want));
 }
+
+/// Bambu compares the layers each object prints on, not the profiles: a
+/// profile of the plain layers (or one that no longer fits its object, so
+/// is not used) keeps the prime tower; variable layers on one object only
+/// do not.
+#[test]
+fn a_prime_tower_takes_a_profile_of_the_same_layers() {
+    let r = raw(&[]);
+    let with = |profile: Vec<f64>| {
+        let mut a = object("a", cuboid([0.0; 3], [20.0, 20.0, 20.0]), [100.0, 128.0], &[]);
+        a.layer_height_profile = Arc::new(profile);
+        [a, object("b", cuboid([0.0; 3], [20.0, 20.0, 20.0]), [156.0, 128.0], &[])]
+    };
+    let multi = two_filaments(&r, &[0, 1]);
+    assert!(run(&with(vec![0.0, 0.2, 0.2, 0.2, 20.0, 0.2]), &r, Some(&multi)).is_ok());
+    assert!(run(&with(vec![0.0, 0.2, 0.2, 0.2, 12.0, 0.2]), &r, Some(&multi)).is_ok());
+    match run(&with(vec![0.0, 0.2, 0.2, 0.2, 0.2, 0.1, 20.0, 0.1]), &r, Some(&multi)) {
+        Err(Stop::Refused(Refusal::TowerLayerHeights { object })) => assert_eq!(object, "b"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

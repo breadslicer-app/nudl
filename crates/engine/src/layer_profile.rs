@@ -653,5 +653,78 @@ pub fn check_object_layers_fixed(params: &SlicingParams, p: &[f64]) -> bool {
     !(z_2nd < p[p.len() - 4] + EPSILON || !is_approx(p[p.len() - 1], params.layer_height))
 }
 
+/// One object for [`tower_layering_differs`]: its configuration, its height
+/// (mm), its own profile and its layer ranges (from its bottom).
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectLayering<'a> {
+    pub cfg: &'a PrintConfig,
+    pub height: f64,
+    pub profile: &'a [f64],
+    pub ranges: &'a [LayerHeightRange],
+}
+
+/// Bambu's `equal_layering` (`Slicing.hpp`) for what nudl has (no raft).
+#[allow(clippy::float_cmp)]
+fn equal_layering(a: &SlicingParams, b: &SlicingParams) -> bool {
+    a.layer_height == b.layer_height
+        && a.min_layer_height == b.min_layer_height
+        && a.max_layer_height == b.max_layer_height
+        && a.first_object_layer_height == b.first_object_layer_height
+}
+
+/// Bambu's prime tower check of the objects' layers (`Print::validate`,
+/// several objects): the same first layer and layer height as the first
+/// object, the same layering, and, when any object has custom layering
+/// (`has_custom_layering`: layer ranges or a profile), the layers
+/// `generate_object_layers` gives each one the same as the tallest's, within
+/// half an `EPSILON`, as far as both go. The index of the first object that
+/// differs, else `None`.
+#[must_use]
+pub fn tower_layering_differs(objects: &[ObjectLayering<'_>]) -> Option<usize> {
+    if objects.len() <= 1 {
+        return None;
+    }
+    let has_custom_layering = objects.iter().any(|o| !o.ranges.is_empty() || !o.profile.is_empty());
+    let params: Vec<SlicingParams> = objects.iter().map(|o| SlicingParams::new(o.cfg, o.height)).collect();
+    let profiles: Vec<Vec<f64>> = if has_custom_layering {
+        objects.iter().zip(&params).map(|(o, p)| update_layer_height_profile(p, o.profile, o.ranges).0).collect()
+    } else {
+        Vec::new()
+    };
+    let p0 = &params[0];
+    let mut tallest = 0;
+    for (i, p) in params.iter().enumerate().skip(1) {
+        // `first_print_layer_height` is the first object layer's (no raft).
+        if (p.first_object_layer_height - p0.first_object_layer_height).abs() > EPSILON || (p.layer_height - p0.layer_height).abs() > EPSILON {
+            return Some(i);
+        }
+        if !equal_layering(p, p0) {
+            return Some(i);
+        }
+        if has_custom_layering {
+            let (lh, lh_tallest) = (&profiles[i], &profiles[tallest]);
+            if lh[lh.len() - 2] > lh_tallest[lh_tallest.len() - 2] {
+                tallest = i;
+            }
+        }
+    }
+    if has_custom_layering {
+        // The `[bottom, top]` series `generate_object_layers` returns.
+        let series: Vec<Vec<f64>> = params
+            .iter()
+            .zip(&profiles)
+            .map(|(p, prof)| generate_object_layers(p, prof).iter().flat_map(|l| [l.bottom, l.top]).collect())
+            .collect();
+        // Layers closer than `EPSILON` are merged later: a bit stricter.
+        let eps = 0.5 * EPSILON;
+        for (k, s) in series.iter().enumerate() {
+            if k != tallest && s.iter().zip(&series[tallest]).any(|(a, b)| (a - b).abs() > eps) {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;
