@@ -3,18 +3,26 @@
 //! or start an empty plate. Breadslicer's `start_dialog.rs` (#381, #397),
 //! ported:
 //!
-//! - it never stands in the way: it shows only after the backup question
-//!   (#87, `backup.rs`) has been answered, and not when the person restored
-//!   the backup; never when nudl opened with a file (or a MakerWorld link),
-//!   and only once the window is up. Whether the recent files are still
-//!   there, and their pictures, are read on a worker after that, so the
-//!   launch does not wait for a slow or missing drive;
-//! - it comes back when the person empties the plate (deletes its last
-//!   object, "Delete all", a plate deleted with the last objects), unless
-//!   they turned it off, a job runs or a question is open;
+//! - it shows once the backup question (#87, `backup.rs`) has been
+//!   answered and the window is up, when the scene is empty: a file given
+//!   at launch, a link downloading, a backup restoring hold it until they
+//!   land, and it shows if they leave the scene empty (they failed). Whether
+//!   the recent files are still there, and their pictures, are read on a
+//!   worker after that, so the launch does not wait for a slow or missing
+//!   drive;
+//! - it comes back whenever the scene goes from something to nothing,
+//!   whichever way (Delete, Delete all, a plate deleted, an undo or redo,
+//!   a sliced file left with nothing): `start_scene_changed`, called where
+//!   the window learns whether it has a model. Never while a job, a
+//!   download or a question runs: it waits for them (`start_settle`, again
+//!   every 300 ms meanwhile) and shows if the scene is still empty;
+//! - nudl's own rule, not Breadslicer's (Damian's): it is modal. Escape, a
+//!   click outside and the phone's back button leave it up; only what is in
+//!   it closes it (a file opened, the empty plate, its ×). Files dropped on
+//!   the window open as on the plate (winit's drop never reaches the layer);
 //! - the dialog itself (`ui/start.slint`) hides while a file loads and
 //!   closes once the plate holds objects again, whichever way they got
-//!   there (an undo of that delete too).
+//!   there.
 //!
 //! The list is `recent.rs`'s, kept in `state.json` (`state::Saved`).
 
@@ -28,31 +36,10 @@ use super::{App, with_app};
 use crate::recent::{self, RecentFile};
 use crate::ui::{RecentFileRow, Start, StartOpen};
 
-/// How the backup question (#87) went at this launch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Recovery {
-    /// There was nothing to restore, so nothing was asked.
-    NothingAsked,
-    /// The person answered it: restored (`true`) or discarded.
-    Answered { restored: bool },
-}
-
-/// Whether the start dialog shows at this launch: not when nudl opened with
-/// a file, not when the person turned it off, and not when the backup was
-/// restored.
-pub(crate) fn shows_at_launch(opened_with_files: bool, show_at_startup: bool, recovery: Recovery) -> bool {
-    !opened_with_files && show_at_startup && recovery != Recovery::Answered { restored: true }
-}
-
-/// Whether this launch opened something already: files or a link given on
-/// the command line, a file loading (the phone's inbox), a MakerWorld link
-/// downloading (the phone's link arrives by the inbox poll, before the
-/// backup check: the dialog must not cover its progress and Cancel).
-pub(crate) fn opened_at_launch(given: bool, loading: bool, downloading: bool) -> bool {
-    given || loading || downloading
-}
-
-/// What runs that the start dialog must not cover.
+/// What runs that the start dialog must not cover: it waits for them. A
+/// file loading (given at launch, the phone's inbox, a backup restoring)
+/// and a MakerWorld link downloading (the phone's link arrives by the inbox
+/// poll, before the backup check) are among them: they may bring a model.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Jobs {
     pub(crate) arranging: bool,
@@ -72,12 +59,24 @@ impl Jobs {
     }
 }
 
-/// Whether the start dialog shows again once the person emptied the plate:
-/// it is the same dialog, so "Don't show at startup" keeps it away here too,
-/// and it never covers a job still running or a question.
-pub(crate) fn shows_when_emptied(show_at_startup: bool, job_running: bool, question_open: bool) -> bool {
-    show_at_startup && !job_running && !question_open
+/// Whether the dialog is wanted once the scene went from `had` (a model or
+/// a sliced file on it) to `has`: a scene that empties wants it, one that
+/// holds something never does, an empty one stays as it was (the launch's,
+/// or the empty plate the person chose).
+pub(crate) fn wanted_after(wanted: bool, had: bool, has: bool) -> bool {
+    if has { false } else { had || wanted }
 }
+
+/// Whether the dialog goes up now: wanted, the scene empty, "Don't show at
+/// startup" not ticked, and nothing it must not cover (a job, a download,
+/// a question).
+pub(crate) fn shows_now(wanted: bool, scene_empty: bool, show_at_startup: bool, jobs: Jobs, question_open: bool) -> bool {
+    wanted && scene_empty && show_at_startup && !jobs.any() && !question_open
+}
+
+/// How often a wanted dialog that waits for a job or a question looks
+/// again.
+const SETTLE_EVERY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The largest picture read, a side in pixels (Bambu's `plate_1.png` and
 /// the `.bread` spec's limit).
@@ -110,8 +109,16 @@ pub(super) struct StartDialog {
     seen: Vec<Seen>,
     /// The files of the list as shown, in its order.
     shown: Vec<PathBuf>,
-    /// nudl opened with files (or a link): no dialog at this launch.
-    launched_with_files: bool,
+    /// The backup question was answered (or there was none): the dialog
+    /// may show from now on.
+    launched: bool,
+    /// It should go up as soon as nothing holds it (the launch, the scene
+    /// emptied); cleared when it shows or the scene holds something.
+    wanted: bool,
+    /// The scene held a model or a sliced file when last seen.
+    had_scene: bool,
+    /// Looks again while a wanted dialog waits ([`SETTLE_EVERY`]).
+    settle_timer: slint::Timer,
     /// Opens and saves are not noted (an `--export` run).
     no_notes: bool,
     /// The folder written `~` (the screenshot run's own).
@@ -154,40 +161,85 @@ impl App {
         on!(on_show_at_startup_toggled, |app, on: bool| app.set_start_dialog(on));
     }
 
-    /// nudl opened with files or a link: no dialog at this launch (the
-    /// desktop's command line; the phone's inbox is a load under way).
-    #[cfg_attr(target_os = "android", allow(dead_code))]
-    pub(crate) fn launched_with_files(&self) {
-        self.start.borrow_mut().launched_with_files = true;
+    /// The backup question was answered (a restore under way, if any), or
+    /// there was none to ask: the dialog shows once nothing holds it, if the
+    /// scene is still empty then.
+    pub(super) fn start_at_launch(&self) {
+        {
+            let mut s = self.start.borrow_mut();
+            if s.off || s.launched {
+                return;
+            }
+            s.launched = true;
+            s.wanted = true;
+        }
+        self.start_settle();
     }
 
-    /// The backup question was answered, or there was none to ask: the
-    /// dialog shows when this launch calls for it (`shows_at_launch`).
-    pub(super) fn start_at_launch(self: &Rc<Self>, recovery: Recovery) {
-        if self.start.borrow().off {
-            return;
+    /// The window learned whether the scene holds something (`has`: objects
+    /// or a sliced file; `refresh_scene`, which every change of the plate
+    /// goes through): emptied, the dialog is wanted again.
+    pub(super) fn start_scene_changed(&self, has: bool) {
+        // Something on it, however it came: the dialog ends (Slint's
+        // `changed has-model` does too, but misses an empty scene filled
+        // again before it looks).
+        if has && self.start_open() {
+            self.ui.global::<Start>().set_open(false);
         }
-        let opened = opened_at_launch(self.start.borrow().launched_with_files, !self.st.borrow().loads.idle(), super::link::downloading());
-        if shows_at_launch(opened, self.st.borrow().saved.start_dialog, recovery) {
-            self.start_show();
+        let changed = {
+            let mut s = self.start.borrow_mut();
+            let wanted = wanted_after(s.wanted, s.had_scene, has);
+            let changed = wanted != s.wanted || s.had_scene != has;
+            s.wanted = wanted;
+            s.had_scene = has;
+            changed
+        };
+        if changed {
+            self.start_settle();
         }
     }
 
-    /// The person emptied the plate: the dialog shows again when
-    /// `shows_when_emptied` lets it.
-    pub(super) fn start_when_emptied(self: &Rc<Self>) {
-        if self.start.borrow().off || !self.st.borrow().objects.is_empty() {
+    /// Shows the dialog if it is wanted and nothing holds it; while a job, a
+    /// download or a question holds it, looks again every
+    /// [`SETTLE_EVERY`].
+    pub(super) fn start_settle(&self) {
+        let (off, launched, wanted) = {
+            let s = self.start.borrow();
+            (s.off, s.launched, s.wanted)
+        };
+        if off || !launched || !wanted || self.start_open() {
+            self.start.borrow().settle_timer.stop();
             return;
         }
-        let job = self.start_jobs().any();
-        if shows_when_emptied(self.st.borrow().saved.start_dialog, job, self.backup_asking()) {
+        let empty = {
+            let st = self.st.borrow();
+            st.objects.is_empty() && st.sliced.is_none()
+        };
+        let on = self.st.borrow().saved.start_dialog;
+        if !empty || !on {
+            let mut s = self.start.borrow_mut();
+            s.wanted = false;
+            s.settle_timer.stop();
+            return;
+        }
+        if shows_now(true, empty, on, self.start_jobs(), self.backup_asking()) {
+            {
+                let mut s = self.start.borrow_mut();
+                s.wanted = false;
+                s.settle_timer.stop();
+            }
             self.start_show();
+            return;
+        }
+        let s = self.start.borrow();
+        if !s.settle_timer.running() {
+            s.settle_timer.start(slint::TimerMode::Repeated, SETTLE_EVERY, || with_app(|app| app.start_settle()));
         }
     }
 
     /// Shows the dialog with the list as saved, unless a file or an object
     /// got there first, and starts the worker that checks the files.
-    pub(super) fn start_show(self: &Rc<Self>) {
+    pub(super) fn start_show(&self) {
         {
             let st = self.st.borrow();
             if !st.objects.is_empty() || st.sliced.is_some() || !st.loads.idle() || super::link::downloading() {
@@ -227,6 +279,11 @@ impl App {
     pub(super) fn start_busy_changed(&self) {
         let busy = !self.st.borrow().loads.idle() || super::link::downloading();
         self.ui.global::<Start>().set_loading(busy);
+        // A load or a download that ended with the scene empty (it failed,
+        // was cancelled): the dialog, if it waited for it.
+        if !busy {
+            self.start_settle();
+        }
     }
 
     /// Checks the listed files on a worker, then shows what it found.
@@ -439,46 +496,55 @@ fn decode_thumbnail(png: &[u8]) -> Option<Pixels> {
 mod tests {
     use super::*;
 
+    /// A file given at launch, a backup restoring, a link downloading: the
+    /// dialog waits for them, and shows if they leave the scene empty.
     #[test]
-    fn a_launch_with_a_file_skips_the_dialog() {
-        assert!(!shows_at_launch(true, true, Recovery::NothingAsked));
-        assert!(shows_at_launch(false, true, Recovery::NothingAsked));
+    fn a_launch_waits_for_what_it_opens_and_shows_if_it_fails() {
+        let loading = Jobs { loading: true, ..Jobs::default() };
+        let downloading = Jobs { downloading: true, ..Jobs::default() };
+        assert!(!shows_now(true, true, true, loading, false));
+        assert!(!shows_now(true, true, true, downloading, false));
+        // It landed: the scene holds it, nothing wanted any more.
+        assert!(!wanted_after(true, false, true));
+        assert!(!shows_now(false, false, true, Jobs::default(), false));
+        // It failed: still wanted, nothing holds it now.
+        assert!(wanted_after(true, false, false));
+        assert!(shows_now(true, true, true, Jobs::default(), false));
     }
 
     #[test]
     fn the_dialog_turned_off_stays_off() {
-        assert!(!shows_at_launch(false, false, Recovery::NothingAsked));
-        assert!(!shows_at_launch(false, false, Recovery::Answered { restored: false }));
+        assert!(!shows_now(true, true, false, Jobs::default(), false));
+    }
+
+    /// Every way the scene goes from something to nothing wants it back;
+    /// an empty scene that stays empty keeps what it was (the person's
+    /// empty plate is not undone).
+    #[test]
+    fn a_scene_that_empties_wants_the_dialog_back() {
+        assert!(wanted_after(false, true, false));
+        assert!(!wanted_after(true, true, true));
+        assert!(!wanted_after(false, false, false));
+        assert!(wanted_after(true, false, false));
     }
 
     #[test]
-    fn a_backup_restored_skips_the_dialog_and_one_discarded_does_not() {
-        assert!(!shows_at_launch(false, true, Recovery::Answered { restored: true }));
-        assert!(shows_at_launch(false, true, Recovery::Answered { restored: false }));
-    }
-
-    /// A MakerWorld link downloading at start (the phone's inbox) is a file
-    /// opened: no dialog over its progress; nor when the plate empties
-    /// while it downloads.
-    #[test]
-    fn a_link_downloading_keeps_the_dialog_away() {
-        let opened = opened_at_launch(false, false, true);
-        assert!(opened);
-        assert!(!shows_at_launch(opened, true, Recovery::NothingAsked));
-        assert!(!shows_at_launch(opened_at_launch(false, true, false), true, Recovery::NothingAsked));
-        assert!(shows_at_launch(opened_at_launch(false, false, false), true, Recovery::NothingAsked));
-        let jobs = Jobs { downloading: true, ..Jobs::default() };
-        assert!(jobs.any());
-        assert!(!shows_when_emptied(true, jobs.any(), false));
-        assert!(!Jobs::default().any());
-    }
-
-    #[test]
-    fn an_emptied_plate_shows_the_dialog_unless_turned_off_busy_or_asked() {
-        assert!(shows_when_emptied(true, false, false));
-        assert!(!shows_when_emptied(false, false, false));
-        assert!(!shows_when_emptied(true, true, false));
-        assert!(!shows_when_emptied(true, false, true));
+    fn an_emptied_plate_waits_for_jobs_downloads_and_questions() {
+        assert!(shows_now(true, true, true, Jobs::default(), false));
+        for jobs in [
+            Jobs { arranging: true, ..Jobs::default() },
+            Jobs { filling: true, ..Jobs::default() },
+            Jobs { packing: true, ..Jobs::default() },
+            Jobs { loading: true, ..Jobs::default() },
+            Jobs { exporting_all: true, ..Jobs::default() },
+            Jobs { saving: true, ..Jobs::default() },
+            Jobs { downloading: true, ..Jobs::default() },
+        ] {
+            assert!(jobs.any());
+            assert!(!shows_now(true, true, true, jobs, false), "{jobs:?}");
+        }
+        assert!(!shows_now(true, true, true, Jobs::default(), true));
+        assert!(!shows_now(true, false, true, Jobs::default(), false));
     }
 
     fn png(width: u32, height: u32, colour: png::ColorType) -> Vec<u8> {

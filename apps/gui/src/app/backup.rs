@@ -607,7 +607,7 @@ impl App {
         };
         // Nothing to ask: the start dialog goes on at once (`start.rs`).
         let Some(root) = root else {
-            self.start_at_launch(super::start::Recovery::NothingAsked);
+            self.start_at_launch();
             return;
         };
         let (found, empty) = find_restore(&root, own.as_deref());
@@ -615,7 +615,7 @@ impl App {
             let _ = std::fs::remove_dir_all(dir);
         }
         let Some(found) = found else {
-            self.start_at_launch(super::start::Recovery::NothingAsked);
+            self.start_at_launch();
             return;
         };
         eprintln!("[nudl-gui] backup: found {} ({})", found.file.display(), found.side.name);
@@ -630,11 +630,11 @@ impl App {
     pub(super) fn restore_answer(self: &Rc<Self>, restore: bool) {
         self.ui.invoke_hide_restore_ask();
         let Some(found) = self.backup.borrow_mut().offered.take() else { return };
-        // Answered: the start dialog, unless the backup comes back.
-        self.start_at_launch(super::start::Recovery::Answered { restored: restore });
         if !restore {
             let _ = std::fs::remove_dir_all(&found.dir);
             eprintln!("[nudl-gui] backup: discarded {}", found.dir.display());
+            // Answered: the start dialog (`start.rs`).
+            self.start_at_launch();
             return;
         }
         let weak = Rc::downgrade(self);
@@ -647,6 +647,9 @@ impl App {
             }),
             Box::new(|| {}),
         );
+        // Answered, the restore under way: the start dialog waits for it,
+        // and shows if it leaves the scene empty (it did not open).
+        self.start_at_launch();
     }
 
     /// Opens a copy of the backup from this session's folder: the session

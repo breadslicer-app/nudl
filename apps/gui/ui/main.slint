@@ -4532,10 +4532,13 @@ export component MainWindow inherits Window {
     }
 
     // The start dialog (`start.slint`), over both layouts and under the
-    // messages (popups): a question asked while it shows sits over it.
+    // messages (popups): a question asked while it shows sits over it. It is
+    // modal: with the app's own title bar (#90) it leaves the bar free, so
+    // the window still moves, minimises and closes.
     start-layer := StartLayer {
         width: 100%;
-        height: 100%;
+        y: root.custom-chrome && !root.phone ? Theme.topbar-height : 0px;
+        height: root.height - self.y;
         phone: root.phone;
         mark: Mark.noodles;
         inset-top: root.safe-area-insets.top;

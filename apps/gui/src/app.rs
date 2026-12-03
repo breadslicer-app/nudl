@@ -1860,8 +1860,6 @@ impl App {
         if removed {
             self.paint_forget_history();
             self.plate_changed();
-            // The last object gone: the start dialog comes back.
-            self.start_when_emptied();
         }
     }
 
@@ -2055,7 +2053,10 @@ impl App {
             .set_selected_index(st.selected().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
         self.ui.set_selected_count(i32::try_from(st.selection.len()).unwrap_or(0));
         self.ui.set_multi_mode(st.multi);
+        let has_scene = !st.objects.is_empty() || st.sliced.is_some();
         drop(st);
+        // Emptied, whichever way: the start dialog comes back (`start.rs`).
+        self.start_scene_changed(has_scene);
         self.refresh_transform();
         self.refresh_object_settings();
         self.refresh_layer_profile();

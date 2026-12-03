@@ -2,9 +2,12 @@
 // again when the plate is emptied. Breadslicer's `ui/start-dialog.slint`
 // (#381), copied: drawn inside the main window like its messages, a dimmed
 // layer with a card on it. The ways to start on the left, the recent files
-// on the right. Escape or a click outside the card closes it, and the window
-// under it stays as it is. Rust (`src/app/start.rs`) fills the list and acts
-// on what the person picks. The phone shows the same card over the whole
+// on the right. Unlike Breadslicer's (Damian's rule), it is modal: Escape, a
+// click outside the card and the phone's back button leave it up; only what
+// is in it closes it (a file opened, the empty plate, its ×). Files dropped
+// on the window still open (winit hands the drop to Rust, not to this
+// layer). Rust (`src/app/start.rs`) fills the list and acts on what the
+// person picks. The phone shows the same card over the whole
 // screen, the ways to start above the list, its rows finger-sized.
 
 import { ScrollView } from "std-widgets.slint";
@@ -402,26 +405,24 @@ export component StartLayer inherits Rectangle {
         }
     }
 
-    // Owns the keyboard while the dialog shows: Escape (the phone's back
-    // button) closes it, and no shortcut of the window under it acts.
+    // Owns the keyboard while the dialog shows: no shortcut of the window
+    // under it acts, and Escape does nothing (it is modal). The phone's back
+    // button goes on to Android, as anywhere else in nudl.
     fs := FocusScope {
         width: 100%;
         height: 100%;
         enabled: root.visible;
 
         key-pressed(event) => {
-            // Escape, or the phone's back button.
-            if (event.text == Key.Escape || event.text == Key.Back) {
-                Start.open = false;
+            if (event.text == Key.Back) {
+                return reject;
             }
             return accept;
         }
 
-        // The dimmed window around the card.
+        // The dimmed window around the card: it takes the clicks and the
+        // wheel (nothing under it acts), and closes nothing.
         TouchArea {
-            clicked => {
-                Start.open = false;
-            }
             scroll-event(event) => {
                 return accept;
             }

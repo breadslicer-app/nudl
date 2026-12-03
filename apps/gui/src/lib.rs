@@ -420,10 +420,8 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
     } else if !shots && let Some((w, h)) = app.saved_window() {
         app.ui().window().set_size(slint::PhysicalSize::new(w, h));
     }
-    // Opened with files or a link: no start dialog at this launch.
-    if !cli.open.is_empty() || cli.link.is_some() {
-        app.launched_with_files();
-    }
+    // Files given: the start dialog waits for them (`app/start.rs`), and
+    // shows only if they leave the scene empty.
     if !cli.open.is_empty() {
         app.open_many(cli.open, true);
     }

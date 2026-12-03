@@ -31,13 +31,29 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
 - `ui/start.slint` (global `Start`, `StartLayer`), copia de `start-dialog.slint` con el tema y los textos de nudl, y
   `kit/dialog.slint` de Breadslicer (copiado tal cual; `scripts/sync_breadslicer_kit.sh` lo copia ahora, y trajo
   `controls.slint` e `icons.slint` al día).
-- `src/app/start.rs`: cuándo se muestra (`shows_at_launch`, `shows_when_emptied`), el hilo que revisa los archivos,
-  las acciones. Se ofrece cuando se contesta la pregunta de la copia de respaldo (#87, `backup.rs`: si no había nada
-  que preguntar, enseguida; con Descartar, sí; con Recuperar, no); nunca si nudl abrió con archivos o con un link de
-  MakerWorld. Abrir un reciente pasa por `App::open` (en lugar de la placa: `confirm_replace` pregunta si hay cambios
-  sin guardar). Vuelve al vaciar la placa: Borrar del último objeto, Borrar todo, o borrar la placa con los últimos
-  objetos; no con un trabajo en curso (acomodar, llenar, empaquetar, abrir, exportar todo, un guardado) ni con una
-  pregunta abierta (guardar al cerrar, recuperar).
+- `src/app/start.rs`: cuándo se muestra (`wanted_after`, `shows_now`), el hilo que revisa los archivos, las
+  acciones. Abrir un reciente pasa por `App::open` (en lugar de la placa: `confirm_replace` pregunta si hay cambios
+  sin guardar).
+- 2026-12-03, pedido de Damian: vuelve cada vez que la escena pasa de tener algo a no tener nada, por el camino que
+  sea: `start_scene_changed`, en `refresh_scene` (donde la ventana sabe si hay modelo, por donde pasa todo cambio de
+  la placa): Borrar del último objeto, Borrar todo, borrar la placa con los últimos objetos, deshacer o rehacer hasta
+  una escena vacía, un `.gcode.3mf` abierto que se deja. Al arrancar se pide una vez contestada la pregunta de la
+  copia de respaldo (#87, `backup.rs`), sea cual sea la respuesta: un archivo dado al abrir nudl, un link que se
+  descarga o una copia que se recupera la hacen esperar, y si no dejan nada en la escena (fallaron) se muestra.
+  Nunca encima de un trabajo (acomodar, llenar, empaquetar, abrir, descargar, exportar todo, un guardado) ni de una
+  pregunta abierta (guardar al cerrar, recuperar): espera (`start_settle`, de nuevo cada 300 ms mientras tanto) y se
+  muestra si al terminar la escena sigue vacía. Nada con "No mostrar al iniciar".
+- Modal (pedido de Damian): Escape, un clic afuera y el botón Atrás del celular ya no la cierran (Atrás sigue a
+  Android, como en el resto de nudl); solo lo que está en ella: abrir, reabrir, importar, un reciente, la placa vacía
+  o su ×. Con la barra de título propia (#90) la capa empieza debajo de la barra, así la ventana se sigue moviendo,
+  minimizando y cerrando. Soltar archivos sobre la ventana con el diálogo abierto los abre como sobre la placa (el
+  `DroppedFile` de winit va a `App::dropped` antes que a los elementos de Slint, así que la capa no lo tapa) y el
+  diálogo se cierra al llegar.
+- Capturas `--only start` nuevas: Escape (y Atrás en `--phone`) y un clic afuera la dejan abierta; un archivo soltado
+  la cierra; deshacer hasta vaciar la trae, rehacer la cierra, Borrar del último objeto la trae; vaciada durante un
+  trabajo espera y se muestra al terminar; abrir un archivo que no está la deja arriba. Pruebas:
+  `app::start::tests::{a_launch_waits_for_what_it_opens_and_shows_if_it_fails, a_scene_that_empties_wants_the_dialog_back,
+  an_emptied_plate_waits_for_jobs_downloads_and_questions, the_dialog_turned_off_stays_off}`.
 - Miniaturas: la primera placa de un 3MF (`Metadata/plate_1.png`, lo que escriben Bambu Studio y un `.gcode.3mf`;
   si no, `Metadata/thumbnail.png`) leída con `nudl-zip`, o el primer bloque de un `.bread`
   (`nudl_model::bread::read_thumbnail`, que lee la cabecera antes y rechaza más de 4 MiB). PNG de hasta 512 px.
@@ -66,7 +82,7 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   revisión de la copia a los 500 ms) cuenta como archivo abierto: el diálogo no tapa la descarga ni su Cancelar
   (antes, tocar un reciente lo abría y después la descarga lo reemplazaba). Una descarga en curso también es un
   trabajo que impide que vuelva al vaciar la placa, y el diálogo se oculta mientras descarga, como mientras carga.
-  Pruebas: `app::start::tests::a_link_downloading_keeps_the_dialog_away`,
+  Pruebas: `app::start::tests::an_emptied_plate_waits_for_jobs_downloads_and_questions`,
   `app::link::tests::a_running_download_is_seen`.
 
 ## Desviaciones
@@ -79,7 +95,12 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   `when_interactive` de Breadslicer.
 - También lee miniaturas de 3MF (Breadslicer solo de `.bread`) y anota los `.gcode.3mf` exportados (Breadslicer no
   anota exportaciones).
-- Vuelve también al borrar una placa con los últimos objetos; nudl no tiene "cerrar proyecto".
+- Vuelve cada vez que la escena queda vacía, por cualquier camino (Breadslicer: al borrar el último objeto y al
+  cerrar la escena), y también después de abrir nudl con un archivo, un link o una copia recuperada que no se pudo
+  abrir (Breadslicer no se muestra si arrancó con un archivo o se recuperó). nudl no tiene "cerrar proyecto".
+- Modal: Breadslicer la cierra con Escape o un clic afuera; nudl no (tampoco con Atrás en el celular), solo con lo
+  que está en ella. Pedido de Damian, a propósito: sin el diálogo había que buscar un botón para abrir otro archivo.
+  Con la barra de título propia la capa deja la barra libre (si la tapara, la ventana no se podría cerrar).
 
 ## Falta
 - Los 3MF que guarda nudl no llevan imagen de la placa (Bambu escribe `Metadata/plate_1.png`): en la lista salen con

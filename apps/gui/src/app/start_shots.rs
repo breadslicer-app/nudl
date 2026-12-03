@@ -7,7 +7,11 @@
 //! desktop), `start-empty.png` (no recent files), `start-small.png` (the
 //! smallest window, the desktop), `start-again.png` (the plate emptied);
 //! `--phone` names them `phone-start*.png`. `start shot:` lines say what
-//! each step checked (ok/WRONG).
+//! each step checked (ok/WRONG): it is modal (Escape, a click outside, the
+//! phone's back button leave it up), a file dropped on it opens, and every
+//! way the scene empties brings it back (Delete all, an undo, Delete of the
+//! last object), after a job running if one runs; a failed open leaves it
+//! up.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -71,7 +75,8 @@ impl App {
                 let back = Saved::load_from(&state).recent;
                 eprintln!("[nudl-gui] start shot: {} recent files read back from state.json ({})", back.len(), ok(back == list));
                 self.start_shot_list(back, home);
-                self.start_show();
+                // As the launch does once the backup question is answered.
+                self.start_at_launch();
             }
             1 => {
                 // The worker's answer, then the pictures drawn.
@@ -100,13 +105,17 @@ impl App {
                 g.invoke_open_recent(i32::try_from(GONE).unwrap_or(0));
                 let idle = self.st.borrow().loads.idle();
                 eprintln!("[nudl-gui] start shot: a click on a missing file opened nothing ({})", ok(idle));
-                let esc: slint::SharedString = Key::Escape.into();
-                win.dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
-                win.dispatch_event(WindowEvent::KeyReleased { text: esc });
-                eprintln!("[nudl-gui] start shot: Escape closed it ({})", ok(!g.get_open()));
+                // Modal: Escape (and the phone's back button, which goes on
+                // to Android) leave it up.
+                let keys: &[Key] = if phone { &[Key::Escape, Key::Back] } else { &[Key::Escape] };
+                for key in keys {
+                    let text: slint::SharedString = (*key).into();
+                    win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                    win.dispatch_event(WindowEvent::KeyReleased { text });
+                }
+                eprintln!("[nudl-gui] start shot: Escape{} left it open ({})", if phone { " and Back" } else { "" }, ok(g.get_open()));
             }
             3 => {
-                self.start_show();
                 // A click outside the card (its margin on the phone); on
                 // the desktop past the app's own frame's edge (#90), where
                 // a press resizes the window.
@@ -115,7 +124,7 @@ impl App {
                 win.dispatch_event(WindowEvent::PointerMoved { position });
                 win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
                 win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
-                eprintln!("[nudl-gui] start shot: a click outside closed it ({})", ok(!g.get_open()));
+                eprintln!("[nudl-gui] start shot: a click outside left it open ({})", ok(g.get_open()));
             }
             4 => {
                 self.start_show();
@@ -204,13 +213,61 @@ impl App {
             }
             11 => {
                 save(&name("start-again.png"));
-                // An undo brings the objects back: it closes (Slint's
-                // `changed has-model`, run before the next frame).
-                self.scene_undo(false);
+                // A file dropped on the window while it shows: winit's drop
+                // goes to `App::dropped` (the scripted drop calls it, as
+                // `platform::on_window_events` does), as on the plate.
+                self.dropped(home.join(FILES[5].0).join(FILES[5].1));
             }
             12 => {
+                if !self.dropped.borrow().is_empty() || !self.st.borrow().loads.idle() || self.st.borrow().arranging {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                let landed = !self.st.borrow().objects.is_empty();
+                eprintln!("[nudl-gui] start shot: a file dropped on it opened and closed it ({})", ok(landed && !g.get_open()));
+                // An undo of that drop empties the scene: it comes back.
+                self.scene_undo(false);
+                eprintln!("[nudl-gui] start shot: an undo to an empty scene brought it back ({})", ok(g.get_open()));
+            }
+            13 => {
+                // A redo brings the model back: it closes (Slint's `changed
+                // has-model`, run before the next frame).
+                self.scene_undo(true);
+            }
+            14 => {
                 let back = !self.st.borrow().objects.is_empty();
-                eprintln!("[nudl-gui] start shot: an undo brought the model back and closed it ({})", ok(back && !g.get_open()));
+                eprintln!("[nudl-gui] start shot: a redo brought the model back and closed it ({})", ok(back && !g.get_open()));
+                // Delete of the last object.
+                self.select_all();
+                self.delete_selected();
+                eprintln!("[nudl-gui] start shot: Delete of the last object brought it back ({})", ok(g.get_open()));
+                self.scene_undo(false);
+            }
+            15 => {
+                // A job running when the scene empties: it waits for it.
+                let back = !self.st.borrow().objects.is_empty() && !g.get_open();
+                self.st.borrow_mut().arranging = true;
+                self.clear_plate();
+                eprintln!("[nudl-gui] start shot: emptied during a job, it waits ({})", ok(back && !g.get_open()));
+                wait = Duration::from_millis(700);
+            }
+            16 => {
+                let held = !g.get_open();
+                self.st.borrow_mut().arranging = false;
+                eprintln!("[nudl-gui] start shot: still waiting while the job runs ({})", ok(held));
+                wait = Duration::from_millis(700);
+            }
+            17 => {
+                eprintln!("[nudl-gui] start shot: the job ended with the scene empty, it showed ({})", ok(g.get_open()));
+                // A file that does not open, from the dialog: it stays up.
+                self.open(home.join("Descargas").join("no-esta.stl"), true);
+            }
+            18 => {
+                if !self.st.borrow().loads.idle() {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                eprintln!("[nudl-gui] start shot: a failed open left it up ({})", ok(g.get_open() && !g.get_loading()));
             }
             _ => {
                 let _ = slint::quit_event_loop();
