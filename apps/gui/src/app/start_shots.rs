@@ -11,7 +11,7 @@
 //! phone's back button leave it up), a file dropped on it opens, and every
 //! way the scene empties brings it back (Delete all, an undo, Delete of the
 //! last object), after a job running if one runs; a failed open leaves it
-//! up.
+//! up, its error above it (`start-failed-open.png`).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -253,7 +253,9 @@ impl App {
             }
             16 => {
                 let held = !g.get_open();
+                // Ended as an arrange ends (the slice it held goes out).
                 self.st.borrow_mut().arranging = false;
+                self.arrange_ended();
                 eprintln!("[nudl-gui] start shot: still waiting while the job runs ({})", ok(held));
                 wait = Duration::from_millis(700);
             }
@@ -268,6 +270,22 @@ impl App {
                     return;
                 }
                 eprintln!("[nudl-gui] start shot: a failed open left it up ({})", ok(g.get_open() && !g.get_loading()));
+                wait = Duration::from_millis(600);
+            }
+            19 => {
+                // Why it did not open, told above the dialog, not under its
+                // dimmed layer: the error notice is in the stack drawn over
+                // it (and that stack is the one showing).
+                let rows = self.ui.get_notices();
+                let error = (0..slint::Model::row_count(&rows)).filter_map(|i| slint::Model::row_data(&rows, i)).any(|r| {
+                    r.level == crate::notices::Level::Error.index() && r.details.contains("no-esta.stl")
+                });
+                let over = self.ui.get_notices_over_start();
+                eprintln!(
+                    "[nudl-gui] start shot: the failed open's error shows above the dialog ({})",
+                    ok(error && over && g.get_open())
+                );
+                save(&name("start-failed-open.png"));
             }
             _ => {
                 let _ = slint::quit_event_loop();

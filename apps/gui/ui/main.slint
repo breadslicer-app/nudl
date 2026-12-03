@@ -2626,7 +2626,8 @@ export component MainWindow inherits Window {
 
                     // The notices, newest on top (for example: models
                     // repaired as they opened, a 3MF opened as geometry only).
-                    if root.notices.length > 0: NoticeStack {
+                    // Over the start dialog they show above it instead.
+                    if root.notices.length > 0 && !root.notices-over-start: NoticeStack {
                         // Clear of what sits at the top left: the paint panel,
                         // the preview's colour toggle.
                         property <length> left: root.paint-mode && !root.show-paths ? 296px
@@ -2659,7 +2660,7 @@ export component MainWindow inherits Window {
                         cancel => { Download.cancel(); }
                     }
                     // What was told, from the bell.
-                    if root.history-open: NoticeHistory {
+                    if root.history-open && !root.notices-over-start: NoticeHistory {
                         width: Math.min(420px, parent.width - 24px);
                         height: Math.min(440px, parent.height - 24px);
                         x: parent.width - self.width - 12px;
@@ -3709,8 +3710,9 @@ export component MainWindow inherits Window {
                 }
 
                 // The notices (a 3MF opened as geometry only, a file
-                // saved...), right of the undo column when it shows.
-                if root.notices.length > 0: NoticeStack {
+                // saved...), right of the undo column when it shows; over
+                // the start dialog they show above it instead.
+                if root.notices.length > 0 && !root.notices-over-start: NoticeStack {
                     property <bool> beside-undo: root.has-model && !root.show-paths && !root.sliced-file;
                     phone: true;
                     x: self.beside-undo ? 60px : 10px;
@@ -4093,7 +4095,7 @@ export component MainWindow inherits Window {
         }
 
         // What was told (the bell): a sheet from the bottom.
-        if root.phone && root.history-open: Rectangle {
+        if root.phone && root.history-open && !root.notices-over-start: Rectangle {
             width: root.width;
             height: root.height;
             Rectangle {
@@ -4543,6 +4545,51 @@ export component MainWindow inherits Window {
         mark: Mark.noodles;
         inset-top: root.safe-area-insets.top;
         inset-bottom: root.safe-area-insets.bottom;
+    }
+
+    // While the start dialog shows (it is modal), what nudl tells shows above
+    // it, not under its dimmed layer: a file opened from it that did not
+    // open says why. The same stack and history as the 3D view's (desktop)
+    // or the phone's, at the top of the window.
+    out property <bool> notices-over-start: start-layer.visible;
+    if root.notices-over-start && root.notices.length > 0: NoticeStack {
+        phone: root.phone;
+        width: root.phone ? root.width - 20px : Math.min(root.width - 48px, 560px);
+        x: (root.width - self.width) / 2;
+        y: root.phone ? root.safe-area-insets.top + 54px : start-layer.y + 12px;
+        rows: root.notices;
+        more: root.notices-more;
+        dismiss(id) => { root.notice-dismiss(id); }
+        toggle(id) => { root.notice-toggle(id); }
+        hover(on) => { root.notices-hover(on); }
+        open-history => {
+            root.history-open = true;
+            root.history-shown(true);
+        }
+    }
+    if root.notices-over-start && root.history-open: Rectangle {
+        y: start-layer.y;
+        width: root.width;
+        height: start-layer.height;
+        TouchArea {
+            clicked => {
+                root.history-open = false;
+                root.history-shown(false);
+            }
+        }
+        NoticeHistory {
+            phone: root.phone;
+            width: root.phone ? parent.width - 16px : Math.min(420px, parent.width - 24px);
+            height: root.phone ? Math.min(parent.height * 0.7, 520px) : Math.min(440px, parent.height - 24px);
+            x: root.phone ? 8px : parent.width - self.width - 12px;
+            y: parent.height - self.height - (root.phone ? root.safe-area-insets.bottom + 8px : 12px);
+            rows: root.notice-history;
+            close => {
+                root.history-open = false;
+                root.history-shown(false);
+            }
+            clear => { root.history-clear(); }
+        }
     }
 
     // A model on the plate, however it came (opened, dropped, an undo of

@@ -84,6 +84,10 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   trabajo que impide que vuelva al vaciar la placa, y el diálogo se oculta mientras descarga, como mientras carga.
   Pruebas: `app::start::tests::an_emptied_plate_waits_for_jobs_downloads_and_questions`,
   `app::link::tests::a_running_download_is_seen`.
+- Lo que nudl avisa se ve con el diálogo arriba: mientras la capa se muestra, la misma pila de avisos (y el historial
+  que abre) se dibuja encima de ella, arriba de la ventana (en el celular, la franja de siempre, sobre la tarjeta), y
+  la de debajo se esconde. Así el error de un archivo que no se pudo abrir desde el diálogo, que es modal, se lee
+  sin cerrarlo. `--only start` lo comprueba (`start-failed-open.png`, `phone-start-failed-open.png`).
 
 ## Desviaciones
 - No la página de inicio de Bambu Studio sino el diálogo de Breadslicer (pedido así).
@@ -114,8 +118,6 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   que no responde congela la ventana. Breadslicer tiene el mismo código; pasarlo a un hilo.
 - Resultados viejos del hilo: `seen` no se borra al mostrar, todos los resultados llegan juntos al final, y un hilo
   anterior puede pisar a uno más nuevo. Llevar un número de revisión por tanda y descartar las viejas.
-- El error de un archivo que no se pudo abrir desde el diálogo queda debajo de la capa oscura (el diálogo vuelve a
-  mostrarse al terminar la carga fallida).
 - El tooltip del engranaje queda mal puesto después de pasar sobre una pestaña: el kit nuevo pone
   `ToolTipState.below` y `button-left`, y `settings.slint` (`SettingsButton`) no los vuelve a poner.
 - Abrir una tanda de N archivos escribe `state.json` N veces (una por archivo anotado): anotarlos juntos.
