@@ -1701,6 +1701,13 @@ impl App {
 
     /// The selection becomes `which` (its last one is the main one).
     fn set_selection(self: &Rc<Self>, which: Vec<usize>) {
+        // Another selection: a variable layer height stroke under way is
+        // dropped and the phone's paint action is back to none (the sheet
+        // scrolls again).
+        if self.st.borrow().selection != which {
+            self.layer_paint_abort();
+            self.ui.set_layer_paint_mode(0);
+        }
         let changed = {
             let mut st = self.st.borrow_mut();
             let n = st.objects.len();

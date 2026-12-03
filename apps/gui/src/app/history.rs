@@ -123,8 +123,11 @@ pub(super) fn world_meshes(objects: &[Object], current: &[Object], world: &[Arc<
 }
 
 impl App {
-    /// The plate as it is now.
+    /// The plate as it is now. Every edit of the plate starts here (an undo
+    /// step, a gesture's press, an arrange, an orient): a variable layer
+    /// height stroke under way is dropped first.
     pub(super) fn snapshot(&self) -> Snapshot {
+        self.layer_paint_abort();
         let st = self.st.borrow();
         Snapshot {
             objects: st.objects.clone(),
@@ -151,6 +154,7 @@ impl App {
 
     /// Starts a fresh history (a new plate opened).
     pub(super) fn forget_scene_history(&self) {
+        self.layer_paint_abort();
         self.st.borrow_mut().history.clear();
         self.refresh_history();
     }
@@ -177,6 +181,7 @@ impl App {
             return;
         }
         self.gizmo_abort();
+        self.layer_paint_abort();
         let current = self.snapshot();
         let step = {
             let mut st = self.st.borrow_mut();

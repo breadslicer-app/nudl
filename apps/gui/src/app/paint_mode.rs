@@ -100,6 +100,7 @@ impl App {
 
     /// Starts painting the selected object, or every object when none is.
     pub(super) fn paint_enter(self: &Rc<Self>) {
+        self.layer_paint_abort();
         let t = Instant::now();
         self.st.borrow_mut().paint_logged = false;
         let (which, missing, threshold) = {

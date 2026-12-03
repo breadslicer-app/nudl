@@ -84,11 +84,34 @@ fn band_after_wheel(band: f64, delta: f32) -> f64 {
 /// and the scene before it (its undo step).
 pub(super) struct Stroke {
     object: usize,
+    /// Which object that was when the stroke began ([`Target::is`]).
+    target: Target,
     params: SlicingParams,
     profile: Vec<f64>,
     action: LayerHeightEditAction,
     z: f64,
     before: Snapshot,
+}
+
+/// What tells the object a stroke began on from any other that comes to
+/// stand at its index (a deletion shifts them, an undo puts others back):
+/// its mesh, its place and the profile it had.
+struct Target {
+    mesh: Arc<sc_mesh_core::IndexedMesh>,
+    placement: nudl_model::Placement,
+    profile: Arc<Vec<f64>>,
+}
+
+impl Target {
+    fn of(o: &nudl_model::Object) -> Self {
+        Self { mesh: o.mesh.clone(), placement: o.placement, profile: o.layer_height_profile.clone() }
+    }
+
+    /// Whether `o` is still that object as it was (copies share the mesh,
+    /// not the place).
+    fn is(&self, o: &nudl_model::Object) -> bool {
+        Arc::ptr_eq(&self.mesh, &o.mesh) && self.placement == o.placement && Arc::ptr_eq(&self.profile, &o.layer_height_profile)
+    }
 }
 
 impl Stroke {
@@ -205,9 +228,8 @@ impl App {
     /// `frac` of the object's height: Bambu's `LayersEditing` starts
     /// `Editing`, acts once and then every 100 ms while held.
     pub(super) fn layer_paint_start(self: &Rc<Self>, right: bool, shift: bool, frac: f32) {
-        if self.layer_stroke.borrow().is_some() {
-            return;
-        }
+        // A stroke never ended (its graph went away while held): dropped.
+        self.layer_paint_abort();
         let Some(i) = ({
             let st = self.st.borrow();
             if st.selection.len() == 1 { st.selected() } else { None }
@@ -215,8 +237,10 @@ impl App {
             return;
         };
         let Some(c) = self.layer_profile_of(i) else { return };
+        let target = Target::of(&self.st.borrow().objects[i]);
         let mut stroke = Stroke {
             object: i,
+            target,
             params: c.params,
             profile: c.profile,
             action: bambu_action(right, shift),
@@ -237,7 +261,13 @@ impl App {
 
     /// A move while pressed: the action (Shift may change) at the new Z.
     pub(super) fn layer_paint_move(&self, right: bool, shift: bool, frac: f32) {
+        if self.layer_stroke.borrow().is_none() {
+            return;
+        }
         self.layer_paint_act(Some((bambu_action(right, shift), frac)));
+        // Bambu's `_start_timer` on every drag event restarts its timer: it
+        // repeats only once the mouse rests 100 ms.
+        self.layer_timer.restart();
         self.layer_paint_hover(frac);
     }
 
@@ -261,13 +291,39 @@ impl App {
     pub(super) fn layer_paint_end(self: &Rc<Self>) {
         self.layer_timer.stop();
         let Some(s) = self.layer_stroke.borrow_mut().take() else { return };
-        if s.object >= self.st.borrow().objects.len() {
+        self.layer_band_hide();
+        // Not the object it began on any more: nothing is recorded.
+        if !self.st.borrow().objects.get(s.object).is_some_and(|o| s.target.is(o)) {
+            self.refresh_layer_profile();
             return;
         }
         self.record_step(s.before);
         self.st.borrow_mut().objects[s.object].layer_height_profile = Arc::new(s.profile);
         self.plate_changed();
         self.refresh_layer_profile();
+    }
+
+    /// Drops a stroke under way, nothing recorded, and hides its band: the
+    /// scene changes under it (an edit, an undo, another selection, another
+    /// plate), or its graph went away while the button was held (Slint does
+    /// not tell a grabber that is destroyed).
+    pub(super) fn layer_paint_abort(&self) {
+        self.layer_timer.stop();
+        let had = self.layer_stroke.borrow_mut().take().is_some();
+        // Also a band only hovered: it would stay on the next selection.
+        if had || self.ui.get_layer_profile_cursor() >= 0.0 {
+            self.layer_band_hide();
+        }
+        if had {
+            self.refresh_layer_profile();
+        }
+    }
+
+    /// The band off the graph and the object.
+    fn layer_band_hide(&self) {
+        self.ui.set_layer_profile_cursor(-1.0);
+        self.renderer.borrow_mut().set_layer_band(None);
+        self.request_render();
     }
 
     /// The wheel over the graph: the band 10% wider or narrower.
@@ -449,17 +505,25 @@ impl App {
                     ok(undone),
                     ok(redone)
                 );
+                self.layers_shot_aborts();
                 self.layer_paint_hover(-1.0);
                 self.ui.set_layer_paint_mode(0);
             }
             4 => {
                 save(&format!("{prefix}-edited.png"));
+                // Closing the sheet turns the phone's paint action off.
+                if phone {
+                    self.ui.set_layer_paint_mode(1);
+                }
                 self.ui.set_phone_object_sheet(false);
                 self.ui.set_show_paths(true);
                 self.request_render();
                 wait = Duration::ZERO;
             }
             5 => {
+                if phone {
+                    eprintln!("[nudl-gui] layers shot: sheet closed, paint action off {}", ok(self.ui.get_layer_paint_mode() == 0));
+                }
                 // The slice is in: every layer shown.
                 let n = self.ui.get_layer_count();
                 self.ui.set_layer_lo(0);
@@ -484,6 +548,77 @@ impl App {
         } else {
             self.next_shot(wait);
         }
+    }
+
+    /// Strokes cut off by the scene changing under them (`layers shot:
+    /// abort` lines): each is dropped with nothing recorded, its timer and
+    /// band gone, and its late release changes nothing.
+    fn layers_shot_aborts(self: &Rc<Self>) {
+        let ok = |b: bool| if b { "ok" } else { "WRONG" };
+        let profiles = |app: &App| app.st.borrow().objects.iter().map(|o| o.layer_height_profile.clone()).collect::<Vec<_>>();
+        let gone = |app: &App| app.layer_stroke.borrow().is_none() && !app.layer_timer.running() && app.ui.get_layer_profile_cursor() < 0.0;
+        // Ctrl+Z while held: the undo stands, the release adds nothing.
+        let before = profiles(self);
+        self.layer_paint_start(false, false, 0.5);
+        self.scene_undo(false);
+        let dropped = gone(self);
+        let undone = profiles(self);
+        self.layer_paint_end();
+        let kept = profiles(self) == undone && undone != before;
+        self.scene_undo(true);
+        let redone = profiles(self) == before;
+        eprintln!(
+            "[nudl-gui] layers shot: abort on undo: dropped {}, release records nothing {}, redo intact {}",
+            ok(dropped),
+            ok(kept),
+            ok(redone)
+        );
+        // Another selection while held (Ctrl+A, Escape): dropped, the band
+        // off, the phone's action back to none.
+        let main = self.st.borrow().selected();
+        self.layer_paint_start(false, false, 0.5);
+        self.ui.set_layer_paint_mode(1);
+        self.select_all();
+        let dropped = gone(self) && self.ui.get_layer_paint_mode() == 0;
+        self.layer_paint_end();
+        eprintln!(
+            "[nudl-gui] layers shot: abort on selection: dropped {}, release records nothing {}",
+            ok(dropped),
+            ok(profiles(self) == before)
+        );
+        self.select(main);
+        // Deleted while held: no other object takes the profile.
+        let count = self.st.borrow().objects.len();
+        self.layer_paint_start(false, false, 0.5);
+        self.delete_selected();
+        let dropped = gone(self);
+        let rest = profiles(self);
+        self.layer_paint_start(false, false, 0.5);
+        self.layer_paint_end();
+        let untouched = profiles(self) == rest;
+        self.scene_undo(false);
+        eprintln!(
+            "[nudl-gui] layers shot: abort on delete: dropped {}, release records nothing {}, undo brings it back {}",
+            ok(dropped),
+            ok(untouched),
+            ok(self.st.borrow().objects.len() == count && profiles(self) == before)
+        );
+        self.select(main);
+        // A stroke whose graph went away (never released): the next press
+        // drops it and paints anew, one undo step.
+        self.layer_paint_start(false, false, 0.5);
+        self.layer_paint_start(false, false, 0.3);
+        self.layer_paint_end();
+        let painted = profiles(self);
+        self.scene_undo(false);
+        let one_step = profiles(self) == before;
+        self.scene_undo(true);
+        eprintln!(
+            "[nudl-gui] layers shot: stale stroke dropped by the next press {}, one undo step {}",
+            ok(painted != before && self.layer_stroke.borrow().is_none()),
+            ok(one_step && profiles(self) == painted)
+        );
+        self.scene_undo(false);
     }
 
     /// The plate saved as a Bambu Studio compatible 3MF in the shots'
@@ -526,6 +661,28 @@ mod tests {
     }
 
     use super::height_at as at;
+
+    /// A stroke's object is told from any other that comes to its index: a
+    /// copy (same mesh, another place), the object after a deletion, the
+    /// same object with another profile.
+    #[test]
+    fn a_stroke_knows_its_object() {
+        let mesh = nudl_model::Object::new("a".into(), cube(), [50.0, 50.0]);
+        let mut copy = mesh.clone();
+        copy.placement.position = [90.0, 50.0];
+        let other = nudl_model::Object::new("b".into(), cube(), [130.0, 50.0]);
+        let t = Target::of(&mesh);
+        assert!(t.is(&mesh.clone()));
+        assert!(!t.is(&copy));
+        assert!(!t.is(&other));
+        let mut repainted = mesh.clone();
+        repainted.layer_height_profile = Arc::new(vec![0.0, 0.2, 10.0, 0.2]);
+        assert!(!t.is(&repainted));
+    }
+
+    fn cube() -> sc_mesh_core::IndexedMesh {
+        crate::geometry::cuboid([0.0; 3], [10.0; 3])
+    }
 
     #[test]
     fn buttons_and_shift_are_bambus_actions() {

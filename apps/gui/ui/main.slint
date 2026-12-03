@@ -475,6 +475,13 @@ export component MainWindow inherits Window {
     in property <float> layer-profile-band-frac;
     in property <float> layer-profile-cursor: -1;
     in-out property <int> layer-paint-mode;
+    // The phone's object sheet closed: no paint action left on (else the
+    // sheet comes back unable to scroll).
+    changed phone-object-sheet => {
+        if !self.phone-object-sheet {
+            self.layer-paint-mode = 0;
+        }
+    }
     callback layer-paint-start(bool, bool, float);
     callback layer-paint-move(bool, bool, float);
     callback layer-paint-end();
