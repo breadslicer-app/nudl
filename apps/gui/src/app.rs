@@ -430,6 +430,11 @@ pub(crate) struct App {
     plate_labels: RefCell<Vec<crate::PlateLabel>>,
     /// Files dropped on the window, opened together once the drop is over.
     dropped: RefCell<Vec<PathBuf>>,
+    /// A variable layer height stroke on the card's graph, its repeat
+    /// (Bambu's 100 ms timer) and the brush's band, mm (`layer_profile.rs`).
+    layer_stroke: RefCell<Option<layer_profile::Stroke>>,
+    layer_timer: slint::Timer,
+    layer_band: Cell<f64>,
 }
 
 impl App {
@@ -540,6 +545,9 @@ impl App {
             pack_timer: slint::Timer::default(),
             notices: RefCell::new(crate::notices::Notices::default()),
             notice_timer: slint::Timer::default(),
+            layer_stroke: RefCell::new(None),
+            layer_timer: slint::Timer::default(),
+            layer_band: Cell::new(layer_profile::BAND_WIDTH),
             render_pending: Cell::new(false),
             started,
             shots: RefCell::new(screenshot.map(|(dir, layer, only)| Shots {
@@ -637,6 +645,12 @@ impl App {
         cb!(on_layer_profile_adaptive, |app, quality: f32| app.layer_profile_adaptive(quality));
         cb!(on_layer_profile_smooth, |app, radius: i32, keep_min: bool| app.layer_profile_smooth(radius, keep_min));
         cb!(on_layer_profile_reset, |app| app.layer_profile_reset());
+        cb!(on_layer_paint_start, |app, right: bool, shift: bool, frac: f32| app.layer_paint_start(right, shift, frac));
+        cb!(on_layer_paint_move, |app, right: bool, shift: bool, frac: f32| app.layer_paint_move(right, shift, frac));
+        cb!(on_layer_paint_end, |app| app.layer_paint_end());
+        cb!(on_layer_paint_hover, |app, frac: f32| app.layer_paint_hover(frac));
+        cb!(on_layer_band_wheel, |app, delta: f32| app.layer_band_wheel(delta));
+        cb!(on_layer_band_set, |app, mm: f32| app.layer_band_set(mm));
         cb!(on_scene_undo, |app| app.scene_undo(false));
         cb!(on_scene_redo, |app| app.scene_undo(true));
         cb!(on_select_all, |app| app.select_all());

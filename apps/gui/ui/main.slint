@@ -469,6 +469,18 @@ export component MainWindow inherits Window {
     callback layer-profile-adaptive(float);
     callback layer-profile-smooth(int, bool);
     callback layer-profile-reset();
+    // Painting it (Bambu's bar): the band (mm, share of the height), where
+    // it is (-1: hidden), the phone's action (0: none).
+    in property <float> layer-profile-band-mm: 2;
+    in property <float> layer-profile-band-frac;
+    in property <float> layer-profile-cursor: -1;
+    in-out property <int> layer-paint-mode;
+    callback layer-paint-start(bool, bool, float);
+    callback layer-paint-move(bool, bool, float);
+    callback layer-paint-end();
+    callback layer-paint-hover(float);
+    callback layer-band-wheel(float);
+    callback layer-band-set(float);
     // The plates (or the open sliced file's), the object list grouped by
     // plate, the active plate.
     in property <[PlateRow]> plates;
@@ -2495,6 +2507,15 @@ export component MainWindow inherits Window {
                                         adaptive(q) => { root.layer-profile-adaptive(q); }
                                         smooth(r, k) => { root.layer-profile-smooth(r, k); }
                                         reset => { root.layer-profile-reset(); }
+                                        band-mm: root.layer-profile-band-mm;
+                                        band-frac: root.layer-profile-band-frac;
+                                        cursor: root.layer-profile-cursor;
+                                        paint-start(r, sh, f) => { root.layer-paint-start(r, sh, f); }
+                                        paint-move(r, sh, f) => { root.layer-paint-move(r, sh, f); }
+                                        paint-end => { root.layer-paint-end(); }
+                                        paint-hover(f) => { root.layer-paint-hover(f); }
+                                        band-wheel(d) => { root.layer-band-wheel(d); }
+                                        band-set(mm) => { root.layer-band-set(mm); }
                                     }
                                 }
                                 if !root.sliced-file: Card {
@@ -3896,6 +3917,9 @@ export component MainWindow inherits Window {
                     height: parent.height - root.safe-area-insets.bottom;
                     y: 0;
                     content-height: object-page.preferred-height;
+                    // A drag on the graph paints while an action is picked
+                    // (a touch Flickable takes vertical drags).
+                    interactive: root.layer-paint-mode == 0;
                     property <int> end: root.object-sheet-end;
                     changed end => {
                         self.content-y = Math.min(0px, self.height - self.content-height);
@@ -4094,6 +4118,15 @@ export component MainWindow inherits Window {
                             adaptive(q) => { root.layer-profile-adaptive(q); }
                             smooth(r, k) => { root.layer-profile-smooth(r, k); }
                             reset => { root.layer-profile-reset(); }
+                            band-mm: root.layer-profile-band-mm;
+                            band-frac: root.layer-profile-band-frac;
+                            cursor: root.layer-profile-cursor;
+                            paint-mode <=> root.layer-paint-mode;
+                            paint-start(r, sh, f) => { root.layer-paint-start(r, sh, f); }
+                            paint-move(r, sh, f) => { root.layer-paint-move(r, sh, f); }
+                            paint-end => { root.layer-paint-end(); }
+                            paint-hover(f) => { root.layer-paint-hover(f); }
+                            band-set(mm) => { root.layer-band-set(mm); }
                         }
                     }
                 }

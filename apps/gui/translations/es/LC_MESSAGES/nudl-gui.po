@@ -82,6 +82,46 @@ msgid "layer height (mm)"
 msgstr "altura de capa (mm)"
 
 #: apps/gui/ui/strings.slint
+msgid "Left mouse button: Add detail"
+msgstr "Botón izquierdo: más detalle"
+
+#: apps/gui/ui/strings.slint
+msgid "Right mouse button: Remove detail"
+msgstr "Botón derecho: menos detalle"
+
+#: apps/gui/ui/strings.slint
+msgid "Shift + Left mouse button: Reset to base"
+msgstr "Mayús + botón izquierdo: volver a la base"
+
+#: apps/gui/ui/strings.slint
+msgid "Shift + Right mouse button: Smoothing"
+msgstr "Mayús + botón derecho: suavizar"
+
+#: apps/gui/ui/strings.slint
+msgid "Mouse wheel: Increase/decrease edit area"
+msgstr "Rueda: agrandar/achicar la zona de edición"
+
+#: apps/gui/ui/strings.slint
+msgid "Off"
+msgstr "No"
+
+#: apps/gui/ui/strings.slint
+msgid "Thinner"
+msgstr "Más finas"
+
+#: apps/gui/ui/strings.slint
+msgid "Thicker"
+msgstr "Más gruesas"
+
+#: apps/gui/ui/strings.slint
+msgid "Base"
+msgstr "Base"
+
+#: apps/gui/ui/strings.slint
+msgid "Edit area"
+msgstr "Zona de edición"
+
+#: apps/gui/ui/strings.slint
 msgid "Use the plate's setting"
 msgstr "Usar el ajuste de la placa"
 
@@ -1848,10 +1888,6 @@ msgstr "Ángulo de soporte (°)"
 #: apps/gui/src/app/object_settings.rs
 msgid "Supports on the plate only"
 msgstr "Soportes solo desde la placa"
-
-#: apps/gui/src/app/object_settings.rs
-msgid "Off"
-msgstr "No"
 
 #: apps/gui/src/app/object_settings.rs
 msgid "On"

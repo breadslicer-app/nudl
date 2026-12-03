@@ -27,6 +27,14 @@ export global Strings {
     out property <string> layer-profile-keep-min: @tr("Keep min");
     out property <string> layer-profile-reset: @tr("Reset");
     out property <string> layer-profile-axis: @tr("layer height (mm)");
+    // Painting the profile (Bambu's legend of its bar).
+    out property <string> layer-paint-left: @tr("Left mouse button: Add detail");
+    out property <string> layer-paint-right: @tr("Right mouse button: Remove detail");
+    out property <string> layer-paint-shift-left: @tr("Shift + Left mouse button: Reset to base");
+    out property <string> layer-paint-shift-right: @tr("Shift + Right mouse button: Smoothing");
+    out property <string> layer-paint-wheel: @tr("Mouse wheel: Increase/decrease edit area");
+    out property <[string]> layer-paint-modes: [@tr("Off"), @tr("Thinner"), @tr("Thicker"), @tr("Base"), @tr("Smooth")];
+    out property <string> layer-paint-band: @tr("Edit area");
     out property <string> object-setting-remove: @tr("Use the plate's setting");
     out property <string> object-own-settings: @tr("Has settings of its own");
     out property <string> scene-empty: @tr("Open or drop a model (STL, OBJ or 3MF).");

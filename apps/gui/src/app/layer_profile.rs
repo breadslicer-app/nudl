@@ -1,22 +1,102 @@
 //! The selected object's variable layer height (#59): Bambu's
-//! `GLCanvas3D::LayersEditing` without its mouse painting. "Adaptive"
-//! (`layer_height_profile_adaptive` at the quality chosen), "Smooth"
-//! (`smooth_height_profile` with the radius and "keep min") and "Reset" (the
-//! profile cleared) change `Object::layer_height_profile`; the card draws
-//! the profile the object slices with (`update_layer_height_profile`: its
-//! own, else its layer ranges' one). Every change is an undo step and slices
-//! the plate again (the slice key follows the profile), as Bambu's tool
-//! schedules its background process.
+//! `GLCanvas3D::LayersEditing`. "Adaptive" (`layer_height_profile_adaptive`
+//! at the quality chosen), "Smooth" (`smooth_height_profile` with the radius
+//! and "keep min") and "Reset" (the profile cleared) change
+//! `Object::layer_height_profile`; the card draws the profile the object
+//! slices with (`update_layer_height_profile`: its own, else its layer
+//! ranges' one). Every change is an undo step and slices the plate again
+//! (the slice key follows the profile), as Bambu's tool schedules its
+//! background process.
+//!
+//! The profile is painted on the card's graph as Bambu paints on its bar
+//! beside the canvas (`_perform_layer_editing_action`): the left button adds
+//! detail (thinner layers), the right removes it, Shift+left goes back to the
+//! layer height, Shift+right smooths, each by `adjust_layer_height_profile`
+//! with the tool's strength over its band, on the press, on every move and
+//! every 100 ms while held (its timer); the wheel widens or narrows the band.
+//! A stroke edits a copy, drawn live; its release sets the object's profile
+//! as one undo step and slices once (`accept_changes`). The band shows on the
+//! graph and on the object while the pointer is over the graph. The phone
+//! picks the action from a selector and the band from a slider.
 
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nudl_engine::layer_profile::{self, SlicingParams};
+use nudl_engine::layer_profile::{self, LayerHeightEditAction, SlicingParams};
 use nudl_engine::LayerHeightRange;
 
 use super::App;
+use super::history::Snapshot;
 use crate::i18n::{fill, tr};
+
+/// `LayersEditing::strength`: how much one action changes a layer, mm.
+const STRENGTH: f64 = 0.005;
+/// `LayersEditing::band_width`'s default, mm.
+pub(super) const BAND_WIDTH: f64 = 2.0;
+/// The band's limits under the wheel (`on_mouse_wheel`), mm.
+const BAND_MIN: f64 = 1.5;
+const BAND_MAX: f64 = 10.0;
+/// `_start_timer`: the action again every 100 ms while the button is held.
+const REPEAT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A profile's layer height at `z`, interpolated between its points.
+fn height_at(p: &[f64], z: f64) -> f64 {
+    let pts = p.as_chunks::<2>().0;
+    if pts.is_empty() {
+        return 0.0;
+    }
+    let k = pts.iter().position(|q| q[0] > z).unwrap_or(pts.len() - 1).max(1).min(pts.len() - 1);
+    if k == 0 {
+        return pts[0][1];
+    }
+    let ([z1, h1], [z2, h2]) = (pts[k - 1], pts[k]);
+    if z2 > z1 { h1 + (h2 - h1) * ((z - z1) / (z2 - z1)).clamp(0.0, 1.0) } else { h2 }
+}
+
+/// Bambu's action for a button and Shift (`_perform_layer_editing_action`):
+/// Shift and right smooths, Shift alone reduces to the layer height, right
+/// alone thickens, left alone thins.
+fn bambu_action(right: bool, shift: bool) -> LayerHeightEditAction {
+    match (shift, right) {
+        (true, true) => LayerHeightEditAction::Smooth,
+        (true, false) => LayerHeightEditAction::Reduce,
+        (false, true) => LayerHeightEditAction::Increase,
+        (false, false) => LayerHeightEditAction::Decrease,
+    }
+}
+
+/// The band after a wheel step of `delta` (`on_mouse_wheel`: 10% per notch,
+/// up widens, between 1.5 and 10 mm).
+fn band_after_wheel(band: f64, delta: f32) -> f64 {
+    let notch = if delta > 0.0 {
+        1.0
+    } else if delta < 0.0 {
+        -1.0
+    } else {
+        0.0
+    };
+    (band * (1.0 + 0.1 * notch)).clamp(BAND_MIN, BAND_MAX)
+}
+
+/// A stroke on the graph (Bambu's `LayersEditing` while `Editing`): the
+/// object, its parameters, the profile being edited, the action and where,
+/// and the scene before it (its undo step).
+pub(super) struct Stroke {
+    object: usize,
+    params: SlicingParams,
+    profile: Vec<f64>,
+    action: LayerHeightEditAction,
+    z: f64,
+    before: Snapshot,
+}
+
+impl Stroke {
+    /// One action (`LayersEditing::adjust_layer_height_profile`).
+    fn act(&mut self, band: f64) {
+        layer_profile::adjust_layer_height_profile(&self.params, &mut self.profile, self.z, STRENGTH, band, self.action);
+    }
+}
 
 /// What the card needs of one object: its slicing parameters, the profile
 /// it slices with, and whether its own was dropped for a height outside
@@ -56,10 +136,14 @@ impl App {
             let st = self.st.borrow();
             if st.selection.len() == 1 { st.selected() } else { None }
         };
-        let Some(c) = one.and_then(|i| self.layer_profile_of(i)) else {
+        let Some((i, mut c)) = one.and_then(|i| self.layer_profile_of(i).map(|c| (i, c))) else {
             self.ui.set_layer_profile_graph("".into());
             return;
         };
+        // A stroke shows what it has made so far.
+        if let Some(s) = self.layer_stroke.borrow().as_ref().filter(|s| s.object == i) {
+            c.profile.clone_from(&s.profile);
+        }
         let p = &c.params;
         let span = (p.max_layer_height - p.min_layer_height).max(1e-9);
         let x = |h: f64| ((h - p.min_layer_height) / span * 100.0).clamp(0.0, 100.0);
@@ -96,6 +180,114 @@ impl App {
         self.ui.set_layer_profile_summary(summary.into());
         self.ui.set_layer_profile_note(note.into());
         self.ui.set_layer_profile_variable(!fixed);
+        let band = self.layer_band.get();
+        self.ui.set_layer_profile_band_mm(band as f32);
+        self.ui.set_layer_profile_band_frac((band / p.object_height) as f32);
+    }
+
+    /// The band at `frac` (0 bottom .. 1 top) of the main selected object's
+    /// height on the graph and on the object, or hidden (`frac` < 0).
+    pub(super) fn layer_paint_hover(&self, frac: f32) {
+        let height = {
+            let st = self.st.borrow();
+            st.selected().filter(|_| st.selection.len() == 1).and_then(|i| st.world.get(i)).map(|w| w.max[2] - w.min[2])
+        };
+        let band = match height {
+            Some(h) if frac >= 0.0 => Some([(f64::from(frac.min(1.0)) * h) as f32, self.layer_band.get() as f32]),
+            _ => None,
+        };
+        self.ui.set_layer_profile_cursor(if band.is_some() { frac.min(1.0) } else { -1.0 });
+        self.renderer.borrow_mut().set_layer_band(band);
+        self.request_render();
+    }
+
+    /// A press on the graph (`right`: the right button, `shift`: held) at
+    /// `frac` of the object's height: Bambu's `LayersEditing` starts
+    /// `Editing`, acts once and then every 100 ms while held.
+    pub(super) fn layer_paint_start(self: &Rc<Self>, right: bool, shift: bool, frac: f32) {
+        if self.layer_stroke.borrow().is_some() {
+            return;
+        }
+        let Some(i) = ({
+            let st = self.st.borrow();
+            if st.selection.len() == 1 { st.selected() } else { None }
+        }) else {
+            return;
+        };
+        let Some(c) = self.layer_profile_of(i) else { return };
+        let mut stroke = Stroke {
+            object: i,
+            params: c.params,
+            profile: c.profile,
+            action: bambu_action(right, shift),
+            z: f64::from(frac.clamp(0.0, 1.0)) * c.params.object_height,
+            before: self.snapshot(),
+        };
+        stroke.act(self.layer_band.get());
+        *self.layer_stroke.borrow_mut() = Some(stroke);
+        let app = Rc::downgrade(self);
+        self.layer_timer.start(slint::TimerMode::Repeated, REPEAT, move || {
+            if let Some(app) = app.upgrade() {
+                app.layer_paint_act(None);
+            }
+        });
+        self.layer_paint_hover(frac);
+        self.refresh_layer_profile();
+    }
+
+    /// A move while pressed: the action (Shift may change) at the new Z.
+    pub(super) fn layer_paint_move(&self, right: bool, shift: bool, frac: f32) {
+        self.layer_paint_act(Some((bambu_action(right, shift), frac)));
+        self.layer_paint_hover(frac);
+    }
+
+    /// One action of the stroke: where and how `to` says (a move), else as
+    /// the last one (the timer).
+    fn layer_paint_act(&self, to: Option<(LayerHeightEditAction, f32)>) {
+        {
+            let mut stroke = self.layer_stroke.borrow_mut();
+            let Some(s) = stroke.as_mut() else { return };
+            if let Some((action, frac)) = to {
+                s.action = action;
+                s.z = f64::from(frac.clamp(0.0, 1.0)) * s.params.object_height;
+            }
+            s.act(self.layer_band.get());
+        }
+        self.refresh_layer_profile();
+    }
+
+    /// The release (`accept_changes`): the object takes the stroke's
+    /// profile, one undo step, one slice.
+    pub(super) fn layer_paint_end(self: &Rc<Self>) {
+        self.layer_timer.stop();
+        let Some(s) = self.layer_stroke.borrow_mut().take() else { return };
+        if s.object >= self.st.borrow().objects.len() {
+            return;
+        }
+        self.record_step(s.before);
+        self.st.borrow_mut().objects[s.object].layer_height_profile = Arc::new(s.profile);
+        self.plate_changed();
+        self.refresh_layer_profile();
+    }
+
+    /// The wheel over the graph: the band 10% wider or narrower.
+    pub(super) fn layer_band_wheel(&self, delta: f32) {
+        self.layer_band.set(band_after_wheel(self.layer_band.get(), delta));
+        self.layer_band_changed();
+    }
+
+    /// The phone's band slider, mm.
+    pub(super) fn layer_band_set(&self, mm: f32) {
+        self.layer_band.set(f64::from(mm).clamp(BAND_MIN, BAND_MAX));
+        self.layer_band_changed();
+    }
+
+    fn layer_band_changed(&self) {
+        self.refresh_layer_profile();
+        let frac = self.ui.get_layer_profile_cursor();
+        if frac >= 0.0 {
+            self.layer_paint_hover(frac);
+        }
     }
 
     /// The main selected object's profile set to what `make` returns from
@@ -144,9 +336,11 @@ impl App {
     /// on the phone its sheet, `phone-layers.png`), then Adaptive, Smooth,
     /// Smooth with "keep min" and Reset, each checked with its undo
     /// (`layers shot:` lines say ok or WRONG), the card after Adaptive and
-    /// Smooth (`-edited.png`), its slice (`-paths.png`, the layer count
-    /// logged), and the project saved as a 3MF and read back with the
-    /// profile.
+    /// Smooth (`-edited.png`), a stroke painted at mid height with the left
+    /// button (on the phone the "Thinner" action) held a while
+    /// (`-paint.png`: the band on the graph and the object), released as one
+    /// undo step, its slice (`-paths.png`, the layer count logged), and the
+    /// project saved as a 3MF and read back with the profile.
     pub(super) fn layers_shot(self: &Rc<Self>, step: u32, save: &dyn Fn(&str)) {
         use std::time::Duration;
         let phone = self.ui.get_phone();
@@ -217,15 +411,55 @@ impl App {
                 self.scene_undo(false);
                 eprintln!("[nudl-gui] layers shot: reset {}, undone {}", ok(reset), ok(profile(self) == smoothed));
                 self.ui.set_object_sheet_end(self.ui.get_object_sheet_end() + 1);
+                // A stroke at mid height, held (Bambu's timer acts on).
+                if phone {
+                    self.ui.set_layer_paint_mode(1);
+                }
+                self.layer_paint_hover(0.5);
+                self.layer_paint_start(false, false, 0.5);
+                self.layer_paint_move(false, false, 0.52);
+                wait = Duration::from_millis(600);
             }
             3 => {
+                save(&format!("{prefix}-paint.png"));
+                let before = profile(self);
+                let held = self.layer_stroke.borrow().is_some();
+                let key = self.plate_keys();
+                self.layer_paint_end();
+                let painted = profile(self);
+                let height = {
+                    let st = self.st.borrow();
+                    st.selected().and_then(|i| st.world.get(i)).map_or(1.0, |w| w.max[2] - w.min[2])
+                };
+                let z = 0.51 * height;
+                let base = if before.is_empty() { 0.2 } else { height_at(&before, z) };
+                let thinner = height_at(&painted, z) < base - 2.0 * STRENGTH;
+                let stale = self.plate_keys() != key;
+                self.scene_undo(false);
+                let undone = profile(self) == before;
+                self.scene_undo(true);
+                let redone = profile(self) == painted;
+                eprintln!(
+                    "[nudl-gui] layers shot: paint stroke held {}, thinner at mid height {} ({:.4} from {:.4} mm), slice stale {}, one undo step {}, redone {}",
+                    ok(held),
+                    ok(thinner),
+                    height_at(&painted, z),
+                    base,
+                    ok(stale),
+                    ok(undone),
+                    ok(redone)
+                );
+                self.layer_paint_hover(-1.0);
+                self.ui.set_layer_paint_mode(0);
+            }
+            4 => {
                 save(&format!("{prefix}-edited.png"));
                 self.ui.set_phone_object_sheet(false);
                 self.ui.set_show_paths(true);
                 self.request_render();
                 wait = Duration::ZERO;
             }
-            4 => {
+            5 => {
                 // The slice is in: every layer shown.
                 let n = self.ui.get_layer_count();
                 self.ui.set_layer_lo(0);
@@ -280,5 +514,57 @@ impl App {
             path.display(),
             if same { "same profiles" } else { "profiles DIFFER" }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a1(height: f64) -> SlicingParams {
+        SlicingParams { layer_height: 0.2, first_object_layer_height: 0.2, min_layer_height: 0.08, max_layer_height: 0.28, object_height: height }
+    }
+
+    use super::height_at as at;
+
+    #[test]
+    fn buttons_and_shift_are_bambus_actions() {
+        assert_eq!(bambu_action(false, false), LayerHeightEditAction::Decrease);
+        assert_eq!(bambu_action(true, false), LayerHeightEditAction::Increase);
+        assert_eq!(bambu_action(false, true), LayerHeightEditAction::Reduce);
+        assert_eq!(bambu_action(true, true), LayerHeightEditAction::Smooth);
+    }
+
+    #[test]
+    fn the_wheel_sizes_the_band_by_a_tenth_within_its_limits() {
+        assert!((band_after_wheel(BAND_WIDTH, 120.0) - 2.2).abs() < 1e-12);
+        assert!((band_after_wheel(BAND_WIDTH, -3.0) - 1.8).abs() < 1e-12);
+        assert!((band_after_wheel(BAND_WIDTH, 0.0) - BAND_WIDTH).abs() < 1e-12);
+        assert!((band_after_wheel(9.5, 1.0) - BAND_MAX).abs() < 1e-12);
+        assert!((band_after_wheel(1.6, -1.0) - BAND_MIN).abs() < 1e-12);
+    }
+
+    /// A press and three timer ticks at mid height with the left button: four
+    /// actions of `STRENGTH` thin the layers there, nothing outside the
+    /// band; Shift+left brings them back towards the layer height; the right
+    /// button thickens.
+    #[test]
+    fn strokes_change_the_profile_inside_the_band_only() {
+        let params = a1(20.0);
+        let plain = layer_profile::layer_height_profile_from_ranges(&params, &[]);
+        let mut p = plain.clone();
+        let stroke = |p: &mut Vec<f64>, action, n| {
+            for _ in 0..n {
+                layer_profile::adjust_layer_height_profile(&params, p, 10.0, STRENGTH, BAND_WIDTH, action);
+            }
+        };
+        stroke(&mut p, bambu_action(false, false), 4);
+        assert!((at(&p, 10.0) - (0.2 - 4.0 * STRENGTH)).abs() < 1e-4, "{}", at(&p, 10.0));
+        assert!((at(&p, 5.0) - 0.2).abs() < 1e-9 && (at(&p, 15.0) - 0.2).abs() < 1e-9);
+        assert!((p[p.len() - 2] - 20.0).abs() < 1e-9);
+        stroke(&mut p, bambu_action(false, true), 2);
+        assert!((at(&p, 10.0) - (0.2 - 2.0 * STRENGTH)).abs() < 1e-4, "{}", at(&p, 10.0));
+        stroke(&mut p, bambu_action(true, false), 6);
+        assert!(at(&p, 10.0) > 0.2 + 3.0 * STRENGTH, "{}", at(&p, 10.0));
     }
 }

@@ -1,12 +1,15 @@
 // The selected object's variable layer height (#59): Bambu's
-// `GLCanvas3D::LayersEditing` dialog without its mouse painting: "Adaptive"
-// with its quality, "Smooth" with its radius and "keep min", "Reset", and
-// the profile drawn as layer height (across, the printer's minimum to its
-// maximum) against Z (up). One component for the desktop's inspector and
-// the phone's object sheet (`phone`: taller controls).
+// `GLCanvas3D::LayersEditing`: "Adaptive" with its quality, "Smooth" with its
+// radius and "keep min", "Reset", and the profile drawn as layer height
+// (across, the printer's minimum to its maximum) against Z (up), painted as
+// Bambu paints its bar: left adds detail, right removes it, Shift+left goes
+// back to the layer height, Shift+right smooths, the wheel sizes the band
+// (drawn where the pointer is). One component for the desktop's inspector
+// and the phone's object sheet (`phone`: taller controls; the action comes
+// from a selector, the band from a slider).
 
 import { Theme } from "kit/theme.slint";
-import { ScButton, ScCheckBox, ScSlider, ButtonKind } from "kit/controls.slint";
+import { ScButton, ScCheckBox, ScSlider, Segmented, ButtonKind } from "kit/controls.slint";
 import { Strings } from "strings.slint";
 
 export component LayerProfile inherits VerticalLayout {
@@ -30,6 +33,22 @@ export component LayerProfile inherits VerticalLayout {
     callback adaptive(float);
     callback smooth(int, bool);
     callback reset();
+    // Painting: the band's width (mm, and as a share of the object's
+    // height), where it is (0 bottom .. 1 top; below 0: hidden), and on the
+    // phone the action (0: none, the sheet scrolls; then thinner, thicker,
+    // back to the layer height, smooth).
+    in property <float> band-mm;
+    in property <float> band-frac;
+    in property <float> cursor: -1;
+    in-out property <int> paint-mode;
+    // A press (right button? Shift?) at a share of the height, its moves,
+    // its release; the pointer over the graph (-1: gone); the wheel.
+    callback paint-start(bool, bool, float);
+    callback paint-move(bool, bool, float);
+    callback paint-end();
+    callback paint-hover(float);
+    callback band-wheel(float);
+    callback band-set(float);
 
     property <length> font: root.phone ? Theme.font : Theme.font-sm;
     property <length> button-height: root.phone ? 44px : 28px;
@@ -83,6 +102,14 @@ export component LayerProfile inherits VerticalLayout {
                     width: 1px;
                     background: Theme.border-strong;
                 }
+                // The brush's band (Bambu's yellow `z_cursor` band).
+                if root.cursor >= 0: Rectangle {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: Math.max(2px, (parent.height - 4px) * root.band-frac);
+                    y: 2px + (parent.height - 4px) * (1 - root.cursor) - self.height / 2;
+                    background: Theme.warning.with-alpha(0.28);
+                }
                 Path {
                     x: 2px;
                     y: 2px;
@@ -93,6 +120,56 @@ export component LayerProfile inherits VerticalLayout {
                     commands: root.graph;
                     stroke: Theme.action;
                     stroke-width: 1.5px;
+                }
+                paint := TouchArea {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    mouse-cursor: root.phone ? MouseCursor.default : MouseCursor.crosshair;
+                    // The button held (-1: none, 0 left, 1 right).
+                    property <int> held: -1;
+                    property <float> frac: Math.clamp((self.height - self.mouse-y) / self.height, 0, 1);
+                    // The phone's action as Bambu's button and Shift.
+                    property <bool> mode-right: root.paint-mode == 2 || root.paint-mode == 4;
+                    property <bool> mode-shift: root.paint-mode >= 3;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && self.held < 0 {
+                            if root.phone {
+                                if root.paint-mode > 0 {
+                                    self.held = 0;
+                                    root.paint-start(self.mode-right, self.mode-shift, self.frac);
+                                }
+                            } else if e.button == PointerEventButton.left || e.button == PointerEventButton.right {
+                                self.held = e.button == PointerEventButton.right ? 1 : 0;
+                                root.paint-start(self.held == 1, e.modifiers.shift, self.frac);
+                            }
+                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && self.held >= 0 {
+                            self.held = -1;
+                            root.paint-end();
+                            if root.phone {
+                                root.paint-hover(-1);
+                            }
+                        } else if e.kind == PointerEventKind.move {
+                            if self.held >= 0 {
+                                root.paint-move(root.phone ? self.mode-right : self.held == 1, root.phone ? self.mode-shift : e.modifiers.shift, self.frac);
+                            } else if !root.phone {
+                                root.paint-hover(self.frac);
+                            }
+                        }
+                    }
+                    changed has-hover => {
+                        if !self.has-hover && self.held < 0 {
+                            root.paint-hover(-1);
+                        }
+                    }
+                    scroll-event(e) => {
+                        if root.phone || e.delta-y == 0 {
+                            return reject;
+                        }
+                        root.band-wheel(e.delta-y / 1px);
+                        accept
+                    }
                 }
             }
             HorizontalLayout {
@@ -116,6 +193,55 @@ export component LayerProfile inherits VerticalLayout {
                     color: Theme.text-muted;
                 }
             }
+        }
+    }
+    // Bambu's legend of the bar's mouse (`render_variable_layer_height_dialog`).
+    if !root.phone: VerticalLayout {
+        spacing: 1px;
+        for line in [
+            Strings.layer-paint-left, Strings.layer-paint-right, Strings.layer-paint-shift-left, Strings.layer-paint-shift-right,
+        ]: Text {
+            text: line;
+            font-size: Theme.font-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Strings.layer-paint-wheel + " · " + (Math.round(root.band-mm * 10) / 10) + " mm";
+            font-size: Theme.font-xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+    // The phone: the action a drag on the graph does (none: the sheet
+    // scrolls), and the band.
+    if root.phone: Segmented {
+        height: 36px;
+        options: Strings.layer-paint-modes;
+        current: root.paint-mode;
+        picked(i) => { root.paint-mode = i; }
+    }
+    if root.phone: VerticalLayout {
+        spacing: 2px;
+        HorizontalLayout {
+            Text {
+                text: Strings.layer-paint-band;
+                font-size: root.font;
+                color: Theme.text-muted;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: (Math.round(root.band-mm * 10) / 10) + " mm";
+                font-size: root.font;
+                font-family: Theme.mono;
+                color: Theme.text;
+            }
+        }
+        ScSlider {
+            minimum: 1.5;
+            maximum: 10;
+            value: root.band-mm;
+            changed(v) => { root.band-set(v); }
         }
     }
     // Adaptive, at a quality from 0 (finest) to 1 (fastest).
