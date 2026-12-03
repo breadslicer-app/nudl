@@ -18,7 +18,11 @@ mouse).
 - 3MF: `Metadata/layer_heights_profile.txt` se lee (`Object::layer_height_profile`, mismas reglas que el lector de
   Bambu) y se escribe al guardar (`object_id=N|` con `%f`, por índice de objeto). Un objeto con perfil se corta
   aparte (`plate_job.rs`, `ObjectGroup::layer_profile`); también cuenta para el rechazo de soportes orgánicos y para
-  la torre de purga (mismas capas en todos los objetos).
+  la torre de purga: el chequeo de Bambu (`Print::validate`), las capas que da `generate_object_layers` a cada
+  objeto contra las del más alto, hasta donde llega el más bajo. Con varios filamentos el perfil se toma con la
+  altura del objeto entero, no la de la parte de cada filamento. Los archivos por objeto
+  (`layer_heights_profile.txt`, `layer_config_ranges.xml`) se numeran como Bambu: por ítem de `<build>`, no por
+  recurso `<object>` (un modificador en un objeto anterior corría los números).
 - `; Z_HEIGHT:` se escribe con `%g` como Bambu (`GCode::change_layer`): con capa variable dos capas pueden quedar a
   menos de 0.001 mm y con 3 decimales `nudl check` las veía como la misma Z. Cambia solo ese comentario en los
   árboles hybrid/slim/strong (capas de soporte propias), que ahora dicen lo mismo que el oráculo de Bambu.
@@ -43,6 +47,13 @@ mouse).
   portado y probado (`adjust_layer_height_profile`); falta la interacción en la vista 3D y en el celular.
 - `.bread` no tiene dónde guardar el perfil (el `PROG` de nudl lleva ajustes y rangos, no el perfil): al guardar un
   `.bread` el perfil se pierde. No se extendió el formato.
+- La tarjeta se queda con el texto del objeto anterior cuando no puede calcular el del seleccionado
+  (`refresh_layer_profile`: `layer_profile_of` da `None` y solo se vacía el dibujo).
+- El perfil no se lee de un 3MF sin `Metadata/model_settings.config` (`read_3mf_settings` sale antes); Bambu lo lee
+  igual.
+- En el celular "Este objeto" sigue diciendo "Se imprime con los ajustes de la placa" cuando el objeto tiene perfil
+  variable.
+- Guardar en `.bread` pierde el perfil sin avisar al usuario (debería decirlo, como lo que se descarta al abrir).
 - `adaptive_layer_height=1` (procesos de otras marcas) sigue usando `layers::plan_adaptive`, una versión propia del
   mismo algoritmo; podría pasar a ser `layer_height_profile_adaptive` + `generate_object_layers` (cambia la salida de
   esos procesos: comprobar con sus oráculos).
