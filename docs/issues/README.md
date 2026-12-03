@@ -32,7 +32,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#56](056-orejas-de-borde-y-escudo.md) Orejas de borde (automáticas y pintadas) y escudo contra corrientes (depende de #45)
 - [#57](057-soporte-snug-filamento-de-soporte-y-opciones.md) Soporte: estilo snug, filamento de soporte y opciones sueltas
 - [#58](058-fuzzy-skin-ruidos-modos-y-pincel.md) Fuzzy skin: tipos de ruido, modos y pincel
-- [#59](059-altura-de-capa-variable.md) Altura de capa variable: perfil del 3MF y herramienta
+- [#59](059-altura-de-capa-variable.md) Altura de capa variable: pintar el perfil con el mouse
 - [#60](060-ajustes-por-objeto-que-no-son-de-region.md) Ajustes por objeto: lo que falta (velocidades del escritor, orden en la capa, archivos reales)
 - [#61](061-torre-de-purga-como-la-de-bambu.md) Torre de purga como la de Bambu (costillas, chaflán, saltos)
 - [#62](062-multimaterial-purga-en-objetos-y-filamento-p.md) Multi-material: purgar en relleno u objetos, filamento por función e interlocking (depende de #11, #61)
