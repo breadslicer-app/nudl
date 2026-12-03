@@ -54,6 +54,9 @@ struct Uniforms {
     plates: [f32; 4],
     /// How many plates a row holds (`.x`).
     plate_rows: [f32; 4],
+    /// The variable layer height brush's band on the selected object:
+    /// `.x` its Z, `.y` its width, `.z` 1 when shown.
+    layer_band: [f32; 4],
 }
 
 /// One object drawn: rotation and scale then the offset onto the bed (rows
@@ -105,7 +108,7 @@ const SHADER: &str = r"
 struct U {
     view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32>,
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
-    plates: vec4<f32>, plate_rows: vec4<f32>,
+    plates: vec4<f32>, plate_rows: vec4<f32>, layer_band: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -182,6 +185,12 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     let v = normalize(u.eye.xyz - i.world);
     if (dot(n, v) < 0.0) { n = -n; }
     var base = i.color.rgb;
+    // Bambu's variable layer height band (`variable_layer_height.fs`): the
+    // selected object turns yellow around the brush's Z.
+    if (u.layer_band.z > 0.5 && (u32(round((1.0 - i.color.a) * 255.0)) & 64u) != 0u) {
+        let z_blend = 0.25 * cos(min(3.14159265, abs(3.14159265 * (i.world.z - u.layer_band.x) * 1.8 / u.layer_band.y))) + 0.25;
+        base = mix(base, vec3<f32>(1.0, 1.0, 0.0), z_blend);
+    }
     // Bambu's overhang highlight (`mm_gouraud` with `slope.actived`): faces
     // turned down past the threshold get a 2 mm yellow chequer, 20%.
     if (u.slope.y > 0.5 && n.z < u.slope.x - 0.0001) {
@@ -498,6 +507,8 @@ pub(crate) struct Renderer {
     cursor: Option<CursorRing>,
     /// The overhang highlight's normal Z threshold, when on.
     slope: Option<f32>,
+    /// The variable layer height brush's band: Z and width, mm.
+    layer_band: Option<[f32; 2]>,
     /// Breadslicer's transform gizmo (`None` when its pipelines could not
     /// be made) and what it shows this frame.
     gizmo: Option<GizmoGpu>,
@@ -713,6 +724,7 @@ impl Renderer {
             paint: Vec::new(),
             cursor: None,
             slope: None,
+            layer_band: None,
             gizmo,
             gizmo_frame: None,
             targets: None,
@@ -1013,6 +1025,12 @@ impl Renderer {
         self.slope = normal_z;
     }
 
+    /// Shows the variable layer height brush's band at `(z, width)` mm on
+    /// the selected object (`None`: hidden).
+    pub(crate) fn set_layer_band(&mut self, band: Option<[f32; 2]>) {
+        self.layer_band = band;
+    }
+
     fn targets(&mut self, width: u32, height: u32) -> &mut Targets {
         let stale = self
             .targets
@@ -1081,6 +1099,7 @@ impl Renderer {
             },
             plates: [self.grid.pitch[0], self.grid.pitch[1], self.grid.count as f32, self.grid.active as f32],
             plate_rows: [self.grid.per_row as f32, 0.0, 0.0, 0.0],
+            layer_band: self.layer_band.filter(|_| view.show_model).map_or([0.0; 4], |[z, w]| [z, w.max(1e-3), 1.0, 0.0]),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // The toolpaths drawn: every plate's given, or the one plate's.
