@@ -1822,7 +1822,9 @@ fn write_gcode_inner(
         // Layer change.
         let mut head = String::with_capacity(160);
         head.push_str("; CHANGE_LAYER\n; Z_HEIGHT: ");
-        push_str_num(&mut head, layer.print_z);
+        // Bambu's `%g` (`GCode::change_layer`): variable layers can print two
+        // layers within 0.001 mm, which 3 decimals would show as one Z.
+        format_g(layer.print_z, &mut head);
         head.push_str("\n; LAYER_HEIGHT: ");
         push_str_num(&mut head, layer.height);
         head.push('\n');
