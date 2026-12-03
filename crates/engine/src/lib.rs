@@ -31,6 +31,7 @@ mod gap_fill;
 mod infill;
 mod ironing;
 mod internal_bridges;
+pub mod layer_profile;
 mod layers;
 mod medial_axis;
 mod ordering;
@@ -254,6 +255,7 @@ pub fn slice_plate_until(
         volumes,
         cfg,
         layer_ranges: &[],
+        layer_profile: &[],
     };
     slice_groups(std::slice::from_ref(&group), cfg, cancel)
 }
@@ -274,6 +276,11 @@ pub struct ObjectGroup<'a> {
     /// Layer ranges with a height of their own (bed Z), which change the
     /// group's layers (Bambu's `layer_height_profile_from_ranges`).
     pub layer_ranges: &'a [LayerHeightRange],
+    /// The objects' own layer height profile (Bambu's
+    /// `ModelObject::layer_height_profile`, `z, h` pairs from their bottom;
+    /// empty: none), used when it fits them, else `layer_ranges`
+    /// ([`layer_profile::update_layer_height_profile`]).
+    pub layer_profile: &'a [f64],
 }
 
 /// Slices a plate whose objects are in `groups`, each with its own
@@ -342,17 +349,18 @@ fn slice_groups_by(groups: &[ObjectGroup<'_>], cfg: &PrintConfig, cancel: Cancel
 /// (`Print::validate`): an object with support material
 /// (`PrintObject::has_support_material`: `enable_support`, enforced layers
 /// or a raft, `has_raft`), a tree with `support_style` `tree_organic`, and
-/// layer ranges (bed Z) that change its heights up to its top `top` (bed
-/// Z). `cfg` is the object's own configuration, as Bambu's `PrintObject`
-/// has it. The default style turns hybrid there instead.
+/// custom layering (`has_custom_layering`: layer ranges, bed Z, or its own
+/// layer height `profile`) that changes its heights up to its top `top`
+/// (bed Z). `cfg` is the object's own configuration, as Bambu's
+/// `PrintObject` has it. The default style turns hybrid there instead.
 #[must_use]
-pub fn organic_tree_on_variable_layers(cfg: &PrintConfig, has_raft: bool, ranges: &[LayerHeightRange], top: f64) -> bool {
+pub fn organic_tree_on_variable_layers(cfg: &PrintConfig, has_raft: bool, ranges: &[LayerHeightRange], profile: &[f64], top: f64) -> bool {
     let s = &cfg.support;
     (s.enable || s.enforce_layers > 0 || has_raft)
         && s.kind.starts_with("tree")
         && s.style == "tree_organic"
-        && !ranges.is_empty()
-        && !layers::ranges_keep_layers_fixed(top, cfg, ranges)
+        && (!ranges.is_empty() || !profile.is_empty())
+        && !layers::layers_fixed(top, cfg, profile, ranges)
 }
 
 /// One group sliced up to its own layers' toolpaths (support included),
@@ -384,6 +392,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
         volumes,
         cfg,
         layer_ranges,
+        layer_profile,
     } = *group;
     let mut timings = Vec::new();
     let mut clock = Instant::now();
@@ -399,8 +408,9 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
         .iter()
         .map(|v| f64::from(v[2]))
         .fold(f64::NEG_INFINITY, f64::max);
-    let specs = if !layer_ranges.is_empty() {
-        layers::plan_ranges(max_z, cfg, layer_ranges)
+    let profile = layers::object_profile(max_z, cfg, layer_profile, layer_ranges);
+    let specs = if let Some(profile) = &profile {
+        layers::plan_profile(max_z, cfg, profile)
     } else if cfg.adaptive_layers {
         layers::plan_adaptive(mesh, max_z, cfg)
     } else {
@@ -409,12 +419,12 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     if specs.is_empty() {
         return Err(SliceError::Empty);
     }
-    // Layer ranges that change the heights make the object one of variable
-    // layer heights for Bambu (`has_variable_layer_heights`), whose default
-    // tree is then the hybrid one: the organic tree works with one height
-    // (its branches started in mid-air past a 0.06 mm range).
+    // Layer ranges or a profile that change the heights make the object one
+    // of variable layer heights for Bambu (`has_variable_layer_heights`),
+    // whose default tree is then the hybrid one: the organic tree works with
+    // one height (its branches started in mid-air past a 0.06 mm range).
     let variable;
-    let cfg = if !layer_ranges.is_empty() && !cfg.adaptive_layer_height && !layers::ranges_keep_layers_fixed(max_z, cfg, layer_ranges) {
+    let cfg = if profile.is_some() && !cfg.adaptive_layer_height && !layers::layers_fixed(max_z, cfg, layer_profile, layer_ranges) {
         variable = PrintConfig { adaptive_layer_height: true, ..cfg.clone() };
         &variable
     } else {

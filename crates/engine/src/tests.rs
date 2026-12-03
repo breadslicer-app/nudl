@@ -768,7 +768,7 @@ fn layer_ranges_turn_the_default_tree_hybrid() {
     let vols = crate::Volumes::default();
     let mesh = shelf();
     let with = |ranges: &[crate::LayerHeightRange]| {
-        let group = crate::ObjectGroup { mesh: &mesh, objects: &[], paint: &none, volumes: &vols, cfg: &cfg, layer_ranges: ranges };
+        let group = crate::ObjectGroup { mesh: &mesh, objects: &[], paint: &none, volumes: &vols, cfg: &cfg, layer_ranges: ranges, layer_profile: &[] };
         let print = crate::slice_groups(&[group], &cfg, crate::Cancel::NEVER).unwrap();
         print.layers.iter().flat_map(|l| l.paths.iter()).any(|p| p.role == Role::SupportTransition)
     };
@@ -787,7 +787,7 @@ fn groups_at_their_own_layer_heights_print_by_z() {
     let b = cuboid([140.0, 100.0, 0.0], [150.0, 110.0, 4.0]);
     let none = crate::SupportFacets::default();
     let vols = crate::Volumes::default();
-    let group = |mesh, cfg| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[] };
+    let group = |mesh, cfg| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[], layer_profile: &[] };
     let print = crate::slice_groups(&[group(&a, &fine_cfg), group(&b, &plate_cfg)], &plate_cfg, crate::Cancel::NEVER).unwrap();
     // 0.2, then 0.3..4.0 every 0.1 mm: 39 layers; the coarse cube's tops are among them.
     assert_eq!(print.layers.len(), 39);
@@ -827,7 +827,7 @@ fn groups_sliced_a_few_at_a_time_print_the_same() {
     let groups: Vec<crate::ObjectGroup<'_>> = meshes
         .iter()
         .zip(&cfgs)
-        .map(|(mesh, cfg)| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[] })
+        .map(|(mesh, cfg)| crate::ObjectGroup { mesh, objects: &[], paint: &none, volumes: &vols, cfg, layer_ranges: &[], layer_profile: &[] })
         .collect();
     let plate_cfg = a1_config();
     let by = |n| crate::slice_groups_by(&groups, &plate_cfg, crate::Cancel::NEVER, n).unwrap().layers;

@@ -160,6 +160,7 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
         .map(|o| ObjectKey {
             settings: nudl_profile::effective_overrides(&raw, input.bed, &o.settings),
             ranges: nudl_model::volumes::range_heights(&o.layer_ranges),
+            profile: o.layer_height_profile.to_vec(),
         })
         .collect();
     // What objects ask that nudl prints otherwise and that slices with the
@@ -172,7 +173,7 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
             }
         }
     }
-    if own.iter().any(|k| !k.settings.is_empty() || !k.ranges.is_empty()) {
+    if own.iter().any(|k| !k.settings.is_empty() || !k.ranges.is_empty() || !k.profile.is_empty()) {
         return slice_grouped(input, raw, cfg, &own, told);
     }
     let t = Instant::now();
@@ -277,12 +278,14 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
     })
 }
 
-/// What makes an object slice apart: its own object options and its layer
-/// ranges of their own height (mm above its bottom).
+/// What makes an object slice apart: its own object options, its layer
+/// ranges of their own height (mm above its bottom) and its variable layer
+/// height profile (Bambu's `z, h` pairs from its bottom).
 #[derive(Clone, Debug, PartialEq)]
 struct ObjectKey {
     settings: Vec<(String, String)>,
     ranges: Vec<(f64, f64, f64)>,
+    profile: Vec<f64>,
 }
 
 /// Objects that slice with one configuration: the plate's with their own
@@ -292,6 +295,7 @@ struct Group {
     cfg: PrintConfig,
     members: Vec<usize>,
     ranges: Vec<nudl_engine::LayerHeightRange>,
+    profile: Vec<f64>,
 }
 
 /// [`slice`] of a plate whose objects have settings of their own, as Bambu
@@ -384,22 +388,25 @@ fn slice_grouped(
             own.apply_object_settings(&nudl_profile::object_overrides(&input.objects[i].settings));
             let has_raft = own.f64_or("raft_layers", 0.0) > 0.0;
             PrintConfig::from_raw(&own, input.bed)
-                .is_ok_and(|c| nudl_engine::organic_tree_on_variable_layers(&c, has_raft, &ranges, input.meshes[i].max[2]))
+                .is_ok_and(|c| nudl_engine::organic_tree_on_variable_layers(&c, has_raft, &ranges, &key.profile, input.meshes[i].max[2]))
         };
         if let Some(&i) = members.iter().find(|&&i| refused(i)) {
             return Err(Stop::Refused(nudl_profile::Refusal::OrganicVariableLayers { object: input.objects[i].name.clone() }));
         }
-        groups.push(Group { raw: graw, cfg: gcfg, members, ranges });
+        groups.push(Group { raw: graw, cfg: gcfg, members, ranges, profile: key.profile.clone() });
     }
     // Bambu's `Print::validate`: a prime tower (on, several filaments)
     // needs every object on the same layers (same layer height, the same
-    // layer ranges); it refuses otherwise.
+    // layer ranges and profile); it refuses otherwise.
     if input.multi.is_some_and(|m| m.slot_raws.len() > 1) && raw.bool_or("enable_prime_tower", false) {
         let layering = |g: &Group| (g.cfg.layer_height, g.ranges.iter().map(|r| (r.min_z, r.max_z, r.height)).collect::<Vec<_>>());
         let first = layering(&groups[0]);
         if let Some(g) = groups.iter().find(|g| {
             let (h, r) = layering(g);
-            (h - first.0).abs() > 1e-4 || r.len() != first.1.len() || r.iter().zip(&first.1).any(|(a, b)| (a.0 - b.0).abs() > 1e-4 || (a.1 - b.1).abs() > 1e-4 || (a.2 - b.2).abs() > 1e-4)
+            (h - first.0).abs() > 1e-4
+                || r.len() != first.1.len()
+                || r.iter().zip(&first.1).any(|(a, b)| (a.0 - b.0).abs() > 1e-4 || (a.1 - b.1).abs() > 1e-4 || (a.2 - b.2).abs() > 1e-4)
+                || g.profile != groups[0].profile
         }) {
             let names = g.members.iter().map(|&i| input.objects[i].name.as_str()).collect::<Vec<_>>().join(", ");
             return Err(Stop::Refused(nudl_profile::Refusal::TowerLayerHeights { object: names }));
@@ -488,6 +495,7 @@ fn slice_grouped(
                         volumes: &p.volumes,
                         cfg: &g.cfg,
                         layer_ranges: &g.ranges,
+                        layer_profile: &g.profile,
                     })
                 })
                 .collect();
