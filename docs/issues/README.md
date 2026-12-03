@@ -94,6 +94,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#87](087-cambios-sin-guardar-y-copia-de-respaldo.md) Cambios sin guardar: preguntar al cerrar y copia de respaldo para recuperar tras un cierre forzado
 - [#88](088-recorridos-como-cordones-de-bambu.md) Recorridos dibujados como los cordones de Bambu (geometría y luz del visor de G-code)
 - [#89](089-dialogo-de-inicio.md) Diálogo de inicio con archivos recientes: imagen en los 3MF de nudl, probarlo en un celular real
+- [#90](090-barra-de-titulo-propia.md) Barra de título propia en Windows: probar a mano arrastrar, ajustar a los bordes y redimensionar
 
 ## Probar `nudl send` en Solo LAN
 
