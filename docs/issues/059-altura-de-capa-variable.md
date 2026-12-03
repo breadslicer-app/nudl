@@ -1,5 +1,5 @@
 ---
-title: "Altura de capa variable: pintar el perfil con el mouse"
+title: "Altura de capa variable: lo que queda (.bread, textura de alturas, avisos)"
 milestone: M1 · Paridad con Bambu Studio
 labels: [app, paridad]
 depends: []
@@ -30,6 +30,15 @@ mouse).
   de entrada), Smooth (radio 1..10, 5 de entrada, "Keep min"), Reset y el perfil dibujado (altura de capa vs Z). Cada
   cambio es un paso de deshacer y vuelve a cortar la placa (la clave de corte incluye el perfil). Prueba:
   `nudl-gui --screenshot <dir> --only layers --open <3mf>` (`--phone`, `--lang es`).
+- Pintar el perfil (`LayersEditing`, `_perform_layer_editing_action`, `on_mouse_wheel`, `accept_changes`), sobre el
+  gráfico de la tarjeta (Bambu pinta en una barra al costado de la vista; es el mismo dibujo en el lugar de nudl):
+  izquierdo = más detalle (`DECREASE`, capas más finas), derecho = menos detalle (`INCREASE`), Mayús+izquierdo =
+  volver a la base (`REDUCE`), Mayús+derecho = suavizar (`SMOOTH`); cada acción es `adjust_layer_height_profile` con
+  la fuerza de Bambu (0.005 mm) sobre la banda (2 mm de entrada), al apretar, en cada movimiento y cada 100 ms
+  mientras se mantiene (su temporizador); la rueda sobre el gráfico cambia la banda un 10% por paso, entre 1.5 y
+  10 mm. El trazo edita una copia que se dibuja en vivo; al soltar, el objeto toma el perfil como un solo paso de
+  deshacer y se corta una vez. La banda se ve en el gráfico y sobre el objeto seleccionado (la mezcla amarilla de
+  `variable_layer_height.fs`) mientras el puntero está en el gráfico; la leyenda de Bambu va debajo del gráfico.
 - Prueba contra Bambu: `adaptive`, `smooth` y `adjust` dan exactamente los mismos números (bit a bit) que el código de
   Bambu compilado tal cual (Benchy y una esfera, varias calidades, radios y "keep min"); un 3MF con Benchy (adaptativo
   0.5 + suavizado 5) y una esfera (adaptativo 0.1 + suavizado 1 con "keep min") cortado por el CLI de Bambu y por
@@ -40,11 +49,21 @@ mouse).
   `unsupported`).
 - `adjust_layer_height_profile`: donde Bambu restaría 2 a un índice 0 (un `size_t` que da la vuelta; su `assert` lo
   descarta) nudl se queda en 0. No se llega con un perfil válido.
+- Se pinta sobre el gráfico de la tarjeta, no sobre una barra al borde de la vista 3D. Su eje X va de la altura mínima
+  a la máxima de la boquilla (Bambu: de 0 a 1.12 veces la máxima). La banda del gráfico es el tramo que el trazo
+  cambia (± media banda); sobre el objeto, la mezcla de Bambu.
+- El celular no tiene mouse ni Mayús: un selector elige la acción (Off, Thinner = izquierdo, Thicker = derecho,
+  Base = Mayús+izquierdo, Smooth = Mayús+derecho) y un deslizador la banda ("Edit area", 1.5..10 mm). Con una acción
+  elegida la hoja del objeto deja de desplazarse, para que arrastrar sobre el gráfico pinte (un `Flickable` táctil se
+  queda con los arrastres verticales); con Off vuelve a desplazarse.
+- La rueda cuenta un paso por evento (Bambu: la rotación dividida por el paso de la rueda): con un touchpad que manda
+  muchos eventos pequeños la banda cambia más rápido.
 
 ## Falta
-- Pintar el perfil con el mouse (`LayersEditing`: clic izquierdo/derecho suma/quita, Shift vuelve a la base,
-  Shift+derecho suaviza, la rueda cambia el ancho de banda; la textura de alturas sobre el objeto). El trazo ya está
-  portado y probado (`adjust_layer_height_profile`); falta la interacción en la vista 3D y en el celular.
+- La textura de alturas de capa sobre el objeto (`generate_layer_height_texture`: franjas coloreadas por altura) no
+  está; solo la banda del pincel.
+- El pintado táctil se probó con la corrida de capturas (`--only layers --phone`, el trazo por código), no con un
+  dedo en un teléfono.
 - `.bread` no tiene dónde guardar el perfil (el `PROG` de nudl lleva ajustes y rangos, no el perfil): al guardar un
   `.bread` el perfil se pierde. No se extendió el formato.
 - La tarjeta se queda con el texto del objeto anterior cuando no puede calcular el del seleccionado
