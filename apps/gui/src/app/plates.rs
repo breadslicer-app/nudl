@@ -311,10 +311,11 @@ pub(super) fn plate_label(info: &PlateInfo, i: usize) -> String {
 }
 
 /// What plate `p`'s slice depends on: `settings` (the configuration and
-/// filaments) and each of its printed objects, its mesh, painting, volumes
-/// and settings (by content id) and its place on the plate (its offset
-/// taken off, to the nanometre as it is sliced: `plate_job::on_plate_one`),
-/// so a plate that moves to another slot keeps its key.
+/// filaments) and each of its printed objects, its mesh, painting, volumes,
+/// settings, layer ranges and layer height profile (by content id) and its
+/// place on the plate (its offset taken off, to the nanometre as it is
+/// sliced: `plate_job::on_plate_one`), so a plate that moves to another
+/// slot keeps its key.
 pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64, ids: &ContentIds) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     settings.hash(&mut h);
@@ -325,6 +326,7 @@ pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64, id
         ids.of(&o.volumes).hash(&mut h);
         ids.of(&o.settings).hash(&mut h);
         ids.of(&o.layer_ranges).hash(&mut h);
+        ids.of(&o.layer_height_profile).hash(&mut h);
         o.filaments.hash(&mut h);
         o.name.hash(&mut h);
         o.brim_ears.hash(&mut h);

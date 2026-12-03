@@ -7,6 +7,7 @@ mod box_select;
 mod bread_save;
 mod gizmo_input;
 mod history;
+mod layer_profile;
 mod link;
 mod notify;
 mod object_settings;
@@ -354,6 +355,7 @@ struct Shots {
     only_all: bool,
     /// `--only objects`: an object's own settings (`app/object_settings.rs`).
     only_objects: bool,
+    only_layers: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -393,6 +395,8 @@ const BELOW_SHOTS: u32 = 700;
 const ALL_SHOTS: u32 = 800;
 /// The first step of `--only objects`.
 const OBJECT_SHOTS: u32 = 900;
+/// The first step of `--only layers`.
+const LAYER_SHOTS: u32 = 1000;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -552,6 +556,7 @@ impl App {
                 only_below: only == 8,
                 only_all: only == 9,
                 only_objects: only == 10,
+                only_layers: only == 11,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -629,6 +634,9 @@ impl App {
         cb!(on_object_setting_picked, |app, key: SharedString, index: i32| app.object_setting_picked(&key, index));
         cb!(on_object_setting_removed, |app, key: SharedString| app.object_setting_removed(&key));
         cb!(on_object_setting_added, |app, index: i32| app.object_setting_added(index));
+        cb!(on_layer_profile_adaptive, |app, quality: f32| app.layer_profile_adaptive(quality));
+        cb!(on_layer_profile_smooth, |app, radius: i32, keep_min: bool| app.layer_profile_smooth(radius, keep_min));
+        cb!(on_layer_profile_reset, |app| app.layer_profile_reset());
         cb!(on_scene_undo, |app| app.scene_undo(false));
         cb!(on_scene_redo, |app| app.scene_undo(true));
         cb!(on_select_all, |app| app.select_all());
@@ -1893,7 +1901,7 @@ impl App {
                     colour: slint_colour(&slot_colour(&st, o.slot())),
                     multi_part: o.slots().len() > 1,
                     plate: st.plate_of(i).and_then(|p| i32::try_from(p).ok()).unwrap_or(-1),
-                    own_settings: !o.settings.is_empty() || !o.layer_ranges.is_empty(),
+                    own_settings: !o.settings.is_empty() || !o.layer_ranges.is_empty() || !o.layer_height_profile.is_empty(),
                 }
             })
             .collect();
@@ -1918,6 +1926,7 @@ impl App {
         drop(st);
         self.refresh_transform();
         self.refresh_object_settings();
+        self.refresh_layer_profile();
     }
 
     /// The transform fields of the selection (what a drag changes on every
@@ -3845,6 +3854,9 @@ impl App {
                 if s.only_objects {
                     s.step = OBJECT_SHOTS;
                 }
+                if s.only_layers {
+                    s.step = LAYER_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4067,6 +4079,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= LAYER_SHOTS {
+            self.layers_shot(step - LAYER_SHOTS, &save);
+            return;
+        }
         if step >= OBJECT_SHOTS {
             self.objects_shot(step - OBJECT_SHOTS, &save);
             return;

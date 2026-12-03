@@ -50,6 +50,38 @@ msgid "Add"
 msgstr "Agregar"
 
 #: apps/gui/ui/strings.slint
+msgid "VARIABLE LAYER HEIGHT"
+msgstr "ALTURA DE CAPA VARIABLE"
+
+#: apps/gui/ui/strings.slint
+msgid "Adaptive"
+msgstr "Adaptativa"
+
+#: apps/gui/ui/strings.slint
+msgid "Quality / Speed"
+msgstr "Calidad / Velocidad"
+
+#: apps/gui/ui/strings.slint
+msgid "Smooth"
+msgstr "Suavizar"
+
+#: apps/gui/ui/strings.slint
+msgid "Radius"
+msgstr "Radio"
+
+#: apps/gui/ui/strings.slint
+msgid "Keep min"
+msgstr "Mantener mín."
+
+#: apps/gui/ui/strings.slint
+msgid "Reset"
+msgstr "Restablecer"
+
+#: apps/gui/ui/strings.slint
+msgid "layer height (mm)"
+msgstr "altura de capa (mm)"
+
+#: apps/gui/ui/strings.slint
 msgid "Use the plate's setting"
 msgstr "Usar el ajuste de la placa"
 
@@ -80,10 +112,6 @@ msgstr "TAMAÑO"
 #: apps/gui/ui/strings.slint
 msgid "Center"
 msgstr "Centrar"
-
-#: apps/gui/ui/strings.slint
-msgid "Reset"
-msgstr "Restablecer"
 
 #: apps/gui/ui/strings.slint
 msgid "Width (X)"
@@ -1648,6 +1676,18 @@ msgstr "Rehecho"
 #: apps/gui/src/app/history.rs
 msgid "Undone"
 msgstr "Deshecho"
+
+#: apps/gui/src/app/layer_profile.rs
+msgid "Every layer {} mm (the object's layer height)."
+msgstr "Todas las capas de {} mm (la altura de capa del objeto)."
+
+#: apps/gui/src/app/layer_profile.rs
+msgid "Variable: layers from {} to {} mm."
+msgstr "Variable: capas de {} a {} mm."
+
+#: apps/gui/src/app/layer_profile.rs
+msgid "The variable layer height profile has been reset because some layer heights exceed the allowed range of the current nozzle."
+msgstr "El perfil de altura de capa variable se restableció porque algunas alturas de capa superan el rango permitido de la boquilla actual."
 
 #: apps/gui/src/app/link.rs
 msgid "Could not open the MakerWorld link: it names no file."

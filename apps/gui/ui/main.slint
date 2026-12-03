@@ -16,6 +16,7 @@ import { PhoneSettings, SettingsButton, SettingsPanel } from "settings.slint";
 import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Remote, RemoteFile, RemotePrinter } from "remote.slint";
 import { Scan } from "scan.slint";
 import { ObjectSetting, ObjectSettings } from "object_settings.slint";
+import { LayerProfile } from "layer_profile.slint";
 import { Download, NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
 import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
@@ -453,6 +454,21 @@ export component MainWindow inherits Window {
     callback object-setting-picked(string, int);
     callback object-setting-removed(string);
     callback object-setting-added(int);
+    // The selected object's variable layer height (#59, `layer_profile.slint`).
+    in property <string> layer-profile-graph;
+    in property <float> layer-profile-base-x;
+    in property <string> layer-profile-top;
+    in property <string> layer-profile-min;
+    in property <string> layer-profile-max;
+    in property <string> layer-profile-summary;
+    in property <string> layer-profile-note;
+    in property <bool> layer-profile-variable;
+    in-out property <float> layer-profile-quality: 0.5;
+    in-out property <float> layer-profile-radius: 5;
+    in-out property <bool> layer-profile-keep-min;
+    callback layer-profile-adaptive(float);
+    callback layer-profile-smooth(int, bool);
+    callback layer-profile-reset();
     // The plates (or the open sliced file's), the object list grouped by
     // plate, the active plate.
     in property <[PlateRow]> plates;
@@ -2462,6 +2478,25 @@ export component MainWindow inherits Window {
                                         added(i) => { root.object-setting-added(i); }
                                     }
                                 }
+                                if !root.sliced-file && root.selected-count == 1 && root.selected-index >= 0 && root.selected-index < root.objects.length: Card {
+                                    title: Strings.layer-profile-section;
+                                    LayerProfile {
+                                        graph: root.layer-profile-graph;
+                                        base-x: root.layer-profile-base-x;
+                                        top-label: root.layer-profile-top;
+                                        min-label: root.layer-profile-min;
+                                        max-label: root.layer-profile-max;
+                                        summary: root.layer-profile-summary;
+                                        note: root.layer-profile-note;
+                                        variable: root.layer-profile-variable;
+                                        quality <=> root.layer-profile-quality;
+                                        radius <=> root.layer-profile-radius;
+                                        keep-min <=> root.layer-profile-keep-min;
+                                        adaptive(q) => { root.layer-profile-adaptive(q); }
+                                        smooth(r, k) => { root.layer-profile-smooth(r, k); }
+                                        reset => { root.layer-profile-reset(); }
+                                    }
+                                }
                                 if !root.sliced-file: Card {
                                     title: Strings.print-section;
                                     Field {
@@ -4036,6 +4071,29 @@ export component MainWindow inherits Window {
                             picked(k, i) => { root.object-setting-picked(k, i); }
                             removed(k) => { root.object-setting-removed(k); }
                             added(i) => { root.object-setting-added(i); }
+                        }
+                        if root.selected-count == 1: Text {
+                            text: Strings.layer-profile-section;
+                            font-size: Theme.font-sm;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                        }
+                        if root.selected-count == 1: LayerProfile {
+                            phone: true;
+                            graph: root.layer-profile-graph;
+                            base-x: root.layer-profile-base-x;
+                            top-label: root.layer-profile-top;
+                            min-label: root.layer-profile-min;
+                            max-label: root.layer-profile-max;
+                            summary: root.layer-profile-summary;
+                            note: root.layer-profile-note;
+                            variable: root.layer-profile-variable;
+                            quality <=> root.layer-profile-quality;
+                            radius <=> root.layer-profile-radius;
+                            keep-min <=> root.layer-profile-keep-min;
+                            adaptive(q) => { root.layer-profile-adaptive(q); }
+                            smooth(r, k) => { root.layer-profile-smooth(r, k); }
+                            reset => { root.layer-profile-reset(); }
                         }
                     }
                 }

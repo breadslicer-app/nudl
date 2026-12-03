@@ -1,0 +1,203 @@
+// The selected object's variable layer height (#59): Bambu's
+// `GLCanvas3D::LayersEditing` dialog without its mouse painting: "Adaptive"
+// with its quality, "Smooth" with its radius and "keep min", "Reset", and
+// the profile drawn as layer height (across, the printer's minimum to its
+// maximum) against Z (up). One component for the desktop's inspector and
+// the phone's object sheet (`phone`: taller controls).
+
+import { Theme } from "kit/theme.slint";
+import { ScButton, ScCheckBox, ScSlider, ButtonKind } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+export component LayerProfile inherits VerticalLayout {
+    in property <bool> phone;
+    // The profile as path commands in a 100 x 100 box (x: height from the
+    // minimum to the maximum, y: Z from the top down), and the object's
+    // layer height as a vertical line at `base-x` (0..100).
+    in property <string> graph;
+    in property <float> base-x;
+    in property <string> top-label;
+    in property <string> min-label;
+    in property <string> max-label;
+    // What the object prints with now (variable or its layer height).
+    in property <string> summary;
+    // A warning (Bambu's: its profile was reset), empty when none.
+    in property <string> note;
+    in property <bool> variable;
+    in-out property <float> quality: 0.5;
+    in-out property <float> radius: 5;
+    in-out property <bool> keep-min;
+    callback adaptive(float);
+    callback smooth(int, bool);
+    callback reset();
+
+    property <length> font: root.phone ? Theme.font : Theme.font-sm;
+    property <length> button-height: root.phone ? 44px : 28px;
+    property <length> button-width: root.phone ? 120px : 84px;
+
+    spacing: root.phone ? 8px : 6px;
+    Text {
+        text: root.summary;
+        font-size: root.font;
+        color: root.variable ? Theme.text : Theme.text-muted;
+        wrap: word-wrap;
+    }
+    if root.note != "": Text {
+        text: root.note;
+        font-size: root.phone ? Theme.font : Theme.font-xs;
+        color: Theme.warning;
+        wrap: word-wrap;
+    }
+    // The profile: Z up, layer height across.
+    HorizontalLayout {
+        spacing: 4px;
+        height: root.phone ? 180px : 132px;
+        VerticalLayout {
+            width: 40px;
+            Text {
+                text: root.top-label;
+                font-size: Theme.font-xs;
+                font-family: Theme.mono;
+                color: Theme.text-muted;
+                horizontal-alignment: right;
+            }
+            Rectangle { }
+            Text {
+                text: "0";
+                font-size: Theme.font-xs;
+                font-family: Theme.mono;
+                color: Theme.text-muted;
+                horizontal-alignment: right;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                Rectangle {
+                    x: parent.width * root.base-x / 100 - 0.5px;
+                    width: 1px;
+                    background: Theme.border-strong;
+                }
+                Path {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    viewbox-width: 100;
+                    viewbox-height: 100;
+                    commands: root.graph;
+                    stroke: Theme.action;
+                    stroke-width: 1.5px;
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: root.min-label;
+                    font-size: Theme.font-xs;
+                    font-family: Theme.mono;
+                    color: Theme.text-muted;
+                }
+                Text {
+                    text: Strings.layer-profile-axis;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.max-label;
+                    font-size: Theme.font-xs;
+                    font-family: Theme.mono;
+                    color: Theme.text-muted;
+                }
+            }
+        }
+    }
+    // Adaptive, at a quality from 0 (finest) to 1 (fastest).
+    HorizontalLayout {
+        spacing: 8px;
+        ScButton {
+            width: root.button-width;
+            button-height: root.button-height;
+            text: Strings.layer-profile-adaptive;
+            clicked => { root.adaptive(root.quality); }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                Text {
+                    text: Strings.layer-profile-quality;
+                    font-size: root.font;
+                    color: Theme.text-muted;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: Math.round(root.quality * 100) / 100;
+                    font-size: root.font;
+                    font-family: Theme.mono;
+                    color: Theme.text;
+                }
+            }
+            ScSlider {
+                minimum: 0;
+                maximum: 1;
+                value <=> root.quality;
+            }
+        }
+    }
+    // Smooth, over a radius of 1..10 layers.
+    HorizontalLayout {
+        spacing: 8px;
+        ScButton {
+            width: root.button-width;
+            button-height: root.button-height;
+            text: Strings.layer-profile-smooth;
+            clicked => { root.smooth(Math.round(root.radius), root.keep-min); }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                Text {
+                    text: Strings.layer-profile-radius;
+                    font-size: root.font;
+                    color: Theme.text-muted;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: Math.round(root.radius);
+                    font-size: root.font;
+                    font-family: Theme.mono;
+                    color: Theme.text;
+                }
+            }
+            ScSlider {
+                minimum: 1;
+                maximum: 10;
+                value <=> root.radius;
+                changed(v) => { root.radius = Math.round(v); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        ScCheckBox {
+            text: Strings.layer-profile-keep-min;
+            checked <=> root.keep-min;
+        }
+        ScButton {
+            width: root.button-width;
+            button-height: root.button-height;
+            text: Strings.layer-profile-reset;
+            kind: ButtonKind.ghost;
+            enabled: root.variable;
+            clicked => { root.reset(); }
+        }
+    }
+}
