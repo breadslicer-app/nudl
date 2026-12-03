@@ -62,6 +62,8 @@ mouse).
 ## Falta
 - La textura de alturas de capa sobre el objeto (`generate_layer_height_texture`: franjas coloreadas por altura) no
   está; solo la banda del pincel.
+- Arrastrar fuera del gráfico: Bambu no recorta la Z (fuera de la barra el trazo deja de tocar el objeto); nudl la
+  recorta a 0..altura y sigue pintando el borde (`layer_paint_start`/`layer_paint_act`).
 - El pintado táctil se probó con la corrida de capturas (`--only layers --phone`, el trazo por código), no con un
   dedo en un teléfono.
 - `.bread` no tiene dónde guardar el perfil (el `PROG` de nudl lleva ajustes y rangos, no el perfil): al guardar un
