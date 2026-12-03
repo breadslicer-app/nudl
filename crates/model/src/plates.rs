@@ -525,6 +525,22 @@ pub struct Project {
 ///
 /// As [`crate::load_objects_noted`].
 pub fn load_project(path: &Path, layout: &PlateLayout) -> Result<Project, crate::LoadError> {
+    load_project_placing(path, layout, false)
+}
+
+/// [`load_project`] for a project that must come back exactly as it was
+/// written (the app's backup, issue #87): one plate's objects too stand
+/// where the file has them, not centred together, as long as the file
+/// lists its plates (nudl's own 3MF does).
+///
+/// # Errors
+///
+/// As [`crate::load_objects_noted`].
+pub fn load_project_as_saved(path: &Path, layout: &PlateLayout) -> Result<Project, crate::LoadError> {
+    load_project_placing(path, layout, true)
+}
+
+fn load_project_placing(path: &Path, layout: &PlateLayout, as_saved: bool) -> Result<Project, crate::LoadError> {
     if crate::bread::is_bread_file(path) {
         // A `.bread` nudl saved with its places keeps its plates.
         let loaded = crate::bread::load_bread(path, layout.centre(0))?;
@@ -533,7 +549,13 @@ pub fn load_project(path: &Path, layout: &PlateLayout) -> Result<Project, crate:
     }
     let file = if crate::is_project_file(path) { read_plates(path) } else { None };
     let file = match file {
-        Some(f) if f.plates.len() > 1 || !f.parked.is_empty() => f,
+        Some(f) if as_saved || f.plates.len() > 1 || !f.parked.is_empty() => f,
+        // One plate with nothing to say of it: nudl wrote its objects where
+        // they stood.
+        None if as_saved && crate::is_project_file(path) => {
+            let (objects, _) = crate::object::load_mesh_objects(path, None)?;
+            return Ok(Project { objects, plates: vec![PlateInfo::default()], notes: Vec::new(), placed: true });
+        }
         other => {
             let c = layout.centre(0);
             let (objects, notes) = crate::load_objects_noted(path, c)?;
