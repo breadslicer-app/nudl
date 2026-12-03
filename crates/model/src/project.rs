@@ -181,8 +181,15 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
     let mut config = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     let mut ranges = String::new();
     let mut profiles = String::new();
+    // Bambu numbers the model's objects by build item, not by resource.
+    let order = crate::volumes::model_object_order(&build);
+    let mut keyed: Vec<&String> = Vec::new();
     for (o, id) in objects.iter().zip(&build) {
         let Some(index) = resources.iter().position(|(r, _)| r == id) else { continue };
+        let Some(number) = order.iter().position(|r| *r == id).map(|k| k + 1) else { continue };
+        // One entry per model object (a second would be a duplicate there).
+        let first = !keyed.contains(&id);
+        keyed.push(id);
         let components = &resources[index].1;
         let _ = writeln!(config, r#"  <object id="{}">"#, escape(id.as_str()));
         meta(&mut config, "    ", "name", &o.name);
@@ -202,9 +209,9 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
             config.push_str("    </part>\n");
         }
         config.push_str("  </object>\n");
-        if !o.layer_ranges.is_empty() {
-            // Keyed by the object's 1-based index among the model's objects.
-            let _ = writeln!(ranges, r#"  <object id="{}">"#, index + 1);
+        if first && !o.layer_ranges.is_empty() {
+            // Keyed by the object's 1-based number among the model's objects.
+            let _ = writeln!(ranges, r#"  <object id="{number}">"#);
             for r in o.layer_ranges.iter() {
                 let _ = writeln!(ranges, r#"    <range min_z="{}" max_z="{}">"#, r.min_z, r.max_z);
                 for (k, v) in &r.settings {
@@ -215,7 +222,7 @@ fn model_settings(objects: &[Object], model: &str, plates: Option<&SavePlates<'_
             ranges.push_str("  </object>\n");
         }
         // Bambu's `_add_layer_height_profile_file_to_archive`, keyed the same.
-        if let Some(line) = crate::volumes::profile_line(index + 1, &o.layer_height_profile) {
+        if let Some(line) = crate::volumes::profile_line(number, &o.layer_height_profile).filter(|_| first) {
             profiles.push_str(&line);
             profiles.push('\n');
         }

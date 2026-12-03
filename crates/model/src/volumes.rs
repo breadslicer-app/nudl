@@ -134,25 +134,42 @@ pub fn read_3mf_settings(path: &Path) -> Option<Vec<ObjectSettings>> {
     let text = nudl_zip::text(&mut zip, "Metadata/model_settings.config", nudl_zip::MAX_TEXT, &mut budget).ok()?;
     let mut by_id = parse_settings(&text);
     let model = nudl_zip::text(&mut zip, "3D/3dmodel.model", nudl_zip::MAX_PART, &mut budget).ok()?;
-    let (resources, build) = model_objects(&model);
+    let (_, build) = model_objects(&model);
     // Layer ranges are keyed by the 1-based index of the object among the
-    // model's objects (`bbs_3mf.cpp`: `m_layer_config_ranges.find(index + 1)`).
+    // model's objects (`bbs_3mf.cpp`: `m_layer_config_ranges.find(index + 1)`),
+    // which Bambu makes in build-item order ([`model_object_order`]).
+    let order = model_object_order(&build);
     if let Ok(ranges_text) = nudl_zip::text(&mut zip, "Metadata/layer_config_ranges.xml", nudl_zip::MAX_TEXT, &mut budget) {
         for (index, ranges) in parse_layer_ranges(&ranges_text) {
-            if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
-                by_id.entry(id.clone()).or_default().layer_ranges = ranges;
+            if let Some(id) = index.checked_sub(1).and_then(|k| order.get(k)) {
+                by_id.entry((*id).clone()).or_default().layer_ranges = ranges;
             }
         }
     }
     // So are the layer height profiles (`m_layer_heights_profiles`).
     if let Ok(text) = nudl_zip::text(&mut zip, PROFILE_FILE, nudl_zip::MAX_TEXT, &mut budget) {
         for (index, profile) in parse_profiles(&text) {
-            if let Some(id) = index.checked_sub(1).and_then(|k| resources.get(k)) {
-                by_id.entry(id.clone()).or_default().layer_height_profile = profile;
+            if let Some(id) = index.checked_sub(1).and_then(|k| order.get(k)) {
+                by_id.entry((*id).clone()).or_default().layer_height_profile = profile;
             }
         }
     }
     Some(build.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect())
+}
+
+/// The model's objects in Bambu's order: each build item's object the
+/// first time an item names it (`_BBS_3MF_Importer::_create_object_instance`
+/// adds a `ModelObject` then, another instance after). Files keyed by
+/// object (`layer_config_ranges.xml`, `layer_heights_profile.txt`) count in
+/// this order from 1, also when the writer counts `model.objects`.
+pub(crate) fn model_object_order(build: &[String]) -> Vec<&String> {
+    let mut order: Vec<&String> = Vec::new();
+    for id in build {
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    order
 }
 
 /// Bambu's `BBS_LAYER_HEIGHTS_PROFILE_FILE`.

@@ -652,3 +652,39 @@ fn a_saved_project_keeps_the_layer_height_profile() {
     assert!(back[0].layer_height_profile.is_empty());
     assert_eq!(*back[1].layer_height_profile, vec![0.0, 0.2, 0.2, 0.2, 0.2, 0.123_457, 10.0, 0.28]);
 }
+
+/// Bambu numbers a 3MF's objects by build item (`_create_object_instance`),
+/// not by `<object>` resource: with a modifier on an earlier object (its
+/// parts are resources of their own) a later object's profile and layer
+/// ranges are still keyed by its place on the plate, and read back onto it.
+#[test]
+fn profiles_and_ranges_are_keyed_by_build_item_as_bambu() {
+    let mut first = Object::new("first".into(), cuboid([10.0, 10.0, 10.0]), [60.0, 60.0]);
+    first.volumes = std::sync::Arc::new(vec![Volume {
+        kind: VolumeKind::Modifier,
+        mesh: std::sync::Arc::new(cuboid([4.0, 4.0, 4.0])),
+        settings: std::sync::Arc::new(vec![("sparse_infill_density".into(), "40%".into())]),
+        name: "modifier".into(),
+    }]);
+    let mut second = Object::new("second".into(), cuboid([10.0, 10.0, 10.0]), [160.0, 60.0]);
+    second.layer_height_profile = std::sync::Arc::new(vec![0.0, 0.2, 0.2, 0.2, 0.2, 0.12, 10.0, 0.12]);
+    second.layer_ranges = std::sync::Arc::new(vec![LayerRange { min_z: 2.0, max_z: 4.0, settings: vec![("layer_height".into(), "0.1".into())] }]);
+    let path = std::env::temp_dir().join(format!("nudl-model-keyed-{}.3mf", std::process::id()));
+    save_project(&[first, second], &path).expect("save");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut budget = nudl_zip::Budget::default();
+    let profiles = nudl_zip::text(&mut zip, "Metadata/layer_heights_profile.txt", nudl_zip::MAX_TEXT, &mut budget).unwrap();
+    let ranges = nudl_zip::text(&mut zip, "Metadata/layer_config_ranges.xml", nudl_zip::MAX_TEXT, &mut budget).unwrap();
+    let model = nudl_zip::text(&mut zip, "3D/3dmodel.model", nudl_zip::MAX_PART, &mut budget).unwrap();
+    // More resources than objects: the modifier made the first a component object.
+    assert!(model.matches("<object ").count() > 2, "{model}");
+    assert!(profiles.starts_with("object_id=2|"), "{profiles}");
+    assert!(ranges.contains(r#"<object id="2">"#), "{ranges}");
+    let back = load_objects(&path, [128.0, 128.0]).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    let second = back.iter().find(|o| o.name == "second").unwrap();
+    let first = back.iter().find(|o| o.name == "first").unwrap();
+    assert_eq!(second.layer_height_profile.len(), 8);
+    assert_eq!(second.layer_ranges.len(), 1);
+    assert!(first.layer_height_profile.is_empty() && first.layer_ranges.is_empty());
+}
