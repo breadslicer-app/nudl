@@ -34,7 +34,7 @@ use nudl_model::{Object, WorldMesh};
 use nudl_profile::{BedType, RawConfig};
 
 use crate::geometry;
-use crate::render::Vertex;
+use crate::render::PathSegment;
 
 /// The engine's volumes from the objects' (`nudl slice` shares it).
 #[path = "../../cli/src/volumes.rs"]
@@ -146,8 +146,7 @@ pub(crate) struct Told {
 
 pub(crate) struct Preview {
     pub(crate) key: u64,
-    pub(crate) vertices: Vec<Vertex>,
-    pub(crate) indices: Vec<u32>,
+    pub(crate) segments: Vec<PathSegment>,
     pub(crate) layer_starts: Vec<u32>,
     pub(crate) layer_z: Vec<f64>,
     /// The prime tower, with its brim (on plate 1).
@@ -562,8 +561,7 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
     if let Some(bytes) = left_out {
         post(Outcome::Preview(Box::new(Preview {
             key,
-            vertices: Vec::new(),
-            indices: Vec::new(),
+            segments: Vec::new(),
             layer_starts: Vec::new(),
             layer_z: layer_z.clone(),
             tower,
@@ -581,16 +579,15 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
             (Some(m), Some(plan)) if m.by_filament => Some((plan, m.colours.as_slice())),
             _ => None,
         };
-        let (vertices, indices, layer_starts) = geometry::toolpath_mesh(&sliced.print, colours, tower_rect);
+        let (segments, layer_starts) = geometry::toolpath_mesh(&sliced.print, colours, tower_rect);
         if flags.front()
             && let Some(g) = job.paths.as_ref()
         {
-            g.spend((size_of_val(vertices.as_slice()) + size_of_val(indices.as_slice())) as u64);
+            g.spend(size_of_val(segments.as_slice()) as u64);
         }
         post(Outcome::Preview(Box::new(Preview {
             key,
-            vertices,
-            indices,
+            segments,
             layer_starts,
             layer_z: layer_z.clone(),
             tower,

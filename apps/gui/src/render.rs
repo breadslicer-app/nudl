@@ -8,8 +8,10 @@
 //! - Each mesh is uploaded once, in its own frame, and drawn as instances,
 //!   one per object using it (copies share a mesh); moving, turning or
 //!   selecting objects rewrites only the small instance buffer.
-//! - Toolpaths are cut into chunks of whole layers under the device's
-//!   buffer limit (#42). Previews stay on the GPU by plate key: every one
+//! - Toolpaths are Bambu's advanced G-code viewer (#88): one instance per
+//!   extrusion segment, its rhombus prism and the wedge joining it to the
+//!   segment before built in the vertex shader. They are cut into chunks of
+//!   whole layers under the device's buffer limit (#42). Previews stay on the GPU by plate key: every one
 //!   shown (one plate, or every plate at once, each at its plate's place)
 //!   and the last ones shown within a budget; the rest are rebuilt when
 //!   shown again.
@@ -35,6 +37,42 @@ pub(crate) struct Vertex {
     pub(crate) color: [u8; 4],
 }
 
+/// One extrusion segment of the toolpaths, drawn as an instance of Bambu's
+/// prism (`AdvancedRenderer`: its `s_position_texture`, width/height and
+/// segment textures, here one instance's attributes). The path's points all
+/// lie at the layer's top, so the end and the previous point share the
+/// start's Z.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct PathSegment {
+    /// The start, mm: X, Y and the top of the line (the move's Z).
+    pub(crate) start: [f32; 3],
+    /// The end, X and Y, mm.
+    pub(crate) end: [f32; 2],
+    /// Where the segment before started, X and Y, mm, when that segment
+    /// ends at this one's start (Bambu's `hasPrev`); this one's start when
+    /// none does.
+    pub(crate) prev: [f32; 2],
+    /// Width and height of the line, mm.
+    pub(crate) size: [f32; 2],
+    pub(crate) color: [u8; 4],
+}
+
+/// Bambu's prism, by vertex index (`AdvancedRenderer::initialize_triangular_prism`):
+/// 0-3 the start's rhombus (top, right, bottom, left), 4-7 the end's, 8 and
+/// 9 the previous segment's left and right corners at the start (the
+/// joint's wedge). Both ends are capped.
+pub(crate) const PRISM_INDICES: [u16; 48] = [
+    0, 2, 1, 0, 3, 2, // start cap
+    0, 1, 5, 0, 5, 4, //
+    1, 2, 6, 1, 6, 5, //
+    2, 3, 7, 2, 7, 6, //
+    3, 0, 4, 3, 4, 7, //
+    4, 5, 6, 4, 6, 7, // end cap
+    0, 3, 8, 8, 3, 2, // the joint's left side
+    0, 9, 1, 1, 9, 2, // and its right side
+];
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Uniforms {
@@ -57,6 +95,8 @@ struct Uniforms {
     /// The variable layer height brush's band on the selected object:
     /// `.x` its Z, `.y` its width, `.z` 1 when shown.
     layer_band: [f32; 4],
+    /// World to camera (the toolpaths' lights are the camera's, as Bambu's).
+    view: [[f32; 4]; 4],
 }
 
 /// One object drawn: rotation and scale then the offset onto the bed (rows
@@ -109,6 +149,7 @@ struct U {
     view_proj: mat4x4<f32>, eye: vec4<f32>, bed: vec4<f32>,
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
     plates: vec4<f32>, plate_rows: vec4<f32>, layer_band: vec4<f32>,
+    view: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -130,17 +171,121 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VOut {
     return o;
 }
 
-// The toolpaths, on their plate: sliced on plate 1, moved by their plate's
-// offset (one instance per draw).
+// The toolpaths: Bambu's advanced G-code viewer (`resources/shaders/140/gcode.vs`
+// and `gcode.fs`, drawn by `AdvancedRenderer::do_render_others`). Each
+// instance is one segment; its 10 vertices (`PRISM_INDICES`) are built
+// here. Sliced on plate 1, moved by their plate's offset (one per draw).
+struct Shift { offset: vec4<f32> };
+@group(1) @binding(0) var<uniform> shift: Shift;
+
+struct PathOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    // The position seen from the camera (`frag_pos`).
+    @location(1) eye_pos: vec3<f32>,
+    @location(2) @interpolate(flat) color: vec4<f32>,
+};
+
 @vertex
-fn vs_paths(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @location(2) shift: vec4<f32>) -> VOut {
-    var o: VOut;
-    let world = pos + vec3<f32>(shift.xy, 0.0);
-    o.clip = u.view_proj * vec4<f32>(world, 1.0);
-    o.world = world;
+fn vs_paths(@builtin(vertex_index) vid: u32, @location(0) start: vec3<f32>, @location(1) end_xy: vec2<f32>,
+            @location(2) prev_xy: vec2<f32>, @location(3) size: vec2<f32>, @location(4) color: vec4<f32>) -> PathOut {
+    let off = vec3<f32>(shift.offset.xy, 0.0);
+    let start_pos = start + off;
+    let end_pos = vec3<f32>(end_xy, start.z) + off;
+    let has_prev = any(prev_xy != start.xy);
+
+    let line = end_pos - start_pos;
+    let line_len = length(line);
+    var line_dir = line / max(line_len, 1e-6);
+    var right_dir = vec3<f32>(line_dir.y, -line_dir.x, 0.0);
+    var up = vec3<f32>(0.0, 0.0, 1.0);
+    if (length(right_dir) < 1e-4) {
+        up = vec3<f32>(1.0, 0.0, 0.0);
+        right_dir = cross(line_dir, up);
+    } else {
+        right_dir = normalize(right_dir);
+        line_dir = normalize(line_dir);
+        up = cross(right_dir, line_dir);
+    }
+
+    let base_pos = select(end_pos, start_pos, vid < 4u);
+    let half_width = 0.5 * size.x;
+    let half_height = 0.5 * size.y;
+    var position = base_pos - half_height * up;
+    var normal = up;
+    let corner = vid % 4u;
+    if (vid < 8u) {
+        if (corner == 0u) {
+            position = position + half_height * up;
+            normal = up;
+        } else if (corner == 1u) {
+            position = position + half_width * right_dir;
+            normal = right_dir;
+        } else if (corner == 2u) {
+            position = position - half_height * up;
+            normal = -up;
+        } else {
+            position = position - half_width * right_dir;
+            normal = -right_dir;
+        }
+    } else if (has_prev) {
+        // The previous segment's corners at this start: the wedge that
+        // closes the joint, lit with the previous segment's normals.
+        let prev_pos = vec3<f32>(prev_xy, start.z) + off;
+        var prev_dir = start_pos - prev_pos;
+        prev_dir = normalize(prev_dir / max(length(prev_dir), 1e-6));
+        let prev_right_dir = normalize(vec3<f32>(prev_dir.y, -prev_dir.x, 0.0));
+        let prev_up = cross(prev_right_dir, prev_dir);
+        let prev_second_pos = start_pos - half_height * prev_up;
+        if (vid == 8u) {
+            position = prev_second_pos - half_width * prev_right_dir;
+            normal = -prev_right_dir;
+        } else {
+            position = prev_second_pos + half_width * prev_right_dir;
+            normal = prev_right_dir;
+        }
+    } else {
+        // No segment before: the wedge folds onto the start's left and
+        // right corners (Bambu's CPU copy of the shader, `do_export`).
+        if (vid == 8u) {
+            position = position - half_width * right_dir;
+            normal = -right_dir;
+        } else {
+            position = position + half_width * right_dir;
+            normal = right_dir;
+        }
+    }
+
+    var o: PathOut;
+    let eye_pos = u.view * vec4<f32>(position, 1.0);
+    o.eye_pos = eye_pos.xyz;
+    o.normal = normalize(normal);
+    o.clip = u.view_proj * vec4<f32>(position, 1.0);
     o.color = color;
-    o.plate = 0u;
     return o;
+}
+
+// `gcode.fs`: two lights fixed to the camera, the top one with a highlight.
+// `emission_factor` is never set for this shader in Bambu: 0.
+const LIGHT_TOP_DIR: vec3<f32> = vec3<f32>(-0.4574957, 0.4574957, 0.7624929);
+const LIGHT_TOP_DIFFUSE: f32 = 0.48;
+const LIGHT_TOP_SPECULAR: f32 = 0.075;
+const LIGHT_TOP_SHININESS: f32 = 20.0;
+const LIGHT_FRONT_DIR: vec3<f32> = vec3<f32>(0.6985074, 0.1397015, 0.6985074);
+const LIGHT_FRONT_DIFFUSE: f32 = 0.18;
+const INTENSITY_AMBIENT: f32 = 0.3;
+
+@fragment
+fn fs_paths(i: PathOut) -> @location(0) vec4<f32> {
+    // Bambu's `normal_matrix` is the view's inverse transpose; the view
+    // turns and moves only, so its own 3 x 3 is that.
+    let norm = normalize((u.view * vec4<f32>(normalize(i.normal), 0.0)).xyz);
+    var ndotl = max(dot(norm, LIGHT_TOP_DIR), 0.0);
+    var diffuse = INTENSITY_AMBIENT + ndotl * LIGHT_TOP_DIFFUSE;
+    let specular = LIGHT_TOP_SPECULAR * pow(max(dot(-normalize(i.eye_pos), reflect(-LIGHT_TOP_DIR, norm)), 0.0), LIGHT_TOP_SHININESS);
+    ndotl = max(dot(norm, LIGHT_FRONT_DIR), 0.0);
+    diffuse += ndotl * LIGHT_FRONT_DIFFUSE;
+    return vec4<f32>(vec3<f32>(specular) + i.color.rgb * diffuse, i.color.a);
 }
 
 // An object: its mesh in its own frame, placed by its instance.
@@ -368,10 +513,11 @@ struct GpuSoup {
 
 /// Part of a preview: whole layers, under the device's buffer limit.
 struct PathChunk {
-    mesh: GpuMesh,
+    /// Its segments ([`PathSegment`]), instances of the prism.
+    segments: wgpu::Buffer,
     /// Its first layer.
     first: usize,
-    /// The first index of each of its layers, and the end.
+    /// The first segment of each of its layers, and the end.
     starts: Vec<u32>,
 }
 
@@ -413,7 +559,8 @@ const PREVIEW_BUDGET: u64 = 96 << 20;
 pub(crate) const SHOWN_BUDGET: u64 = 1536 << 20;
 #[cfg(target_os = "android")]
 pub(crate) const SHOWN_BUDGET: u64 = 512 << 20;
-/// One plate offset in the shifts' buffer (a `vec4<f32>`).
+/// One plate offset in the shifts' buffer (a `vec4<f32>`), before the
+/// device's uniform offset alignment.
 const SHIFT_SIZE: u64 = 16;
 /// How many previews one frame draws at most (every plate).
 const SHIFTS: usize = nudl_model::plates::MAX_PLATES + 1;
@@ -459,7 +606,7 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     lit: wgpu::RenderPipeline,
-    /// `fs_lit` with `vs_paths`: the toolpaths, on their plate.
+    /// `fs_paths` with `vs_paths`: the toolpaths, on their plate.
     paths_pipeline: wgpu::RenderPipeline,
     /// `fs_lit` with `vs_object`: the objects, as instances of their mesh.
     objects_pipeline: wgpu::RenderPipeline,
@@ -494,8 +641,13 @@ pub(crate) struct Renderer {
     /// Every plate's toolpaths at once, in place of `paths` (`None`: one
     /// plate's).
     all: Option<Vec<ShownPaths>>,
-    /// The plate offsets of a frame's toolpath draws, one per draw.
+    /// The plate offsets of a frame's toolpath draws, one per draw, each
+    /// `shift_stride` bytes after the last.
     shifts: wgpu::Buffer,
+    shift_stride: u64,
+    shift_group: wgpu::BindGroup,
+    /// [`PRISM_INDICES`], what every segment draws.
+    prism: wgpu::Buffer,
     /// Previews kept whatever the budget, drawn or not (every plate's while
     /// all are shown: one out of the layer range, or not drawn yet, stays).
     pinned: Vec<u64>,
@@ -565,14 +717,7 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
         };
-        // The toolpaths' plate offset: one per draw, as an instance.
-        let shift_layout = wgpu::VertexBufferLayout {
-            array_stride: SHIFT_SIZE,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![2 => Float32x4],
-        };
         let plain = [Some(vertex_layout.clone())];
-        let shifted = [Some(vertex_layout.clone()), Some(shift_layout)];
         let make = |vs: &str, fs: &str, label: &str, overlay: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -581,7 +726,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: if vs == "vs_paths" { &shifted } else { &plain },
+                    buffers: &plain,
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -628,7 +773,6 @@ impl Renderer {
             })
         };
         let lit = make("vs", "fs_lit", "nudl lit", false, false);
-        let paths_pipeline = make("vs_paths", "fs_lit", "nudl toolpaths", false, false);
         let paint_pipeline = make("vs", "fs_lit", "nudl paint", true, false);
         let glass_pipeline = make("vs", "fs_glass", "nudl volumes", false, true);
         let bed_pipeline = make("vs_bed", "fs_bed", "nudl bed", false, false);
@@ -683,14 +827,95 @@ impl Renderer {
             cache: None,
         });
 
-        let (lo, hi) = bed_rect(bed);
-        let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
+        // The toolpaths: an instance per segment, the plate's offset in a
+        // uniform of its own, one slot per draw (a dynamic offset).
+        let shift_stride = SHIFT_SIZE.max(u64::from(device.limits().min_uniform_buffer_offset_alignment));
+        let shift_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("toolpath offsets"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(SHIFT_SIZE),
+                },
+                count: None,
+            }],
+        });
         let shifts = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("toolpath offsets"),
-            size: SHIFT_SIZE * SHIFTS as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            size: shift_stride * SHIFTS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let shift_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("toolpath offsets"),
+            layout: &shift_bind_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shifts,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(SHIFT_SIZE),
+                }),
+            }],
+        });
+        let paths_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nudl toolpaths"),
+            bind_group_layouts: &[Some(&layout), Some(&shift_bind_layout)],
+            immediate_size: 0,
+        });
+        let paths_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nudl toolpaths"),
+            layout: Some(&paths_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_paths"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<PathSegment>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Unorm8x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..wgpu::MultisampleState::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_paths"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let prism = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("toolpath prism"),
+            contents: bytemuck::cast_slice(&PRISM_INDICES),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        let (lo, hi) = bed_rect(bed);
+        let bed = upload(&device, &bed_vertices(lo, hi), &[0, 1, 2, 0, 2, 3], "bed");
         let gizmo = GizmoGpu::new(&device, &queue)
             .inspect_err(|e| eprintln!("[nudl-gui] no gizmo: {e}"))
             .ok();
@@ -702,6 +927,9 @@ impl Renderer {
             paths_shift: [0.0; 2],
             all: None,
             shifts,
+            shift_stride,
+            shift_group,
+            prism,
             pinned: Vec::new(),
             shown_budget: SHOWN_BUDGET,
             objects_pipeline,
@@ -808,8 +1036,8 @@ impl Renderer {
 
     /// A plate's toolpaths (`key`: the plate's content key), cut in chunks
     /// of whole layers, shown at once and kept with the last previews.
-    pub(crate) fn set_paths(&mut self, key: u64, vertices: &[Vertex], indices: &[u32], layer_starts: &[u32]) {
-        let kept = self.add_paths(key, vertices, indices, layer_starts);
+    pub(crate) fn set_paths(&mut self, key: u64, segments: &[PathSegment], layer_starts: &[u32]) {
+        let kept = self.add_paths(key, segments, layer_starts);
         self.paths = kept.then_some(key);
         self.evict();
     }
@@ -817,13 +1045,13 @@ impl Renderer {
     /// Uploads a plate's toolpaths and keeps them, without showing them
     /// (every plate's at once: [`Self::set_all`]). `false` when there is
     /// nothing to draw.
-    pub(crate) fn add_paths(&mut self, key: u64, vertices: &[Vertex], indices: &[u32], layer_starts: &[u32]) -> bool {
+    pub(crate) fn add_paths(&mut self, key: u64, segments: &[PathSegment], layer_starts: &[u32]) -> bool {
         self.previews.retain(|(k, _)| *k != key);
-        if indices.is_empty() || layer_starts.len() < 2 {
+        if segments.is_empty() || layer_starts.len() < 2 {
             return false;
         }
         let limit = CHUNK_MAX.min(self.device.limits().max_buffer_size);
-        let paths = upload_paths(&self.device, vertices, indices, layer_starts, limit);
+        let paths = upload_paths(&self.device, segments, layer_starts, limit);
         self.previews.push((key, paths));
         self.evict();
         true
@@ -1100,6 +1328,7 @@ impl Renderer {
             plates: [self.grid.pitch[0], self.grid.pitch[1], self.grid.count as f32, self.grid.active as f32],
             plate_rows: [self.grid.per_row as f32, 0.0, 0.0, 0.0],
             layer_band: self.layer_band.filter(|_| view.show_model).map_or([0.0; 4], |[z, w]| [z, w.max(1e-3), 1.0, 0.0]),
+            view: camera.view().to_cols_array_2d(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // The toolpaths drawn: every plate's given, or the one plate's.
@@ -1114,8 +1343,12 @@ impl Renderer {
                 .collect()
         };
         if !drawn.is_empty() {
-            let shifts: Vec<[f32; 4]> = drawn.iter().map(|s| [s.offset[0], s.offset[1], 0.0, 0.0]).collect();
-            self.queue.write_buffer(&self.shifts, 0, bytemuck::cast_slice(&shifts));
+            let stride = self.shift_stride as usize;
+            let mut shifts = vec![0u8; drawn.len() * stride];
+            for (i, s) in drawn.iter().enumerate() {
+                shifts[i * stride..i * stride + 16].copy_from_slice(bytemuck::bytes_of(&[s.offset[0], s.offset[1], 0.0f32, 0.0]));
+            }
+            self.queue.write_buffer(&self.shifts, 0, &shifts);
         }
 
         let t = self.targets(width, height);
@@ -1202,6 +1435,7 @@ impl Renderer {
             }
             if !drawn.is_empty() {
                 pass.set_pipeline(&self.paths_pipeline);
+                pass.set_index_buffer(self.prism.slice(..), wgpu::IndexFormat::Uint16);
             }
             for (i, s) in drawn.iter().enumerate() {
                 let Some((_, p)) = self.previews.iter().find(|(k, _)| *k == s.key) else { continue };
@@ -1210,15 +1444,23 @@ impl Renderer {
                 }
                 let lo = s.layers.0.min(p.layers - 1);
                 let hi = s.layers.1.clamp(lo, p.layers - 1);
-                let at = i as u64 * SHIFT_SIZE;
-                pass.set_vertex_buffer(1, self.shifts.slice(at..at + SHIFT_SIZE));
+                let at = u32::try_from(i as u64 * self.shift_stride).unwrap_or(0);
+                pass.set_bind_group(1, &self.shift_group, &[at]);
                 for c in &p.chunks {
                     let n = c.starts.len() - 1;
                     let (a, b) = (lo.max(c.first), hi.min(c.first + n - 1));
                     if a > b || b < c.first {
                         continue;
                     }
-                    draw(&mut pass, &c.mesh, c.starts[a - c.first]..c.starts[b - c.first + 1]);
+                    // The layers' segments as the instances, from the
+                    // buffer's slice (no first instance needed).
+                    let (s0, s1) = (c.starts[a - c.first], c.starts[b - c.first + 1]);
+                    if s1 <= s0 {
+                        continue;
+                    }
+                    let stride = size_of::<PathSegment>() as u64;
+                    pass.set_vertex_buffer(0, c.segments.slice(u64::from(s0) * stride..u64::from(s1) * stride));
+                    pass.draw_indexed(0..PRISM_INDICES.len() as u32, 0, 0..s1 - s0);
                 }
             }
             if under {
@@ -1298,56 +1540,34 @@ fn upload_object_mesh(device: &wgpu::Device, mesh: &Arc<IndexedMesh>) -> GpuObje
 /// The toolpaths in chunks of whole layers, each buffer at most `limit`
 /// bytes (a layer bigger than that alone gets a chunk of its own, cut down
 /// to the limit).
-fn upload_paths(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32], starts: &[u32], limit: u64) -> GpuPaths {
-    let vsize = size_of::<Vertex>() as u64;
+fn upload_paths(device: &wgpu::Device, segments: &[PathSegment], starts: &[u32], limit: u64) -> GpuPaths {
+    let size = size_of::<PathSegment>() as u64;
+    let max = u32::try_from((limit / size).max(1)).unwrap_or(u32::MAX);
     let layers = starts.len() - 1;
     let mut chunks = Vec::new();
     let mut bytes = 0;
     let mut first = 0;
     while first < layers {
-        // Each layer's vertices are its own and follow the last layer's:
-        // the range of a run of layers is its smallest and largest index.
-        let (mut lo, mut hi) = (u32::MAX, 0u32);
-        let mut last = first;
-        while last < layers {
-            let (a, b) = (starts[last] as usize, starts[last + 1] as usize);
-            let (mut llo, mut lhi) = (lo, hi);
-            for &i in &indices[a..b] {
-                llo = llo.min(i);
-                lhi = lhi.max(i);
-            }
-            let vbytes = if llo == u32::MAX { 0 } else { u64::from(lhi - llo + 1) * vsize };
-            let ibytes = u64::from(starts[last + 1] - starts[first]) * 4;
-            if last > first && (vbytes > limit || ibytes > limit) {
-                break;
-            }
-            (lo, hi) = (llo, lhi);
+        let mut last = first + 1;
+        while last < layers && starts[last + 1] - starts[first] <= max {
             last += 1;
         }
-        let (a, b) = (starts[first] as usize, starts[last] as usize);
-        let (lo, hi) = if lo == u32::MAX { (0, 0) } else { (lo, hi) };
-        let mut verts = &vertices[lo as usize..=(hi as usize).min(vertices.len().saturating_sub(1))];
-        let mut idx: Vec<u32> = indices[a..b].iter().map(|&i| i - lo).collect();
-        // One layer over the limit alone: drawn as far as it goes.
-        if verts.len() as u64 * vsize > limit {
-            let max_v = (limit / vsize) as u32;
-            verts = &verts[..max_v as usize];
-            idx = idx.chunks(3).filter(|t| t.iter().all(|&i| i < max_v)).flatten().copied().collect();
-        }
-        if idx.len() as u64 * 4 > limit {
-            idx.truncate((limit / 12 * 3) as usize);
-        }
         let base = starts[first];
-        let mut local: Vec<u32> = starts[first..=last].iter().map(|s| s - base).collect();
-        if let Some(end) = local.last_mut() {
-            *end = (*end).min(u32::try_from(idx.len()).unwrap_or(u32::MAX));
+        // One layer over the limit alone: drawn as far as it goes.
+        let end = starts[last].min(base + max);
+        let list = &segments[base as usize..end as usize];
+        let local: Vec<u32> = starts[first..=last].iter().map(|s| (s - base).min(end - base)).collect();
+        bytes += size_of_val(list) as u64;
+        if list.is_empty() {
+            first = last;
+            continue;
         }
-        for s in &mut local {
-            *s = (*s).min(u32::try_from(idx.len()).unwrap_or(u32::MAX));
-        }
-        bytes += verts.len() as u64 * vsize + idx.len() as u64 * 4;
         chunks.push(PathChunk {
-            mesh: upload(device, verts, &idx, "toolpaths"),
+            segments: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("toolpaths"),
+                contents: bytemuck::cast_slice(list),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
             first,
             starts: local,
         });
@@ -1478,10 +1698,7 @@ mod tests {
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         r.set_objects(&[Instance { mesh: &cube, affine: identity, color: [230, 40, 40, 255] }]);
         // One layer: a red sheet 0.2 mm up.
-        let c = [230, 40, 40, 255];
-        let sheet = [[60.0, 60.0], [196.0, 60.0], [196.0, 196.0], [60.0, 196.0]]
-            .map(|[x, y]| Vertex { pos: [x, y, 0.2], color: c });
-        r.set_paths(1, &sheet, &[0, 1, 2, 0, 2, 3], &[0, 6]);
+        r.set_paths(1, &[sheet(60.0, 196.0, 0.2, [230, 40, 40, 255])], &[0, 1]);
 
         let target = Vec3::new(128.0, 128.0, 5.0);
         let above = OrbitCamera { target, yaw: -1.95, pitch: 0.6, distance: 400.0 };
@@ -1514,12 +1731,41 @@ mod tests {
         assert!(bed > 500, "the bed from below drew {bed} pixels");
     }
 
+    /// A square sheet over `lo`..`hi`, its top at `z`: one wide segment.
+    fn sheet(lo: f32, hi: f32, z: f32, color: [u8; 4]) -> PathSegment {
+        let mid = (lo + hi) * 0.5;
+        PathSegment { start: [lo, mid, z], end: [hi, mid], prev: [lo, mid], size: [hi - lo, 0.2], color }
+    }
+
+    /// A corner turned with Bambu's joint: the outside of the corner, which
+    /// neither segment's box covers, is filled by the second segment's
+    /// wedge; without a segment before, it stays empty.
+    #[test]
+    fn the_joint_fills_the_outside_of_a_corner() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut r = Renderer::new(device, queue, &[]);
+        let c = [230, 40, 40, 255];
+        let first = PathSegment { start: [100.0, 128.0, 0.4], end: [128.0, 128.0], prev: [100.0, 128.0], size: [4.0, 0.4], color: c };
+        let turn = PathSegment { start: [128.0, 128.0, 0.4], end: [128.0, 156.0], prev: [100.0, 128.0], size: [4.0, 0.4], color: c };
+        let above = OrbitCamera { target: Vec3::new(128.0, 128.0, 0.2), yaw: -1.57, pitch: 1.55, distance: 60.0 };
+        // Outside the corner, within the wedge (x > 128, y < 128).
+        let outside = Vec3::new(128.6, 127.4, 0.2);
+        r.set_paths(1, &[first, turn], &[0, 2]);
+        let px = frame(&mut r, &above, PATHS);
+        assert!(red(pixel(&px, &above, outside)), "joined: {:?}", pixel(&px, &above, outside));
+        // Inside the boxes, both ways.
+        assert!(red(pixel(&px, &above, Vec3::new(120.0, 128.0, 0.2))) && red(pixel(&px, &above, Vec3::new(128.0, 140.0, 0.2))));
+        r.set_paths(1, &[first, PathSegment { prev: [128.0, 128.0], ..turn }], &[0, 2]);
+        let px = frame(&mut r, &above, PATHS);
+        assert!(!red(pixel(&px, &above, outside)), "broken: {:?}", pixel(&px, &above, outside));
+    }
+
     /// Two layers, a red sheet under a green one, over `lo`..`hi` on plate 1.
-    fn two_layers(lo: f32, hi: f32) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
-        let sheet = |z: f32, c: [u8; 4]| [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[x, y]| Vertex { pos: [x, y, z], color: c });
-        let mut v = sheet(0.2, [230, 40, 40, 255]).to_vec();
-        v.extend(sheet(0.4, [40, 230, 40, 255]));
-        (v, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7], vec![0, 6, 12])
+    fn two_layers(lo: f32, hi: f32) -> (Vec<PathSegment>, Vec<u32>) {
+        (vec![sheet(lo, hi, 0.2, [230, 40, 40, 255]), sheet(lo, hi, 0.4, [40, 230, 40, 255])], vec![0, 1, 2])
     }
 
     fn green(c: [u8; 4]) -> bool {
@@ -1537,9 +1783,9 @@ mod tests {
         };
         let mut r = Renderer::new(device, queue, &[]);
         r.set_plates(PlateGrid { pitch: [296.0, 296.0], count: 2, active: 0, per_row: 4 });
-        let (v, i, s) = two_layers(60.0, 196.0);
-        assert!(r.add_paths(1, &v, &i, &s));
-        assert!(r.add_paths(2, &v, &i, &s));
+        let (v, s) = two_layers(60.0, 196.0);
+        assert!(r.add_paths(1, &v, &s));
+        assert!(r.add_paths(2, &v, &s));
         // Plate 1 up to its second layer (green on top), plate 2 its first
         // only (red).
         r.set_all(Some(vec![
@@ -1565,7 +1811,7 @@ mod tests {
         assert!(r.fits_shown(&[1, 2], 0));
         assert!(!r.fits_shown(&[1, 2], SHOWN_BUDGET));
         // The cap counts what was uploaded.
-        let one = (size_of_val(v.as_slice()) + size_of_val(i.as_slice())) as u64;
+        let one = size_of_val(v.as_slice()) as u64;
         assert_eq!(r.shown_bytes(&[1, 2]), 2 * one);
         assert_eq!(r.paths_bytes(2), Some(one));
         // Every plate's pinned while all are shown: none goes, past the
@@ -1574,7 +1820,7 @@ mod tests {
         let keys: Vec<u64> = (100..100 + HIDDEN_KEPT as u64 + 4).collect();
         r.set_pinned(keys.clone());
         for k in &keys {
-            assert!(r.add_paths(*k, &v, &i, &s));
+            assert!(r.add_paths(*k, &v, &s));
         }
         assert!(keys.iter().all(|k| r.has_paths(*k)), "a pinned preview went");
         r.set_pinned(Vec::new());

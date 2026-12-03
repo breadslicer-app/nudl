@@ -37,8 +37,13 @@ impl OrbitCamera {
         self.target + Vec3::new(cp * cy, cp * sy, sp) * self.distance
     }
 
+    /// World to camera.
+    pub(crate) fn view(&self) -> Mat4 {
+        Mat4::look_at_rh(self.eye(), self.target, Vec3::Z)
+    }
+
     pub(crate) fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = Mat4::look_at_rh(self.eye(), self.target, Vec3::Z);
+        let view = self.view();
         let near = (self.distance * 0.01).max(0.05);
         let far = self.distance * 20.0 + 2000.0;
         Mat4::perspective_rh(FOV_Y, aspect.max(0.01), near, far) * view

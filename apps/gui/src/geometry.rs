@@ -1,11 +1,11 @@
-//! CPU-side geometry for the 3D view: the model, and the toolpaths as thin
-//! boxes coloured by feature.
+//! CPU-side geometry for the 3D view: the model, and the toolpaths as
+//! Bambu's G-code viewer draws them, coloured by feature.
 
 use nudl_engine::{Role, SlicedPrint};
 use rayon::prelude::*;
 use sc_mesh_core::IndexedMesh;
 
-use crate::render::Vertex;
+use crate::render::{PathSegment, Vertex};
 
 /// The model's colour: Breadslicer's warm light grey (0.82, 0.82, 0.80).
 const MODEL_COLOR: [u8; 4] = [209, 209, 204, 255];
@@ -128,43 +128,37 @@ pub(crate) fn volumes_mesh(volumes: &[(&IndexedMesh, nudl_model::VolumeKind)]) -
     (vertices, indices)
 }
 
-/// The toolpaths as boxes: per segment the top face and the 2 sides
-/// (8 vertices, 18 indices). Returns the vertices, the indices and the first
-/// index of every layer (plus the end), so a layer range is one draw.
-#[must_use]
+/// The toolpaths as Bambu's advanced G-code viewer draws them (#88,
+/// `AdvancedRenderer.cpp`): one [`PathSegment`] per extrusion segment, which
+/// the view draws as an instance of its prism (`render::PRISM_INDICES`). A
+/// segment joins the one before (`add_segment`'s `has_prev`: the wedge that
+/// closes the corner) when that one, the last drawn in the layer, ends
+/// where it starts: along a path, and from one path to the next when no
+/// travel is between them (a change of feature alone does not break it).
+/// Returns the segments and the first segment of every layer (plus the
+/// end), so a layer range is one draw.
+///
 /// `by_filament`: colour by filament slot instead of by feature (the plan
 /// and the slot colours). `tower`: the prime tower's rectangle `(x0, y0,
 /// x1, y1)`, mm, and its last layer, drawn as its walls.
+#[must_use]
 pub(crate) fn toolpath_mesh(
     print: &SlicedPrint,
     by_filament: Option<(&nudl_gcode::multi::ToolPlan, &[[u8; 4]])>,
     tower: Option<(f64, f64, f64, f64, usize)>,
-) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
-    // Build every layer in parallel, then concatenate with offsets.
-    let per_layer: Vec<(Vec<Vertex>, Vec<u32>)> = print
+) -> (Vec<PathSegment>, Vec<u32>) {
+    // Build every layer in parallel, then concatenate.
+    let per_layer: Vec<Vec<PathSegment>> = print
         .layers
         .par_iter()
         .enumerate()
         .map(|(li, layer)| {
             let top = layer.print_z as f32;
-            let bottom = (layer.print_z - layer.height) as f32 + 0.01;
-            let mut v = Vec::new();
-            let mut idx = Vec::new();
+            let mut out = Vec::new();
             let runs = by_filament.and_then(|(plan, _)| plan.runs.get(li));
-            let mut tower_paths = Vec::new();
-            if let Some((x0, y0, x1, y1, last)) = tower
-                && li <= last
-            {
-                let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
-                tower_paths.push(nudl_engine::ExtrusionPath {
-                    role: Role::Skirt,
-                    points: vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)],
-                    closed: true,
-                    width: 0.5,
-                    height: layer.height,
-                    speed_cap: 0.0,
-                });
-            }
+            let tower_paths = tower_paths(tower, li, layer.height);
+            // The last segment drawn in the layer: its start and its end.
+            let mut last: Option<(nudl_geom::Point, nudl_geom::Point)> = None;
             for (pi, path) in layer.paths.iter().chain(&tower_paths).enumerate() {
                 let color = match (by_filament, runs) {
                     (Some((_, colours)), Some(runs)) if pi < layer.paths.len() => runs
@@ -177,15 +171,15 @@ pub(crate) fn toolpath_mesh(
                     _ if pi >= layer.paths.len() => TOWER_COLOR,
                     _ => path_color(path),
                 };
-                let half = (path.width as f32 * 0.5).max(0.05);
                 // Objects with their own layer height share a layer with
                 // the others (#60): each path is as thick as it prints. A
                 // bridge's thread is round (`width == height`): the layer's.
-                let bottom = if (path.height - layer.height).abs() > 1e-9 && (path.width - path.height).abs() > 1e-9 {
-                    (layer.print_z - path.height) as f32 + 0.01
+                let height = if (path.height - layer.height).abs() > 1e-9 && (path.width - path.height).abs() > 1e-9 {
+                    path.height
                 } else {
-                    bottom
+                    layer.height
                 };
+                let size = [path.width as f32, height as f32];
                 let pts = &path.points;
                 let n = pts.len();
                 if n < 2 {
@@ -193,59 +187,70 @@ pub(crate) fn toolpath_mesh(
                 }
                 let segs = if path.closed { n } else { n - 1 };
                 for i in 0..segs {
-                    let a = pts[i];
-                    let b = pts[(i + 1) % n];
-                    let (ax, ay) = (nudl_geom_mm(a.x), nudl_geom_mm(a.y));
-                    let (bx, by) = (nudl_geom_mm(b.x), nudl_geom_mm(b.y));
-                    let (dx, dy) = (bx - ax, by - ay);
-                    let len = (dx * dx + dy * dy).sqrt();
-                    if len < 1e-4 {
+                    let (a, b) = (pts[i], pts[(i + 1) % n]);
+                    if !drawn(a, b) {
+                        // Too short to draw: the chain goes on past it.
+                        if let Some(l) = last.as_mut()
+                            && l.1 == a
+                        {
+                            l.1 = b;
+                        }
                         continue;
                     }
-                    let (nx, ny) = (-dy / len * half, dx / len * half);
-                    let base = u32::try_from(v.len()).unwrap_or(u32::MAX);
-                    for (x, y, z) in [
-                        (ax + nx, ay + ny, top),
-                        (bx + nx, by + ny, top),
-                        (bx - nx, by - ny, top),
-                        (ax - nx, ay - ny, top),
-                        (ax + nx, ay + ny, bottom),
-                        (bx + nx, by + ny, bottom),
-                        (bx - nx, by - ny, bottom),
-                        (ax - nx, ay - ny, bottom),
-                    ] {
-                        v.push(Vertex { pos: [x, y, z], color });
-                    }
-                    for k in [0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1, 3, 2, 6, 3, 6, 7] {
-                        idx.push(base + k);
-                    }
+                    let prev = match last {
+                        Some((s, e)) if e == a => s,
+                        _ => a,
+                    };
+                    out.push(PathSegment {
+                        start: [nudl_geom_mm(a.x), nudl_geom_mm(a.y), top],
+                        end: [nudl_geom_mm(b.x), nudl_geom_mm(b.y)],
+                        prev: [nudl_geom_mm(prev.x), nudl_geom_mm(prev.y)],
+                        size,
+                        color,
+                    });
+                    last = Some((a, b));
                 }
             }
-            (v, idx)
+            out
         })
         .collect();
-    let total_v: usize = per_layer.iter().map(|l| l.0.len()).sum();
-    let total_i: usize = per_layer.iter().map(|l| l.1.len()).sum();
-    let mut vertices = Vec::with_capacity(total_v);
-    let mut indices = Vec::with_capacity(total_i);
+    let total: usize = per_layer.iter().map(Vec::len).sum();
+    let mut segments = Vec::with_capacity(total);
     let mut starts = Vec::with_capacity(per_layer.len() + 1);
-    for (v, idx) in per_layer {
-        starts.push(u32::try_from(indices.len()).unwrap_or(u32::MAX));
-        let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        vertices.extend_from_slice(&v);
-        indices.extend(idx.into_iter().map(|i| i + base));
+    for layer in per_layer {
+        starts.push(u32::try_from(segments.len()).unwrap_or(u32::MAX));
+        segments.extend_from_slice(&layer);
     }
-    starts.push(u32::try_from(indices.len()).unwrap_or(u32::MAX));
-    (vertices, indices, starts)
+    starts.push(u32::try_from(segments.len()).unwrap_or(u32::MAX));
+    (segments, starts)
 }
 
-/// What one segment of [`toolpath_mesh`] takes: 8 vertices and 18
-/// indices, bytes.
-const SEGMENT_BYTES: u64 = 8 * size_of::<Vertex>() as u64 + 18 * 4;
+/// The prime tower's walls on layer `li` (none past its last layer).
+fn tower_paths(tower: Option<(f64, f64, f64, f64, usize)>, li: usize, height: f64) -> Vec<nudl_engine::ExtrusionPath> {
+    let Some((x0, y0, x1, y1, last)) = tower else { return Vec::new() };
+    if li > last {
+        return Vec::new();
+    }
+    let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
+    vec![nudl_engine::ExtrusionPath {
+        role: Role::Skirt,
+        points: vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)],
+        closed: true,
+        width: 0.5,
+        height,
+        speed_cap: 0.0,
+    }]
+}
 
-/// What [`toolpath_mesh`] of `print` (with the tower `tower`) takes, its
-/// vertices and indices in bytes, counted without building it: the same
-/// segments, the same ones skipped. Whether a preview fits on the GPU.
+/// Whether the segment from `a` to `b` is drawn: not under 0.1 µm long.
+fn drawn(a: nudl_geom::Point, b: nudl_geom::Point) -> bool {
+    let (dx, dy) = (nudl_geom_mm(b.x) - nudl_geom_mm(a.x), nudl_geom_mm(b.y) - nudl_geom_mm(a.y));
+    (dx * dx + dy * dy).sqrt() >= 1e-4
+}
+
+/// What [`toolpath_mesh`] of `print` (with the tower `tower`) takes on the
+/// GPU, bytes, counted without building it: the same segments, the same
+/// ones skipped. Whether a preview fits on the GPU.
 #[must_use]
 pub(crate) fn toolpath_mesh_bytes(print: &SlicedPrint, tower: Option<(f64, f64, f64, f64, usize)>) -> u64 {
     let segments = |pts: &[nudl_geom::Point], closed: bool| -> u64 {
@@ -254,30 +259,17 @@ pub(crate) fn toolpath_mesh_bytes(print: &SlicedPrint, tower: Option<(f64, f64, 
             return 0;
         }
         let segs = if closed { n } else { n - 1 };
-        (0..segs)
-            .filter(|&i| {
-                let (a, b) = (pts[i], pts[(i + 1) % n]);
-                let (dx, dy) = (nudl_geom_mm(b.x) - nudl_geom_mm(a.x), nudl_geom_mm(b.y) - nudl_geom_mm(a.y));
-                (dx * dx + dy * dy).sqrt() >= 1e-4
-            })
-            .count() as u64
+        (0..segs).filter(|&i| drawn(pts[i], pts[(i + 1) % n])).count() as u64
     };
     let count: u64 = print
         .layers
         .par_iter()
         .enumerate()
         .map(|(li, layer)| {
-            let mut n: u64 = layer.paths.iter().map(|p| segments(&p.points, p.closed)).sum();
-            if let Some((x0, y0, x1, y1, last)) = tower
-                && li <= last
-            {
-                let p = |x: f64, y: f64| nudl_geom::point_mm(x, y);
-                n += segments(&[p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)], true);
-            }
-            n
+            layer.paths.iter().chain(&tower_paths(tower, li, layer.height)).map(|p| segments(&p.points, p.closed)).sum::<u64>()
         })
         .sum();
-    count * SEGMENT_BYTES
+    count * size_of::<PathSegment>() as u64
 }
 
 /// The prime tower in the preview.
@@ -315,6 +307,118 @@ pub(crate) fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> IndexedMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::PRISM_INDICES;
+    use glam::Vec3;
+
+    /// Bambu's prism of a segment as `AdvancedRenderer`'s `do_export` builds
+    /// it on the CPU, the same vertices `vs_paths` builds on the GPU.
+    fn prism(s: &PathSegment) -> [Vec3; 10] {
+        let start = Vec3::from(s.start);
+        let end = Vec3::new(s.end[0], s.end[1], s.start[2]);
+        let line_dir = (end - start).normalize();
+        let right = Vec3::new(line_dir.y, -line_dir.x, 0.0).normalize();
+        let up = right.cross(line_dir);
+        let (hw, hh) = (0.5 * s.size[0], 0.5 * s.size[1]);
+        let ring = |c: Vec3| {
+            let c = c - hh * up;
+            [c + hh * up, c + hw * right, c - hh * up, c - hw * right]
+        };
+        let (a, b) = (ring(start), ring(end));
+        let (left, right_corner) = if s.prev == [s.start[0], s.start[1]] {
+            (a[3], a[1])
+        } else {
+            let prev_dir = (start - Vec3::new(s.prev[0], s.prev[1], s.start[2])).normalize();
+            let prev_right = Vec3::new(prev_dir.y, -prev_dir.x, 0.0).normalize();
+            let c = start - hh * prev_right.cross(prev_dir);
+            (c - hw * prev_right, c + hw * prev_right)
+        };
+        [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], left, right_corner]
+    }
+
+    fn near(a: Vec3, b: Vec3) -> bool {
+        a.distance(b) < 1e-5
+    }
+
+    const CORNER_AND_TRAVEL: &str = "; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; LAYER_HEIGHT: 0.2
+; FEATURE: Outer wall
+; LINE_WIDTH: 0.42
+G1 X0 Y0
+G1 X10 Y0 E0.5
+G1 X10 Y10 E0.5
+; FEATURE: Inner wall
+G1 X0 Y10 E0.5
+G1 X20 Y20
+G1 X30 Y20 E0.5
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+; LAYER_HEIGHT: 0.2
+G1 X40 Y20 E0.5
+";
+
+    /// A segment joins the one before along a path and across a change of
+    /// feature with no travel: its wedge's corners are that segment's end
+    /// corners (the joint is closed). A travel or a new layer breaks it.
+    #[test]
+    fn joints_share_the_corners_and_a_travel_breaks_the_path() {
+        let print = crate::sliced::toolpaths(CORNER_AND_TRAVEL);
+        let (s, starts) = toolpath_mesh(&print, None, None);
+        assert_eq!(starts, vec![0, 4, 5]);
+        let none = |i: usize| s[i].prev == [s[i].start[0], s[i].start[1]];
+        assert!(none(0), "the first segment joins nothing");
+        assert_eq!(s[1].prev, [0.0, 0.0], "the corner joins the segment before");
+        assert_eq!(s[2].prev, [10.0, 0.0], "a change of feature alone does not break the path");
+        assert_ne!(s[1].color, s[2].color);
+        assert!(none(3), "a travel breaks the path");
+        assert!(none(4), "a new layer starts with nothing before");
+        for k in [1, 2] {
+            let (before, this) = (prism(&s[k - 1]), prism(&s[k]));
+            assert!(near(this[8], before[7]) && near(this[9], before[5]), "segment {k}'s wedge is not the joint");
+        }
+        // With nothing before, the wedge folds onto the start's corners.
+        let p = prism(&s[0]);
+        assert!(near(p[8], p[3]) && near(p[9], p[1]));
+    }
+
+    /// The prism's rhombus: the line's top at the layer's Z, its bottom a
+    /// layer height down, its sides half the width out at mid height; both
+    /// ends capped.
+    #[test]
+    fn the_section_is_a_rhombus_capped_at_both_ends() {
+        let print = crate::sliced::toolpaths(CORNER_AND_TRAVEL);
+        let (s, _) = toolpath_mesh(&print, None, None);
+        let p = prism(&s[0]);
+        assert!(near(p[0], Vec3::new(0.0, 0.0, 0.2)));
+        assert!(near(p[2], Vec3::new(0.0, 0.0, 0.0)));
+        assert!(near(p[1], Vec3::new(0.0, -0.21, 0.1)) && near(p[3], Vec3::new(0.0, 0.21, 0.1)));
+        assert!(near(p[4], Vec3::new(10.0, 0.0, 0.2)));
+        let tris: Vec<[u16; 3]> = PRISM_INDICES.as_chunks::<3>().0.to_vec();
+        for cap in [[[0, 2, 1], [0, 3, 2]], [[4, 5, 6], [4, 6, 7]]] {
+            for t in cap {
+                assert!(tris.contains(&t), "cap triangle {t:?} missing");
+                let [a, b, c] = t.map(|i| p[usize::from(i)]);
+                assert!((b - a).cross(c - a).length() > 1e-6, "cap triangle {t:?} is flat");
+            }
+        }
+        // Every triangle of the prism is drawn: 12 for the box, 4 for the
+        // joint's wedge.
+        assert_eq!(tris.len(), 16);
+    }
+
+    /// A closed path (the prime tower's walls) closes: its last segment
+    /// back to the first point joins the one before it; the first joins
+    /// nothing (it starts after a travel).
+    #[test]
+    fn a_closed_path_draws_its_closing_segment() {
+        let print = crate::sliced::toolpaths(CORNER_AND_TRAVEL);
+        let (s, starts) = toolpath_mesh(&print, None, Some((50.0, 50.0, 60.0, 60.0, 0)));
+        assert_eq!(starts, vec![0, 8, 9]);
+        let tower = &s[4..8];
+        assert_eq!(tower[0].prev, [tower[0].start[0], tower[0].start[1]]);
+        assert_eq!([tower[3].start[0], tower[3].start[1], tower[3].end[0], tower[3].end[1]], [50.0, 60.0, 50.0, 50.0]);
+        assert_eq!(tower[3].prev, [60.0, 60.0]);
+    }
 
     /// The preview's size counted without building it is what it takes,
     /// with the tower and a segment too short to draw.
@@ -337,8 +441,8 @@ G1 X20 Y20 E0.5
 ";
         let print = crate::sliced::toolpaths(g);
         for tower in [None, Some((30.0, 30.0, 40.0, 40.0, 0))] {
-            let (v, i, _) = toolpath_mesh(&print, None, tower);
-            let built = (size_of_val(v.as_slice()) + size_of_val(i.as_slice())) as u64;
+            let (segments, _) = toolpath_mesh(&print, None, tower);
+            let built = size_of_val(segments.as_slice()) as u64;
             assert!(built > 0);
             assert_eq!(toolpath_mesh_bytes(&print, tower), built, "tower {tower:?}");
         }

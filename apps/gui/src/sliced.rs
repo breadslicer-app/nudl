@@ -27,8 +27,7 @@ pub(crate) struct SlicedPlate {
 
 /// A plate's toolpaths, ready for the GPU.
 pub(crate) struct PlatePreview {
-    pub(crate) vertices: Vec<crate::render::Vertex>,
-    pub(crate) indices: Vec<u32>,
+    pub(crate) segments: Vec<crate::render::PathSegment>,
     pub(crate) layer_starts: Vec<u32>,
     pub(crate) layer_z: Vec<f64>,
     /// The paths' bounds, mm.
@@ -151,10 +150,9 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<SlicedFile, String> {
 }
 
 fn preview_of(print: &SlicedPrint) -> PlatePreview {
-    let (vertices, indices, layer_starts) = crate::geometry::toolpath_mesh(print, None, None);
+    let (segments, layer_starts) = crate::geometry::toolpath_mesh(print, None, None);
     PlatePreview {
-        vertices,
-        indices,
+        segments,
         layer_starts,
         layer_z: print.layers.iter().map(|l| l.print_z).collect(),
         bounds: print.bounds,

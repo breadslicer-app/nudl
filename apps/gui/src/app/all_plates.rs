@@ -504,7 +504,7 @@ impl App {
                 };
                 let mut r = self.renderer.borrow_mut();
                 r.set_paths_offset(offset);
-                r.set_paths(done.key, &p.vertices, &p.indices, &p.layer_starts);
+                r.set_paths(done.key, &p.segments, &p.layer_starts);
                 drop(r);
                 self.st.borrow_mut().layer_z = p.layer_z;
                 let n = self.st.borrow().layer_z.len();
@@ -521,7 +521,7 @@ impl App {
         if !self.plate_keys().contains(&Some(done.key)) {
             return;
         }
-        if self.all_upload(done.key, &p.vertices, &p.indices, &p.layer_starts, p.layer_z) {
+        if self.all_upload(done.key, &p.segments, &p.layer_starts, p.layer_z) {
             eprintln!("[nudl-gui] all plates: a plate's preview read back from its G-code in {:.0} ms", done.ms);
         }
         let keys = self.plate_keys();
@@ -548,7 +548,7 @@ impl App {
             return;
         }
         let t = Instant::now();
-        if self.all_upload(p.key, &p.vertices, &p.indices, &p.layer_starts, p.layer_z.clone()) {
+        if self.all_upload(p.key, &p.segments, &p.layer_starts, p.layer_z.clone()) {
             let (n, bytes) = self.renderer.borrow().preview_memory();
             eprintln!(
                 "[nudl-gui] all plates: a plate's preview in {:.0} ms from its change (upload {:.0} ms; {n} preview(s) on the GPU, {:.0} MB)",
@@ -566,15 +566,15 @@ impl App {
     /// the budget; else marks it too big. The active plate's always goes
     /// up, the plates furthest down the list giving way. Returns whether it
     /// is on the GPU.
-    pub(super) fn all_upload(&self, key: u64, vertices: &[crate::render::Vertex], indices: &[u32], starts: &[u32], layer_z: Vec<f64>) -> bool {
-        let bytes = (size_of_val(vertices) + size_of_val(indices)) as u64;
+    pub(super) fn all_upload(&self, key: u64, segments: &[crate::render::PathSegment], starts: &[u32], layer_z: Vec<f64>) -> bool {
+        let bytes = size_of_val(segments) as u64;
         let keys = self.plate_keys();
         let current: Vec<u64> = keys.iter().flatten().copied().collect();
         // Every plate's stays on the GPU while all are shown, drawn or not.
         self.renderer.borrow_mut().set_pinned(current.clone());
         let active = keys.get(self.st.borrow().plates.active).copied().flatten();
         if active == Some(key) {
-            let kept = self.renderer.borrow_mut().add_paths(key, vertices, indices, starts);
+            let kept = self.renderer.borrow_mut().add_paths(key, segments, starts);
             let mut st = self.st.borrow_mut();
             st.all.too_big.remove(&key);
             if kept {
@@ -590,7 +590,7 @@ impl App {
             eprintln!("[nudl-gui] all plates: a plate's preview of {:.0} MB left out (over the budget for all plates at once)", bytes as f64 / 1e6);
             return false;
         }
-        let kept = self.renderer.borrow_mut().add_paths(key, vertices, indices, starts);
+        let kept = self.renderer.borrow_mut().add_paths(key, segments, starts);
         if kept {
             self.st.borrow_mut().all.preview_z.insert(key, layer_z);
         }

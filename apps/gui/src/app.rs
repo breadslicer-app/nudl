@@ -1051,7 +1051,7 @@ impl App {
         self.renderer.borrow_mut().set_paths_offset([0.0, 0.0]);
         self.renderer
             .borrow_mut()
-            .set_paths(SLICED_KEY + i as u64, &preview.vertices, &preview.indices, &preview.layer_starts);
+            .set_paths(SLICED_KEY + i as u64, &preview.segments, &preview.layer_starts);
         self.ui.set_layer_count(count);
         self.ui.set_layer_lo(0);
         self.ui.set_layer_hi((count - 1).max(0));
@@ -2881,7 +2881,7 @@ impl App {
                             return;
                         }
                         eprintln!("[nudl-gui] preview of plate {} rebuilt from its G-code in {ms:.0} ms", number + 1);
-                        app.renderer.borrow_mut().set_paths(key, &p.vertices, &p.indices, &p.layer_starts);
+                        app.renderer.borrow_mut().set_paths(key, &p.segments, &p.layer_starts);
                         app.set_layer_count(p.layer_starts.len().saturating_sub(1));
                         app.all_apply_left_range();
                         app.update_layer_label();
@@ -2953,12 +2953,12 @@ impl App {
                 let all = self.all_on();
                 if all {
                     // Whatever the cap: others give way.
-                    self.all_upload(p.key, &p.vertices, &p.indices, &p.layer_starts, p.layer_z.clone());
+                    self.all_upload(p.key, &p.segments, &p.layer_starts, p.layer_z.clone());
                     self.renderer.borrow_mut().show_paths(p.key);
                 } else {
                     self.renderer
                         .borrow_mut()
-                        .set_paths(p.key, &p.vertices, &p.indices, &p.layer_starts);
+                        .set_paths(p.key, &p.segments, &p.layer_starts);
                     self.set_layer_count(p.layer_starts.len().saturating_sub(1));
                 }
                 let tower = p.tower.map(|((x0, y0), (x1, y1), h)| Arc::new(crate::geometry::cuboid([x0, y0, 0.0], [x1, y1, h])));
@@ -2994,7 +2994,7 @@ impl App {
                     p.slice_ms,
                     p.build_ms,
                     t.elapsed().as_secs_f64() * 1000.0,
-                    p.indices.len() / 18,
+                    p.segments.len(),
                     bytes as f64 / 1e6,
                 );
                 if let Some(t0) = self.st.borrow_mut().opened_at.take() {
