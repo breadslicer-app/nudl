@@ -1,14 +1,18 @@
 //! `--only titlebar [--open <model>] [--lang es]`: the app's own title bar
-//! (#90, Windows) as the window narrows, maximised and closed from its own
-//! button. Shots: `titlebar-bar-<width>.png` (the bar's strip at each width of
-//! [`WIDTHS`], the last the window's minimum), `titlebar-wide.png`,
-//! `titlebar-compact.png`, `titlebar-narrow.png`, `titlebar-min.png` (the
-//! whole window), `titlebar-maximized.png` and, with a model,
-//! `titlebar-close.png` (the close prompt the bar's Close brings). `titlebar
-//! shot:` lines say what each step checked (ok/WRONG): the bar's content
-//! fits the room left of the caption buttons, Close is drawn at the right
-//! edge, the maximise button follows the window, Close asks first. The run
-//! ends through the bar's Close.
+//! (#90, Windows) as the window narrows, maximised and restored by its
+//! button and by Windows (`ShowWindow`, as Win+Up/Down and a drag do),
+//! minimised, and closed from its own button. Shots: `titlebar-bar-<width>.png`
+//! (the bar's strip at each width of [`WIDTHS`], the last the window's
+//! minimum), `titlebar-bar-long-<width>.png` (the same with a 45-character
+//! update label, [`LONG_LABEL`]), `titlebar-wide.png`, `titlebar-compact.png`,
+//! `titlebar-narrow.png`, `titlebar-min.png` (the whole window),
+//! `titlebar-maximized.png`, `titlebar-restored.png` (restored by Windows:
+//! the edges back) and, with a model, `titlebar-close.png` (the close prompt
+//! the bar's Close brings). `titlebar shot:` lines say what each step checked
+//! (ok/WRONG): the bar's content fits the room left of the caption buttons,
+//! the gear is inside it, right of the tabs and in the bar's middle, Close is drawn at the right
+//! edge, the maximise button follows the window whoever changed it, Close
+//! asks first. The run ends through the bar's Close.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -17,20 +21,30 @@ use std::time::Duration;
 use slint::ComponentHandle as _;
 
 use super::App;
+use crate::ui::Updater;
 
 /// The widths tried, logical px, widest first; 0 is the window's minimum.
 /// Around each fold: `bar-compact` under 1000, `bar-narrow` under 940
-/// (`main.slint`). `NUDL_UPDATE_DEMO=<version>` shows the update button too.
+/// (`main.slint`). `NUDL_UPDATE_DEMO=<version>` shows the update button in
+/// the first sweep too.
 const WIDTHS: &[u32] = &[1920, 1600, 1280, 1000, 999, 960, 940, 939, 880, 0];
+
+/// The second sweep's update label: the longest the app shows (Spanish,
+/// a download under way), whatever the run's language.
+const LONG_LABEL: &str = "Descargando la actualización · 45% · Cancelar";
 
 /// The window's height through the sweep, logical px.
 const HEIGHT: f32 = 760.0;
 
-/// The whole window is saved at these widths too (name, width).
+/// The whole window is saved at these widths too, in the first sweep
+/// (name, width).
 const WHOLE: &[(&str, u32)] = &[("wide", 1600), ("compact", 960), ("narrow", 880), ("min", 0)];
 
-/// The steps after the sweep.
-const AFTER: u32 = 1 + 2 * WIDTHS.len() as u32;
+/// The sweeps' steps: two per width, two sweeps.
+const SWEEP: u32 = 2 * WIDTHS.len() as u32;
+
+/// The steps after the sweeps.
+const AFTER: u32 = 1 + 2 * SWEEP;
 
 impl App {
     pub(super) fn titlebar_shot(self: &Rc<Self>, step: u32, dir: &Path, save: &dyn Fn(&str)) {
@@ -42,6 +56,12 @@ impl App {
             let _ = slint::quit_event_loop();
             return;
         }
+        // The button's state as the window is: maximised shows Restore and
+        // no edges, restored shows Maximize and the edges.
+        let follows = |maximized: bool| {
+            let shown = self.ui.get_window_maximized();
+            format!("window maximised {maximized}, button shows {} {}", if shown { "Restore" } else { "Maximize" }, ok(shown == maximized))
+        };
         match step {
             0 => {
                 // What `--open` brought, on the plate first.
@@ -59,16 +79,31 @@ impl App {
                 );
             }
             s if s < AFTER => {
-                let i = ((s - 1) / 2) as usize;
+                let sweep = (s - 1) / SWEEP;
+                let i = (((s - 1) % SWEEP) / 2) as usize;
                 let want = WIDTHS[i];
                 if (s - 1) % 2 == 0 {
+                    let updater = self.ui.global::<Updater>();
+                    if sweep == 1 && i == 0 {
+                        updater.set_label(LONG_LABEL.into());
+                        eprintln!("[nudl-gui] titlebar shot: the update label is now {LONG_LABEL:?} ({} characters)", LONG_LABEL.chars().count());
+                    }
                     // The minimum: the desktop layout's own (a size asked of
                     // the window is not held to it).
                     let w = if want == 0 { self.ui.get_desktop_min_width().ceil() } else { want as f32 };
                     win.set_size(slint::LogicalSize::new(w, HEIGHT));
                     wait = Duration::from_millis(700);
                 } else {
-                    self.titlebar_check(want, dir, save);
+                    self.titlebar_check(want, sweep == 1, dir, save);
+                    if sweep == 1 && i == WIDTHS.len() - 1 {
+                        // Back to what the run had (`NUDL_UPDATE_DEMO` or
+                        // nothing).
+                        let label = match std::env::var("NUDL_UPDATE_DEMO") {
+                            Ok(v) if !v.is_empty() => self.ui.global::<crate::ui::Strings>().get_update_available().replacen("{}", &v, 1),
+                            _ => String::new(),
+                        };
+                        self.ui.global::<Updater>().set_label(label.into());
+                    }
                 }
             }
             s if s == AFTER => {
@@ -78,50 +113,48 @@ impl App {
                 wait = Duration::from_millis(900);
             }
             s if s == AFTER + 1 => {
-                let shown = self.ui.get_window_maximized();
-                eprintln!(
-                    "[nudl-gui] titlebar shot: maximise button: window maximised {}, button shows Restore {}",
-                    ok(win.is_maximized()),
-                    ok(shown)
-                );
+                eprintln!("[nudl-gui] titlebar shot: maximise button: {}", follows(win.is_maximized()));
                 save("titlebar-maximized.png");
                 self.titlebar_check_close(win.size().to_logical(win.scale_factor()).width as u32, "maximized");
-                self.ui.invoke_window_maximize_toggle();
+                // Restored by Windows (Win+Down, a drag off the top): not
+                // through Slint.
+                show_window(win, false);
                 wait = Duration::from_millis(900);
             }
             s if s == AFTER + 2 => {
-                eprintln!(
-                    "[nudl-gui] titlebar shot: Restore: window restored {}, button shows Maximize {}",
-                    ok(!win.is_maximized()),
-                    ok(!self.ui.get_window_maximized())
-                );
-                // Maximised outside the button (a drag to the top of the
-                // screen, Windows' snap): the button follows.
-                win.set_maximized(true);
+                eprintln!("[nudl-gui] titlebar shot: restored by Windows: {}", follows(win.is_maximized()));
+                save("titlebar-restored.png");
+                // Maximised by Windows (Win+Up, a drag to the top).
+                show_window(win, true);
                 wait = Duration::from_millis(900);
             }
             s if s == AFTER + 3 => {
-                eprintln!(
-                    "[nudl-gui] titlebar shot: maximised outside the button, it shows Restore {}",
-                    ok(win.is_maximized() && self.ui.get_window_maximized())
-                );
-                win.set_maximized(false);
-                wait = Duration::from_millis(900);
-            }
-            s if s == AFTER + 4 => {
-                eprintln!(
-                    "[nudl-gui] titlebar shot: restored outside the button, it shows Maximize {}",
-                    ok(!win.is_maximized() && !self.ui.get_window_maximized())
-                );
+                eprintln!("[nudl-gui] titlebar shot: maximised by Windows: {}", follows(win.is_maximized()));
+                // Minimised while maximised: it comes back maximised.
                 self.ui.invoke_window_minimize();
                 wait = Duration::from_millis(700);
             }
+            s if s == AFTER + 4 => {
+                eprintln!(
+                    "[nudl-gui] titlebar shot: minimise button: window minimised {}, the button still shows Restore {}",
+                    ok(win.is_minimized()),
+                    ok(self.ui.get_window_maximized())
+                );
+                show_window(win, false);
+                wait = Duration::from_millis(900);
+            }
             s if s == AFTER + 5 => {
-                eprintln!("[nudl-gui] titlebar shot: minimise button: window minimised {}", ok(win.is_minimized()));
-                win.set_minimized(false);
+                eprintln!("[nudl-gui] titlebar shot: back from the taskbar, maximised: {}", follows(win.is_maximized()));
+                // The button restores it.
+                self.ui.invoke_window_maximize_toggle();
                 wait = Duration::from_millis(900);
             }
             s if s == AFTER + 6 => {
+                eprintln!("[nudl-gui] titlebar shot: Restore button: {}", follows(win.is_maximized()));
+                let restored = !win.is_maximized() && !self.ui.get_window_maximized();
+                eprintln!("[nudl-gui] titlebar shot: the edges resize again {}", ok(restored));
+            }
+            s if s == AFTER + 7 => {
                 // Close from the bar, the project changed: the close prompt
                 // (#87) asks, Cancel keeps the window.
                 if self.st.borrow().objects.is_empty() {
@@ -135,17 +168,14 @@ impl App {
                     wait = Duration::from_millis(600);
                 }
             }
-            s if s == AFTER + 7 => {
+            s if s == AFTER + 8 => {
                 if !self.st.borrow().objects.is_empty() {
                     save("titlebar-close.png");
                     self.close_answer(2);
-                    eprintln!(
-                        "[nudl-gui] titlebar shot: Cancel keeps the window {}",
-                        ok(!self.backup_shot_asking().0)
-                    );
+                    eprintln!("[nudl-gui] titlebar shot: Cancel keeps the window {}", ok(!self.backup_shot_asking().0));
                 }
             }
-            s if s == AFTER + 8 => {
+            s if s == AFTER + 9 => {
                 // The bar's Close again, answered "Don't save" (or nothing
                 // to ask): the app ends, as with the system's button.
                 eprintln!("[nudl-gui] titlebar shot: Close, then Don't save: the run ends here");
@@ -168,8 +198,9 @@ impl App {
     }
 
     /// At width `want` (0: the minimum): the bar's strip, whether its
-    /// content fits and Close is at the right edge.
-    fn titlebar_check(&self, want: u32, dir: &Path, save: &dyn Fn(&str)) {
+    /// content fits, the gear is inside the bar's room right of the tabs,
+    /// and Close is at the right edge. `long`: the second sweep.
+    fn titlebar_check(&self, want: u32, long: bool, dir: &Path, save: &dyn Fn(&str)) {
         let win = self.ui.window();
         let width = win.size().to_logical(win.scale_factor()).width.round() as u32;
         let (need, room, like) = (self.ui.get_bar_need(), self.ui.get_bar_room(), self.ui.get_bar_want());
@@ -181,14 +212,26 @@ impl App {
             "wide"
         };
         let asked = if want == 0 { "min".to_owned() } else { want.to_string() };
+        let label = if long { ", long update label" } else { "" };
         eprintln!(
-            "[nudl-gui] titlebar shot: asked {asked}, got {width} px ({fold}): the bar needs {need:.0} of {room:.0} px {} (would like {like:.0}{})",
+            "[nudl-gui] titlebar shot: asked {asked}, got {width} px ({fold}{label}): the bar needs {need:.0} of {room:.0} px {} (would like {like:.0}{})",
             if need <= room + 0.5 { "ok" } else { "WRONG" },
             if like <= room + 0.5 { "" } else { ": the names elide" }
         );
+        let (gear_left, gear_right, tabs) = (self.ui.get_gear_left(), self.ui.get_gear_right(), self.ui.get_tabs_right());
+        eprintln!(
+            "[nudl-gui] titlebar shot: {asked}{label}: the gear at {gear_left:.0}..{gear_right:.0}, inside the bar's {room:.0} px {}, right of the tabs ({tabs:.0}) {}",
+            if gear_right <= room + 0.5 { "ok" } else { "WRONG" },
+            if gear_left >= tabs { "ok" } else { "WRONG" }
+        );
+        // In the bar's middle (40 px high), as the tabs are.
+        let (top, high) = (self.ui.get_gear_top(), self.ui.get_gear_height());
+        let off = (top + high / 2.0 - 20.0).abs();
+        eprintln!("[nudl-gui] titlebar shot: {asked}{label}: the gear centred in the bar {} ({:.1} px off)", if off <= 1.0 { "ok" } else { "WRONG" }, off);
         self.titlebar_check_close(width, &asked);
-        self.save_bar(dir, &format!("titlebar-bar-{asked}.png"));
-        if let Some((name, _)) = WHOLE.iter().find(|(_, w)| *w == want) {
+        let strip = if long { format!("titlebar-bar-long-{asked}.png") } else { format!("titlebar-bar-{asked}.png") };
+        self.save_bar(dir, &strip);
+        if !long && let Some((name, _)) = WHOLE.iter().find(|(_, w)| *w == want) {
             save(&format!("titlebar-{name}.png"));
         }
     }
@@ -233,4 +276,39 @@ impl App {
             Err(e) => eprintln!("[nudl-gui] cannot write {}: {e}", path.display()),
         }
     }
+}
+
+/// Maximises or restores `window` the way Windows does it (Win+Up/Down, a
+/// drag to or off the top of the screen): `ShowWindow` on its handle, past
+/// Slint and winit, which only hear of it from `WM_SIZE`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn show_window(window: &slint::Window, maximize: bool) {
+    use slint::winit_030::WinitWindowAccessor as _;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_MAXIMIZE: i32 = 3;
+    const SW_RESTORE: i32 = 9;
+    let hwnd = window
+        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+            _ => None,
+        })
+        .flatten();
+    match hwnd {
+        // SAFETY: the window's own live handle, on the thread that owns it.
+        Some(hwnd) => unsafe {
+            ShowWindow(hwnd, if maximize { SW_MAXIMIZE } else { SW_RESTORE });
+        },
+        None => eprintln!("[nudl-gui] titlebar shot: no window handle for ShowWindow (WRONG)"),
+    }
+}
+
+/// Elsewhere there is no title bar of the app's own: the run ends first.
+#[cfg(not(windows))]
+fn show_window(window: &slint::Window, maximize: bool) {
+    window.set_maximized(maximize);
 }

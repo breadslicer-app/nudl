@@ -388,6 +388,13 @@ export component MainWindow inherits Window {
     out property <length> bar-room: bar-content.width;
     // The bar's content as it would like to be (nothing elided).
     out property <length> bar-want: bar-row.preferred-width;
+    // Where the gear and the tabs end (the run checks that the gear is
+    // inside the bar's room and right of the tabs).
+    out property <length> gear-left: gear.absolute-position.x;
+    out property <length> gear-right: gear.absolute-position.x + gear.width;
+    out property <length> gear-top: gear.absolute-position.y;
+    out property <length> gear-height: gear.height;
+    out property <length> tabs-right: paths-tab.absolute-position.x + paths-tab.width;
     // The desktop window's smallest width: the 3D view keeps ~200 px (the
     // bar held the window to about this before it folded).
     out property <length> desktop-min-width: max(keys.min-width, 820px);
@@ -1529,9 +1536,21 @@ export component MainWindow inherits Window {
                     padding-right: root.custom-chrome ? 0px : 12px;
                     spacing: root.bar-narrow ? 10px : 16px;
 
-                    HorizontalLayout {
-                        min-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
+                    // Each side takes its fold's width when the bar has the
+                    // room (the tabs stay centred), less when it has not:
+                    // a floor that gives way, never below what the side
+                    // holds (an explicit min-width would hide that).
+                    VerticalLayout {
                         max-width: root.bar-compact ? 220px : 280px;
+                        // The row is as tall as what it holds: in the
+                        // bar's middle.
+                        alignment: center;
+                        Rectangle {
+                            height: 0px;
+                            preferred-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
+                        }
+                    HorizontalLayout {
+                        vertical-stretch: 1;
                         spacing: 10px;
                         alignment: start;
                         Icon {
@@ -1560,6 +1579,7 @@ export component MainWindow inherits Window {
                             max-width: root.bar-compact ? 140px : 200px;
                         }
                     }
+                    }
 
                     HorizontalLayout {
                         horizontal-stretch: 1;
@@ -1578,7 +1598,7 @@ export component MainWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             background: Theme.border;
                         }
-                        WorkflowTab {
+                        paths-tab := WorkflowTab {
                             number: "2";
                             label: Strings.paths-view;
                             active: root.show-paths;
@@ -1588,11 +1608,16 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    // No cap: the update button and the gear always show,
+                    // the printer's name gives way.
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 0px;
+                            preferred-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
+                        }
                     HorizontalLayout {
-                        min-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
-                        // Folded, no cap: the update button and the gear
-                        // always show, the printer's name gives way.
-                        max-width: root.bar-compact ? 100000px : 280px;
+                        vertical-stretch: 1;
                         alignment: end;
                         spacing: 8px;
                         if Updater.label != "": UpdateButton {
@@ -1608,10 +1633,11 @@ export component MainWindow inherits Window {
                             min-width: 0px;
                             max-width: root.bar-compact ? 150px : 280px;
                         }
-                        SettingsButton {
+                        gear := SettingsButton {
                             y: (parent.height - self.height) / 2;
                             clicked => { root.show-settings(); }
                         }
+                    }
                     }
                 }
                 }

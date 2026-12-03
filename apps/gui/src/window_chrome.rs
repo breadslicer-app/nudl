@@ -45,7 +45,7 @@ pub(crate) fn wire(ui: &MainWindow) {
     let weak = ui.as_weak();
     ui.on_window_maximize_toggle(move || {
         if let Some(ui) = weak.upgrade() {
-            let maximized = !ui.window().is_maximized();
+            let maximized = !maximized(ui.window()).unwrap_or_else(|| ui.window().is_maximized());
             ui.window().set_maximized(maximized);
             ui.set_window_maximized(maximized);
         }
@@ -85,11 +85,27 @@ pub(crate) fn after_show(ui: &MainWindow) {
 }
 
 /// Keeps the maximise button in step with the window: a drag to the top of
-/// the screen or a double click maximises it outside the button.
+/// the screen, Win+Up/Down or a double click maximises or restores it
+/// outside the button. Called from winit's `Resized`, which Slint 1.18
+/// hands over before it updates its own flag: `Window::is_maximized` would
+/// still say the state before, so winit's own is read (set from
+/// `WM_SIZE` before the event goes out).
 pub(crate) fn note_size(ui: &MainWindow) {
-    if ui.get_custom_chrome() {
-        ui.set_window_maximized(ui.window().is_maximized());
+    if !ui.get_custom_chrome() {
+        return;
     }
+    if let Some(maximized) = maximized(ui.window()) {
+        ui.set_window_maximized(maximized);
+    }
+}
+
+/// Whether winit has `window` maximised; `None` while it is minimised (a
+/// maximised window that is minimised comes back maximised: its button
+/// keeps showing Restore) or before it exists.
+fn maximized(window: &slint::Window) -> Option<bool> {
+    window
+        .with_winit_window(|w| (w.is_minimized() != Some(true)).then(|| w.is_maximized()))
+        .flatten()
 }
 
 /// The edge `side` names, as the window's resize callback numbers them.
