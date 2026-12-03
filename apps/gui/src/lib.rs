@@ -39,6 +39,8 @@ mod sliced;
 mod slicer;
 mod state;
 mod update;
+#[cfg(not(target_os = "android"))]
+mod window_chrome;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -306,7 +308,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "backup" => 12,
                     "paths" => 13,
                     "start" => 14,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths or start, got {what:?}")),
+                    "titlebar" => 15,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths, start or titlebar, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),
@@ -430,6 +433,13 @@ pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Err
         let answer = cli.link_answer;
         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || app2.open_link(&link, answer));
     }
+    // The app's own title bar (Windows, not the phone layout): on before
+    // the window shows, its shadow once it has.
+    if !phone {
+        window_chrome::wire(app.ui());
+    }
+    app.ui().show()?;
+    window_chrome::after_show(app.ui());
     app.request_render();
     let ran = app.ui().run();
     if ran.is_ok() && !shots && !phone {

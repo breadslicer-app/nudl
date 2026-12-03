@@ -6,7 +6,8 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
 import {
-    ButtonKind, Card, Dot, Icon, LayerRuler, NumberField, ScButton, ScCheckBox, ScComboBox,
+    ButtonKind, CaptionButton, CaptionKind, Card, Dot, Icon, LayerRuler, NumberField, ScButton,
+    ScCheckBox, ScComboBox,
     ScLineEdit, ScProgress, ScSlider, Segmented, StatTile, ToolButton, ToolTip, WorkflowTab,
 } from "kit/controls.slint";
 import { Language, Strings } from "strings.slint";
@@ -356,8 +357,40 @@ export component MainWindow inherits Window {
     default-font-family: "Noto Sans";
     default-font-size: Theme.font;
     // The hidden desktop tree must not hold a phone window to its minimum.
-    min-width: root.phone ? 0px : keys.min-width;
+    min-width: root.phone ? 0px : root.desktop-min-width;
     min-height: root.phone ? 0px : keys.min-height;
+
+    // The app draws its own title bar (#90, Breadslicer's #507): the top
+    // bar takes the window's caption buttons, is where the window is
+    // dragged from, and the edges are where it is resized. Rust turns it on
+    // where it is supported (Windows, not the phone layout).
+    in property <bool> custom-chrome: false;
+    // The top bar folds as the window narrows (a Breadslicer tester lost
+    // Close under 1600 px): first the sides and the model's name shorten,
+    // then the name goes and the sides give up their room. Measured on
+    // nudl's bar with the caption buttons (`--only titlebar`): the wide bar
+    // needs 964 px in English, 978 in Spanish; the compact one 858 in
+    // Spanish, and with the update button it leaves the printer's name a
+    // few letters under 940 px, where the narrow one shows more of it.
+    out property <bool> bar-compact: root.width < 1000px;
+    out property <bool> bar-narrow: root.width < 940px;
+    in property <bool> window-maximized: false;
+    callback window-drag();
+    callback window-minimize();
+    callback window-maximize-toggle();
+    callback window-close();
+    // 0 N, 1 S, 2 E, 3 W, 4 NE, 5 NW, 6 SE, 7 SW.
+    callback window-resize(int);
+    no-frame: root.custom-chrome;
+    // What the bar's content needs and has (the `--only titlebar` run
+    // checks that it fits).
+    out property <length> bar-need: bar-row.min-width;
+    out property <length> bar-room: bar-content.width;
+    // The bar's content as it would like to be (nothing elided).
+    out property <length> bar-want: bar-row.preferred-width;
+    // The desktop window's smallest width: the 3D view keeps ~200 px (the
+    // bar held the window to about this before it folded).
+    out property <length> desktop-min-width: max(keys.min-width, 820px);
 
     // The phone layout (Android, `--phone`): the desktop tree hides and the
     // tree under `if root.phone` (at the end) shows the Lite mode for touch.
@@ -1467,14 +1500,38 @@ export component MainWindow inherits Window {
                     height: 1px;
                     background: Theme.border;
                 }
-                HorizontalLayout {
+
+                // With the app's own title bar, what of the bar holds no
+                // control drags the window; a double click maximises it.
+                if root.custom-chrome: TouchArea {
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            root.window-drag();
+                        }
+                    }
+                    double-clicked => {
+                        root.window-maximize-toggle();
+                    }
+                }
+
+                // The bar's content, short of the window's own buttons, which
+                // stand at the right edge whatever the width: a narrow
+                // window folds the content first.
+                bar-content := Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width - (root.custom-chrome ? caption-buttons.width : 0px);
+                    height: parent.height;
+                    clip: true;
+
+                bar-row := HorizontalLayout {
                     padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 16px;
+                    padding-right: root.custom-chrome ? 0px : 12px;
+                    spacing: root.bar-narrow ? 10px : 16px;
 
                     HorizontalLayout {
-                        min-width: 280px;
-                        max-width: 280px;
+                        min-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
+                        max-width: root.bar-compact ? 220px : 280px;
                         spacing: 10px;
                         alignment: start;
                         Icon {
@@ -1490,17 +1547,17 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                             vertical-alignment: center;
                         }
-                        if root.model-name != "": Text {
+                        if root.model-name != "" && !root.bar-narrow: Text {
                             text: "/";
                             color: Theme.border-strong;
                             vertical-alignment: center;
                         }
-                        if root.model-name != "": Text {
+                        if root.model-name != "" && !root.bar-narrow: Text {
                             text: root.model-name;
                             color: Theme.text-soft;
                             vertical-alignment: center;
                             overflow: elide;
-                            max-width: 200px;
+                            max-width: root.bar-compact ? 140px : 200px;
                         }
                     }
 
@@ -1532,8 +1589,10 @@ export component MainWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        min-width: 280px;
-                        max-width: 280px;
+                        min-width: root.bar-narrow ? 0px : root.bar-compact ? 220px : 280px;
+                        // Folded, no cap: the update button and the gear
+                        // always show, the printer's name gives way.
+                        max-width: root.bar-compact ? 100000px : 280px;
                         alignment: end;
                         spacing: 8px;
                         if Updater.label != "": UpdateButton {
@@ -1545,11 +1604,41 @@ export component MainWindow inherits Window {
                             color: Theme.text-muted;
                             vertical-alignment: center;
                             overflow: elide;
+                            // Folds before the gear: the name elides.
+                            min-width: 0px;
+                            max-width: root.bar-compact ? 150px : 280px;
                         }
                         SettingsButton {
                             y: (parent.height - self.height) / 2;
                             clicked => { root.show-settings(); }
                         }
+                    }
+                }
+                }
+
+                // The window's own buttons, always at the right edge.
+                caption-buttons := HorizontalLayout {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    width: root.custom-chrome ? self.preferred-width : 0px;
+                    visible: root.custom-chrome;
+                    spacing: 4px;
+                    padding-left: 9px;
+
+                    if root.custom-chrome: CaptionButton {
+                        kind: CaptionKind.minimize;
+                        label: Strings.window-minimize;
+                        clicked => { root.window-minimize(); }
+                    }
+                    if root.custom-chrome: CaptionButton {
+                        kind: root.window-maximized ? CaptionKind.restore : CaptionKind.maximize;
+                        label: root.window-maximized ? Strings.window-restore : Strings.window-maximize;
+                        clicked => { root.window-maximize-toggle(); }
+                    }
+                    if root.custom-chrome: CaptionButton {
+                        kind: CaptionKind.close;
+                        label: Strings.window-close;
+                        clicked => { root.window-close(); }
                     }
                 }
             }
@@ -4443,5 +4532,34 @@ export component MainWindow inherits Window {
 
     ToolTip {
         window-width: root.width;
+    }
+
+    // The window's edges and corners, while it is not maximised: where the
+    // app's own frame is resized from (Breadslicer's #507).
+    if root.custom-chrome && !root.window-maximized: frame := Rectangle {
+        property <length> edge: 5px;
+        property <length> corner: 10px;
+
+        for side[i] in [
+            { x: frame.corner, y: 0px, w: root.width - 2 * frame.corner, h: frame.edge, d: 0, c: MouseCursor.ns-resize },
+            { x: frame.corner, y: root.height - frame.edge, w: root.width - 2 * frame.corner, h: frame.edge, d: 1, c: MouseCursor.ns-resize },
+            { x: root.width - frame.edge, y: frame.corner, w: frame.edge, h: root.height - 2 * frame.corner, d: 2, c: MouseCursor.ew-resize },
+            { x: 0px, y: frame.corner, w: frame.edge, h: root.height - 2 * frame.corner, d: 3, c: MouseCursor.ew-resize },
+            { x: root.width - frame.corner, y: 0px, w: frame.corner, h: frame.corner, d: 4, c: MouseCursor.nesw-resize },
+            { x: 0px, y: 0px, w: frame.corner, h: frame.corner, d: 5, c: MouseCursor.nwse-resize },
+            { x: root.width - frame.corner, y: root.height - frame.corner, w: frame.corner, h: frame.corner, d: 6, c: MouseCursor.nwse-resize },
+            { x: 0px, y: root.height - frame.corner, w: frame.corner, h: frame.corner, d: 7, c: MouseCursor.nesw-resize },
+        ]: TouchArea {
+            x: side.x;
+            y: side.y;
+            width: side.w;
+            height: side.h;
+            mouse-cursor: side.c;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.window-resize(side.d);
+                }
+            }
+        }
     }
 }

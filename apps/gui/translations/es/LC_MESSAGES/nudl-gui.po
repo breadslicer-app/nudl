@@ -2,6 +2,22 @@ msgid ""
 msgstr "Language: es\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/gui/ui/strings.slint
+msgid "Minimize"
+msgstr "Minimizar"
+
+#: apps/gui/ui/strings.slint
+msgid "Maximize"
+msgstr "Maximizar"
+
+#: apps/gui/ui/strings.slint
+msgid "Restore Down"
+msgstr "Restaurar"
+
+#: apps/gui/ui/strings.slint
+msgid "Close"
+msgstr "Cerrar"
+
+#: apps/gui/ui/strings.slint
 msgid "Open model (replaces the plate)"
 msgstr "Abrir modelo (reemplaza la placa)"
 
@@ -956,10 +972,6 @@ msgstr "Detalles"
 #: apps/gui/ui/strings.slint
 msgid "Hide"
 msgstr "Ocultar"
-
-#: apps/gui/ui/strings.slint
-msgid "Close"
-msgstr "Cerrar"
 
 #: apps/gui/ui/strings.slint
 msgid "+{} more"

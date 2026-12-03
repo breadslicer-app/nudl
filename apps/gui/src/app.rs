@@ -25,6 +25,8 @@ mod plates;
 mod selection;
 mod start;
 mod start_shots;
+#[cfg(not(target_os = "android"))]
+mod titlebar_shots;
 // The desktop's export dialog notes what it wrote (the phone saves to
 // Downloads, which it cannot open again by path).
 #[cfg(not(target_os = "android"))]
@@ -396,6 +398,8 @@ struct Shots {
     only_paths: bool,
     /// `--only start`: the start dialog (`start_shots.rs`).
     only_start: bool,
+    /// `--only titlebar`: the app's own title bar (`titlebar_shots.rs`).
+    only_titlebar: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -443,6 +447,8 @@ const BACKUP_SHOTS: u32 = 1100;
 const PATHS_SHOTS: u32 = 1200;
 /// The first step of `--only start`.
 const START_SHOTS: u32 = 1300;
+/// The first step of `--only titlebar`.
+const TITLEBAR_SHOTS: u32 = 1400;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -507,7 +513,8 @@ impl App {
         // Screenshot runs but `--only start` never see it: it would cover
         // their scripts.
         let start_off = screenshot.as_ref().is_some_and(|s| s.2 != 14);
-        let start_shots = screenshot.as_ref().is_some_and(|s| s.2 == 14);
+        // `--only titlebar` begins the same way, once the window is up.
+        let start_shots = screenshot.as_ref().is_some_and(|s| s.2 == 14 || s.2 == 15);
         // Backups go to nudl's folder; a screenshot run keeps its own beside
         // its shots (`--only backup`), the others and `--export` none.
         let backup_root = match (&screenshot_dir, &export) {
@@ -637,6 +644,7 @@ impl App {
                 only_backup: only == 12,
                 only_paths: only == 13,
                 only_start: only == 14,
+                only_titlebar: only == 15,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -956,14 +964,27 @@ impl App {
         cb!(on_send_to_connect, |app| app.send_connect());
 
         // Files dropped on the window open on the plate, next to what is
-        // there.
+        // there; a new size keeps the title bar's maximise button in step
+        // (a drag to the top of the screen maximises the window too).
         {
             let weak = Rc::downgrade(self);
-            crate::platform::on_dropped_files(ui.window(), move |path| {
-                if let Some(app) = weak.upgrade() {
-                    app.dropped(path.to_path_buf());
-                }
-            });
+            let resized = Rc::downgrade(self);
+            crate::platform::on_window_events(
+                ui.window(),
+                move |path| {
+                    if let Some(app) = weak.upgrade() {
+                        app.dropped(path.to_path_buf());
+                    }
+                },
+                move || {
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(app) = resized.upgrade() {
+                        crate::window_chrome::note_size(&app.ui);
+                    }
+                    #[cfg(target_os = "android")]
+                    let _ = &resized;
+                },
+            );
         }
 
         // Startup time to the first frame on screen.
@@ -3979,6 +4000,9 @@ impl App {
                 if s.only_start {
                     s.step = START_SHOTS;
                 }
+                if s.only_titlebar {
+                    s.step = TITLEBAR_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4201,6 +4225,11 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        #[cfg(not(target_os = "android"))]
+        if step >= TITLEBAR_SHOTS {
+            self.titlebar_shot(step - TITLEBAR_SHOTS, &dir, &save);
+            return;
+        }
         if step >= START_SHOTS {
             self.start_shot(step - START_SHOTS, &dir, &save);
             return;

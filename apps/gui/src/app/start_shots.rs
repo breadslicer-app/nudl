@@ -107,8 +107,11 @@ impl App {
             }
             3 => {
                 self.start_show();
-                // A click outside the card (its margin on the phone).
-                let position = slint::LogicalPosition::new(4.0, size.height / 2.0);
+                // A click outside the card (its margin on the phone); on
+                // the desktop past the app's own frame's edge (#90), where
+                // a press resizes the window.
+                let x = if phone { 4.0 } else { 12.0 };
+                let position = slint::LogicalPosition::new(x, size.height / 2.0);
                 win.dispatch_event(WindowEvent::PointerMoved { position });
                 win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
                 win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });

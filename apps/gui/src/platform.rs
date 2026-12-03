@@ -253,20 +253,23 @@ pub(crate) fn sample_model() -> Option<PathBuf> {
     crate::android::sample_model()
 }
 
-/// Calls `open` with each file dropped on the window (desktop only).
+/// Calls `open` with each file dropped on the window and `resized` after
+/// each change of its size (desktop only: a window has one such handler).
 #[cfg(not(target_os = "android"))]
-pub(crate) fn on_dropped_files(window: &slint::Window, open: impl Fn(&Path) + 'static) {
+pub(crate) fn on_window_events(window: &slint::Window, open: impl Fn(&Path) + 'static, resized: impl Fn() + 'static) {
     use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit};
     window.on_winit_window_event(move |_, event| {
-        if let winit::event::WindowEvent::DroppedFile(path) = event {
-            open(path);
+        match event {
+            winit::event::WindowEvent::DroppedFile(path) => open(path),
+            winit::event::WindowEvent::Resized(_) => resized(),
+            _ => {}
         }
         EventResult::Propagate
     });
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn on_dropped_files(_window: &slint::Window, _open: impl Fn(&Path) + 'static) {}
+pub(crate) fn on_window_events(_window: &slint::Window, _open: impl Fn(&Path) + 'static, _resized: impl Fn() + 'static) {}
 
 /// What the phone's inbox holds now (each entry's name and age).
 #[derive(Debug, PartialEq, Eq)]
