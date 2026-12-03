@@ -88,6 +88,9 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
   que abre) se dibuja encima de ella, arriba de la ventana (en el celular, la franja de siempre, sobre la tarjeta), y
   la de debajo se esconde. Así el error de un archivo que no se pudo abrir desde el diálogo, que es modal, se lee
   sin cerrarlo. `--only start` lo comprueba (`start-failed-open.png`, `phone-start-failed-open.png`).
+- Ctrl+Z, Ctrl+Y y Ctrl+Shift+Z con el diálogo arriba hacen lo que los atajos de la ventana (deshacer, rehacer):
+  un Borrar todo por error se deshace desde el diálogo, y los objetos que vuelven lo cierran. El resto de las teclas
+  sigue sin llegar a la ventana. `--only start` lo prueba con las teclas, no con llamadas.
 
 ## Desviaciones
 - No la página de inicio de Bambu Studio sino el diálogo de Breadslicer (pedido así).
@@ -123,3 +126,10 @@ cambio el diálogo de inicio de Breadslicer (#381, #397 de SoulCrafted-Slicer, `
 - Abrir una tanda de N archivos escribe `state.json` N veces (una por archivo anotado): anotarlos juntos.
 - Los modelos descargados de MakerWorld (`%LOCALAPPDATA%\nudl\downloads`) entran como recientes y aparecen como "No
   está" cuando `fetch::forget_old` los borra: dejarlos fuera de la lista, o anotar el link.
+- Cuando el diálogo aparece tarde (al terminar un trabajo), `fs.focus()` (`start.slint`, `changed visible`) le saca
+  el teclado a Ajustes o al diálogo de la impresora si están abiertos. Y `focus-dialog()` no se llama nunca: después
+  de un mensaje encima, el teclado no vuelve al diálogo.
+- La pila de avisos encima del diálogo puede tapar partes de la tarjeta: el subtítulo en el celular, más con varios
+  avisos, y en el escritorio a la altura mínima de la ventana.
+- En el celular, Atrás con el diálogo arriba cierra la actividad (sigue a Android, como en el resto de nudl):
+  aceptado así.

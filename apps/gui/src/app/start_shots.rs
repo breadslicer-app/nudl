@@ -11,7 +11,8 @@
 //! phone's back button leave it up), a file dropped on it opens, and every
 //! way the scene empties brings it back (Delete all, an undo, Delete of the
 //! last object), after a job running if one runs; a failed open leaves it
-//! up, its error above it (`start-failed-open.png`).
+//! up, its error above it (`start-failed-open.png`). Ctrl+Z, Ctrl+Y and
+//! Ctrl+Shift+Z pressed while it shows reach the window's undo and redo.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -286,6 +287,42 @@ impl App {
                     ok(error && over && g.get_open())
                 );
                 save(&name("start-failed-open.png"));
+                // A model on the plate again, for the undo by keys: added
+                // (as Import or a drop), so the empty plate before it is an
+                // undo step (an open in place starts a new history).
+                self.open_many(vec![home.join(FILES[OPENED].0).join(FILES[OPENED].1)], false);
+            }
+            20 => {
+                if !self.st.borrow().loads.idle() || self.st.borrow().arranging {
+                    self.next_shot(Duration::from_millis(200));
+                    return;
+                }
+                // "Delete all" by mistake: the dialog comes up.
+                self.clear_plate();
+                eprintln!("[nudl-gui] start shot: Delete all brought it up for the keys ({})", ok(g.get_open()));
+            }
+            21 => {
+                // Ctrl+Z on the keyboard, as pressed (the dialog has the
+                // keyboard): the window's undo.
+                press(win, &[Key::Control], "z");
+            }
+            22 => {
+                let back = !self.st.borrow().objects.is_empty();
+                eprintln!("[nudl-gui] start shot: Ctrl+Z from the dialog brought the objects back and closed it ({})", ok(back && !g.get_open()));
+                // Undone back to empty (the setup, not what is checked).
+                self.undo_redo(false);
+                eprintln!("[nudl-gui] start shot: undone to empty, it is up again ({})", ok(g.get_open()));
+            }
+            23 => press(win, &[Key::Control], "y"),
+            24 => {
+                let back = !self.st.borrow().objects.is_empty();
+                eprintln!("[nudl-gui] start shot: Ctrl+Y from the dialog redid it and closed it ({})", ok(back && !g.get_open()));
+                self.undo_redo(false);
+            }
+            25 => press(win, &[Key::Control, Key::Shift], "Z"),
+            26 => {
+                let back = !self.st.borrow().objects.is_empty();
+                eprintln!("[nudl-gui] start shot: Ctrl+Shift+Z from the dialog redid it and closed it ({})", ok(back && !g.get_open()));
             }
             _ => {
                 let _ = slint::quit_event_loop();
@@ -404,4 +441,18 @@ fn cube_stl(size: f64) -> Vec<u8> {
         bytes.extend([0u8; 2]);
     }
     bytes
+}
+
+/// Presses `text` with `held` held down, as a keyboard would: the keys
+/// down, `text` down and up, the keys up.
+fn press(win: &slint::Window, held: &[slint::platform::Key], text: &str) {
+    use slint::platform::WindowEvent;
+    for key in held {
+        win.dispatch_event(WindowEvent::KeyPressed { text: (*key).into() });
+    }
+    win.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    win.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    for key in held.iter().rev() {
+        win.dispatch_event(WindowEvent::KeyReleased { text: (*key).into() });
+    }
 }

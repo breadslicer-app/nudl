@@ -394,6 +394,10 @@ export component StartLayer inherits Rectangle {
     visible: Start.open && !Start.loading;
     background: #0000008c;
 
+    // The window's undo and redo (its Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z).
+    callback undo();
+    callback redo();
+
     // Gives the dialog the keyboard again, after a message over it closed.
     public function focus-dialog() {
         fs.focus();
@@ -406,7 +410,10 @@ export component StartLayer inherits Rectangle {
     }
 
     // Owns the keyboard while the dialog shows: no shortcut of the window
-    // under it acts, and Escape does nothing (it is modal). The phone's back
+    // under it acts, and Escape does nothing (it is modal). Undo and redo
+    // stay the window's (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, as `main.slint`'s
+    // shortcuts): a Delete by mistake that brought the dialog up is undone
+    // from it, and the objects coming back close it. The phone's back
     // button goes on to Android, as anywhere else in nudl.
     fs := FocusScope {
         width: 100%;
@@ -416,6 +423,16 @@ export component StartLayer inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Back) {
                 return reject;
+            }
+            if (event.modifiers.control && (event.text == "z" || event.text == "Z")) {
+                if (event.modifiers.shift) {
+                    root.redo();
+                } else {
+                    root.undo();
+                }
+            }
+            if (event.modifiers.control && (event.text == "y" || event.text == "Y")) {
+                root.redo();
             }
             return accept;
         }

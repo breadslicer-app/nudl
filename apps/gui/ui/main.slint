@@ -4545,6 +4545,8 @@ export component MainWindow inherits Window {
         mark: Mark.noodles;
         inset-top: root.safe-area-insets.top;
         inset-bottom: root.safe-area-insets.bottom;
+        undo => { root.undo(); }
+        redo => { root.redo(); }
     }
 
     // While the start dialog shows (it is modal), what nudl tells shows above
@@ -4552,6 +4554,12 @@ export component MainWindow inherits Window {
     // open says why. The same stack and history as the 3D view's (desktop)
     // or the phone's, at the top of the window.
     out property <bool> notices-over-start: start-layer.visible;
+    // The stack is another one now: the one that went may have been under
+    // the pointer, and its leaving never came (the notices' time would stay
+    // paused).
+    changed notices-over-start => {
+        root.notices-hover(false);
+    }
     if root.notices-over-start && root.notices.length > 0: NoticeStack {
         phone: root.phone;
         width: root.phone ? root.width - 20px : Math.min(root.width - 48px, 560px);
