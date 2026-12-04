@@ -1407,6 +1407,12 @@ impl Renderer {
         self.flatten = (!indices.is_empty()).then(|| (key, upload(&self.device, &vertices, &indices, "lay on face")));
     }
 
+    /// How many triangles of Lay on face's faces are on the GPU (screenshot
+    /// runs).
+    pub(crate) fn flatten_triangles(&self) -> u32 {
+        self.flatten.as_ref().map_or(0, |(_, m)| m.index_count / 3)
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Option<CursorRing>) {
         self.cursor = cursor;
     }

@@ -46,13 +46,25 @@ pub struct FlattenPlane {
 }
 
 impl FlattenPlane {
-    /// The face's normal in bed space as Bambu's `flattening_rotate` takes
-    /// it (the instance's matrix without its offset, times the normal):
-    /// what `Object::lay_on_face` turns down.
+    /// The face's normal in bed space: what `Object::lay_on_face` turns
+    /// down, so the face lies flat on the bed.
     #[must_use]
     pub fn lay_normal(&self, placement: &Placement) -> [f64; 3] {
-        mul(&placement.linear(), self.normal)
+        // Deviates from Bambu on purpose: its `flattening_rotate` turns the normal with the instance's matrix (rotation
+        // x scale), which tilts the face under a non-uniform scale; normals take the inverse transpose (PrusaSlicer's fix).
+        mul(&normal_matrix(placement), self.normal)
     }
+}
+
+/// From a normal in the mesh's frame to bed space: the placement's rotation
+/// with the scale inverted (the inverse transpose of rotation x scale;
+/// mirroring is in the mesh).
+fn normal_matrix(placement: &Placement) -> [[f64; 3]; 3] {
+    let inverse_scale = placement.scale.map(|s| if s == 0.0 { 0.0 } else { 1.0 / s });
+    crate::vec3::mat_mul(
+        &placement.rotation,
+        &[[inverse_scale[0], 0.0, 0.0], [0.0, inverse_scale[1], 0.0], [0.0, 0.0, inverse_scale[2]]],
+    )
 }
 
 impl FlattenHull {
@@ -121,13 +133,8 @@ impl FlattenHull {
             planes.push((seed, verts));
         }
 
-        // The normal from the mesh's frame to the instance's: its rotation
-        // with the scale inverted (mirroring is in the mesh).
-        let inverse_scale = placement.scale.map(|s| if s == 0.0 { 0.0 } else { 1.0 / s });
-        let normal_matrix = crate::vec3::mat_mul(
-            &placement.rotation,
-            &[[inverse_scale[0], 0.0, 0.0], [0.0, inverse_scale[1], 0.0], [0.0, 0.0, inverse_scale[2]]],
-        );
+        // The normal from the mesh's frame to the instance's.
+        let normal_matrix = normal_matrix(placement);
         let Some(inst_inverse) = invert(&inst) else {
             return Vec::new();
         };
@@ -195,12 +202,12 @@ impl FlattenHull {
 }
 
 /// The plane of `planes` (an object's, placed by `affine`, mesh to bed
-/// space, row-major 3 x 4) under the ray from `origin` along `dir`: the
-/// nearest face turned towards the ray that it crosses (Bambu picks the
-/// faces drawn with back faces culled; a convex hull's front faces never
-/// overlap).
+/// space, row-major 3 x 4) under the ray from `origin` along `dir`, and how
+/// far along the ray: the nearest face turned towards the ray that it
+/// crosses (Bambu picks the faces drawn with back faces culled; a convex
+/// hull's front faces never overlap).
 #[must_use]
-pub fn pick_plane(planes: &[FlattenPlane], affine: &[[f64; 4]; 3], origin: [f64; 3], dir: [f64; 3]) -> Option<usize> {
+pub fn pick_plane(planes: &[FlattenPlane], affine: &[[f64; 4]; 3], origin: [f64; 3], dir: [f64; 3]) -> Option<(usize, f64)> {
     let place = |v: V3| -> V3 { [0, 1, 2].map(|r| affine[r][0] * v[0] + affine[r][1] * v[1] + affine[r][2] * v[2] + affine[r][3]) };
     let mut best: Option<(f64, usize)> = None;
     for (i, p) in planes.iter().enumerate() {
@@ -224,7 +231,7 @@ pub fn pick_plane(planes: &[FlattenPlane], affine: &[[f64; 4]; 3], origin: [f64;
             best = Some((t, i));
         }
     }
-    best.map(|(_, i)| i)
+    best.map(|(t, i)| (i, t))
 }
 
 /// Per hull face, the face across each of its edges (`usize::MAX`: none),
@@ -427,6 +434,62 @@ mod tests {
         assert_eq!(hull.planes(&big).len(), 6);
     }
 
+    /// A wedge, its slanted face's normal (1, 0, 1)/√2.
+    fn wedge() -> IndexedMesh {
+        use sc_mesh_core::{IndexedTriangle, Vertex};
+        let v: [[f32; 3]; 6] = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 10.0],
+        ];
+        let f: [[u32; 3]; 8] = [
+            [0, 2, 1],
+            [3, 4, 5],
+            [0, 1, 4],
+            [0, 4, 3],
+            [0, 3, 5],
+            [0, 5, 2],
+            [1, 2, 5],
+            [1, 5, 4],
+        ];
+        let mesh = IndexedMesh::new(
+            None,
+            v.iter().map(|p| Vertex::new(*p)).collect(),
+            f.iter().map(|t| IndexedTriangle::from_raw_indices(*t)).collect(),
+        );
+        crate::Object::new("wedge".into(), mesh, [0.0, 0.0]).mesh.as_ref().clone()
+    }
+
+    /// Under a non-uniform scale (200% X) a slanted face laid down lies
+    /// flat: every point of its outline at one height. Bambu's normal (the
+    /// instance's matrix times it) left it 36.9° off the bed.
+    #[test]
+    fn a_face_lies_flat_under_a_non_uniform_scale() {
+        let mut o = crate::Object::new("wedge".into(), wedge(), [100.0, 100.0]);
+        o.placement.scale = [2.0, 1.0, 1.0];
+        let planes = FlattenHull::new(&o.mesh).planes(&o.placement);
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        let slanted = planes
+            .iter()
+            .find(|p| (p.normal[0] - r).abs() < 1e-6 && (p.normal[2] - r).abs() < 1e-6)
+            .expect("the slanted face")
+            .clone();
+        o.lay_on_face(slanted.lay_normal(&o.placement));
+        let a = o.world_affine();
+        let z: Vec<f64> = slanted
+            .outline
+            .iter()
+            .map(|v| a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2] + a[2][3])
+            .collect();
+        let (lo, hi) = z.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &z| (lo.min(z), hi.max(z)));
+        assert!(hi - lo < 1e-6, "the laid face spans {:.4} mm of height", hi - lo);
+        // And it is the bottom (the outline lies 0.1 mm off its face).
+        assert!(lo.abs() < 0.2, "at {lo}");
+    }
+
     /// The ray picks the face it meets first, never one turned away, and
     /// the face laid down is that one.
     #[test]
@@ -436,12 +499,13 @@ mod tests {
         let planes = hull.planes(&placement);
         let affine = [[1.0, 0.0, 0.0, 100.0], [0.0, 1.0, 0.0, 100.0], [0.0, 0.0, 1.0, 15.0]];
         // From above: the top.
-        let top = pick_plane(&planes, &affine, [100.0, 100.0, 200.0], [0.0, 0.0, -1.0]).expect("top");
+        let (top, t) = pick_plane(&planes, &affine, [100.0, 100.0, 200.0], [0.0, 0.0, -1.0]).expect("top");
+        assert!((t - (200.0 - 30.1)).abs() < 1e-9, "{t}");
         assert!(planes[top].normal[2] > 0.99);
         // From +X, slanted down: the +X side.
         let d = [-1.0, 0.0, -0.1];
         let l = norm(d);
-        let side = pick_plane(&planes, &affine, [200.0, 100.0, 25.0], d.map(|c| c / l)).expect("side");
+        let (side, _) = pick_plane(&planes, &affine, [200.0, 100.0, 25.0], d.map(|c| c / l)).expect("side");
         assert!(planes[side].normal[0] > 0.99);
         // Near the edge, outside the shrunk face: nothing.
         assert_eq!(pick_plane(&planes, &affine, [104.9, 100.0, 200.0], [0.0, 0.0, -1.0]), None);

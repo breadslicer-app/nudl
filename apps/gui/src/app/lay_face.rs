@@ -1,10 +1,13 @@
 //! Lay on face (F, the tool bar's button, the phone's object sheet): Bambu's
 //! flatten gizmo (`GLGizmoFlatten`, its default "Convex hull" mode,
-//! `nudl_model::flatten`). With the mouse over an object its hull's flat
-//! faces show in Bambu's colour, the one under the mouse orange; a click
-//! lays that face on the bed. Hover and click go through [`App::lay_target`],
-//! so the face shown is the face laid down. A touch screen has no hover: a
-//! tap lays the face under the finger at once.
+//! `nudl_model::flatten`). As soon as lay mode starts the faces of the
+//! selected objects (none selected: every object on the active plate) show
+//! in Bambu's colour, as Bambu shows every plane while its gizmo is open;
+//! their hulls are made then, not at the first click. The mouse over
+//! another object shows its faces too, and the face under the mouse is
+//! orange. A click (a tap: a touch screen has no hover) lays the face under
+//! it on the bed. Hover and click go through [`App::lay_target`], so the
+//! face shown is the face laid down.
 
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
@@ -15,7 +18,8 @@ use sc_mesh_core::IndexedMesh;
 use super::App;
 use crate::render::Vertex;
 
-/// The object whose faces show and the face under the mouse.
+/// The object under the mouse (or whose face is), its faces and the face
+/// under the mouse.
 #[derive(Clone, Debug)]
 pub(super) struct LayHover {
     object: usize,
@@ -23,10 +27,14 @@ pub(super) struct LayHover {
     planes: Arc<Vec<FlattenPlane>>,
 }
 
-/// Hulls by mesh (copies share theirs) and the faces of the placements
-/// last asked for.
+/// Lay mode's objects and the faces made for them: hulls by mesh (copies
+/// share theirs) and faces by mesh and placement. Started afresh with each
+/// lay mode.
 #[derive(Debug, Default)]
 pub(super) struct LayPlanes {
+    /// The objects whose faces show from the start, with their meshes (an
+    /// index whose object changed since shows nothing).
+    shown: Vec<(usize, Weak<IndexedMesh>)>,
     hulls: Vec<(Weak<IndexedMesh>, Arc<FlattenHull>)>,
     planes: Vec<MadePlanes>,
 }
@@ -34,8 +42,9 @@ pub(super) struct LayPlanes {
 /// An object's faces: its mesh, its rotation and scale (bits), the faces.
 type MadePlanes = (Weak<IndexedMesh>, [[u64; 3]; 4], Arc<Vec<FlattenPlane>>);
 
-/// How many objects' faces stay made.
-const KEPT: usize = 8;
+fn same_mesh(w: &Weak<IndexedMesh>, mesh: &Arc<IndexedMesh>) -> bool {
+    std::ptr::eq(w.as_ptr(), Arc::as_ptr(mesh))
+}
 
 impl LayPlanes {
     fn planes(&mut self, mesh: &Arc<IndexedMesh>, placement: &nudl_model::Placement) -> Arc<Vec<FlattenPlane>> {
@@ -45,12 +54,10 @@ impl LayPlanes {
             placement.rotation[2].map(f64::to_bits),
             placement.scale.map(f64::to_bits),
         ];
-        let same = |w: &Weak<IndexedMesh>| std::ptr::eq(w.as_ptr(), Arc::as_ptr(mesh));
-        if let Some((_, _, p)) = self.planes.iter().find(|(w, k, _)| same(w) && *k == key) {
+        if let Some((_, _, p)) = self.planes.iter().find(|(w, k, _)| same_mesh(w, mesh) && *k == key) {
             return Arc::clone(p);
         }
-        self.hulls.retain(|(w, _)| w.strong_count() > 0);
-        let hull = match self.hulls.iter().find(|(w, _)| same(w)) {
+        let hull = match self.hulls.iter().find(|(w, _)| same_mesh(w, mesh)) {
             Some((_, h)) => Arc::clone(h),
             None => {
                 let t = std::time::Instant::now();
@@ -61,17 +68,13 @@ impl LayPlanes {
                     t.elapsed().as_secs_f64() * 1000.0
                 );
                 self.hulls.push((Arc::downgrade(mesh), Arc::clone(&h)));
-                if self.hulls.len() > KEPT {
-                    self.hulls.remove(0);
-                }
                 h
             }
         };
         let planes = Arc::new(hull.planes(placement));
+        // Faces of a placement no longer anyone's (an undo) go.
+        self.planes.retain(|(w, _, _)| w.strong_count() > 0);
         self.planes.push((Arc::downgrade(mesh), key, Arc::clone(&planes)));
-        if self.planes.len() > KEPT {
-            self.planes.remove(0);
-        }
         planes
     }
 }
@@ -94,26 +97,81 @@ impl App {
         Some(st.lay_planes.planes(&o.mesh, &o.placement))
     }
 
-    /// What is under `(x, y)`: the object hit, else the object whose faces
-    /// show while the ray still meets one of them (a hull reaches past its
-    /// model), and the face the ray meets.
+    /// The objects whose faces show: those shown from the start (still the
+    /// same objects) and the one under the mouse.
+    fn lay_shown(&self) -> Vec<usize> {
+        let st = self.st.borrow();
+        let mut out: Vec<usize> = st
+            .lay_planes
+            .shown
+            .iter()
+            .filter(|(i, w)| st.objects.get(*i).is_some_and(|o| same_mesh(w, &o.mesh)))
+            .map(|(i, _)| *i)
+            .collect();
+        if let Some(h) = &st.lay_hover
+            && !out.contains(&h.object)
+            && h.object < st.objects.len()
+        {
+            out.push(h.object);
+        }
+        out
+    }
+
+    /// Lay mode started: the selected objects' faces (none selected: the
+    /// active plate's objects) show now, their hulls made now.
+    pub(super) fn lay_start(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            let shown = if st.selection.is_empty() { st.objects_on(st.plates.active) } else { st.selection.clone() };
+            let shown = shown
+                .into_iter()
+                .filter_map(|i| st.objects.get(i).map(|o| (i, Arc::downgrade(&o.mesh))))
+                .collect();
+            st.lay_hover = None;
+            st.lay_planes = LayPlanes { shown, ..LayPlanes::default() };
+        }
+        for i in self.lay_shown() {
+            let _ = self.lay_planes_of(i);
+        }
+        self.request_render();
+    }
+
+    /// Lay mode ended: nothing shows, the hulls go.
+    pub(super) fn lay_stop(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.lay_hover = None;
+            st.lay_planes = LayPlanes::default();
+        }
+        self.request_render();
+    }
+
+    /// What is under `(x, y)`: the nearest face the ray crosses among the
+    /// faces shown and those of the object hit (a hull reaches past its
+    /// model); else the object hit, with no face.
     fn lay_target(&self, x: f32, y: f32) -> Option<LayHover> {
         let ray = self.view_ray(x, y);
         let (o, d) = (ray.origin, ray.dir);
         let (origin, dir) = ([o.x, o.y, o.z].map(f64::from), [d.x, d.y, d.z].map(f64::from));
-        let face = |i: usize| -> Option<(Arc<Vec<FlattenPlane>>, Option<usize>)> {
-            let planes = self.lay_planes_of(i)?;
-            let affine = self.lay_affine(i)?;
-            let plane = pick_plane(&planes, &affine, origin, dir);
-            Some((planes, plane))
-        };
-        if let Some((i, _, _)) = self.pick(x, y) {
-            let (planes, plane) = face(i)?;
-            return Some(LayHover { object: i, plane, planes });
+        let hit = self.pick(x, y).map(|(i, _, _)| i);
+        let mut candidates = self.lay_shown();
+        if let Some(i) = hit.filter(|i| !candidates.contains(i)) {
+            candidates.push(i);
         }
-        let shown = self.st.borrow().lay_hover.as_ref().map(|h| h.object)?;
-        let (planes, plane) = face(shown)?;
-        plane.map(|p| LayHover { object: shown, plane: Some(p), planes })
+        let mut best: Option<(f64, LayHover)> = None;
+        for i in candidates {
+            let (Some(planes), Some(affine)) = (self.lay_planes_of(i), self.lay_affine(i)) else { continue };
+            if let Some((p, t)) = pick_plane(&planes, &affine, origin, dir)
+                && best.as_ref().is_none_or(|(bt, _)| t < *bt)
+            {
+                best = Some((t, LayHover { object: i, plane: Some(p), planes }));
+            }
+        }
+        if let Some((_, h)) = best {
+            return Some(h);
+        }
+        let i = hit?;
+        Some(LayHover { object: i, plane: None, planes: self.lay_planes_of(i)? })
     }
 
     /// The mouse moved in lay mode: the faces of what is under it show.
@@ -131,7 +189,7 @@ impl App {
         }
     }
 
-    /// Nothing shows any more (lay mode left or entered).
+    /// The face under the mouse no longer is (screenshot runs on the phone).
     pub(super) fn lay_leave_hover(&self) {
         if self.st.borrow_mut().lay_hover.take().is_some() {
             self.request_render();
@@ -139,18 +197,18 @@ impl App {
     }
 
     /// A click (a tap) in lay mode: the face under it goes down, its object
-    /// selected, and lay mode ends. On an object but off its faces nothing
-    /// happens (Bambu's picking finds no face there either).
+    /// selected, and lay mode ends. Off every face nothing happens (Bambu's
+    /// picking finds no face there either).
     pub(super) fn lay_click(self: &Rc<Self>, x: f32, y: f32) {
         let Some(LayHover { object, plane: Some(p), planes }) = self.lay_target(x, y) else { return };
         {
             let mut st = self.st.borrow_mut();
             st.lay_mode = false;
-            st.lay_hover = None;
             st.multi = false;
             st.selection = vec![object];
         }
         self.ui.set_lay_mode(false);
+        self.lay_stop();
         let plane = planes[p].clone();
         self.edit_main(|o| {
             let n = plane.lay_normal(&o.placement);
@@ -158,52 +216,63 @@ impl App {
         });
     }
 
-    /// Before a frame: the faces to fill, when lay mode shows some.
+    /// Before a frame: the faces to fill, while lay mode is on.
     pub(super) fn lay_frame(&self) {
-        let shown = {
-            let st = self.st.borrow();
-            st.lay_mode.then(|| st.lay_hover.clone()).flatten()
-        };
-        let Some(h) = shown.filter(|_| !self.ui.get_show_paths()) else {
+        let on = self.st.borrow().lay_mode && !self.ui.get_show_paths();
+        if !on {
             self.renderer.borrow_mut().set_flatten(None);
             return;
-        };
-        let (Some(affine), Some(planes)) = (self.lay_affine(h.object), self.lay_planes_of(h.object)) else {
-            self.renderer.borrow_mut().set_flatten(None);
-            return;
-        };
-        // The object turned since (an undo): its faces now, none hovered
-        // until the mouse moves.
-        let plane = h.plane.filter(|_| Arc::ptr_eq(&planes, &h.planes));
-        let key = {
-            use std::hash::{Hash, Hasher};
-            let mut s = std::collections::hash_map::DefaultHasher::new();
-            (h.object, plane, Arc::as_ptr(&planes) as usize).hash(&mut s);
-            for r in affine {
-                r.map(f64::to_bits).hash(&mut s);
+        }
+        let hover = self.st.borrow().lay_hover.clone();
+        let mut drawn: Vec<DrawnFaces> = Vec::new();
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        for i in self.lay_shown() {
+            let (Some(planes), Some(affine)) = (self.lay_planes_of(i), self.lay_affine(i)) else { continue };
+            // The object turned since (an undo): its faces now, none hovered
+            // until the mouse moves.
+            let plane = hover
+                .as_ref()
+                .filter(|h| h.object == i && Arc::ptr_eq(&planes, &h.planes))
+                .and_then(|h| h.plane);
+            {
+                use std::hash::Hash;
+                (i, plane, Arc::as_ptr(&planes) as usize).hash(&mut key);
+                for r in affine {
+                    r.map(f64::to_bits).hash(&mut key);
+                }
             }
-            s.finish()
-        };
-        self.renderer.borrow_mut().set_flatten(Some((key, &|| lay_mesh(&planes, plane, &affine))));
+            drawn.push((planes, plane, affine));
+        }
+        if drawn.is_empty() {
+            self.renderer.borrow_mut().set_flatten(None);
+            return;
+        }
+        let key = std::hash::Hasher::finish(&key);
+        self.renderer.borrow_mut().set_flatten(Some((key, &|| lay_mesh(&drawn))));
     }
 }
 
+/// An object's faces drawn: the faces, the one hovered, mesh to bed space.
+type DrawnFaces = (Arc<Vec<FlattenPlane>>, Option<usize>, [[f64; 4]; 3]);
+
 /// The faces as triangle fans in bed space (Bambu's `push_triangle(0, i,
 /// i + 1)`), each in Bambu's colour, the hovered one orange.
-fn lay_mesh(planes: &[FlattenPlane], hovered: Option<usize>, affine: &[[f64; 4]; 3]) -> (Vec<Vertex>, Vec<u32>) {
+fn lay_mesh(objects: &[DrawnFaces]) -> (Vec<Vertex>, Vec<u32>) {
     let rgba = |c: [f32; 4]| c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for (i, p) in planes.iter().enumerate() {
-        let color = rgba(if hovered == Some(i) { FLATTEN_HOVER_COLOR } else { FLATTEN_COLOR });
-        let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        for v in &p.outline {
-            let w = [0, 1, 2].map(|r| (affine[r][0] * v[0] + affine[r][1] * v[1] + affine[r][2] * v[2] + affine[r][3]) as f32);
-            vertices.push(Vertex { pos: w, color });
-        }
-        let n = u32::try_from(p.outline.len()).unwrap_or(0);
-        for k in 1..n.saturating_sub(1) {
-            indices.extend_from_slice(&[base, base + k, base + k + 1]);
+    for (planes, hovered, affine) in objects {
+        for (i, p) in planes.iter().enumerate() {
+            let color = rgba(if *hovered == Some(i) { FLATTEN_HOVER_COLOR } else { FLATTEN_COLOR });
+            let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+            for v in &p.outline {
+                let w = [0, 1, 2].map(|r| (affine[r][0] * v[0] + affine[r][1] * v[1] + affine[r][2] * v[2] + affine[r][3]) as f32);
+                vertices.push(Vertex { pos: w, color });
+            }
+            let n = u32::try_from(p.outline.len()).unwrap_or(0);
+            for k in 1..n.saturating_sub(1) {
+                indices.extend_from_slice(&[base, base + k, base + k + 1]);
+            }
         }
     }
     (vertices, indices)

@@ -285,7 +285,7 @@ struct State {
     /// Lay on face: the object whose faces show and the face under the
     /// mouse (`app/lay_face.rs`).
     lay_hover: Option<lay_face::LayHover>,
-    /// Lay on face: the hulls and faces made so far.
+    /// Lay on face: the objects whose faces show, the hulls and faces made.
     lay_planes: lay_face::LayPlanes,
     names: [String; 3],
     profiles: [RawConfig; 3],
@@ -941,7 +941,11 @@ impl App {
         cb!(on_lay_mode_changed, |app| {
             let on = app.ui.get_lay_mode();
             app.st.borrow_mut().lay_mode = on;
-            app.lay_leave_hover();
+            if on {
+                app.lay_start();
+            } else {
+                app.lay_stop();
+            }
         });
         cb!(on_escape, |app| {
             if app.gizmo_abort() {

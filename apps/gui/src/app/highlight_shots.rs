@@ -2,10 +2,11 @@
 //! the first object unselected and selected, close up
 //! (`highlight-none.png`, `highlight-selected.png`; `phone-` first on the
 //! phone), and the frame time without and with the selection's outline
-//! (`highlight shot:` lines). Then Lay on face: the mouse over a face
-//! (`highlight-lay.png`, desktop), a click (a tap) there, and whether the
-//! face hovered is the face laid down (`lay shot:` lines, ok/WRONG;
-//! `highlight-laid.png`).
+//! (`highlight shot:` lines). Then Lay on face: its faces as soon as it
+//! starts, before any hover (`highlight-lay-start.png`), the mouse over a
+//! face (`highlight-lay.png`; on the phone the same faces, no hover), a
+//! click (a tap) there, and whether the face hovered is the face laid down
+//! (`lay shot:` lines, ok/WRONG; `highlight-laid.png`).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -46,17 +47,25 @@ impl App {
                 let none = self.highlight_frame_times(false);
                 let selected = self.highlight_frame_times(true);
                 eprintln!("[nudl-gui] highlight shot: frame nothing selected {none}, selected (outline, gizmo) {selected}");
-                // Lay on face, nothing selected.
+                // Lay on face, nothing selected: the plate's object shows its
+                // faces at once.
                 self.select(None);
                 self.ui.set_lay_mode(true);
                 self.ui.invoke_lay_mode_changed();
-                self.lay_shot_hover();
                 self.request_render();
             }
             3 => {
-                if !self.ui.get_phone() {
-                    save(&format!("{prefix}-lay.png"));
-                }
+                save(&format!("{prefix}-lay-start.png"));
+                let tris = self.renderer.borrow().flatten_triangles();
+                eprintln!(
+                    "[nudl-gui] lay shot: faces drawn as lay mode starts, before any hover: {tris} triangles ({})",
+                    if tris > 0 { "ok" } else { "WRONG" }
+                );
+                self.lay_shot_hover();
+                self.request_render();
+            }
+            4 => {
+                save(&format!("{prefix}-lay.png"));
                 self.lay_shot_click();
                 self.request_render();
             }

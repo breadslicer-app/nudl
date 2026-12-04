@@ -95,6 +95,7 @@ muestra lo que haría). Al cerrar un issue, borrá su archivo en el mismo commit
 - [#88](088-recorridos-como-cordones-de-bambu.md) Recorridos dibujados como los cordones de Bambu (geometría y luz del visor de G-code)
 - [#89](089-dialogo-de-inicio.md) Diálogo de inicio con archivos recientes: imagen en los 3MF de nudl, probarlo en un celular real
 - [#90](090-barra-de-titulo-propia.md) Barra de título propia en Windows: probar a mano arrastrar, ajustar a los bordes y redimensionar
+- [#91](091-lay-on-face.md) Apoyar sobre una cara: envolvente fuera del hilo de la interfaz, aviso sin caras, modo por triángulo, probarlo en un celular real
 
 ## Probar `nudl send` en Solo LAN
 
