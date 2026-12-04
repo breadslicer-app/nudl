@@ -257,10 +257,11 @@ pub fn variant_count(count: usize, settings: &PackSettings) -> usize {
 }
 
 /// How many of `all` variants run for `count` objects: `work` placements in
-/// all, at least [`MIN_VARIANTS`]. A count, never a time: the result is the
-/// same on any machine.
+/// all, at least [`MIN_VARIANTS`], never more than `all` (one object has a
+/// single variant: `clamp` would panic on `min > max` there). A count, never
+/// a time: the result is the same on any machine.
 fn budget(count: usize, all: usize, work: usize) -> usize {
-    (work / count.max(1)).clamp(MIN_VARIANTS, all.max(1)).min(all.max(1))
+    (work / count.max(1)).max(MIN_VARIANTS).min(all.max(1))
 }
 
 /// The variants that always run (the likeliest ones come first).
@@ -1358,6 +1359,25 @@ mod tests {
             assert!(along_y, "turned {:.0}°", p.turn.to_degrees());
         }
         check(&outlines, &out, &settings);
+    }
+
+    /// One object alone has a single variant, fewer than the minimum run:
+    /// counting the variants and packing it must not panic (pressing Shift+A
+    /// with one object on the plate closed the app).
+    #[test]
+    fn one_object_packs() {
+        let meshes = [prism(&rect(226.0, 179.0), 90.0)];
+        let refs: Vec<&IndexedMesh> = meshes.iter().collect();
+        for turns in [72, 1] {
+            for prefer_y in [true, false] {
+                let settings = PackSettings { turns, prefer_y, ..PackSettings::default() };
+                assert_eq!(variant_count(1, &settings), 1);
+                assert_eq!(variant_count(0, &settings), 1);
+                let out = pack(&refs, &settings, &AtomicBool::new(false), &AtomicUsize::new(0)).expect("not cancelled");
+                assert_eq!(out.plates, 1);
+                assert!(out.placed[0].is_some());
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,47 @@
 
 use std::any::Any;
 
+/// Writes every panic (message, place, thread; a backtrace when
+/// `RUST_BACKTRACE` asks for one) to `%APPDATA%\nudl\panic.log`, then runs
+/// the default hook: the windowed app has no console, so a crash would
+/// otherwise leave no cause. The log starts afresh past 64 KB.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn log_panics() {
+    let Some(dir) = crate::platform::data_dir() else { return };
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = write_panic(&dir, info);
+        default(info);
+    }));
+}
+
+#[cfg(not(target_os = "android"))]
+fn write_panic(dir: &std::path::Path, info: &std::panic::PanicHookInfo<'_>) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("panic.log");
+    let mut f = if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
+        std::fs::File::create(&path)?
+    } else {
+        std::fs::OpenOptions::new().create(true).append(true).open(&path)?
+    };
+    let place = info.location().map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
+    let thread = std::thread::current();
+    writeln!(
+        f,
+        "{} nudl {} thread '{}' panicked{place}: {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        env!("CARGO_PKG_VERSION"),
+        thread.name().unwrap_or("?"),
+        panic_text(info.payload())
+    )?;
+    let trace = std::backtrace::Backtrace::capture();
+    if trace.status() == std::backtrace::BacktraceStatus::Captured {
+        writeln!(f, "{trace}")?;
+    }
+    Ok(())
+}
+
 /// Runs `f`; a panic in it comes back as `Err` with its message.
 pub(crate) fn catch<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| panic_text(p.as_ref()))

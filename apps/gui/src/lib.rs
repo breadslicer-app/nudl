@@ -379,6 +379,7 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
+    guard::log_panics();
     // Context menus drawn by Slint in the app's dark style, not as Windows'
     // light native menus (`SLINT_NO_MUDA`, read when a menu opens).
     if std::env::var_os("SLINT_NO_MUDA").is_none() {
