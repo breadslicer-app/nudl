@@ -10,6 +10,7 @@ mod box_select;
 mod bread_save;
 mod gizmo_input;
 mod highlight_shots;
+mod lay_face;
 mod history;
 mod layer_profile;
 mod link;
@@ -281,6 +282,11 @@ struct State {
     /// The files loading, in the order they were asked for.
     loads: open::Loads,
     lay_mode: bool,
+    /// Lay on face: the object whose faces show and the face under the
+    /// mouse (`app/lay_face.rs`).
+    lay_hover: Option<lay_face::LayHover>,
+    /// Lay on face: the hulls and faces made so far.
+    lay_planes: lay_face::LayPlanes,
     names: [String; 3],
     profiles: [RawConfig; 3],
     overrides: Overrides,
@@ -403,6 +409,8 @@ struct Shots {
     only_titlebar: bool,
     /// `--only highlight`: the selection's outline (`highlight_shots.rs`).
     only_highlight: bool,
+    /// Its Lay on face step: the face hovered and where.
+    lay_face: Option<(usize, f32, f32)>,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -570,6 +578,8 @@ impl App {
                 repack_again: false,
                 loads: open::Loads::default(),
                 lay_mode: false,
+                lay_hover: None,
+                lay_planes: lay_face::LayPlanes::default(),
                 names,
                 profiles,
                 overrides,
@@ -651,6 +661,7 @@ impl App {
                 only_start: only == 14,
                 only_titlebar: only == 15,
                 only_highlight: only == 16,
+                lay_face: None,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -930,6 +941,7 @@ impl App {
         cb!(on_lay_mode_changed, |app| {
             let on = app.ui.get_lay_mode();
             app.st.borrow_mut().lay_mode = on;
+            app.lay_leave_hover();
         });
         cb!(on_escape, |app| {
             if app.gizmo_abort() {
@@ -3690,7 +3702,11 @@ impl App {
                 }
                 if self.painting() {
                     self.paint_hover(x, y, keys.shift);
-                } else if !self.ui.get_phone() {
+                } else if self.ui.get_phone() {
+                    // No hover on a touch screen.
+                } else if self.st.borrow().lay_mode {
+                    self.lay_hover(x, y);
+                } else {
                     self.gizmo_hover(x, y);
                 }
             }
@@ -3711,22 +3727,12 @@ impl App {
                 self.request_render();
                 return;
             }
-            let lay = self.st.borrow().lay_mode;
-            let hit = self.pick(x, y);
-            if lay {
-                if let Some((i, h, _)) = hit {
-                    {
-                        let mut st = self.st.borrow_mut();
-                        st.lay_mode = false;
-                        st.multi = false;
-                        st.selection = vec![i];
-                    }
-                    self.ui.set_lay_mode(false);
-                    let n = h.normal;
-                    self.edit_main(|o| o.lay_on_face([f64::from(n.x), f64::from(n.y), f64::from(n.z)]));
-                }
+            if self.st.borrow().lay_mode {
+                // The face the hover shows: the same pick.
+                self.lay_click(x, y);
                 return;
             }
+            let hit = self.pick(x, y);
             // Shift or Ctrl: a click adds or takes the object, a drag draws a
             // selection box.
             if !phone && (keys.shift || keys.ctrl) {
@@ -3944,6 +3950,7 @@ impl App {
             ),
         };
         let gizmo = self.gizmo_frame();
+        self.lay_frame();
         let all = self.all_shown();
         self.renderer.borrow_mut().set_all(all);
         self.renderer.borrow_mut().set_gizmo(gizmo);

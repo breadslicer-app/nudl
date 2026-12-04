@@ -30,11 +30,10 @@ pub(crate) fn ray(camera: &OrbitCamera, x: f32, y: f32, w: f32, h: f32) -> Ray {
     }
 }
 
-/// A hit on a mesh: distance along the ray and the face's normal.
+/// A hit on a mesh: distance along the ray.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hit {
     pub(crate) t: f32,
-    pub(crate) normal: Vec3,
 }
 
 fn hits_box(ray: Ray, lo: [f64; 3], hi: [f64; 3]) -> bool {
@@ -94,10 +93,7 @@ pub(crate) fn hit_mesh(ray: Ray, mesh: &IndexedMesh, lo: [f64; 3], hi: [f64; 3])
                 return None;
             }
             let t = e2.dot(q) * inv;
-            (t > 0.0).then(|| Hit {
-                t,
-                normal: e1.cross(e2).normalize_or_zero(),
-            })
+            (t > 0.0).then_some(Hit { t })
         })
         .min_by(|x, y| x.t.total_cmp(&y.t))
 }

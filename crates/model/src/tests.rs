@@ -4,7 +4,7 @@ use super::*;
 use crate::vec3::{mul, norm, sub};
 
 /// A closed box `size` with one corner at the origin.
-fn cuboid(size: [f32; 3]) -> IndexedMesh {
+pub(crate) fn cuboid(size: [f32; 3]) -> IndexedMesh {
     let [x, y, z] = size;
     let v = [
         [0.0, 0.0, 0.0],

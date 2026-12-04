@@ -387,6 +387,13 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
+// Bambu's flatten gizmo's faces (`flat` shader): their colour as it is,
+// blended.
+@fragment
+fn fs_flat(i: VOut) -> @location(0) vec4<f32> {
+    return i.color;
+}
+
 // What is selected, marked into the stencil through whatever stands in
 // front (Breadslicer's `fs_mark`): the outline then runs round its
 // silhouette alone. No colour is written.
@@ -613,6 +620,9 @@ pub(crate) struct View {
     pub(crate) layers: (usize, usize),
 }
 
+/// What makes Lay on face's faces: vertices and triangle indices.
+pub(crate) type FacesBuild<'a> = dyn Fn() -> (Vec<Vertex>, Vec<u32>) + 'a;
+
 /// One plate's toolpaths among several drawn at once ([`Renderer::set_all`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShownPaths {
@@ -644,6 +654,12 @@ pub(crate) struct Renderer {
     paint_pipeline: wgpu::RenderPipeline,
     /// `fs_glass`, blended and without depth writes: the volumes.
     glass_pipeline: wgpu::RenderPipeline,
+    /// `fs_flat`, blended, over everything, back faces culled: Lay on
+    /// face's faces (Bambu clears the depth before drawing them; the front
+    /// faces of a convex hull never overlap).
+    flatten_pipeline: wgpu::RenderPipeline,
+    /// Lay on face's faces, and the key they were made for.
+    flatten: Option<(u64, GpuMesh)>,
     bed_pipeline: wgpu::RenderPipeline,
     /// `fs_bed_under`, blended and without depth writes, drawn last: the
     /// plates seen from under them.
@@ -806,6 +822,45 @@ impl Renderer {
         let lit = make("vs", "fs_lit", "nudl lit", false, false);
         let paint_pipeline = make("vs", "fs_lit", "nudl paint", true, false);
         let glass_pipeline = make("vs", "fs_glass", "nudl volumes", false, true);
+        let flatten_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nudl lay on face"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &plain,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..wgpu::MultisampleState::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_flat"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let bed_pipeline = make("vs_bed", "fs_bed", "nudl bed", false, false);
         let bed_under_pipeline = make("vs_bed", "fs_bed_under", "nudl bed from below", false, true);
         let object_buffers = [
@@ -1020,6 +1075,8 @@ impl Renderer {
             outline_layout,
             paint_pipeline,
             glass_pipeline,
+            flatten_pipeline,
+            flatten: None,
             bed_pipeline,
             bed_under_pipeline,
             uniforms,
@@ -1336,6 +1393,20 @@ impl Renderer {
         self.gizmo_frame = frame;
     }
 
+    /// Lay on face's faces (`None`: none), made by `build` unless those of
+    /// the same key are on the GPU already.
+    pub(crate) fn set_flatten(&mut self, faces: Option<(u64, &FacesBuild<'_>)>) {
+        let Some((key, build)) = faces else {
+            self.flatten = None;
+            return;
+        };
+        if self.flatten.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let (vertices, indices) = build();
+        self.flatten = (!indices.is_empty()).then(|| (key, upload(&self.device, &vertices, &indices, "lay on face")));
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Option<CursorRing>) {
         self.cursor = cursor;
     }
@@ -1602,6 +1673,12 @@ impl Renderer {
                     pass.set_vertex_buffer(0, c.segments.slice(u64::from(s0) * stride..u64::from(s1) * stride));
                     pass.draw_indexed(0..PRISM_INDICES.len() as u32, 0, 0..s1 - s0);
                 }
+            }
+            if view.show_model
+                && let Some((_, m)) = &self.flatten
+            {
+                pass.set_pipeline(&self.flatten_pipeline);
+                draw(&mut pass, m, 0..m.index_count);
             }
             if under {
                 pass.set_pipeline(&self.bed_under_pipeline);

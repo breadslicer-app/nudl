@@ -24,6 +24,7 @@ pub mod bread;
 pub mod caliper;
 mod fill_bed;
 pub mod filaments;
+pub mod flatten;
 mod hull;
 mod object;
 mod orient;
