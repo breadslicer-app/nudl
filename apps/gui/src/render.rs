@@ -141,7 +141,11 @@ pub(crate) struct CursorRing {
 }
 
 pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Depth with an 8-bit stencil (Breadslicer's `DEPTH_FORMAT`): the selected
+/// objects mark the stencil, which the outline post-pass reads.
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// The selection outline (Breadslicer's `outline.wgsl`).
+const OUTLINE_SHADER: &str = include_str!("outline.wgsl");
 pub(crate) const SAMPLES: u32 = 4;
 
 const SHADER: &str = r"
@@ -355,7 +359,8 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
     var c = base * min(hemi + 0.72 * key + fill, 1.0) + vec3<f32>(spec + rim);
     // The model's flags ride in the alpha: 255 minus 64 when selected, minus
-    // 128 when off the printable area (`geometry::FLAG_*`).
+    // 128 when off the printable area (`geometry::FLAG_*`). What is selected
+    // keeps its own colours: the outline post-pass marks it, as Breadslicer.
     let code = u32(round((1.0 - i.color.a) * 255.0));
     if ((code & 128u) != 0u) {
         // Breadslicer's `warning` #e9c85a.
@@ -364,12 +369,6 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
     if ((code & 32u) != 0u) {
         // On another plate than the active one: out of focus.
         c = mix(c, vec3<f32>(0.067, 0.075, 0.082), 0.35);
-    }
-    if ((code & 64u) != 0u) {
-        // The selection's amber #e2a750 along the silhouette and a warm
-        // wash, as Breadslicer marks what is selected.
-        let edge = pow(1.0 - max(dot(n, v), 0.0), 2.5);
-        c = mix(c, vec3<f32>(0.886, 0.655, 0.314), clamp(0.07 + edge * 1.4, 0.0, 0.9));
     }
     // The brush's ring on the surface, as Breadslicer draws its own: a
     // 1.6 px line and a faint fill. The circle brush is a cylinder along the
@@ -386,6 +385,14 @@ fn fs_lit(i: VOut) -> @location(0) vec4<f32> {
         c = mix(c, u.cursor_color.rgb, max(line, inside) * u.cursor_color.a);
     }
     return vec4<f32>(c, 1.0);
+}
+
+// What is selected, marked into the stencil through whatever stands in
+// front (Breadslicer's `fs_mark`): the outline then runs round its
+// silhouette alone. No colour is written.
+@fragment
+fn fs_mark(i: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }
 
 // Bambu's modifiers, negative and support volumes: lit as the model, in
@@ -586,6 +593,8 @@ struct Targets {
     height: u32,
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// The depth's stencil, as the outline post-pass reads it.
+    outline_group: wgpu::BindGroup,
     /// 2 output textures, used in turn so Slint can still show one while the
     /// next frame is drawn.
     outputs: [wgpu::Texture; 2],
@@ -623,6 +632,14 @@ pub(crate) struct Renderer {
     paths_pipeline: wgpu::RenderPipeline,
     /// `fs_lit` with `vs_object`: the objects, as instances of their mesh.
     objects_pipeline: wgpu::RenderPipeline,
+    /// `fs_mark` with `vs_object`: the selected objects into the stencil,
+    /// through whatever stands in front, no colour (Breadslicer's
+    /// `mark_pipeline`).
+    mark_pipeline: wgpu::RenderPipeline,
+    /// The outline post-pass over the stencil (Breadslicer's
+    /// `OutlinePipeline`) and the layout of its stencil's bind group.
+    outline_pipeline: wgpu::RenderPipeline,
+    outline_layout: wgpu::BindGroupLayout,
     /// `fs_lit` drawn just in front of the model: the paint overlay.
     paint_pipeline: wgpu::RenderPipeline,
     /// `fs_glass`, blended and without depth writes: the volumes.
@@ -641,8 +658,9 @@ pub(crate) struct Renderer {
     /// The objects: an instance each, grouped by mesh.
     instances: Option<wgpu::Buffer>,
     instance_capacity: usize,
-    /// Per mesh: its address and its instances' range.
-    draws: Vec<(usize, std::ops::Range<u32>)>,
+    /// Per mesh: its address, its instances' range and, at its start, the
+    /// selected ones' (what the outline goes round).
+    draws: Vec<(usize, std::ops::Range<u32>, std::ops::Range<u32>)>,
     /// The objects' modifiers, negative and support volumes.
     volumes: Option<GpuMesh>,
     /// Previews by plate key, the one shown last at the end.
@@ -790,6 +808,18 @@ impl Renderer {
         let glass_pipeline = make("vs", "fs_glass", "nudl volumes", false, true);
         let bed_pipeline = make("vs_bed", "fs_bed", "nudl bed", false, false);
         let bed_under_pipeline = make("vs_bed", "fs_bed_under", "nudl bed from below", false, true);
+        let object_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<InstanceRaw>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Unorm8x4],
+            }),
+        ];
         let objects_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("nudl objects"),
             layout: Some(&pipeline_layout),
@@ -797,18 +827,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_object"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 12,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<InstanceRaw>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Unorm8x4],
-                    }),
-                ],
+                buffers: &object_buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -839,6 +858,56 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let mark_face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Replace,
+        };
+        let mark_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nudl selection mark"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_object"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &object_buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState {
+                    front: mark_face,
+                    back: mark_face,
+                    read_mask: 0xFF,
+                    write_mask: 0xFF,
+                },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..wgpu::MultisampleState::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_mark"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let (outline_pipeline, outline_layout) = outline_pipeline(&device);
 
         // The toolpaths: an instance per segment, the plate's offset in a
         // uniform of its own, one slot per draw (a dynamic offset).
@@ -946,6 +1015,9 @@ impl Renderer {
             pinned: Vec::new(),
             shown_budget: SHOWN_BUDGET,
             objects_pipeline,
+            mark_pipeline,
+            outline_pipeline,
+            outline_layout,
             paint_pipeline,
             glass_pipeline,
             bed_pipeline,
@@ -1003,7 +1075,8 @@ impl Renderer {
     pub(crate) fn set_objects(&mut self, objects: &[Instance<'_>]) -> usize {
         // Grouped by mesh, in first-seen order.
         let mut order: Vec<usize> = Vec::new();
-        let mut by_mesh: HashMap<usize, Vec<InstanceRaw>> = HashMap::new();
+        // Per mesh: its selected instances, then the others.
+        let mut by_mesh: HashMap<usize, (Vec<InstanceRaw>, Vec<InstanceRaw>)> = HashMap::new();
         let mut uploaded = 0;
         for o in objects {
             let id = Arc::as_ptr(o.mesh) as usize;
@@ -1015,18 +1088,25 @@ impl Renderer {
                 .entry(id)
                 .or_insert_with(|| {
                     order.push(id);
-                    Vec::new()
-                })
-                .push(InstanceRaw { rows: o.affine, color: o.color });
+                    (Vec::new(), Vec::new())
+                });
+            let raw = InstanceRaw { rows: o.affine, color: o.color };
+            let list = by_mesh.get_mut(&id).map(|(sel, rest)| if selected(o.color) { sel } else { rest });
+            if let Some(list) = list {
+                list.push(raw);
+            }
         }
         self.meshes.retain(|id, _| by_mesh.contains_key(id));
         let mut raw: Vec<InstanceRaw> = Vec::with_capacity(objects.len());
         self.draws.clear();
+        let at = |raw: &[InstanceRaw]| u32::try_from(raw.len()).unwrap_or(u32::MAX);
         for id in order {
-            let list = &by_mesh[&id];
-            let start = u32::try_from(raw.len()).unwrap_or(u32::MAX);
-            raw.extend_from_slice(list);
-            self.draws.push((id, start..u32::try_from(raw.len()).unwrap_or(u32::MAX)));
+            let (sel, rest) = &by_mesh[&id];
+            let start = at(&raw);
+            raw.extend_from_slice(sel);
+            let marked = start..at(&raw);
+            raw.extend_from_slice(rest);
+            self.draws.push((id, start..at(&raw), marked));
         }
         if raw.is_empty() {
             return uploaded;
@@ -1295,6 +1375,26 @@ impl Renderer {
                     view_formats: &[],
                 })
             };
+            // The stencil is read by the outline post-pass.
+            let depth = tex(
+                "depth",
+                DEPTH_FORMAT,
+                SAMPLES,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let stencil = depth.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("stencil"),
+                aspect: wgpu::TextureAspect::StencilOnly,
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            let outline_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("nudl outline"),
+                layout: &self.outline_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&stencil),
+                }],
+            });
             let out_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
@@ -1303,8 +1403,8 @@ impl Renderer {
                 height,
                 msaa: tex("msaa", COLOR_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT)
                     .create_view(&wgpu::TextureViewDescriptor::default()),
-                depth: tex("depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT)
-                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                depth: depth.create_view(&wgpu::TextureViewDescriptor::default()),
+                outline_group,
                 outputs: [
                     tex("view a", COLOR_FORMAT, 1, out_usage),
                     tex("view b", COLOR_FORMAT, 1, out_usage),
@@ -1369,7 +1469,17 @@ impl Renderer {
         t.next = 1 - t.next;
         let msaa = t.msaa.clone();
         let depth = t.depth.clone();
+        let outline_group = t.outline_group.clone();
         let resolve = out.create_view(&wgpu::TextureViewDescriptor::default());
+        // Breadslicer's selection outline: the selected objects mark the
+        // stencil, a post-pass draws the edge of the mark. Only in frames
+        // with something selected; the others cost what they did.
+        let outline = view.show_model
+            && self.instances.is_some()
+            && self.draws.iter().any(|(id, _, marked)| !marked.is_empty() && self.meshes.contains_key(id));
+        // The last pass that draws into the multisampled target resolves it:
+        // the main pass, then the outline, then the gizmo, each when it runs.
+        let resolve_main = !outline && gizmo.is_none();
 
         let mut encoder = self
             .device
@@ -1380,8 +1490,8 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &msaa,
                     depth_slice: None,
-                    // With a gizmo its pass resolves, after it.
-                    resolve_target: if gizmo.is_some() { None } else { Some(&resolve) },
+                    // With an outline or a gizmo their pass resolves, after it.
+                    resolve_target: resolve_main.then_some(&resolve),
                     ops: wgpu::Operations {
                         // Breadslicer's `ground` #111315: the view and the
                         // panels around it are one surface.
@@ -1391,7 +1501,7 @@ impl Renderer {
                             b: 0.082,
                             a: 1.0,
                         }),
-                        store: if gizmo.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                        store: if resolve_main { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1400,7 +1510,11 @@ impl Renderer {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
                     }),
-                    stencil_ops: None,
+                    // Kept only for the outline post-pass to read.
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: if outline { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                    }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -1423,11 +1537,24 @@ impl Renderer {
             {
                 pass.set_pipeline(&self.objects_pipeline);
                 pass.set_vertex_buffer(1, inst.slice(..));
-                for (id, range) in &self.draws {
+                for (id, range, _) in &self.draws {
                     let Some(m) = self.meshes.get(id) else { continue };
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.index_count, 0, range.clone());
+                }
+                // The selection into the stencil whole, through whatever
+                // stands in front (Breadslicer's `record_selection_marks`).
+                if outline {
+                    pass.set_pipeline(&self.mark_pipeline);
+                    pass.set_stencil_reference(1);
+                    for (id, _, marked) in &self.draws {
+                        let Some(m) = self.meshes.get(id).filter(|_| !marked.is_empty()) else { continue };
+                        pass.set_vertex_buffer(0, m.vertices.slice(..));
+                        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, marked.clone());
+                    }
+                    pass.set_stencil_reference(0);
                 }
             }
             pass.set_pipeline(&self.lit);
@@ -1481,12 +1608,108 @@ impl Renderer {
                 draw_bed(&mut pass, &self.bed, plates);
             }
         }
+        if outline {
+            // Breadslicer's `record_outline_post_pass`: loads the
+            // multisampled colour, draws the edge of the stencil's mark over
+            // it, resolves when no gizmo follows.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nudl outline"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa,
+                    depth_slice: None,
+                    resolve_target: gizmo.is_none().then_some(&resolve),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: if gizmo.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_pipeline);
+            pass.set_bind_group(0, &outline_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         if let (Some(frame), Some(g)) = (gizmo, &self.gizmo) {
             g.record(&mut encoder, &self.queue, &msaa, &depth, &resolve, &frame, view_proj, camera.eye());
         }
         self.queue.submit([encoder.finish()]);
         out
     }
+}
+
+/// Breadslicer's `OutlinePipeline`: a fullscreen edge-detect over the
+/// stencil the selection marked. Fragments whose stencil neighbourhood
+/// crosses the selected/non-selected boundary keep their colour write; the
+/// rest `discard`, leaving the main pass's colour intact. It draws into the
+/// multisampled colour target, before the gizmo, so the gizmo sits on top.
+fn outline_pipeline(device: &wgpu::Device) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("nudl outline"),
+        source: wgpu::ShaderSource::Wgsl(OUTLINE_SHADER.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("nudl outline"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            // The depth-stencil texture through a StencilOnly view: the
+            // fragment shader sees a u32 sample.
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: true,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("nudl outline"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("nudl outline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..wgpu::PrimitiveState::default()
+        },
+        // Into the multisampled colour target (each edge fragment fills
+        // every sample of its pixel), the multisampled stencil as input.
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            ..wgpu::MultisampleState::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, layout)
+}
+
+/// Whether an instance's colour carries the selected flag.
+fn selected(color: [u8; 4]) -> bool {
+    (255 - color[3]) & crate::geometry::FLAG_SELECTED != 0
 }
 
 /// The bounding rectangle of the printable area (the A1's 256 x 256 when
@@ -1742,6 +1965,61 @@ mod tests {
             .filter(|c| c[..3].iter().zip([17u8, 19, 21]).any(|(a, b)| a.abs_diff(b) > 3))
             .count();
         assert!(bed > 500, "the bed from below drew {bed} pixels");
+    }
+
+    fn outline(c: [u8; 4]) -> bool {
+        // Breadslicer's outline (1.0, 0.68, 0.28).
+        c[0] > 230 && (150..195).contains(&c[1]) && c[2] < 100
+    }
+
+    /// A selected object keeps its own colour inside and gets the outline
+    /// round its silhouette, also where another object stands in front of
+    /// it; an unselected one gets none.
+    #[test]
+    fn the_selection_is_outlined_not_tinted() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut r = Renderer::new(device, queue, &[]);
+        let cube = Arc::new(crate::geometry::cuboid([100.0, 100.0, 0.0], [156.0, 156.0, 40.0]));
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let grey = crate::geometry::model_color(0);
+        let cam = OrbitCamera { target: Vec3::new(128.0, 128.0, 20.0), yaw: 0.0, pitch: 1.5, distance: 400.0 };
+        // The cube's silhouette from straight above: x 100..156 at the top.
+        let row = |px: &[u8]| -> Vec<[u8; 4]> {
+            let p =cam.view_proj(1.0).project_point3(Vec3::new(128.0, 128.0, 40.0));
+            let yy = (((0.5 - p.y * 0.5) * SIZE as f32) as u32).min(SIZE - 1);
+            (0..SIZE).map(|x| {
+                let i = ((yy * SIZE + x) * 4) as usize;
+                [px[i], px[i + 1], px[i + 2], px[i + 3]]
+            }).collect()
+        };
+
+        r.set_objects(&[Instance { mesh: &cube, affine: identity, color: grey }]);
+        let plain = frame(&mut r, &cam, MODEL);
+        assert_eq!(row(&plain).iter().filter(|c| outline(**c)).count(), 0, "unselected: no outline");
+
+        let selected = crate::geometry::model_color(crate::geometry::FLAG_SELECTED);
+        r.set_objects(&[Instance { mesh: &cube, affine: identity, color: selected }]);
+        let px = frame(&mut r, &cam, MODEL);
+        let line = row(&px);
+        let edges = line.iter().filter(|c| outline(**c)).count();
+        assert!((2..=8).contains(&edges), "the outline crosses the row twice, a few px each: {edges}");
+        // Inside, the same colour as unselected: no tint.
+        let centre = pixel(&px, &cam, Vec3::new(128.0, 128.0, 40.0));
+        let before = pixel(&plain, &cam, Vec3::new(128.0, 128.0, 40.0));
+        assert!(centre.iter().zip(before).all(|(a, b)| a.abs_diff(b) <= 2), "{centre:?} vs {before:?}");
+
+        // A second, unselected object over the selected one: the outline
+        // still runs round the selected one's whole silhouette.
+        let lid = Arc::new(crate::geometry::cuboid([90.0, 120.0, 50.0], [166.0, 136.0, 60.0]));
+        r.set_objects(&[
+            Instance { mesh: &cube, affine: identity, color: selected },
+            Instance { mesh: &lid, affine: identity, color: grey },
+        ]);
+        let px = frame(&mut r, &cam, MODEL);
+        assert!(row(&px).iter().filter(|c| outline(**c)).count() >= 2, "outline through the object in front");
     }
 
     /// A square sheet over `lo`..`hi`, its top at `z`: one wide segment.

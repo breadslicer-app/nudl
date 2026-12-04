@@ -309,7 +309,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "paths" => 13,
                     "start" => 14,
                     "titlebar" => 15,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths, start or titlebar, got {what:?}")),
+                    "highlight" => 16,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths, start, titlebar or highlight, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),
@@ -350,7 +351,7 @@ fn links_cli(command: &str) -> Result<(), Box<dyn Error>> {
 
 /// The desktop app: `nudl-gui [--open <model>]... [--set key=value]...
 /// [--phone] [--pair <nudl://pair?...>] [--screenshot <dir> [--layer <n>]
-/// [--only paint|plates|priority|pack|notices|link|settings|below|allplates|objects|layers|backup|paths|start] [--link <link>
+/// [--only paint|plates|priority|pack|notices|link|settings|below|allplates|objects|layers|backup|paths|start|titlebar|highlight] [--link <link>
 /// [--link-answer yes|no]]] [--export <file.gcode.3mf>] [--lang en|es]
 /// [--makerworld-links on|off|status]`, or `nudl-gui <MakerWorld link>`
 /// alone.

@@ -9,6 +9,7 @@ mod below_shots;
 mod box_select;
 mod bread_save;
 mod gizmo_input;
+mod highlight_shots;
 mod history;
 mod layer_profile;
 mod link;
@@ -400,6 +401,8 @@ struct Shots {
     only_start: bool,
     /// `--only titlebar`: the app's own title bar (`titlebar_shots.rs`).
     only_titlebar: bool,
+    /// `--only highlight`: the selection's outline (`highlight_shots.rs`).
+    only_highlight: bool,
     /// The next step waits for the active plate's preview.
     wait_preview: bool,
     /// The last preview's time from its change, ms.
@@ -449,6 +452,8 @@ const PATHS_SHOTS: u32 = 1200;
 const START_SHOTS: u32 = 1300;
 /// The first step of `--only titlebar`.
 const TITLEBAR_SHOTS: u32 = 1400;
+/// The first step of `--only highlight`.
+const HIGHLIGHT_SHOTS: u32 = 1500;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -645,6 +650,7 @@ impl App {
                 only_paths: only == 13,
                 only_start: only == 14,
                 only_titlebar: only == 15,
+                only_highlight: only == 16,
                 wait_preview: false,
                 last_preview_ms: None,
                 alone_ms: Vec::new(),
@@ -4004,6 +4010,9 @@ impl App {
                 if s.only_titlebar {
                     s.step = TITLEBAR_SHOTS;
                 }
+                if s.only_highlight {
+                    s.step = HIGHLIGHT_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4226,6 +4235,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= HIGHLIGHT_SHOTS {
+            self.highlight_shot(step - HIGHLIGHT_SHOTS, &save);
+            return;
+        }
         #[cfg(not(target_os = "android"))]
         if step >= TITLEBAR_SHOTS {
             self.titlebar_shot(step - TITLEBAR_SHOTS, &dir, &save);
