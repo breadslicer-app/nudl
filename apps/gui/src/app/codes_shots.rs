@@ -10,8 +10,11 @@
 //! press); a second filament and a filament change, the layers above in its
 //! colour (`codes-colour.png`); the custom G-code editor
 //! (`codes-custom.png`); the project saved and read back and the sliced
-//! G-code checked: `codes shot:` lines say ok or WRONG. `phone-` first on
-//! the phone.
+//! G-code checked; the status bar on the pause; one filament again, the
+//! filament change greyed as not applied (`codes-skipped.png`); "All
+//! plates" showing and taking no marks; Delete all clearing the plate's
+//! marks and its undo: `codes shot:` lines say ok or WRONG. `phone-` first
+//! on the phone.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -210,6 +213,8 @@ impl App {
             9 => {
                 save(&format!("{prefix}-custom.png"));
                 let before = self.codes_items().len();
+                // As the editor's OK: it closes, then keeps the text.
+                self.ui.invoke_hide_code_edit();
                 self.code_edit_done(true);
                 let items = self.codes_items();
                 let custom = items.iter().any(|i| i.kind == Kind::Custom && i.extra.contains("Check the print"));
@@ -219,6 +224,71 @@ impl App {
             10 => {
                 self.codes_check_saved();
                 self.codes_check_gcode();
+                // The status bar says what is drawn: on the pause, up to
+                // the layer below.
+                let pause = self.codes_items().iter().find(|i| i.kind == Kind::PausePrint).map_or(5.0, |i| i.print_z);
+                let layer = self.codes_layer_near(pause);
+                self.codes_go(layer);
+                let label = self.ui.get_layer_label().to_string();
+                eprintln!("[nudl-gui] codes shot: status bar on the pause \"{label}\" {}", ok(label.contains(&format!("–{} ", layer - 1))));
+                // One filament again: the filament change does not apply.
+                self.slot_remove(1);
+                wait = Duration::ZERO;
+            }
+            11 => {
+                let layer = {
+                    let st = self.st.borrow();
+                    let z = st.plates.list[st.plates.active].custom_gcodes.items.iter().find(|i| i.kind == Kind::ToolChange).map_or(0.0, |i| i.print_z);
+                    st.layer_z.iter().position(|&lz| lz > z - 1e-4).unwrap_or(0)
+                };
+                self.codes_go(layer);
+                let mark = slint::Model::iter(&self.ui.get_code_marks()).find(|m| m.kind == 1);
+                eprintln!(
+                    "[nudl-gui] codes shot: filament change with one filament greyed {}, says not applied {}",
+                    ok(mark.as_ref().is_some_and(|m| m.muted)),
+                    ok(mark.as_ref().is_some_and(|m| m.tip.contains("not applied") || m.tip.contains("no se aplica"))),
+                );
+                if !phone {
+                    let at = self.codes_mark_at(layer);
+                    self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+                }
+            }
+            12 => {
+                save(&format!("{prefix}-skipped.png"));
+                if !phone {
+                    self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(20.0, 300.0) });
+                }
+                // "All plates": no marks, none added (its slider goes by
+                // height over every plate).
+                self.add_plate();
+                self.set_active_plate(0);
+                self.ui.set_show_paths(true);
+                self.all_plates_picked(true);
+                self.update_layer_label();
+                let before = self.codes_items().len();
+                self.code_add(0, 0);
+                let marks = slint::Model::row_count(&self.ui.get_code_marks());
+                eprintln!(
+                    "[nudl-gui] codes shot: all plates: editable {}, marks shown {marks} {}, add refused {}",
+                    if self.ui.get_code_editable() { "yes WRONG" } else { "no ok" },
+                    ok(marks == 0),
+                    ok(self.codes_items().len() == before),
+                );
+                self.all_plates_picked(false);
+                self.delete_plate(1);
+                self.set_active_plate(0);
+                self.ui.set_show_paths(true);
+                wait = Duration::ZERO;
+            }
+            13 => {
+                // Delete all: the plate's marks go with its objects, in the
+                // same undo step.
+                let before = self.codes_items().len();
+                self.clear_plate();
+                let cleared = self.codes_items().is_empty();
+                self.scene_undo(false);
+                let back = self.codes_items().len() == before;
+                eprintln!("[nudl-gui] codes shot: delete all clears the marks {}, undo brings them back {}", ok(before > 0 && cleared), ok(back));
                 let _ = slint::quit_event_loop();
                 return;
             }

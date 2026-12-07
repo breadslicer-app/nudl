@@ -62,12 +62,17 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   La capa 23 queda terminada; al reanudar imprime la 24. La pantalla de la impresora muestra la capa 25/100 mientras
   espera." Con la manija en una pausa o G-code la vista dibuja hasta la capa anterior y un recuadro dice "Se ve: capas
   0–23, lo impreso cuando se ejecuta." Un cambio de filamento dice qué filamento queda en la capa de abajo y cuál
-  imprime desde la marcada; la vista pasa a "por filamento" y las capas desde el cambio salen en su color.
+  imprime desde la marcada (el que de verdad imprime: uno que no existe es el 1, como Bambu); la vista pasa a "por
+  filamento" y las capas desde el cambio salen en su color. Un cambio que no se aplica (un filamento, objetos en
+  varios, marcas hechas para varios) queda gris y dice por qué; al abrir el archivo un aviso lo dice, y la CLI avisa
+  cuando un filamento se cambia por el 1. "Borrar todo" quita las marcas de la placa (y las de todas si no queda
+  nada, como `delete_all_objects_from_model` de Bambu), en el mismo paso de deshacer.
 - Oráculo (`scripts/make_custom_gcode_models.py`, `.local/oracle/codes/{single,two}`): cubo de 20 mm con pausa a 5 mm,
   cambio a 7 mm y G-code propio a 9 mm. Un filamento: las mismas líneas en las mismas capas y en el mismo lugar
   (después de `M991`, antes de la subida), tiempo 1167 s contra 1165 s de Bambu (+0,2 %). Dos filamentos (cambio a
   filamento 2 a 7 mm): mismas capas, tiempo 1295 s contra 1248 s (+3,8 %). `nudl check` sin hallazgos. Sin marcas la
-  salida no cambia (`scripts/pinned_md5.sh` idéntico).
+  salida no cambia: la CLI del commit anterior (worktree aparte, su propio target) contra esta, `scripts/pinned_md5.sh`
+  (8 casos) y `scripts/regression_md5.sh` (63 casos) idénticos salvo los dos proyectos de prueba con marcas.
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
 
 ## Falta
@@ -79,6 +84,13 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
 - Segunda capa: Bambu escribe `M106`/`M1003 S1` antes de la marca; nudl después (el resto de las capas, igual).
 - El tooltip de Bambu suma el tiempo estimado hasta la marca; nudl todavía no.
 - "Jump to Layer" del menú de Bambu no está.
-- "Todas las placas" (deslizador por altura) no muestra marcas.
+- "Todas las placas" (deslizador por altura) no muestra marcas ni deja agregarlas (sus pasos son alturas de todas
+  las placas, no capas de la activa).
 - Con "Compatible con Bambu Studio" apagado, Bambu no lee las marcas (solo las lee de sus propios proyectos).
 - Probar en un A1 real qué hace el cabezal con `M400 U1`.
+- `load_project_placing` llama a `read_3mf_colours`, que descomprime todas las partes del modelo para buscar
+  `paint_color`, solo para las marcas (`plates.rs`): debería leer solo `custom_gcode_per_layer.xml`.
+- Cada marca nueva vuelve a laminar la placa (las marcas están en su clave) y `by_filament` vuelve a laminar todas;
+  Bambu solo vuelve a exportar el G-code.
+- "Pausa antes de la capa 0 … antes de imprimir nada" no es del todo cierto: la línea de purga ya está hecha.
+- Un `ToolChange` con `extruder="0"` pasa a ser el filamento 1; en Bambu 0 es "sin cambio".

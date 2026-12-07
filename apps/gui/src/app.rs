@@ -1331,6 +1331,33 @@ impl App {
             if marks > 0 {
                 self.notify(Level::Info, &fill(tr("It has {} pauses, filament changes or G-code by layer: they are on the layer slider of Toolpaths."), &[&marks]));
             }
+            // Filament changes by height that will not print (Bambu's rule,
+            // `Info::tool_changes`), told as they were before #48.
+            let skipped = if replace {
+                let st = self.st.borrow();
+                let filaments = st.extra_slots.len() + 1;
+                st.plates
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| i.custom_gcodes.items.iter().any(|c| c.kind == nudl_model::custom_gcode::Kind::ToolChange))
+                    .find_map(|(p, i)| i.custom_gcodes.tool_changes_skipped(filaments, layer_codes::object_filaments(&st, &st.printed_on(p))))
+            } else {
+                None
+            };
+            match skipped {
+                Some(nudl_model::custom_gcode::Skipped::OneFilament) => self.notify(
+                    Level::Info,
+                    tr("Its filament changes by height need several filaments: add them under Filaments, or it prints in one color."),
+                ),
+                Some(nudl_model::custom_gcode::Skipped::ObjectsOnSeveral) => {
+                    self.notify(Level::Warning, tr("Its filament changes by height do not apply: its objects print with several filaments."));
+                }
+                Some(nudl_model::custom_gcode::Skipped::OtherMode) => {
+                    self.notify(Level::Warning, tr("Its filament changes by height were made for objects on several filaments: they do not apply."));
+                }
+                None => {}
+            }
         }
         if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
             self.notify(Level::Info, &strings.get_paint_supports_loaded());
@@ -3657,7 +3684,8 @@ impl App {
             return;
         }
         let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0).min(n - 1);
-        let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n - 1);
+        // What is drawn: on a pause or G-code mark, up to the layer below.
+        let hi = self.codes_shown_top(usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n - 1)).max(lo);
         self.ui.set_layer_label(
             fill(tr("Layers {}–{} of 0–{} · Z {} mm"), &[&lo, &hi, &(n - 1), &format!("{:.2}", st.layer_z[hi])]).into(),
         );

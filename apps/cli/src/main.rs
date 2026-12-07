@@ -302,18 +302,39 @@ fn colour_notes(model: &Path, slots: usize, object_filaments: usize) -> nudl_mod
     if info.painted {
         eprintln!("warning: the model has painted colours; nudl does not print painting yet (each object prints with its own filament)");
     }
-    let codes = info.plate(1);
-    let changes = codes.items.iter().filter(|i| i.kind == nudl_model::custom_gcode::Kind::ToolChange).count();
-    if changes > 0 && codes.tool_changes(slots, object_filaments).is_empty() {
-        if slots < 2 {
-            eprintln!(
-                "warning: the model changes filament at {changes} heights; give several filaments (--filaments a,b,...) to print them, or it prints in one colour"
-            );
-        } else {
-            eprintln!("note: the model's filament changes by height apply only when the plate prints with one filament (Bambu's rule); they are not applied here");
+    tool_change_notes(&info.plate(1), slots, object_filaments, "");
+    info
+}
+
+/// What a plate's filament changes by height print instead of what they ask
+/// (Bambu's `custom_tool_changes` rule, `Info::tool_changes`), told on
+/// stderr; `prefix` names the plate ("plate 2: ") or is empty.
+pub(crate) fn tool_change_notes(codes: &nudl_model::custom_gcode::Info, slots: usize, object_filaments: usize, prefix: &str) {
+    use nudl_model::custom_gcode::{Kind, Skipped, tool_change_slot};
+    let changes: Vec<&nudl_model::custom_gcode::Item> = codes.items.iter().filter(|i| i.kind == Kind::ToolChange).collect();
+    if changes.is_empty() {
+        return;
+    }
+    let n = changes.len();
+    match codes.tool_changes_skipped(slots, object_filaments) {
+        Some(Skipped::OneFilament) => eprintln!(
+            "warning: {prefix}the model changes filament at {n} heights; give several filaments (--filaments a,b,...) to print them, or it prints in one colour"
+        ),
+        Some(Skipped::ObjectsOnSeveral) => {
+            eprintln!("note: {prefix}the model's filament changes by height do not apply: its objects print with several filaments (Bambu's rule)");
+        }
+        Some(Skipped::OtherMode) => {
+            eprintln!("note: {prefix}the model's filament changes by height were made for objects on several filaments; they do not apply (Bambu's rule)");
+        }
+        None => {
+            for c in changes.iter().filter(|c| tool_change_slot(c, slots) + 1 != c.extruder) {
+                eprintln!(
+                    "note: {prefix}the filament change at Z {} mm asks for filament {}, not among the {slots} given; it prints with filament 1 (Bambu's rule)",
+                    c.print_z, c.extruder
+                );
+            }
         }
     }
-    info
 }
 
 /// Painted supports that will not print as painted, told on stderr.

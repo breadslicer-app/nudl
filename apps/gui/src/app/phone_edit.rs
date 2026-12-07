@@ -495,7 +495,11 @@ impl App {
     /// objects on no plate go too.
     pub(super) fn clear_plate(self: &Rc<Self>) {
         let gone = self.st.borrow().plate_scope();
-        if !gone.is_empty() {
+        let marks = {
+            let st = self.st.borrow();
+            st.plates.list.get(st.plates.active).is_some_and(|p| !p.custom_gcodes.is_empty())
+        };
+        if !gone.is_empty() || marks {
             self.checkpoint();
         }
         self.paint_leave();
@@ -505,6 +509,19 @@ impl App {
             for &i in gone.iter().rev() {
                 st.objects.remove(i);
                 st.world.remove(i);
+            }
+            // The plate's G-code by layer goes with all its objects (the next
+            // model must not pause there); with nothing left anywhere every
+            // plate's, as Bambu's delete all (`Plater.cpp`
+            // `delete_all_objects_from_model`: `plates_custom_gcodes.clear()`).
+            let p = st.plates.active;
+            if let Some(info) = st.plates.list.get_mut(p) {
+                info.custom_gcodes = nudl_model::custom_gcode::Info::default();
+            }
+            if st.objects.is_empty() {
+                for info in &mut st.plates.list {
+                    info.custom_gcodes = nudl_model::custom_gcode::Info::default();
+                }
             }
             st.selection.clear();
             st.multi = false;

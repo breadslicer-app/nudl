@@ -1930,6 +1930,22 @@ msgid "Filament change before layer {} (Z {} mm). Layer {} is finished in filame
 msgstr "Cambio de filamento antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}."
 
 #: apps/gui/src/app/layer_codes.rs
+msgid "Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."
+msgstr "Cambio de filamento antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}: la marca pide el filamento {}, que no está entre tus {} filamentos."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it."
+msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, la placa imprime con un solo filamento. Agregá filamentos para usarlo."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."
+msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, los objetos usan varios filamentos."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."
+msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, se hizo para objetos de varios filamentos."
+
+#: apps/gui/src/app/layer_codes.rs
 msgid "Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."
 msgstr "Cambio de color antes de la capa {} (Z {} mm), de otro laminador: Bambu Studio no escribe M600 para él, así que la impresora no se detiene aquí."
 
@@ -2348,6 +2364,18 @@ msgstr "{} objetos tienen ajustes propios que nudl imprime con los de la placa (
 #: apps/gui/src/app.rs
 msgid "It has {} pauses, filament changes or G-code by layer: they are on the layer slider of Toolpaths."
 msgstr "Trae {} pausas, cambios de filamento o G-code por capa: están en el deslizador de capas de Trayectorias."
+
+#: apps/gui/src/app.rs
+msgid "Its filament changes by height need several filaments: add them under Filaments, or it prints in one color."
+msgstr "Sus cambios de filamento por altura necesitan varios filamentos: agregalos en Filamentos, o sale de un solo color."
+
+#: apps/gui/src/app.rs
+msgid "Its filament changes by height do not apply: its objects print with several filaments."
+msgstr "Sus cambios de filamento por altura no se aplican: sus objetos imprimen con varios filamentos."
+
+#: apps/gui/src/app.rs
+msgid "Its filament changes by height were made for objects on several filaments: they do not apply."
+msgstr "Sus cambios de filamento por altura se hicieron para objetos de varios filamentos: no se aplican."
 
 #: apps/gui/src/app.rs
 msgid "All the selected objects are on a locked plate: they cannot be arranged."

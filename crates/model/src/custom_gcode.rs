@@ -111,6 +111,26 @@ impl Mode {
     }
 }
 
+/// Why a plate's filament changes by height do not apply (Bambu's condition
+/// in `ToolOrdering::initialize_layers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// The print has one filament.
+    OneFilament,
+    /// The plate's objects print with several filaments.
+    ObjectsOnSeveral,
+    /// The marks were made for another kind of print (their mode is not
+    /// `MultiAsSingle`).
+    OtherMode,
+}
+
+/// The 0-based filament a `ToolChange` prints with among `filaments`
+/// (`custom_tool_changes`: one past the last is the first).
+#[must_use]
+pub fn tool_change_slot(item: &Item, filaments: usize) -> usize {
+    if item.extruder > filaments || item.extruder == 0 { 0 } else { item.extruder - 1 }
+}
+
 /// A plate's marks (`CustomGCode::Info`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
@@ -126,22 +146,39 @@ impl Info {
     }
 
     /// Bambu's `custom_tool_changes`: `(print_z, 0-based filament)` of each
-    /// `ToolChange`, a filament past the last one being the first. Applied
-    /// only when the print is `MultiAsSingle` and so are the marks
-    /// (`ToolOrdering::initialize_layers`).
+    /// `ToolChange`, a filament past the last one being the first
+    /// ([`tool_change_slot`]). Applied only when the print is
+    /// `MultiAsSingle` and so are the marks (`ToolOrdering::initialize_layers`;
+    /// [`Info::tool_changes_skipped`] says why not).
     #[must_use]
     pub fn tool_changes(&self, filaments: usize, object_filaments: usize) -> Vec<(f64, usize)> {
-        if filaments <= 1 || object_filaments > 1 || self.mode != Mode::MultiAsSingle {
+        if self.tool_changes_skipped(filaments, object_filaments).is_some() {
             return Vec::new();
         }
         let mut out: Vec<(f64, usize)> = self
             .items
             .iter()
             .filter(|i| i.kind == Kind::ToolChange)
-            .map(|i| (i.print_z, if i.extruder > filaments || i.extruder == 0 { 0 } else { i.extruder - 1 }))
+            .map(|i| (i.print_z, tool_change_slot(i, filaments)))
             .collect();
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out
+    }
+
+    /// Why the filament changes by height do not apply to a print of
+    /// `filaments` slots whose objects use `object_filaments` of them
+    /// (`None`: they apply).
+    #[must_use]
+    pub fn tool_changes_skipped(&self, filaments: usize, object_filaments: usize) -> Option<Skipped> {
+        if filaments <= 1 {
+            Some(Skipped::OneFilament)
+        } else if object_filaments > 1 {
+            Some(Skipped::ObjectsOnSeveral)
+        } else if self.mode != Mode::MultiAsSingle {
+            Some(Skipped::OtherMode)
+        } else {
+            None
+        }
     }
 
     /// The item on the layer whose top is `print_z` (the slider's tick), if
@@ -360,6 +397,10 @@ mod tests {
         // A filament past the last is the first; not for objects on several.
         assert_eq!(one.tool_changes(1, 1), vec![]);
         assert_eq!(one.tool_changes(2, 2), vec![]);
+        assert_eq!(one.tool_changes_skipped(1, 1), Some(Skipped::OneFilament));
+        assert_eq!(one.tool_changes_skipped(2, 2), Some(Skipped::ObjectsOnSeveral));
+        assert_eq!(plates[1].1.tool_changes_skipped(2, 1), Some(Skipped::OtherMode));
+        assert_eq!(tool_change_slot(&one.items[1], 1), 0);
     }
 
     #[test]

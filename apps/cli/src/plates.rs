@@ -117,6 +117,7 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
             let codes = project.plates.get(p).map(|i| i.custom_gcodes.clone()).unwrap_or_default();
             let object_filaments = plate_job::object_filaments(&objects);
             let height_changes = codes.tool_changes(slots.len(), object_filaments);
+            super::tool_change_notes(&codes, slots.len(), object_filaments, &format!("plate {}: ", p + 1));
             let writer = WriterOptions {
                 custom_mode: nudl_model::custom_gcode::Mode::of_print(slots.len(), object_filaments),
                 custom_gcodes: codes,

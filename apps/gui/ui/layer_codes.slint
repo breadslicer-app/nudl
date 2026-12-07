@@ -20,6 +20,9 @@ export struct CodeMark {
     tip: string,
     // The filament a filament change switches to: the band above it.
     colour: color,
+    // A filament change that does not apply (one filament, objects on
+    // several): greyed, no band.
+    muted: bool,
 }
 
 // A filament of the "Change filament" menu.
@@ -158,7 +161,7 @@ export component CodeRuler inherits Rectangle {
     // A filament change: the track above it in the new filament's colour
     // (Bambu's `draw_colored_band`; a later change paints over).
     for m in root.marks: Rectangle {
-        visible: m.kind == 1;
+        visible: m.kind == 1 && !m.muted;
         x: root.track-x - 2px;
         y: root.inset;
         width: 4px;
@@ -235,12 +238,12 @@ export component CodeRuler inherits Rectangle {
             width: block.preferred-width + 8px;
             height: 15px;
             border-radius: 2px;
-            background: root.hovered == i ? Theme.accent-hover : Theme.accent;
+            background: m.muted ? Theme.border-strong : root.hovered == i ? Theme.accent-hover : Theme.accent;
             block := Text {
                 text: m.label;
                 font-size: 10px;
                 font-weight: 600;
-                color: Theme.on-accent;
+                color: m.muted ? Theme.text-soft : Theme.on-accent;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -389,8 +392,12 @@ export component CodeRuler inherits Rectangle {
     // The tooltip of the mark under the mouse, to the left of the slider.
     if root.hovered >= 0 && root.hovered < root.marks.length: Rectangle {
         property <length> w: 280px;
-        x: -self.w - 6px;
-        y: Math.clamp(root.y-of(root.marks[root.hovered].layer) - self.height / 2, 0px, root.height - self.height);
+        // Clear of the handle's own mark, whose label sits left of the "+".
+        property <bool> at-handle: root.marks[root.hovered].layer == Math.round(root.value) && root.editable;
+        x: self.at-handle ? plus.x - 84px - self.w : -self.w - 6px;
+        property <length> at: root.y-of(root.marks[root.hovered].layer);
+        // Below a mark in the top third (the notices sit at the view's top).
+        y: Math.clamp(self.at < root.height / 3 ? self.at + 14px : self.at - self.height / 2, 0px, root.height - self.height);
         width: self.w;
         height: tip.preferred-height + 14px;
         border-radius: Theme.radius;

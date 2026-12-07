@@ -738,6 +738,9 @@ export component MainWindow inherits Window {
     in property <[CodeMark]> code-marks;
     in property <CodeMenu> code-menu: { here: -1 };
     in property <[CodeSlot]> code-slots;
+    // Marks can be added or changed: not in a sliced file opened as is, nor
+    // in "All plates" (its slider goes by height over every plate).
+    in property <bool> code-editable;
     // The handle sits on a mark: what the printer does there, and what the
     // view shows (the layers printed when it stops).
     in property <string> code-here-text;
@@ -853,6 +856,10 @@ export component MainWindow inherits Window {
     /// The custom G-code editor of the layer slider (`layer_codes.rs`).
     public function show-code-edit() {
         code-edit-popup.show();
+    }
+
+    public function hide-code-edit() {
+        code-edit-popup.close();
     }
 
     /// Asks Save / Don't save / Cancel before closing (`backup.rs`).
@@ -2465,7 +2472,7 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             count: root.layer-count;
                             value <=> root.hi-f;
-                            editable: !root.sliced-file;
+                            editable: root.code-editable;
                             marks: root.code-marks;
                             menu: root.code-menu;
                             slots: root.code-slots;
@@ -3578,7 +3585,7 @@ export component MainWindow inherits Window {
                         count: root.layer-count;
                         value <=> root.hi-f;
                         touch: true;
-                        editable: !root.sliced-file;
+                        editable: root.code-editable;
                         marks: root.code-marks;
                         menu: root.code-menu;
                         slots: root.code-slots;
