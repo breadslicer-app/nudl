@@ -141,8 +141,16 @@ impl Changer {
         self.slots.get(to).map_or(30.0, |s| s.prime_volume)
     }
 
+    /// Slot `slot`'s nozzle temperature (on the first layer its first
+    /// layer's), °C.
+    #[must_use]
+    pub fn nozzle_temp(&self, slot: usize, first_layer: bool) -> f64 {
+        self.slots.get(slot).or(self.slots.first()).map_or(220.0, |s| if first_layer { s.temp_first } else { s.temp })
+    }
+
     /// The retraction slot `slot` keeps after a change, mm
-    /// (`retract_length_toolchange`), undone at the tower.
+    /// (`retract_length_toolchange`), undone at the tower or on the next
+    /// path.
     #[must_use]
     pub fn retract_toolchange(&self, slot: usize) -> f64 {
         self.slots.get(slot).map_or(2.0, |s| s.retract_toolchange)

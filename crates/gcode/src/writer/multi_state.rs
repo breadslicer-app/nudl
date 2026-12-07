@@ -5,6 +5,7 @@
 //! its first change; each change is framed as Bambu's `CP TOOLCHANGE`
 //! block (the change G-code, then the new filament's prime on the tower); a
 //! tower layer without a change gets its walls and sparse fill at the end.
+//! With no tower a change is Bambu's `GCode::set_extruder` instead.
 
 use nudl_bambu::template::Vars;
 use nudl_engine::{LayerToolpaths, Role, SlicedPrint};
@@ -33,6 +34,9 @@ pub(super) struct MultiState<'a> {
     run: usize,
     /// Changes so far on this layer.
     k: usize,
+    /// `single_extruder_multi_material`: a change with no tower sets the new
+    /// filament's temperature.
+    single_extruder_mm: bool,
 }
 
 /// Adds `e` mm to slot `tool`'s total.
@@ -96,6 +100,7 @@ impl<'a> MultiState<'a> {
             layer: usize::MAX,
             run: 0,
             k: 0,
+            single_extruder_mm: raw.bool_or("single_extruder_multi_material", true),
         })
     }
 
@@ -172,6 +177,9 @@ impl<'a> MultiState<'a> {
         limits: &Limits,
         to: usize,
     ) -> Result<(), GcodeError> {
+        if self.tower.is_none() {
+            return self.change_without_tower(b, vars, li, layer, limits, to);
+        }
         let from = self.current;
         let z = layer.print_z;
         let prime = self.changer.prime_volume(to);
@@ -250,6 +258,80 @@ impl<'a> MultiState<'a> {
         Ok(())
     }
 
+    /// A filament change with no prime tower: Bambu's `GCode::set_extruder`
+    /// (`GCode.cpp`), not the wipe tower's `CP TOOLCHANGE` block. The
+    /// toolchange retraction, the old filament's end G-code, the lift, the
+    /// machine's change G-code (its `max_layer_z` the height printed so far),
+    /// the fan back (`;_FORCE_RESUME_FAN_SPEED`), the new filament's
+    /// temperature (`single_extruder_multi_material` without a tower) and
+    /// start G-code; the next path unretracts the toolchange length.
+    fn change_without_tower(
+        &mut self,
+        b: &mut LayerBuilder<'_, '_, '_>,
+        vars: &mut Vars,
+        li: usize,
+        layer: &LayerToolpaths,
+        limits: &Limits,
+        to: usize,
+    ) -> Result<(), GcodeError> {
+        let from = self.current;
+        let z = layer.print_z;
+        // `retract(true)`: up to the old filament's toolchange length.
+        b.retract();
+        let more = self.changer.retract_toolchange(from) - b.ctx.retract_len.max(0.0);
+        if more > 1e-9 {
+            b.push_move(None, None, Some(-more), Some(b.ctx.retract_speed), None);
+        }
+        b.ops.push(Op::Static("; filament end gcode \n\n"));
+        // The lift the change G-code had once (`retract(..., SpiralLift,
+        // true)`), unless the layer change lifted already.
+        if b.z <= z + 1e-6 {
+            b.eager_lift(super::Lift::Spiral);
+        }
+        let here = super::mm(b.pos);
+        let change = self
+            .changer
+            .render(vars, from, to, li, z, z, b.z, here, (0.0, 0.0))
+            .map_err(|error| GcodeError::Template {
+                which: "change_filament_gcode",
+                error,
+            })?;
+        self.changes += 1;
+        let mut text = change.text.clone();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let move_time = estimate_text(&change.text, limits, 9000.0, [here.0, here.1, b.z], &MachineTimes::default());
+        let area = std::f64::consts::PI / 4.0 * 1.75 * 1.75;
+        let flush_vol = change.flush_mm * area;
+        let old_part = flush_vol.min(self.changer.nozzle_volume) / area;
+        b.ops.push(Op::Raw(text));
+        b.ops.push(Op::CustomTime(move_time + self.changer.change_time_s));
+        b.ops.push(Op::ExtraE(old_part));
+        b.ops.push(Op::Tool(to));
+        b.ops.push(Op::ExtraE(change.flush_mm - old_part));
+        b.ops.push(Op::FanResume);
+        if self.single_extruder_mm {
+            b.ops.push(Op::Raw(b.ctx.machine.nozzle_temp(self.changer.nozzle_temp(to, li == 0), false)));
+        }
+        b.ops.push(Op::Static("; filament start gcode\n\n"));
+        // Where the change G-code left the head: XY unknown, Z its last.
+        b.pos_known = false;
+        b.pos = pt(super::last_xy(&change.text, here));
+        if let Some(lz) = last_z(&change.text) {
+            b.z = lz;
+        }
+        b.retracted = true;
+        b.unretract = Some(self.changer.retract_toolchange(to));
+        b.feature = None;
+        b.width = f64::NAN;
+        b.accel = 500.0;
+        b.wipe_path.clear();
+        self.current = to;
+        self.k += 1;
+        Ok(())
+    }
+
     /// Rewrites the header's filament totals as Bambu's per-filament lists
     /// (`13220.16,6240.21`) for the slots used.
     pub(super) fn header_lists(&self, h: &mut String, stats: &PrintStats, cfg: &nudl_profile::PrintConfig) {
@@ -288,6 +370,26 @@ impl<'a> MultiState<'a> {
         let block = t.walls(li, layer.height, self.e_per_mm3(self.current), true);
         Self::push_block(b, &block, t.walls_start(li), layer.print_z, li == 0);
     }
+}
+
+/// The last Z a block of G-code moves to (Bambu's
+/// `GCodeProcessor::get_last_z_from_gcode`: `G0`-`G3` and `M9711` lines with
+/// a ` Z`).
+fn last_z(text: &str) -> Option<f64> {
+    let mut z = None;
+    for line in text.lines() {
+        let line = line.trim_start_matches(' ').trim_end_matches(';').trim_end_matches(' ');
+        if line.len() > 4 && ["G0 ", "G1 ", "G2 ", "G3 ", "M9711 "].iter().any(|p| line.starts_with(p))
+            && let Some(at) = line.find(" Z")
+        {
+            let rest = &line[at + 2..];
+            let end = rest.find([' ', '\t', ';']).unwrap_or(rest.len());
+            if let Ok(v) = rest[..end].parse::<f64>() {
+                z = Some(v);
+            }
+        }
+    }
+    z
 }
 
 fn g3(v: f64) -> String {

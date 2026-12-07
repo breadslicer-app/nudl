@@ -70,7 +70,8 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
 - Oráculo (`scripts/make_custom_gcode_models.py`, `.local/oracle/codes/{single,two}`): cubo de 20 mm con pausa a 5 mm,
   cambio a 7 mm y G-code propio a 9 mm. Un filamento: las mismas líneas en las mismas capas y en el mismo lugar
   (después de `M991`, antes de la subida), tiempo 1167 s contra 1165 s de Bambu (+0,2 %). Dos filamentos (cambio a
-  filamento 2 a 7 mm): mismas capas, tiempo 1295 s contra 1248 s (+3,8 %). `nudl check` sin hallazgos. Sin marcas la
+  filamento 2 a 7 mm): mismas capas, sin torre, tiempo 1249 s contra 1248 s (+0,1 %; era +3,8 % con torre).
+  `nudl check` sin hallazgos. Sin marcas la
   salida no cambia: la CLI del commit anterior (worktree aparte, su propio target) contra esta, `scripts/pinned_md5.sh`
   (8 casos) y `scripts/regression_md5.sh` (63 casos) idénticos salvo los dos proyectos de prueba con marcas.
 - Editar una marca no vuelve a laminar (como `Print::apply` de Bambu, `PrintApply.cpp:1559`: una pausa o G-code
@@ -81,12 +82,25 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   completo (test `a_mark_edit_on_the_kept_slice_is_a_full_slice`). Benchy, de agregar una pausa a G-code y tiempo:
   552 ms antes (espera de 150 ms + laminado completo), 132 ms ahora. Colorear por filamento es una vista (el
   filamento de cada segmento va en el alfa de su color, `render::Uniforms::paths_mode`): no lamina nada.
+- Cambio de filamento por altura sin torre de purga (pedido de Damian: el bloque de cambio del A1, `M620`/`T`/`M621`,
+  ya purga en el canal). **Desvío de Bambu, escrito acá:** Bambu sí hace torre en ese caso. `Print::apply` normaliza
+  la configuración con `DynamicPrintConfig::normalize_fdm_2` (`PrintConfig.cpp:7393`, desde `PrintApply.cpp:1866`):
+  sin torre si la impresión usa un solo filamento, pero cuenta los filamentos con `Print::extruders(true)`
+  (`Print.cpp:509`), que suma el de cada `ToolChange`; con dos filamentos queda la torre y `fill_wipe_tower_partitions`
+  la planifica (oráculo con dos perfiles distintos, `.local/oracle/codes/two-presets`: torre, 5,35 g, 1366 s). El
+  oráculo anterior sin torre era un efecto de la CLI de Bambu: con un 3MF de Bambu y el mismo perfil de filamento
+  cargado dos veces apaga la torre (`BambuStudio.cpp:2616` y `4170`, "disable prime tower for only one filament").
+  nudl porta esa regla de `normalize_fdm_2` (sin timelapse suave ni detección de enredo) contando solo los
+  filamentos de los objetos (`plate_job::no_tower_for_height_changes`, solo con cambios por altura), y el cambio sin
+  torre es el de Bambu, `GCode::set_extruder` (`GCode.cpp:7563`: retracción de cambio, G-code de fin de filamento,
+  subida, `change_filament_gcode` con `max_layer_z` de la altura impresa, ventilador de vuelta, `M104`, G-code de
+  inicio, y el siguiente camino desretrae lo del cambio), no el bloque `CP TOOLCHANGE` de la torre. Vuelve el
+  timelapse de cada capa. Objetos en varios filamentos siguen con torre (test
+  `a_filament_change_by_height_has_no_prime_tower`). Para volver al comportamiento de Bambu alcanza con no llamar a
+  esa regla.
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
 
 ## Falta
-- Torre de purga con un cambio de filamento por altura: nudl hace torre (+0,7 cm³ en el oráculo de dos filamentos) y
-  entonces no escribe el timelapse de cada capa; Bambu, en ese caso, ni torre ni falta de timelapse. Es del camino de
-  varios filamentos (existía antes), lo mostró este oráculo.
 - El `.gcode.3mf` no lleva `Metadata/custom_gcode_per_layer.xml` (Bambu lo copia al paquete laminado).
 - `.bread` no guarda las marcas (PROG): guardar en `.bread` las pierde.
 - Segunda capa: Bambu escribe `M106`/`M1003 S1` antes de la marca; nudl después (el resto de las capas, igual).

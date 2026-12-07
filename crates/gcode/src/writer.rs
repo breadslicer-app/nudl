@@ -276,6 +276,10 @@ enum Op {
     CustomTime(f64),
     /// From here on the filament of this slot prints.
     Tool(usize),
+    /// The layer's fan again whatever was set last (Bambu's
+    /// `;_FORCE_RESUME_FAN_SPEED` after a filament change's G-code, which
+    /// turns the fans off).
+    FanResume,
     /// Filament extruded by custom G-code just written (purge, tower), mm.
     ExtraE(f64),
 }
@@ -354,6 +358,9 @@ struct LayerBuilder<'c, 'a, 'p> {
     /// path that stays inside one.
     support_islands: &'p [nudl_geom::ExPolygon],
     retracted: bool,
+    /// What the next unretract restores when it is not the usual length
+    /// (after a filament change without a tower: its toolchange length).
+    unretract: Option<f64>,
     /// Points to wipe along after the last extrusion.
     wipe_path: Vec<Point>,
     /// How fast to wipe, mm/s: Bambu's role-based wipe speed is the speed
@@ -609,8 +616,9 @@ impl LayerBuilder<'_, '_, '_> {
     fn deretract(&mut self) {
         if self.retracted {
             let c = self.ctx;
-            if c.retract_len > 0.0 {
-                self.push_move(None, None, Some(c.retract_len), Some(c.deretract_speed), None);
+            let len = self.unretract.take().unwrap_or(c.retract_len);
+            if len > 0.0 {
+                self.push_move(None, None, Some(len), Some(c.deretract_speed), None);
             }
             self.retracted = false;
         }
@@ -1834,6 +1842,7 @@ fn write_gcode_inner(
             overhangs,
             support_islands: &layer.support_islands,
             retracted,
+            unretract: None,
             wipe_path: std::mem::take(&mut wipe_path),
             wipe_speed,
             feature,
@@ -2071,6 +2080,13 @@ fn write_gcode_inner(
             match op {
                 Op::Raw(s) => body.extend_from_slice(s.as_bytes()),
                 Op::Static(s) => body.extend_from_slice(s.as_bytes()),
+                Op::FanResume => {
+                    if fan >= 0.0 {
+                        body.extend_from_slice(b"M106 S");
+                        push_fixed(&mut body, fan, 2);
+                        body.push(b'\n');
+                    }
+                }
                 Op::Feature(r) => {
                     body.extend_from_slice(b"; FEATURE: ");
                     body.extend_from_slice(r.bambu_feature().as_bytes());

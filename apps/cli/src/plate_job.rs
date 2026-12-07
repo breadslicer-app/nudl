@@ -182,7 +182,13 @@ pub(crate) struct Objects {
 /// `Stop::Empty` when nothing prints.
 pub(crate) fn assemble(objects: Objects, multi: Option<&MultiJob>) -> Result<Sliced, Stop> {
     let t = Instant::now();
-    let Objects { cfg, raw, prints, warnings, substitutions, paint_supports_off, volume_supports_off, manual_unpainted, merge_ms, slice_ms } = objects;
+    let Objects { cfg, mut raw, prints, warnings, substitutions, paint_supports_off, volume_supports_off, manual_unpainted, merge_ms, slice_ms } = objects;
+    if let Some(m) = multi {
+        let mut used: Vec<usize> = m.runs.iter().flat_map(|r| r.iter().map(|x| x.1)).collect();
+        used.sort_unstable();
+        used.dedup();
+        no_tower_for_height_changes(&mut raw, &m.height_changes, used.len());
+    }
     let (print, plan) = match multi {
         Some(m) => {
             let sliced = nudl_gcode::multi::split_by_height(prints, &m.height_changes);
@@ -730,6 +736,24 @@ pub(crate) fn check(bytes: &[u8]) -> (bool, Option<nudl_check::Issue>) {
             (report.passes(), first)
         }
         Err(e) => (false, Some(nudl_check::Issue { severity: nudl_check::Severity::Error, code: "unreadable", message: e.to_string() })),
+    }
+}
+
+/// Bambu's `DynamicPrintConfig::normalize_fdm_2` for the prime tower (run by
+/// `Print::apply`): a print of one filament has none (`enable_prime_tower`
+/// off), unless a smooth timelapse or wrapping detection needs it.
+///
+/// Deviation (#48, asked for by the user): the filaments counted are the
+/// ones the objects print with (`object_filaments`), not those a filament
+/// change by height switches to. Bambu counts those too (`extruders(true)`)
+/// and builds a tower for such a print; the A1's filament change block
+/// (`M620`/`T`/`M621`) already purges into the chute. Only a print with
+/// filament changes by height is touched, so any other keeps its settings.
+pub(crate) fn no_tower_for_height_changes(raw: &mut RawConfig, height_changes: &[(f64, usize)], object_filaments: usize) {
+    let smooth_timelapse = raw.str("timelapse_type").is_some_and(|t| t == "1" || t.eq_ignore_ascii_case("smooth"));
+    let wrapping = raw.bool_or("enable_wrapping_detection", false);
+    if !height_changes.is_empty() && object_filaments <= 1 && !smooth_timelapse && !wrapping && raw.bool_or("enable_prime_tower", true) {
+        raw.set_text("enable_prime_tower", "0");
     }
 }
 

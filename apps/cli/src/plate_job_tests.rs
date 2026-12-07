@@ -554,3 +554,36 @@ fn a_mark_edit_on_the_kept_slice_is_a_full_slice() {
     assert!(edited == full, "a filament change on the kept objects differs from a full slice");
     assert!(edited.2.contains(" 1 100"), "one filament change, 100 layers: {}", edited.2);
 }
+
+/// A filament change by height prints with no prime tower (#48, the user's
+/// call: the A1's change block purges into the chute; Bambu builds one),
+/// as Bambu's change without a tower (`GCode::set_extruder`), and keeps the
+/// timelapse of every layer; objects on two filaments keep their tower.
+#[test]
+fn a_filament_change_by_height_has_no_prime_tower() {
+    let raw = raw(&[]);
+    let cube = || object("cube", cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]), [128.0, 128.0], &[]);
+    let objects = vec![cube()];
+    let meshes: Vec<Arc<WorldMesh>> = objects.iter().map(|o| Arc::new(o.world_mesh())).collect();
+    let mut multi = two_filaments(&raw, &[0]);
+    let codes = marks(Some(2));
+    multi.height_changes = codes.tool_changes(2, 1);
+    let input = PlateInput { objects: &objects, meshes: &meshes, raw: &raw, bed: BedType::TexturedPei, multi: Some(&multi), cancel: nudl_engine::Cancel::NEVER };
+    let sliced = plate_job::slice(&input).unwrap();
+    assert!(sliced.tower.is_none());
+    let (gcode, package, figures) = exported_with(&input, &sliced, &codes, 2);
+    let gcode = String::from_utf8(gcode).unwrap();
+    for tower in ["WIPE_TOWER", "Prime tower", "CP TOOLCHANGE"] {
+        assert!(!gcode.contains(tower), "{tower} in a print with no tower");
+    }
+    assert!(gcode.contains("M620 S1A") && gcode.contains("\nT1\n"), "the change is there");
+    assert!(gcode.contains("; filament end gcode \n") && gcode.contains("M104 S220 ; set nozzle temperature\n; filament start gcode\n"));
+    assert!(figures.contains(" 1 100"), "{figures}");
+    let layers = gcode.matches("; CHANGE_LAYER").count();
+    assert_eq!(gcode.matches("\nM1004 S5 P1").count(), layers, "a timelapse frame every layer");
+    assert_sound(&gcode, &package);
+    // Objects on two filaments: the tower stays.
+    let two = vec![object("a", cuboid([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]), [110.0, 128.0], &[]), object("b", cuboid([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]), [146.0, 128.0], &[])];
+    let (gcode, _) = run(&two, &raw, Some(&two_filaments(&raw, &[0, 1]))).unwrap();
+    assert!(gcode.contains("; WIPE_TOWER_START"), "objects on two filaments keep the tower");
+}

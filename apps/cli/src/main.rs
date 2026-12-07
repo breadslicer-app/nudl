@@ -608,6 +608,7 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
     // A project's filament changes by height (one filament per object).
     let codes = colour_notes(&a.model, slots.len(), by_slot.len()).plate(1);
     let changes = codes.tool_changes(slots.len(), by_slot.len());
+    plate_job::no_tower_for_height_changes(&mut raw, &changes, by_slot.len());
     let prints = nudl_gcode::multi::split_by_height(prints, &changes);
     let flush = set.flush_matrix(&slots);
     let (print, plan) = nudl_gcode::multi::merge(prints, &flush, slots.len());
