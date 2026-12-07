@@ -347,6 +347,13 @@ impl App {
             if same { "ok" } else { "WRONG" },
             plates.first().map_or(0, |p| p.custom_gcodes.items.len())
         );
+        // As a .bread too: the marks ride nudl's own `PROG` entry.
+        let path = dir.join("codes.bread");
+        let from = self.st.borrow().bread.clone();
+        let res = nudl_model::bread::save_bread(&nudl_model::bread::SaveInput { objects: &objects, plates: &plates, origin: from.as_ref() }, &path);
+        let back = res.as_ref().ok().and_then(|_| nudl_model::plates::load_project(&path, &layout).ok());
+        let same = back.as_ref().is_some_and(|b| b.plates.iter().map(|p| &p.custom_gcodes).eq(plates.iter().map(|p| &p.custom_gcodes)));
+        eprintln!("[nudl-gui] codes shot: {} saved and read back: {}", path.display(), if same { "ok" } else { "WRONG" });
     }
 
     /// The sliced G-code: each pause and custom mark on its layer, after

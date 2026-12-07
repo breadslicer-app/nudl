@@ -864,7 +864,10 @@ impl<'a> Edit<'a> {
             .program_data
             .iter()
             .any(|e| e.program == PROGRAM && e.node.is_none() && readable(e));
-        let default_plates = self.input.plates.len() <= 1 && self.input.plates.iter().all(|p| p.name.is_empty() && !p.locked && p.settings.is_empty());
+        // A plate with marks is always written (with the places its marks'
+        // heights hang on).
+        let default_plates = self.input.plates.len() <= 1
+            && self.input.plates.iter().all(|p| p.name.is_empty() && !p.locked && p.settings.is_empty() && p.custom_gcodes.is_empty());
         let places = original_places || !default_plates || written.iter().any(|w| w.moved || w.kept.is_none());
         // The edited scene's world transforms, by path end.
         let titles = HashMap::new();
@@ -941,7 +944,12 @@ impl<'a> Edit<'a> {
                 .input
                 .plates
                 .iter()
-                .map(|p| PlateDoc { name: p.name.clone(), locked: p.locked, settings: p.settings.clone() })
+                .map(|p| PlateDoc {
+                    name: p.name.clone(),
+                    locked: p.locked,
+                    settings: p.settings.clone(),
+                    custom_gcode: bread_doc::CustomGcodeDoc::of(&p.custom_gcodes),
+                })
                 .collect::<Vec<_>>();
             let plates = if plates.is_empty() { vec![PlateDoc::default()] } else { plates };
             self.file.program_data.retain(|e| !(e.program == PROGRAM && e.node.is_none()));

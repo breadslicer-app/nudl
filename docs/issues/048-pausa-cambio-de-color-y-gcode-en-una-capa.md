@@ -98,11 +98,16 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   timelapse de cada capa. Objetos en varios filamentos siguen con torre (test
   `a_filament_change_by_height_has_no_prime_tower`). Para volver al comportamiento de Bambu alcanza con no llamar a
   esa regla.
+- `.bread` guarda las marcas en la entrada `PROG` de nudl (SPEC §13, sujeto `FFFFFFFF`, `DOC_VERSION` 1, sin cambio
+  de spec): `PlateDoc.custom_gcode` (`mode`, `marks`: `print_z`, `type`, `extruder`, `color`, `extra`), opcional, así
+  que los archivos de antes abren sin marcas. Una placa con marcas siempre se escribe (con los lugares de los
+  objetos), y las marcas vuelven solo con los lugares: si otro programa movió un modelo, se dejan afuera y se avisa.
+  Ida y vuelta exacta al bit (test `marks_come_back_with_the_places`, con `float_roundtrip` de serde_json activado
+  en el workspace: sin él algunas alturas volvían 1-2 ULP distintas; las salidas no cambian, md5 idénticos).
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
 
 ## Falta
 - El `.gcode.3mf` no lleva `Metadata/custom_gcode_per_layer.xml` (Bambu lo copia al paquete laminado).
-- `.bread` no guarda las marcas (PROG): guardar en `.bread` las pierde.
 - Segunda capa: Bambu escribe `M106`/`M1003 S1` antes de la marca; nudl después (el resto de las capas, igual).
 - El tooltip de Bambu suma el tiempo estimado hasta la marca; nudl todavía no.
 - "Jump to Layer" del menú de Bambu no está.

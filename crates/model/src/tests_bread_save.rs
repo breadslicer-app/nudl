@@ -443,6 +443,71 @@ fn places_and_plates_come_back() {
     assert!(!load(bytes(&file)).placed);
 }
 
+/// A plate's G-code by layer (issue #48): `n` marks of every kind at layer
+/// tops summed 0.2 mm at a time (long decimals: a parse 1 ULP off shows).
+fn marks(n: usize, first_layer: usize) -> crate::custom_gcode::Info {
+    use crate::custom_gcode::{Info, Item, Kind, Mode};
+    let kinds = [Kind::PausePrint, Kind::ToolChange, Kind::Custom, Kind::Template, Kind::ColorChange];
+    let mut z = 0.0;
+    let mut items = Vec::new();
+    for layer in 0..first_layer + n * 3 {
+        z += 0.2;
+        if layer >= first_layer && (layer - first_layer).is_multiple_of(3) {
+            let k = items.len();
+            items.push(Item {
+                print_z: z,
+                kind: kinds[k % kinds.len()],
+                extruder: if kinds[k % kinds.len()] == Kind::ToolChange { 2 } else { 1 },
+                color: if k % 2 == 0 { "#E02020".into() } else { String::new() },
+                extra: if kinds[k % kinds.len()] == Kind::Custom { format!("M117 mark {k}\nG4 S1") } else { String::new() },
+            });
+        }
+    }
+    Info { mode: Mode::MultiAsSingle, items }
+}
+
+#[test]
+fn marks_come_back_with_the_places() {
+    let original = bytes(&shared_file());
+    let l = load(original);
+    // Two plates with marks: the same marks back, to the bit.
+    let plates = [
+        PlateInfo { custom_gcodes: marks(40, 3), ..PlateInfo::default() },
+        PlateInfo { name: "two".into(), custom_gcodes: marks(7, 50), ..PlateInfo::default() },
+    ];
+    assert!(plates[0].custom_gcodes.items.iter().any(|i| format!("{}", i.print_z).len() > 8), "long decimals tested");
+    let saved = save_with(&l.objects, &plates).unwrap().bytes;
+    let back = load(saved.clone());
+    assert!(back.placed);
+    assert_eq!(back.plates, plates);
+    // Saved again unchanged: the same bytes.
+    assert_eq!(save_with(&back.objects, &plates).unwrap().bytes, saved);
+    // One plate whose only data is its marks: still written.
+    let one = [PlateInfo { custom_gcodes: marks(2, 10), ..PlateInfo::default() }];
+    let back = load(save_with(&l.objects, &one).unwrap().bytes);
+    assert!(back.placed);
+    assert_eq!(back.plates, one);
+    // Another program moved a model since: the places go, the marks with
+    // them, told.
+    let mut file = read_file(saved.as_slice()).unwrap();
+    file.scene.nodes[3].transform = moved([1.0, 2.0, 3.0]);
+    let back = load(bytes(&file));
+    assert!(!back.placed);
+    assert!(back.plates.iter().all(|p| p.custom_gcodes.is_empty()));
+    assert!(back.notes.iter().any(|n| n.contains("G-code by layer")), "{:?}", back.notes);
+    // A file from before marks (its plates' document has none): opens
+    // with its plates, no marks, nothing told.
+    let mut file = read_file(saved.as_slice()).unwrap();
+    let e = file.program_data.iter_mut().find(|e| e.program == "nudl" && e.node.is_none()).unwrap();
+    e.document = br#"{"plates":[{},{"name":"two"}]}"#.to_vec();
+    let back = load(bytes(&file));
+    assert!(back.placed);
+    assert_eq!(back.plates.len(), 2);
+    assert_eq!(back.plates[1].name, "two");
+    assert!(back.plates.iter().all(|p| p.custom_gcodes.is_empty()));
+    assert!(!back.notes.iter().any(|n| n.contains("G-code by layer")));
+}
+
 #[test]
 fn saved_twice_the_second_save_starts_from_the_first() {
     let original = bytes(&shared_file());

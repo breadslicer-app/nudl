@@ -36,7 +36,8 @@
 //!   volumes are kept, not used, and told.
 //! - **Program data** (`PROG`) of nudl's: the objects' filaments, settings
 //!   and layer ranges, and their places on nudl's plates with the plates
-//!   themselves ([`bread_doc`]).
+//!   themselves and their G-code by layer ([`bread_doc`]); the marks only
+//!   with the places (moved models drop both, the marks told).
 //! - `PROJ` (Breadslicer's resin settings) is skipped, and so are the
 //!   thumbnail and the application documents.
 
@@ -186,6 +187,9 @@ pub fn read_bread_owned(bytes: Vec<u8>, path: Option<&Path>, stem: &str, center:
     let mut load = objects_of(&file, &origin, stem)?;
     centre_group(&mut load.objects, center);
     load.placed = restore_places(&file, &mut load);
+    if !load.placed && saved_marks(&file) {
+        load.notes.push(MARKS_DROPPED.to_owned());
+    }
     for o in &mut load.objects {
         if let Some(link) = &o.bread {
             let mut l = (**link).clone();
@@ -482,6 +486,19 @@ fn read_volume(v: &VolumeEntry, file: &BreadFile, to_object: &Affine, baked: &mu
     Ok(Some(Volume { kind, mesh: shared, settings: Arc::new(settings), name: v.name.clone().unwrap_or_default() }))
 }
 
+/// Told when nudl's saved G-code by layer is left out with the places.
+const MARKS_DROPPED: &str =
+    "The pauses and G-code by layer saved with these plates were left out: the models were moved or changed since, so the heights they were set at may no longer be the same layers.";
+
+/// Whether nudl's file document has G-code by layer on a plate.
+fn saved_marks(file: &BreadFile) -> bool {
+    file.program_data
+        .iter()
+        .find(|e| e.program == PROGRAM && e.node.is_none())
+        .and_then(|e| bread_doc::from_bytes::<bread_doc::FileDoc>(e.version, &e.document))
+        .is_some_and(|d| d.plates.iter().any(|p| p.custom_gcode.as_ref().is_some_and(|c| !c.marks.is_empty())))
+}
+
 /// Places every object where nudl's saved place says, when the file has
 /// nudl's plates and every object's place still holds (the scene still
 /// puts its leaf where nudl saved it, on the same mesh). Returns whether it
@@ -516,7 +533,13 @@ fn restore_places(file: &BreadFile, load: &mut BreadLoad) -> bool {
     load.plates = doc
         .plates
         .iter()
-        .map(|p| PlateInfo { name: p.name.clone(), locked: p.locked, settings: p.settings.clone(), ..PlateInfo::default() })
+        .map(|p| PlateInfo {
+            name: p.name.clone(),
+            locked: p.locked,
+            settings: p.settings.clone(),
+            // Their heights hold with the places.
+            custom_gcodes: p.custom_gcode.as_ref().map(crate::custom_gcode::Info::from).unwrap_or_default(),
+        })
         .collect();
     true
 }

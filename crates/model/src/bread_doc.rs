@@ -4,7 +4,10 @@
 //! The documents are JSON, version [`DOC_VERSION`]:
 //!
 //! - **About the whole file** (`PROG`, subject `FFFFFFFF`): the plates
-//!   (`plates`: name, lock, settings), written when the objects' places are.
+//!   (`plates`: name, lock, settings, and `custom_gcode`, their G-code by
+//!   layer), written when the objects' places are, and always when a plate
+//!   has marks. The marks' heights hold only while the places do: a reader
+//!   that drops the places drops them too.
 //! - **About one object** (`PROG`, subject the node that stands for that
 //!   copy alone, the leaf mostly): `filaments` (face runs, `(first face,
 //!   slot)`), `settings` and `layer_ranges` (Bambu's keys and texts), and
@@ -30,6 +33,7 @@ use nudl_paint::PaintData;
 use serde::{Deserialize, Serialize};
 
 use crate::bread_scene::Affine;
+use crate::custom_gcode::{Info, Item, Kind, Mode};
 use crate::volumes::{LayerRange, Settings};
 
 /// nudl's program name in `.bread` files (`PROG`, `SURF`, `VOLM`).
@@ -58,6 +62,110 @@ pub struct PlateDoc {
     pub locked: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Settings,
+    /// The plate's G-code by layer (issue #48); absent in files from
+    /// before it and for a plate without marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_gcode: Option<CustomGcodeDoc>,
+}
+
+/// A plate's G-code by layer: Bambu's `CustomGCode::Info`
+/// (`custom_gcode_per_layer.xml`), its names spelled out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomGcodeDoc {
+    /// `SingleExtruder`, `MultiAsSingle` or `MultiExtruder`.
+    pub mode: String,
+    /// In the plate's order (by `print_z`, as the slider keeps them).
+    pub marks: Vec<MarkDoc>,
+}
+
+/// One mark: Bambu's `CustomGCode::Item`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarkDoc {
+    /// The top of the layer it is on, mm.
+    pub print_z: f64,
+    /// `color_change`, `pause`, `custom`, `template`, `tool_change` (or
+    /// `unknown`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 1-based filament (a filament change's).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extruder: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// A custom mark's G-code, a pause's message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra: String,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+impl From<&Info> for CustomGcodeDoc {
+    fn from(info: &Info) -> Self {
+        Self {
+            mode: info.mode.name().to_owned(),
+            marks: info
+                .items
+                .iter()
+                .map(|i| MarkDoc {
+                    print_z: i.print_z,
+                    kind: match i.kind {
+                        Kind::ColorChange => "color_change",
+                        Kind::PausePrint => "pause",
+                        Kind::ToolChange => "tool_change",
+                        Kind::Template => "template",
+                        Kind::Custom => "custom",
+                        Kind::Unknown => "unknown",
+                    }
+                    .to_owned(),
+                    extruder: u32::try_from(i.extruder).unwrap_or(0),
+                    color: i.color.clone(),
+                    extra: i.extra.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<&CustomGcodeDoc> for Info {
+    fn from(doc: &CustomGcodeDoc) -> Self {
+        Self {
+            mode: match doc.mode.as_str() {
+                "SingleExtruder" => Mode::SingleExtruder,
+                "MultiAsSingle" => Mode::MultiAsSingle,
+                "MultiExtruder" => Mode::MultiExtruder,
+                _ => Mode::Undef,
+            },
+            items: doc
+                .marks
+                .iter()
+                .map(|m| Item {
+                    print_z: m.print_z,
+                    kind: match m.kind.as_str() {
+                        "color_change" => Kind::ColorChange,
+                        "pause" => Kind::PausePrint,
+                        "tool_change" => Kind::ToolChange,
+                        "template" => Kind::Template,
+                        "custom" => Kind::Custom,
+                        _ => Kind::Unknown,
+                    },
+                    extruder: usize::try_from(m.extruder).unwrap_or(0),
+                    color: m.color.clone(),
+                    extra: m.extra.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl CustomGcodeDoc {
+    /// A plate's marks as a document; `None` when it has none.
+    #[must_use]
+    pub fn of(info: &Info) -> Option<Self> {
+        (!info.is_empty()).then(|| Self::from(info))
+    }
 }
 
 /// nudl's document about one object.
