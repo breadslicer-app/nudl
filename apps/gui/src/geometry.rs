@@ -138,13 +138,15 @@ pub(crate) fn volumes_mesh(volumes: &[(&IndexedMesh, nudl_model::VolumeKind)]) -
 /// Returns the segments and the first segment of every layer (plus the
 /// end), so a layer range is one draw.
 ///
-/// `by_filament`: colour by filament slot instead of by feature (the plan
-/// and the slot colours). `tower`: the prime tower's rectangle `(x0, y0,
-/// x1, y1)`, mm, and its last layer, drawn as its walls.
+/// Each segment's colour is its feature's; with several filaments (`plan`)
+/// its alpha is the filament slot printing it (255: none, the tower), which
+/// the view colours by when it shows filaments (`render::Uniforms::
+/// paths_mode`): a view, not another mesh. `tower`: the prime tower's
+/// rectangle `(x0, y0, x1, y1)`, mm, and its last layer, drawn as its walls.
 #[must_use]
 pub(crate) fn toolpath_mesh(
     print: &SlicedPrint,
-    by_filament: Option<(&nudl_gcode::multi::ToolPlan, &[[u8; 4]])>,
+    plan: Option<&nudl_gcode::multi::ToolPlan>,
     tower: Option<(f64, f64, f64, f64, usize)>,
 ) -> (Vec<PathSegment>, Vec<u32>) {
     // Build every layer in parallel, then concatenate.
@@ -155,21 +157,19 @@ pub(crate) fn toolpath_mesh(
         .map(|(li, layer)| {
             let top = layer.print_z as f32;
             let mut out = Vec::new();
-            let runs = by_filament.and_then(|(plan, _)| plan.runs.get(li));
+            let runs = plan.and_then(|plan| plan.runs.get(li));
             let tower_paths = tower_paths(tower, li, layer.height);
             // The last segment drawn in the layer: its start and its end.
             let mut last: Option<(nudl_geom::Point, nudl_geom::Point)> = None;
             for (pi, path) in layer.paths.iter().chain(&tower_paths).enumerate() {
-                let color = match (by_filament, runs) {
-                    (Some((_, colours)), Some(runs)) if pi < layer.paths.len() => runs
-                        .iter()
-                        .rev()
-                        .find(|r| r.0 <= pi)
-                        .and_then(|r| colours.get(r.1))
-                        .copied()
-                        .unwrap_or_else(|| role_color(path.role)),
-                    _ if pi >= layer.paths.len() => TOWER_COLOR,
-                    _ => path_color(path),
+                let color = if pi >= layer.paths.len() {
+                    TOWER_COLOR
+                } else {
+                    let mut c = path_color(path);
+                    if let Some(slot) = runs.and_then(|runs| runs.iter().rev().find(|r| r.0 <= pi)).and_then(|r| u8::try_from(r.1).ok()) {
+                        c[3] = slot.min(254);
+                    }
+                    c
                 };
                 // Objects with their own layer height share a layer with
                 // the others (#60): each path is as thick as it prints. A
@@ -379,6 +379,22 @@ G1 X40 Y20 E0.5
         // With nothing before, the wedge folds onto the start's corners.
         let p = prism(&s[0]);
         assert!(near(p[8], p[3]) && near(p[9], p[1]));
+    }
+
+    /// With several filaments each segment keeps its feature's colour and
+    /// carries its filament slot in the alpha (the view colours by it); with
+    /// one, the alpha is 255.
+    #[test]
+    fn a_segment_carries_its_filament_slot() {
+        let print = crate::sliced::toolpaths(CORNER_AND_TRAVEL);
+        let (plain, _) = toolpath_mesh(&print, None, None);
+        assert!(plain.iter().all(|s| s.color[3] == 255));
+        // Layer 0: path 0 on slot 0, path 1 on slot 1; layer 1 on slot 1.
+        let plan = nudl_gcode::multi::ToolPlan { runs: vec![vec![(0, 0), (1, 1)], vec![(0, 1)]], first_filament: 0, slots: 2 };
+        let (s, starts) = toolpath_mesh(&print, Some(&plan), None);
+        assert_eq!(starts, vec![0, 4, 5]);
+        assert_eq!(s.iter().map(|s| s.color[3]).collect::<Vec<_>>(), vec![0, 0, 1, 1, 1]);
+        assert!(s.iter().zip(&plain).all(|(a, b)| a.color[..3] == b.color[..3]), "the feature's colour stays");
     }
 
     /// The prism's rhombus: the line's top at the layer's Z, its bottom a

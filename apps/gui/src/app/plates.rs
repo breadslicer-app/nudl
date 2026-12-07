@@ -516,11 +516,31 @@ impl App {
             .collect()
     }
 
+    /// Each plate's key without its G-code by layer: what its objects'
+    /// slices depend on (`slicer::Job::slice_key`).
+    pub(super) fn plate_slice_keys(&self) -> Vec<PlateKey> {
+        let settings = self.settings_key();
+        let st = self.st.borrow();
+        let layout = st.layout();
+        st.by_plate(true)
+            .iter()
+            .enumerate()
+            .map(|(p, on)| {
+                if on.is_empty() {
+                    return None;
+                }
+                let objects: Vec<&Object> = on.iter().map(|&i| &st.objects[i]).collect();
+                Some(plate_key(&objects, layout.offset(p), settings, &st.plates.ids))
+            })
+            .collect()
+    }
+
     /// What every plate's slice depends on besides its objects: what the
     /// configuration and the filaments are made of (the profiles, the
     /// overrides, the slots, the plate type; `effective` and `multi_job`
     /// read nothing else; each plate's G-code by layer is in its key,
-    /// [`with_codes`]).
+    /// [`with_codes`], not in its slice key; colouring by filament is a
+    /// view, in neither).
     pub(super) fn settings_key(&self) -> u64 {
         let st = self.st.borrow();
         let mut h = std::hash::DefaultHasher::new();
@@ -535,7 +555,6 @@ impl App {
             colour.hash(&mut h);
         }
         st.slot1_colour.hash(&mut h);
-        st.by_filament.hash(&mut h);
         h.finish()
     }
 

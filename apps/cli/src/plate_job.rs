@@ -27,9 +27,6 @@ pub(crate) struct MultiJob {
     /// Per object (parallel to the plate's objects): `(first face, slot)`
     /// runs.
     pub(crate) runs: Vec<Vec<(usize, usize)>>,
-    /// Slot colours, for the preview by filament.
-    pub(crate) colours: Vec<[u8; 4]>,
-    pub(crate) by_filament: bool,
     /// Filament changes by height, `(z, slot)`, applied when the plate
     /// prints with one filament (see `nudl_gcode::multi::split_by_height`).
     pub(crate) height_changes: Vec<(f64, usize)>,
@@ -150,7 +147,79 @@ fn by_slot(input: &PlateInput<'_>) -> Vec<(usize, sc_mesh_core::IndexedMesh)> {
 /// # Errors
 ///
 /// See [`Stop`].
+// The app runs the steps itself ([`slice_objects`], [`assemble`]), keeping
+// them for mark edits.
+#[allow(dead_code)]
 pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
+    assemble(slice_objects(input)?, input.multi)
+}
+
+/// A plate's objects sliced: Bambu's object steps (`posSlice` to
+/// `posSupportMaterial`), each filament's print before the filament plan.
+/// What a G-code-by-layer edit never redoes (`Print::apply` invalidates
+/// only `psWipeTower` and `psGCodeExport` for it).
+#[derive(Clone)]
+pub(crate) struct Objects {
+    pub(crate) cfg: PrintConfig,
+    pub(crate) raw: RawConfig,
+    /// Each filament slot's print.
+    pub(crate) prints: Vec<(usize, nudl_engine::SlicedPrint)>,
+    pub(crate) warnings: Vec<nudl_profile::PrintWarning>,
+    pub(crate) substitutions: Vec<nudl_profile::Substitution>,
+    pub(crate) paint_supports_off: bool,
+    pub(crate) volume_supports_off: bool,
+    pub(crate) manual_unpainted: bool,
+    pub(crate) merge_ms: f64,
+    pub(crate) slice_ms: f64,
+}
+
+/// Bambu's `psWipeTower` on sliced objects: the filament changes by
+/// height (`multi.height_changes`), the filament plan and the prime tower;
+/// with one filament, the print itself.
+///
+/// # Errors
+///
+/// `Stop::Empty` when nothing prints.
+pub(crate) fn assemble(objects: Objects, multi: Option<&MultiJob>) -> Result<Sliced, Stop> {
+    let t = Instant::now();
+    let Objects { cfg, raw, prints, warnings, substitutions, paint_supports_off, volume_supports_off, manual_unpainted, merge_ms, slice_ms } = objects;
+    let (print, plan) = match multi {
+        Some(m) => {
+            let sliced = nudl_gcode::multi::split_by_height(prints, &m.height_changes);
+            let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
+            (p, Some(plan))
+        }
+        None => (prints.into_iter().next().map(|(_, p)| p).unwrap_or_default(), None),
+    };
+    if print.layers.is_empty() {
+        return Err(Stop::Empty);
+    }
+    let tower = match (multi, &plan) {
+        (Some(m), Some(plan)) => tower_of(&raw, m, plan, &print),
+        _ => None,
+    };
+    Ok(Sliced {
+        cfg,
+        raw,
+        print,
+        plan,
+        tower,
+        warnings,
+        substitutions,
+        paint_supports_off,
+        volume_supports_off,
+        manual_unpainted,
+        merge_ms,
+        slice_ms: slice_ms + ms(t),
+    })
+}
+
+/// [`slice`] up to the filament plan: the objects' slices ([`Objects`]).
+///
+/// # Errors
+///
+/// As [`slice`].
+pub(crate) fn slice_objects(input: &PlateInput<'_>) -> Result<Objects, Stop> {
     let mut raw = input.raw.clone();
     let mut cfg = PrintConfig::from_raw(&raw, input.bed).map_err(|e| Stop::Config(e.to_string()))?;
     // Objects with settings of their own slice apart (#60).
@@ -246,35 +315,17 @@ pub(crate) fn slice(input: &PlateInput<'_>) -> Result<Sliced, Stop> {
             nudl_engine::SliceError::Cancelled => Stop::Cancelled,
             e => Stop::Failed(e.to_string()),
         })?;
-    let (print, plan) = match input.multi {
-        Some(m) => {
-            let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
-            let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
-            (p, Some(plan))
-        }
-        None => (sliced.into_iter().next().map(|(_, p)| p).unwrap_or_default(), None),
-    };
-    let slice_ms = ms(t);
-    if print.layers.is_empty() {
-        return Err(Stop::Empty);
-    }
-    let tower = match (input.multi, &plan) {
-        (Some(m), Some(plan)) => tower_of(&raw, m, plan, &print),
-        _ => None,
-    };
-    Ok(Sliced {
+    Ok(Objects {
         cfg,
         raw,
-        print,
-        plan,
-        tower,
+        prints: sliced,
         warnings,
         substitutions,
         paint_supports_off,
         volume_supports_off,
         manual_unpainted,
         merge_ms,
-        slice_ms,
+        slice_ms: ms(t),
     })
 }
 
@@ -310,7 +361,7 @@ fn slice_grouped(
     mut cfg: PrintConfig,
     own: &[ObjectKey],
     told: Vec<nudl_profile::Substitution>,
-) -> Result<Sliced, Stop> {
+) -> Result<Objects, Stop> {
     const ONE_SLOT: &[(usize, usize)] = &[(0, 0)];
     let t = Instant::now();
     let runs = |i: usize| input.multi.and_then(|m| m.runs.get(i)).map_or(ONE_SLOT, Vec::as_slice);
@@ -550,40 +601,22 @@ fn slice_grouped(
     if sliced.len() > 1 {
         trim_skirts(&mut sliced, cfg.skirt_height as usize);
     }
-    let (print, plan) = match input.multi {
-        Some(m) => {
-            let sliced = nudl_gcode::multi::split_by_height(sliced, &m.height_changes);
-            let (p, plan) = nudl_gcode::multi::merge(sliced, &m.flush, m.slot_raws.len());
-            (p, Some(plan))
-        }
-        None => (sliced.into_iter().next().map(|(_, p)| p).unwrap_or_default(), None),
-    };
-    let slice_ms = ms(t);
-    if print.layers.is_empty() {
-        return Err(Stop::Empty);
-    }
-    let tower = match (input.multi, &plan) {
-        (Some(m), Some(plan)) => tower_of(&raw, m, plan, &print),
-        _ => None,
-    };
     for s in told {
         if !substitutions.iter().any(|p| p.key == s.key && p.object == s.object) {
             substitutions.push(s);
         }
     }
-    Ok(Sliced {
+    Ok(Objects {
         cfg,
         raw,
-        print,
-        plan,
-        tower,
+        prints: sliced,
         warnings,
         substitutions,
         paint_supports_off,
         volume_supports_off,
         manual_unpainted,
         merge_ms,
-        slice_ms,
+        slice_ms: ms(t),
     })
 }
 

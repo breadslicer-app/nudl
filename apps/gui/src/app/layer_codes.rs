@@ -314,12 +314,16 @@ impl App {
         info.items.iter().position(|i| layer_of(i, &st.layer_z) == Some(layer))
     }
 
-    /// A mark changed: one undo step was taken before; the plate slices
-    /// again (its key holds the marks) and the slider shows it.
+    /// A mark changed: one undo step was taken before; the plate's G-code
+    /// is written again at once (a single action: no debounce) on its kept
+    /// slice, as Bambu redoes only its export (`slicer::Stages`), and the
+    /// slider shows it.
     fn codes_changed(self: &Rc<Self>) {
         self.refresh_plate_rows();
         self.codes_refresh();
-        self.schedule_slice();
+        if self.st.borrow().sliced.is_none() {
+            self.submit_slices();
+        }
         self.request_render();
     }
 

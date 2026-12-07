@@ -127,8 +127,6 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
                 slot_raws: slot_raws.clone(),
                 flush: flush.clone(),
                 runs: objects.iter().map(|o| o.filaments.clone()).collect(),
-                colours: Vec::new(),
-                by_filament: false,
                 height_changes,
             });
             let input = PlateInput {

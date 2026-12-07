@@ -73,6 +73,14 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   filamento 2 a 7 mm): mismas capas, tiempo 1295 s contra 1248 s (+3,8 %). `nudl check` sin hallazgos. Sin marcas la
   salida no cambia: la CLI del commit anterior (worktree aparte, su propio target) contra esta, `scripts/pinned_md5.sh`
   (8 casos) y `scripts/regression_md5.sh` (63 casos) idénticos salvo los dos proyectos de prueba con marcas.
+- Editar una marca no vuelve a laminar (como `Print::apply` de Bambu, `PrintApply.cpp:1559`: una pausa o G-code
+  invalida solo `psGCodeExport`; un cambio de filamento, `psWipeTower` también). El laminado de la app va por pasos
+  (`plate_job::slice_objects`, `assemble`, `export`) y el trabajador guarda los de la placa mostrada
+  (`slicer::Stages`): una pausa reexporta el G-code y la vista previa sigue (la misma en la GPU, `share_paths`); un
+  cambio de filamento rehace el plan y la vista sobre los objetos ya laminados. Igual byte a byte que un laminado
+  completo (test `a_mark_edit_on_the_kept_slice_is_a_full_slice`). Benchy, de agregar una pausa a G-code y tiempo:
+  552 ms antes (espera de 150 ms + laminado completo), 132 ms ahora. Colorear por filamento es una vista (el
+  filamento de cada segmento va en el alfa de su color, `render::Uniforms::paths_mode`): no lamina nada.
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
 
 ## Falta
@@ -90,7 +98,5 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
 - Probar en un A1 real qué hace el cabezal con `M400 U1`.
 - `load_project_placing` llama a `read_3mf_colours`, que descomprime todas las partes del modelo para buscar
   `paint_color`, solo para las marcas (`plates.rs`): debería leer solo `custom_gcode_per_layer.xml`.
-- Cada marca nueva vuelve a laminar la placa (las marcas están en su clave) y `by_filament` vuelve a laminar todas;
-  Bambu solo vuelve a exportar el G-code.
 - "Pausa antes de la capa 0 … antes de imprimir nada" no es del todo cierto: la línea de purga ya está hecha.
 - Un `ToolChange` con `extruder="0"` pasa a ser el filamento 1; en Bambu 0 es "sin cambio".

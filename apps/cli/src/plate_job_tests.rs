@@ -64,8 +64,6 @@ fn two_filaments(raw: &RawConfig, slots: &[usize]) -> MultiJob {
         slot_raws: vec![raw.clone(), raw.clone()],
         flush: vec![0.0, 200.0, 200.0, 0.0],
         runs: slots.iter().map(|&s| vec![(0, s)]).collect(),
-        colours: Vec::new(),
-        by_filament: false,
         height_changes: Vec::new(),
     }
 }
@@ -489,4 +487,70 @@ fn a_prime_tower_takes_a_profile_of_the_same_layers() {
         Err(Stop::Refused(Refusal::TowerLayerHeights { object })) => assert_eq!(object, "b"),
         other => panic!("{:?}", other.map(|_| ())),
     }
+}
+
+/// Marks for the G-code-by-layer tests: a pause at 5 mm, custom G-code at
+/// 9 mm and, when `to` is given, a filament change at 7 mm to that 1-based
+/// filament.
+fn marks(to: Option<usize>) -> nudl_model::custom_gcode::Info {
+    use nudl_model::custom_gcode::{Info, Item, Kind, Mode};
+    let mut items = vec![
+        Item { print_z: 5.0, kind: Kind::PausePrint, extruder: 1, ..Item::default() },
+        Item { print_z: 9.0, kind: Kind::Custom, extruder: 1, extra: "M117 here\nG4 S2".into(), ..Item::default() },
+    ];
+    if let Some(to) = to {
+        items.push(Item { print_z: 7.0, kind: Kind::ToolChange, extruder: to, color: "#E02020".into(), ..Item::default() });
+    }
+    items.sort_by(|a, b| a.print_z.total_cmp(&b.print_z));
+    Info { mode: if to.is_some() { Mode::MultiAsSingle } else { Mode::SingleExtruder }, items }
+}
+
+/// The G-code, package and figures a plate's marks give.
+fn exported_with(input: &PlateInput<'_>, sliced: &plate_job::Sliced, codes: &nudl_model::custom_gcode::Info, filaments: usize) -> (Vec<u8>, Vec<u8>, String) {
+    let writer = WriterOptions {
+        timelapse: true,
+        end_lift: None,
+        custom_gcodes: codes.clone(),
+        custom_mode: nudl_model::custom_gcode::Mode::of_print(filaments, plate_job::object_filaments(input.objects)),
+        ..WriterOptions::default()
+    };
+    let e = plate_job::export(input, sliced, &writer, "test", nudl_gcode::Plate::FIRST).unwrap();
+    let s = &e.gcode.stats;
+    let figures = format!("{} {} {:?} {} {}", s.total_time_s, s.filament_weight_g, s.filament_weights_g, s.tool_changes, s.layer_count);
+    (e.gcode.gcode.clone(), e.package, figures)
+}
+
+/// A mark edit redoes only what Bambu redoes (`Print::apply`: a pause or
+/// custom G-code `psGCodeExport`, a filament change `psWipeTower` too), on
+/// the objects already sliced: the G-code, package, time and filament are
+/// byte for byte a full slice's with the same marks.
+#[test]
+fn a_mark_edit_on_the_kept_slice_is_a_full_slice() {
+    let raw = raw(&[]);
+    let objects = vec![object("cube", cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]), [128.0, 128.0], &[])];
+    let meshes: Vec<Arc<WorldMesh>> = objects.iter().map(|o| Arc::new(o.world_mesh())).collect();
+    // One filament: pause and custom G-code re-export the same slice.
+    let input = PlateInput { objects: &objects, meshes: &meshes, raw: &raw, bed: BedType::TexturedPei, multi: None, cancel: nudl_engine::Cancel::NEVER };
+    let codes = marks(None);
+    let kept = plate_job::slice(&input).unwrap();
+    let before = exported_with(&input, &kept, &nudl_model::custom_gcode::Info::default(), 1);
+    let edited = exported_with(&input, &kept, &codes, 1);
+    let full = exported_with(&input, &plate_job::slice(&input).unwrap(), &codes, 1);
+    assert!(edited == full, "a pause re-exported differs from a full slice");
+    assert!(edited.0 != before.0 && String::from_utf8_lossy(&edited.0).contains("; PAUSE_PRINTING\nM400 U1\n"));
+    // Two filaments, the plate on one: a filament change by height redoes
+    // the plan on the objects sliced without it.
+    let mut multi = two_filaments(&raw, &[0]);
+    let codes = marks(Some(2));
+    let objects_sliced = {
+        let input = PlateInput { multi: Some(&multi), ..input };
+        plate_job::slice_objects(&input).unwrap()
+    };
+    multi.height_changes = codes.tool_changes(2, 1);
+    assert_eq!(multi.height_changes.len(), 1);
+    let input = PlateInput { multi: Some(&multi), ..input };
+    let edited = exported_with(&input, &plate_job::assemble(objects_sliced, Some(&multi)).unwrap(), &codes, 2);
+    let full = exported_with(&input, &plate_job::slice(&input).unwrap(), &codes, 2);
+    assert!(edited == full, "a filament change on the kept objects differs from a full slice");
+    assert!(edited.2.contains(" 1 100"), "one filament change, 100 layers: {}", edited.2);
 }

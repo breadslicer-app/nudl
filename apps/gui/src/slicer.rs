@@ -62,6 +62,10 @@ pub(crate) struct Job {
     /// The plate's content key (`app/plates.rs`): what its result is kept
     /// under.
     pub(crate) key: u64,
+    /// The key of what its objects' slices depend on: `key` without the
+    /// plate's G-code by layer. A job whose slices are kept ([`Stages`])
+    /// redoes only what Bambu redoes for a mark edit.
+    pub(crate) slice_key: u64,
     /// The plate, 0-based (its number in the package is one more).
     pub(crate) plate: usize,
     /// Its name (`plater_name`).
@@ -164,6 +168,9 @@ pub(crate) struct Preview {
     /// Not built: it would take these bytes, past the room left for every
     /// plate's at once (the mesh is empty).
     pub(crate) left_out: Option<u64>,
+    /// The same toolpaths as the preview kept under this key (a mark edit
+    /// that changes no path): shared, not built (the mesh is empty).
+    pub(crate) same_as: Option<u64>,
 }
 
 pub(crate) struct Exported {
@@ -324,6 +331,62 @@ struct Shared {
     ready: Condvar,
     /// The background slices' pool, its threads at a low priority.
     pool: Option<Arc<rayon::ThreadPool>>,
+    stages: Mutex<Stages>,
+}
+
+/// The plate shown's slices kept between jobs, as Bambu's `Print` keeps
+/// its steps: a G-code-by-layer edit invalidates only `psGCodeExport`, or
+/// with filament changes by height `psWipeTower` too (`Print::apply`,
+/// `PrintApply.cpp`), never the objects' steps.
+#[derive(Default)]
+struct Stages {
+    /// Objects' slices by slice key (several filaments only: with one, the
+    /// assembled print is the same).
+    objects: Vec<(u64, Arc<plate_job::Objects>)>,
+    /// Filament plan and tower on them by slice key and filament changes
+    /// (`psWipeTower`), with the plate key its preview was first sent under.
+    assembled: Vec<(u64, u64, u64, Arc<plate_job::Sliced>)>,
+}
+
+/// How many of each [`Stages`] keeps: the plate shown and the one before
+/// (an undo, a plate switched back to).
+const STAGES_KEPT: usize = 2;
+
+impl Stages {
+    fn objects(&self, slice: u64) -> Option<Arc<plate_job::Objects>> {
+        self.objects.iter().find(|e| e.0 == slice).map(|e| e.1.clone())
+    }
+
+    fn assembled(&self, slice: u64, changes: u64) -> Option<(u64, Arc<plate_job::Sliced>)> {
+        self.assembled.iter().find(|e| e.0 == slice && e.1 == changes).map(|e| (e.2, e.3.clone()))
+    }
+
+    fn keep_objects(&mut self, slice: u64, o: Arc<plate_job::Objects>) {
+        self.objects.retain(|e| e.0 != slice);
+        self.objects.push((slice, o));
+        if self.objects.len() > STAGES_KEPT {
+            self.objects.remove(0);
+        }
+    }
+
+    fn keep_assembled(&mut self, slice: u64, changes: u64, key: u64, s: Arc<plate_job::Sliced>) {
+        self.assembled.retain(|e| !(e.0 == slice && e.1 == changes));
+        self.assembled.push((slice, changes, key, s));
+        if self.assembled.len() > STAGES_KEPT {
+            self.assembled.remove(0);
+        }
+    }
+}
+
+/// A job's filament changes by height, as a key.
+fn changes_key(job: &Job) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::hash::DefaultHasher::new();
+    for (z, s) in job.multi.as_ref().map_or(&[][..], |m| m.height_changes.as_slice()) {
+        z.to_bits().hash(&mut h);
+        s.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The slicing workers.
@@ -405,6 +468,7 @@ impl Slicer {
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
             pool,
+            stages: Mutex::new(Stages::default()),
         });
         let post: Arc<dyn Fn(Outcome) + Send + Sync> = Arc::new(post);
         // Two front workers: a new edit of the plate shown starts at once
@@ -480,8 +544,8 @@ fn worker(shared: &Shared, post: &(dyn Fn(Outcome) + Send + Sync), front: bool) 
             post(o);
         };
         match pool {
-            Some(pool) => pool.install(|| run(&job, &flags, &send)),
-            None => run(&job, &flags, &send),
+            Some(pool) => pool.install(|| run(&job, &flags, &send, &shared.stages)),
+            None => run(&job, &flags, &send, &shared.stages),
         }
         if let Ok(mut q) = shared.queue.lock()
             && q.finish(&flags)
@@ -498,7 +562,7 @@ fn worker(shared: &Shared, post: &(dyn Fn(Outcome) + Send + Sync), front: bool) 
 
 /// Slices one plate, unless its key is no longer wanted: then it stops at
 /// its next step, posting nothing.
-fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
+fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome), stages: &Mutex<Stages>) {
     let wanted = || !flags.stopping();
     if !wanted() {
         return;
@@ -513,18 +577,52 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
         multi: job.multi.as_ref(),
         cancel: nudl_engine::Cancel::on(&flags.cancel),
     };
-    let sliced = match plate_job::slice(&input) {
-        Ok(s) => s,
-        Err(stop) => {
-            let message = match stop {
-                plate_job::Stop::Cancelled => return,
-                plate_job::Stop::Config(m) | plate_job::Stop::Failed(m) => m,
-                plate_job::Stop::Refused(r) => refusal_text(&r),
-                plate_job::Stop::Empty => crate::i18n::tr("Nothing to print.").to_owned(),
-            };
-            post(Outcome::Failed { key, message });
+    let stop = |stop: plate_job::Stop| {
+        let message = match stop {
+            plate_job::Stop::Cancelled => return,
+            plate_job::Stop::Config(m) | plate_job::Stop::Failed(m) => m,
+            plate_job::Stop::Refused(r) => refusal_text(&r),
+            plate_job::Stop::Empty => crate::i18n::tr("Nothing to print.").to_owned(),
+        };
+        post(Outcome::Failed { key, message });
+    };
+    // Only the plate shown keeps its steps (memory: a slice can take
+    // hundreds of MB); `NUDL_NO_KEEP_STEPS` (timing) keeps none.
+    let keep = job.preview && std::env::var_os("NUDL_NO_KEEP_STEPS").is_none();
+    let changes = changes_key(job);
+    let kept = if keep { stages.lock().ok().and_then(|s| s.assembled(job.slice_key, changes)) } else { None };
+    let fresh = kept.is_none();
+    let (sliced, same_as) = if let Some((first_key, s)) = kept {
+        // Only the G-code export again (`psGCodeExport`).
+        (s, Some(first_key).filter(|k| *k != key))
+    } else {
+        let objects = if keep { stages.lock().ok().and_then(|s| s.objects(job.slice_key)) } else { None };
+        let objects = match objects {
+            // The filament plan again on the objects' slices (`psWipeTower`).
+            Some(o) => (*o).clone(),
+            None => match plate_job::slice_objects(&input) {
+                Ok(o) => {
+                    if keep && job.multi.is_some()
+                        && let Ok(mut s) = stages.lock()
+                    {
+                        s.keep_objects(job.slice_key, Arc::new(o.clone()));
+                    }
+                    o
+                }
+                Err(e) => return stop(e),
+            },
+        };
+        if !wanted() {
             return;
         }
+        let s = match plate_job::assemble(objects, job.multi.as_ref()) {
+            Ok(s) => Arc::new(s),
+            Err(e) => return stop(e),
+        };
+        if keep && let Ok(mut st) = stages.lock() {
+            st.keep_assembled(job.slice_key, changes, key, s.clone());
+        }
+        (s, None)
     };
     if !wanted() {
         return;
@@ -558,32 +656,45 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
     // plate's when they are all shown and it fits.
     let tower_rect = sliced.tower.as_ref().map(|(t, top)| (t.x0, t.y0, t.x0 + t.width, t.y0 + t.depth, *top));
     let gate = job.paths.as_ref().filter(|g| g.is_open() && !flags.front());
-    let left_out = gate.and_then(|g| {
+    let left_out = gate.filter(|_| same_as.is_none()).and_then(|g| {
         let bytes = geometry::toolpath_mesh_bytes(&sliced.print, tower_rect);
         (!g.take(bytes)).then_some(bytes)
     });
-    if let Some(bytes) = left_out {
+    if let Some(same) = same_as.filter(|_| flags.front() || gate.is_some()) {
         post(Outcome::Preview(Box::new(Preview {
             key,
             segments: Vec::new(),
             layer_starts: Vec::new(),
             layer_z: layer_z.clone(),
             tower,
-            merge_ms: sliced.merge_ms,
-            slice_ms: sliced.slice_ms,
+            merge_ms: 0.0,
+            slice_ms: 0.0,
+            build_ms: 0.0,
+            changed_at: job.changed_at,
+            from_paint: job.from_paint,
+            told: told.clone(),
+            left_out: None,
+            same_as: Some(same),
+        })));
+    } else if let Some(bytes) = left_out {
+        post(Outcome::Preview(Box::new(Preview {
+            key,
+            segments: Vec::new(),
+            layer_starts: Vec::new(),
+            layer_z: layer_z.clone(),
+            tower,
+            merge_ms: if fresh { sliced.merge_ms } else { 0.0 },
+            slice_ms: if fresh { sliced.slice_ms } else { 0.0 },
             build_ms: 0.0,
             changed_at: job.changed_at,
             from_paint: job.from_paint,
             told: told.clone(),
             left_out: Some(bytes),
+            same_as: None,
         })));
     } else if flags.front() || gate.is_some() {
         let t = Instant::now();
-        let colours = match (&job.multi, &sliced.plan) {
-            (Some(m), Some(plan)) if m.by_filament => Some((plan, m.colours.as_slice())),
-            _ => None,
-        };
-        let (segments, layer_starts) = geometry::toolpath_mesh(&sliced.print, colours, tower_rect);
+        let (segments, layer_starts) = geometry::toolpath_mesh(&sliced.print, sliced.plan.as_ref(), tower_rect);
         if flags.front()
             && let Some(g) = job.paths.as_ref()
         {
@@ -595,13 +706,14 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
             layer_starts,
             layer_z: layer_z.clone(),
             tower,
-            merge_ms: sliced.merge_ms,
-            slice_ms: sliced.slice_ms,
+            merge_ms: if fresh { sliced.merge_ms } else { 0.0 },
+            slice_ms: if fresh { sliced.slice_ms } else { 0.0 },
             build_ms: ms(t),
             changed_at: job.changed_at,
             from_paint: job.from_paint,
             told: told.clone(),
             left_out: None,
+            same_as: None,
         })));
     }
     if !wanted() {
@@ -649,7 +761,7 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
         ok,
         finding,
         told,
-        slice_ms: sliced.slice_ms,
+        slice_ms: if fresh { sliced.slice_ms } else { 0.0 },
         export_ms,
         check_ms: ms(t),
     })));

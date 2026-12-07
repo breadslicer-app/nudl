@@ -431,6 +431,10 @@ struct Shots {
     wait_slice: bool,
     /// A part of the step (a step that renders between its shots).
     sub: u32,
+    /// `--only codes`: when a mark was added (timed to its export), and
+    /// whether its preview was the one kept.
+    codes_timed: Option<Instant>,
+    codes_shared: bool,
 }
 
 /// The first step of the paint shots.
@@ -676,6 +680,8 @@ impl App {
                 slice_all_at: None,
                 wait_slice: false,
                 sub: 0,
+                codes_timed: None,
+                codes_shared: false,
             })),
             export_to: RefCell::new(export),
             plate_labels: RefCell::new(Vec::new()),
@@ -925,9 +931,11 @@ impl App {
             app.object_slot_cycle(usize::try_from(i).unwrap_or(0));
         });
         cb!(on_colour_mode_changed, |app| {
+            // A view of the toolpaths kept (Bambu's Filament view): nothing
+            // slices again.
             let by = app.ui.get_colour_by_filament();
             app.st.borrow_mut().by_filament = by;
-            app.settings_changed();
+            app.request_render();
         });
         cb!(on_object_clicked, |app, index: i32, shift: bool, ctrl: bool| {
             if let Ok(i) = usize::try_from(index) {
@@ -2805,6 +2813,7 @@ impl App {
             }
         }
         let keys = self.plate_keys();
+        let slice_keys = self.plate_slice_keys();
         // "Export all" waits, or every plate is shown: a plate edited
         // meanwhile slices again too.
         let all = self.all_on();
@@ -2831,6 +2840,7 @@ impl App {
                     let objects: Vec<Object> = on.iter().map(|&i| st.objects[i].clone()).collect();
                     Some(Job {
                         key: *key,
+                        slice_key: slice_keys.get(p).copied().flatten().unwrap_or(*key),
                         plate: p,
                         plate_name: st.plates.list.get(p).map(|i| i.name.clone()).unwrap_or_default(),
                         multi: self.multi_job(&st, p, &on),
@@ -3051,7 +3061,22 @@ impl App {
                 };
                 self.renderer.borrow_mut().set_paths_offset(offset);
                 let all = self.all_on();
-                if all {
+                if let Some(from) = p.same_as {
+                    if let Some(s) = self.shots.borrow_mut().as_mut() {
+                        s.codes_shared = true;
+                    }
+                    // A mark edit that changes no path: the preview shown
+                    // stays (Bambu keeps its viewer), now under this key.
+                    // Not kept any more: its package's G-code rebuilds it.
+                    if self.renderer.borrow_mut().share_paths(from, p.key) {
+                        self.renderer.borrow_mut().show_paths(p.key);
+                        if all {
+                            self.st.borrow_mut().all.preview_z.insert(p.key, p.layer_z.clone());
+                        } else {
+                            self.set_layer_count(p.layer_z.len());
+                        }
+                    }
+                } else if all {
                     // Whatever the cap: others give way.
                     self.all_upload(p.key, &p.segments, &p.layer_starts, p.layer_z.clone());
                     self.renderer.borrow_mut().show_paths(p.key);
@@ -3123,6 +3148,19 @@ impl App {
                 );
                 if !active && !e.told.notes.is_empty() {
                     eprintln!("[nudl-gui] plate {}: {}", e.plate + 1, e.told.notes.join(" "));
+                }
+                if active
+                    && let Some((t, shared)) = self.shots.borrow_mut().as_mut().and_then(|s| s.codes_timed.take().map(|t| (t, s.codes_shared)))
+                {
+                    eprintln!(
+                        "[nudl-gui] codes shot: timing: pause added -> G-code and time in {:.0} ms (slice {:.0} ms, export {:.0} ms, check {:.0} ms), preview kept {}, time {}",
+                        t.elapsed().as_secs_f64() * 1000.0,
+                        e.slice_ms,
+                        e.export_ms,
+                        e.check_ms,
+                        if shared { "yes" } else { "no" },
+                        hms(e.time_s),
+                    );
                 }
                 self.keep_result(e);
                 if active {
@@ -3968,6 +4006,17 @@ impl App {
             return;
         }
         let paths = self.ui.get_show_paths() && self.ui.get_layer_count() > 0;
+        {
+            // By feature or by filament: a colouring of the kept toolpaths.
+            let st = self.st.borrow();
+            let colours: Vec<[u8; 4]> = (0..=st.extra_slots.len())
+                .map(|s| {
+                    let c = nudl_profile::flush::parse_colour(&slot_colour(&st, s)).unwrap_or([255, 255, 255]);
+                    [c[0], c[1], c[2], 255]
+                })
+                .collect();
+            self.renderer.borrow_mut().set_paths_colouring(st.by_filament && !st.extra_slots.is_empty(), &colours);
+        }
         let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0);
         let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
         // On a pause or G-code mark: what is printed when it runs.
@@ -5176,19 +5225,10 @@ impl App {
                 r
             })
             .collect();
-        let colours = slots
-            .iter()
-            .map(|s| {
-                let c = nudl_profile::flush::parse_colour(&s.colour()).unwrap_or([255, 255, 255]);
-                [c[0], c[1], c[2], 255]
-            })
-            .collect();
         Some(slicer::MultiJob {
             slot_raws,
             flush: set.flush_matrix(&slots),
             runs: on.iter().map(|&i| st.objects[i].filaments.clone()).collect(),
-            colours,
-            by_filament: st.by_filament,
             // The plate's filament changes by height (Bambu's `ToolChange`
             // marks, applied when its objects print with one filament).
             height_changes: st

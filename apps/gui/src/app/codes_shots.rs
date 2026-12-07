@@ -98,6 +98,19 @@ impl App {
                 wait = Duration::ZERO;
             }
             1 => {
+                // A pause added: how long until its G-code and time are in
+                // (`codes shot: timing` when the export comes;
+                // `NUDL_NO_KEEP_STEPS=1` times a full slice, as before).
+                let n = self.st.borrow().layer_z.len();
+                self.codes_go(n * 2 / 3);
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.codes_timed = Some(std::time::Instant::now());
+                    s.codes_shared = false;
+                }
+                self.code_add(0, 0);
+                wait = Duration::ZERO;
+            }
+            2 => {
                 let items = self.codes_items();
                 let shown = slint::Model::row_count(&self.ui.get_code_marks());
                 eprintln!("[nudl-gui] codes shot: the file's marks {}, on the slider {shown}", items.len());
@@ -109,7 +122,7 @@ impl App {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
                 }
             }
-            2 => {
+            3 => {
                 save(&format!("{prefix}-pause.png"));
                 let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
                 let top = self.codes_shown_top(hi);
@@ -141,7 +154,7 @@ impl App {
                 }
                 wait = Duration::ZERO;
             }
-            3 => {
+            4 => {
                 save(&format!("{prefix}-added.png"));
                 // The menu at a layer with no mark.
                 let n = self.st.borrow().layer_z.len();
@@ -160,7 +173,7 @@ impl App {
                 }
                 wait = Duration::from_millis(1100);
             }
-            4 => {
+            5 => {
                 save(&format!("{prefix}-menu.png"));
                 let win = self.ui.window();
                 if phone {
@@ -175,7 +188,7 @@ impl App {
                 self.slot_colour(1, 2);
                 wait = Duration::ZERO;
             }
-            5 => {
+            6 => {
                 let n = self.st.borrow().layer_z.len();
                 let layer = n * 9 / 10;
                 self.codes_go(layer);
@@ -191,18 +204,18 @@ impl App {
                 );
                 wait = Duration::ZERO;
             }
-            6 => {
+            7 => {
                 let n = self.st.borrow().layer_z.len();
                 self.codes_go(n - 1);
                 wait = Duration::from_millis(600);
             }
-            7 => {
+            8 => {
                 save(&format!("{prefix}-colour.png"));
                 let n = self.st.borrow().layer_z.len();
                 self.codes_go(n * 9 / 10);
                 wait = Duration::from_millis(600);
             }
-            8 => {
+            9 => {
                 save(&format!("{prefix}-colour-here.png"));
                 // The custom G-code editor on a free layer.
                 let n = self.st.borrow().layer_z.len();
@@ -210,7 +223,7 @@ impl App {
                 self.code_add(2, 0);
                 self.ui.set_code_edit_text("M117 Check the print\nG4 S5".into());
             }
-            9 => {
+            10 => {
                 save(&format!("{prefix}-custom.png"));
                 let before = self.codes_items().len();
                 // As the editor's OK: it closes, then keeps the text.
@@ -221,7 +234,7 @@ impl App {
                 eprintln!("[nudl-gui] codes shot: custom G-code kept {}", ok(items.len() == before + 1 && custom));
                 wait = Duration::ZERO;
             }
-            10 => {
+            11 => {
                 self.codes_check_saved();
                 self.codes_check_gcode();
                 // The status bar says what is drawn: on the pause, up to
@@ -235,7 +248,7 @@ impl App {
                 self.slot_remove(1);
                 wait = Duration::ZERO;
             }
-            11 => {
+            12 => {
                 let layer = {
                     let st = self.st.borrow();
                     let z = st.plates.list[st.plates.active].custom_gcodes.items.iter().find(|i| i.kind == Kind::ToolChange).map_or(0.0, |i| i.print_z);
@@ -253,7 +266,7 @@ impl App {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
                 }
             }
-            12 => {
+            13 => {
                 save(&format!("{prefix}-skipped.png"));
                 if !phone {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(20.0, 300.0) });
@@ -280,7 +293,7 @@ impl App {
                 self.ui.set_show_paths(true);
                 wait = Duration::ZERO;
             }
-            13 => {
+            14 => {
                 // Delete all: the plate's marks go with its objects, in the
                 // same undo step.
                 let before = self.codes_items().len();

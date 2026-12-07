@@ -97,6 +97,11 @@ struct Uniforms {
     layer_band: [f32; 4],
     /// World to camera (the toolpaths' lights are the camera's, as Bambu's).
     view: [[f32; 4]; 4],
+    /// The toolpaths coloured by filament (`.x` 1): each segment's slot (its
+    /// colour's alpha, `geometry::toolpath_mesh`) takes its slot's colour
+    /// from `slot_colors` (Bambu's Filament view; a view, never a slice).
+    paths_mode: [f32; 4],
+    slot_colors: [[f32; 4]; nudl_profile::MAX_SLOTS],
 }
 
 /// One object drawn: rotation and scale then the offset onto the bed (rows
@@ -154,6 +159,7 @@ struct U {
     cursor: vec4<f32>, cursor_dir: vec4<f32>, cursor_color: vec4<f32>, slope: vec4<f32>,
     plates: vec4<f32>, plate_rows: vec4<f32>, layer_band: vec4<f32>,
     view: mat4x4<f32>,
+    paths_mode: vec4<f32>, slot_colors: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -267,7 +273,14 @@ fn vs_paths(@builtin(vertex_index) vid: u32, @location(0) start: vec3<f32>, @loc
     o.eye_pos = eye_pos.xyz;
     o.normal = normalize(normal);
     o.clip = u.view_proj * vec4<f32>(position, 1.0);
-    o.color = color;
+    // The alpha is the segment's filament slot (255: none): by filament,
+    // its slot's colour; drawn opaque either way.
+    let slot = u32(round(color.a * 255.0));
+    var c = color.rgb;
+    if (u.paths_mode.x > 0.5 && slot < 4u) {
+        c = u.slot_colors[slot].rgb;
+    }
+    o.color = vec4<f32>(c, 1.0);
     return o;
 }
 
@@ -680,7 +693,9 @@ pub(crate) struct Renderer {
     /// The objects' modifiers, negative and support volumes.
     volumes: Option<GpuMesh>,
     /// Previews by plate key, the one shown last at the end.
-    previews: Vec<(u64, GpuPaths)>,
+    /// Shared between keys whose toolpaths are the same (a mark edit that
+    /// changes no path, [`Self::share_paths`]).
+    previews: Vec<(u64, std::rc::Rc<GpuPaths>)>,
     /// The preview shown.
     paths: Option<u64>,
     /// Its plate's offset from plate 1, mm.
@@ -708,6 +723,9 @@ pub(crate) struct Renderer {
     slope: Option<f32>,
     /// The variable layer height brush's band: Z and width, mm.
     layer_band: Option<[f32; 2]>,
+    /// The toolpaths by filament, and each slot's colour (linear 0-1).
+    paths_by_filament: bool,
+    slot_colors: [[f32; 4]; nudl_profile::MAX_SLOTS],
     /// Breadslicer's transform gizmo (`None` when its pipelines could not
     /// be made) and what it shows this frame.
     gizmo: Option<GizmoGpu>,
@@ -1095,6 +1113,8 @@ impl Renderer {
             cursor: None,
             slope: None,
             layer_band: None,
+            paths_by_filament: false,
+            slot_colors: [[1.0; 4]; nudl_profile::MAX_SLOTS],
             gizmo,
             gizmo_frame: None,
             targets: None,
@@ -1202,7 +1222,7 @@ impl Renderer {
         }
         let limit = CHUNK_MAX.min(self.device.limits().max_buffer_size);
         let paths = upload_paths(&self.device, segments, layer_starts, limit);
-        self.previews.push((key, paths));
+        self.previews.push((key, std::rc::Rc::new(paths)));
         self.evict();
         true
     }
@@ -1227,7 +1247,7 @@ impl Renderer {
     fn evict(&mut self) {
         loop {
             let hidden = self.previews.iter().filter(|(k, _)| !self.shown(*k)).count();
-            let bytes: u64 = self.previews.iter().map(|p| p.1.bytes).sum();
+            let bytes = self.unique_bytes(|_| true);
             if hidden == 0 || (hidden <= HIDDEN_KEPT && bytes <= PREVIEW_BUDGET) {
                 return;
             }
@@ -1295,7 +1315,7 @@ impl Renderer {
 
     /// What the kept previews of `keys` take on the GPU, bytes.
     pub(crate) fn shown_bytes(&self, keys: &[u64]) -> u64 {
-        self.previews.iter().filter(|(k, _)| keys.contains(k)).map(|p| p.1.bytes).sum()
+        self.unique_bytes(|k| keys.contains(&k))
     }
 
     /// What all plates' previews shown at once may take (lowered by a
@@ -1327,6 +1347,40 @@ impl Renderer {
         self.paths_shift = [offset[0] as f32, offset[1] as f32];
     }
 
+    /// The toolpaths by feature or by filament (`colours`: each slot's
+    /// `RGBA`): a colouring of the previews kept, nothing built again.
+    pub(crate) fn set_paths_colouring(&mut self, by_filament: bool, colours: &[[u8; 4]]) {
+        self.paths_by_filament = by_filament;
+        for (c, rgba) in self.slot_colors.iter_mut().zip(colours) {
+            *c = rgba.map(|v| f32::from(v) / 255.0);
+        }
+    }
+
+    /// The preview kept under `from` is also `to`'s (the same toolpaths: a
+    /// G-code-by-layer edit, as Bambu keeps its preview then): `false` when
+    /// `from`'s is not kept.
+    pub(crate) fn share_paths(&mut self, from: u64, to: u64) -> bool {
+        let Some(p) = self.previews.iter().find(|(k, _)| *k == from).map(|p| p.1.clone()) else { return false };
+        self.previews.retain(|(k, _)| *k != to);
+        self.previews.push((to, p));
+        self.evict();
+        true
+    }
+
+    /// The bytes of the previews whose key `keep` takes, each upload once.
+    fn unique_bytes(&self, keep: impl Fn(u64) -> bool) -> u64 {
+        let mut seen: Vec<*const GpuPaths> = Vec::new();
+        let mut bytes = 0;
+        for (k, p) in &self.previews {
+            let ptr = std::rc::Rc::as_ptr(p);
+            if keep(*k) && !seen.contains(&ptr) {
+                seen.push(ptr);
+                bytes += p.bytes;
+            }
+        }
+        bytes
+    }
+
     /// Shows no toolpaths (the previews stay kept).
     pub(crate) fn clear_paths(&mut self) {
         self.paths = None;
@@ -1342,7 +1396,7 @@ impl Renderer {
 
     /// The previews on the GPU: how many and their bytes.
     pub(crate) fn preview_memory(&self) -> (usize, u64) {
-        (self.previews.len(), self.previews.iter().map(|p| p.1.bytes).sum())
+        (self.previews.len(), self.unique_bytes(|_| true))
     }
 
     /// Waits for the GPU to finish what was submitted (frame timing).
@@ -1519,6 +1573,8 @@ impl Renderer {
             plate_rows: [self.grid.per_row as f32, 0.0, 0.0, 0.0],
             layer_band: self.layer_band.filter(|_| view.show_model).map_or([0.0; 4], |[z, w]| [z, w.max(1e-3), 1.0, 0.0]),
             view: camera.view().to_cols_array_2d(),
+            paths_mode: [if self.paths_by_filament { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            slot_colors: self.slot_colors,
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // The toolpaths drawn: every plate's given, or the one plate's.
