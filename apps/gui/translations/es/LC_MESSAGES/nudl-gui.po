@@ -606,6 +606,46 @@ msgid "Cancel"
 msgstr "Cancelar"
 
 #: apps/gui/ui/strings.slint
+msgid "Add pause or G-code at this layer"
+msgstr "Agregar pausa o G-code en esta capa"
+
+#: apps/gui/ui/strings.slint
+msgid "Change or delete this layer's mark"
+msgstr "Cambiar o quitar la marca de esta capa"
+
+#: apps/gui/ui/strings.slint
+msgid "Edit custom G-code…"
+msgstr "Editar G-code propio…"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete pause"
+msgstr "Quitar pausa"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete filament change"
+msgstr "Quitar cambio de filamento"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete custom G-code"
+msgstr "Quitar G-code propio"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete template G-code"
+msgstr "Quitar G-code de plantilla"
+
+#: apps/gui/ui/strings.slint
+msgid "Delete color change"
+msgstr "Quitar cambio de color"
+
+#: apps/gui/ui/strings.slint
+msgid "Custom G-code"
+msgstr "G-code propio"
+
+#: apps/gui/ui/strings.slint
+msgid "OK"
+msgstr "Aceptar"
+
+#: apps/gui/ui/strings.slint
 msgid "Slice this plate"
 msgstr "Laminar esta placa"
 
@@ -1873,6 +1913,94 @@ msgstr "Rehecho"
 msgid "Undone"
 msgstr "Deshecho"
 
+#: apps/gui/src/app/layer_codes.rs
+msgid "Pause before layer 0 (Z {} mm), before anything is printed; on resume it prints layer 0."
+msgstr "Pausa antes de la capa 0 (Z {} mm), antes de imprimir nada; al reanudar imprime la capa 0."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Pause before layer {} (Z {} mm). Layer {} is finished; on resume it prints layer {}."
+msgstr "Pausa antes de la capa {} (Z {} mm). La capa {} queda terminada; al reanudar imprime la {}."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "The printer's screen shows layer {}/{} while it waits."
+msgstr "La pantalla de la impresora muestra la capa {}/{} mientras espera."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."
+msgstr "Cambio de filamento antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."
+msgstr "Cambio de color antes de la capa {} (Z {} mm), de otro laminador: Bambu Studio no escribe M600 para él, así que la impresora no se detiene aquí."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Template G-code before layer {} (Z {} mm), after layer {} is finished:"
+msgstr "G-code de plantilla antes de la capa {} (Z {} mm), con la capa {} terminada:"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Custom G-code before layer {} (Z {} mm), after layer {} is finished:"
+msgstr "G-code propio antes de la capa {} (Z {} mm), con la capa {} terminada:"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "PAUSE"
+msgstr "PAUSA"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "COLOR"
+msgstr "COLOR"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "TEMPLATE"
+msgstr "PLANTILLA"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "CUSTOM"
+msgstr "PROPIO"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Add pause before layer {}"
+msgstr "Agregar pausa antes de la capa {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Add custom G-code before layer {}…"
+msgstr "Agregar G-code propio antes de la capa {}…"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Add template G-code before layer {}"
+msgstr "Agregar G-code de plantilla antes de la capa {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Change filament from layer {}"
+msgstr "Cambiar de filamento desde la capa {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Filament {}"
+msgstr "Filamento {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Shown: up to layer {}, the first in the new filament."
+msgstr "Se ve: hasta la capa {}, la primera con el filamento nuevo."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Shown: nothing yet, what is printed when it runs."
+msgstr "Se ve: nada todavía, lo impreso cuando se ejecuta."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Shown: layers 0–{}, what is printed when it runs."
+msgstr "Se ve: capas 0–{}, lo impreso cuando se ejecuta."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Mark of layer {} deleted"
+msgstr "Marca de la capa {} quitada"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Runs before layer 0 (Z {} mm), before anything is printed."
+msgstr "Se ejecuta antes de la capa 0 (Z {} mm), antes de imprimir nada."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Runs before layer {} (Z {} mm), once layer {} is finished."
+msgstr "Se ejecuta antes de la capa {} (Z {} mm), con la capa {} terminada."
+
 #: apps/gui/src/app/layer_profile.rs
 msgid "Every layer {} mm (the object's layer height)."
 msgstr "Todas las capas de {} mm (la altura de capa del objeto)."
@@ -2218,16 +2346,8 @@ msgid "{} objects have settings of their own that nudl prints with the plate's (
 msgstr "{} objetos tienen ajustes propios que nudl imprime con los de la placa (sus demás ajustes se aplican)"
 
 #: apps/gui/src/app.rs
-msgid "It changes filament at {} heights: your filaments 1 to {} are used (with one, it prints in one color)."
-msgstr "Cambia de filamento en {} alturas: se usan tus filamentos 1 a {} (con uno solo sale de un color)."
-
-#: apps/gui/src/app.rs
-msgid "Its filament changes by height do not apply with several filaments per object."
-msgstr "Sus cambios de filamento por altura no se aplican con varios filamentos por objeto."
-
-#: apps/gui/src/app.rs
-msgid "{} color changes, pauses or G-code by height are not printed."
-msgstr "{} cambios de color, pausas o G-code por altura no se imprimen."
+msgid "It has {} pauses, filament changes or G-code by layer: they are on the layer slider of Toolpaths."
+msgstr "Trae {} pausas, cambios de filamento o G-code por capa: están en el deslizador de capas de Trayectorias."
 
 #: apps/gui/src/app.rs
 msgid "All the selected objects are on a locked plate: they cannot be arranged."

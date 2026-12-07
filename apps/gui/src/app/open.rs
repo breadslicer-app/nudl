@@ -116,13 +116,16 @@ impl Batch {
             }
         }
         if files > 1
-            && let Some(c) = merged.as_mut().and_then(|m| m.colours.as_mut())
+            && let Some(m) = merged.as_mut()
         {
-            // A file's filament changes by height are for the whole plate:
-            // with other files' objects on it, none applies (told as not
-            // printed).
-            c.other += c.tool_changes.len();
-            c.tool_changes.clear();
+            // A file's G-code by layer is for its own plate: with other
+            // files' objects on it, none applies.
+            for p in &mut m.plates {
+                p.custom_gcodes = nudl_model::custom_gcode::Info::default();
+            }
+            if let Some(c) = m.colours.as_mut() {
+                c.codes.clear();
+            }
         }
         batch.opened = match (&merged, &batch.sliced) {
             (Some(_), _) => model_paths,
@@ -144,15 +147,15 @@ fn open_guarded(path: &Path, open: impl FnOnce() -> Result<Opened, String>) -> R
     crate::guard::catch(open).unwrap_or_else(|e| Err(fill(tr("{}: nudl could not read it ({})"), &[&file_name(path), &e])))
 }
 
-/// Two files' colours as one: painted if either is, every item by height
-/// not printed counted, the filament changes by height of both.
+/// Two files' colours as one: painted if either is; the G-code by layer
+/// is the first file's (only a project opened alone keeps its plates).
 fn merge_colours(a: Option<nudl_model::filaments::ColourInfo>, b: Option<nudl_model::filaments::ColourInfo>) -> Option<nudl_model::filaments::ColourInfo> {
     match (a, b) {
         (Some(mut a), Some(b)) => {
             a.painted |= b.painted;
-            a.other += b.other;
-            a.multi_as_single &= b.multi_as_single;
-            a.tool_changes.extend(b.tool_changes);
+            if a.codes.is_empty() {
+                a.codes = b.codes;
+            }
             Some(a)
         }
         (a, b) => a.or(b),
@@ -442,12 +445,15 @@ mod tests {
     #[test]
     fn several_projects_tell_what_each_asks_for() {
         use nudl_model::filaments::ColourInfo;
-        let a = ColourInfo { tool_changes: vec![(2.0, 2)], multi_as_single: true, other: 1, painted: false };
-        let b = ColourInfo { tool_changes: vec![(5.0, 3)], multi_as_single: true, other: 2, painted: true };
+        let pause = nudl_model::custom_gcode::Info {
+            mode: nudl_model::custom_gcode::Mode::SingleExtruder,
+            items: vec![nudl_model::custom_gcode::Item { print_z: 2.0, ..Default::default() }],
+        };
+        let a = ColourInfo { codes: Vec::new(), painted: false };
+        let b = ColourInfo { codes: vec![(1, pause)], painted: true };
         let m = merge_colours(Some(a.clone()), Some(b)).unwrap();
         assert!(m.painted);
-        assert_eq!(m.other, 3);
-        assert_eq!(m.tool_changes.len(), 2);
+        assert_eq!(m.codes.len(), 1);
         assert_eq!(merge_colours(None, Some(a.clone())), Some(a.clone()));
         assert_eq!(merge_colours(Some(a.clone()), None), Some(a));
     }

@@ -97,17 +97,10 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
             .collect();
         (slot_raws, set.flush_matrix(&slots))
     });
-    let colours = if nudl_model::is_project_file(&a.model) { nudl_model::filaments::read_3mf_colours(&a.model) } else { Default::default() };
-    let height_changes: Vec<(f64, usize)> = if colours.multi_as_single && slots.len() > 1 {
-        colours.tool_changes.iter().map(|&(z, n)| (z, (n.max(1) - 1).min(slots.len() - 1))).collect()
-    } else {
-        Vec::new()
-    };
     let writer = WriterOptions {
         timelapse: a.timelapse,
         end_lift: a.end_lift,
-        objects: Vec::new(),
-        not_applied: Vec::new(),
+        ..WriterOptions::default()
     };
     let t = Instant::now();
     let done: Vec<Result<Option<Done>>> = which
@@ -120,13 +113,22 @@ pub(crate) fn slice_plates(a: &SliceArgs, set: &ProfileSet, t_total: Instant) ->
             let objects: Vec<nudl_model::Object> = on.iter().map(|&i| project.objects[i].clone()).collect();
             let meshes: Vec<Arc<nudl_model::WorldMesh>> = on.iter().map(|&i| world[i].clone()).collect();
             let (objects, meshes) = plate_job::on_plate_one(&objects, &meshes, layout.offset(p));
+            // The plate's G-code by layer and filament changes by height.
+            let codes = project.plates.get(p).map(|i| i.custom_gcodes.clone()).unwrap_or_default();
+            let object_filaments = plate_job::object_filaments(&objects);
+            let height_changes = codes.tool_changes(slots.len(), object_filaments);
+            let writer = WriterOptions {
+                custom_mode: nudl_model::custom_gcode::Mode::of_print(slots.len(), object_filaments),
+                custom_gcodes: codes,
+                ..writer.clone()
+            };
             let multi = multi_base.as_ref().map(|(slot_raws, flush)| MultiJob {
                 slot_raws: slot_raws.clone(),
                 flush: flush.clone(),
                 runs: objects.iter().map(|o| o.filaments.clone()).collect(),
                 colours: Vec::new(),
                 by_filament: false,
-                height_changes: height_changes.clone(),
+                height_changes,
             });
             let input = PlateInput {
                 objects: &objects,

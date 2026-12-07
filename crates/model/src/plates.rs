@@ -243,6 +243,9 @@ pub struct PlateInfo {
     /// `print_sequence`, `spiral_mode`, ...): kept and written back, not
     /// applied yet (issue #74).
     pub settings: Vec<(String, String)>,
+    /// Its G-code by layer: pauses, filament changes, custom G-code
+    /// (`Metadata/custom_gcode_per_layer.xml`, issue #48).
+    pub custom_gcodes: crate::custom_gcode::Info,
 }
 
 /// Plate metadata that is not a setting of the plate: written by the
@@ -541,6 +544,20 @@ pub fn load_project_as_saved(path: &Path, layout: &PlateLayout) -> Result<Projec
 }
 
 fn load_project_placing(path: &Path, layout: &PlateLayout, as_saved: bool) -> Result<Project, crate::LoadError> {
+    let mut project = load_project_objects(path, layout, as_saved)?;
+    // Each plate's G-code by layer, by its 1-based id as Bambu numbers them.
+    if crate::is_project_file(path) && !crate::bread::is_bread_file(path) {
+        let codes = crate::filaments::read_3mf_colours(path).codes;
+        for (id, info) in codes {
+            if let Some(p) = id.checked_sub(1).and_then(|i| project.plates.get_mut(i)) {
+                p.custom_gcodes = info;
+            }
+        }
+    }
+    Ok(project)
+}
+
+fn load_project_objects(path: &Path, layout: &PlateLayout, as_saved: bool) -> Result<Project, crate::LoadError> {
     if crate::bread::is_bread_file(path) {
         // A `.bread` nudl saved with its places keeps its plates.
         let loaded = crate::bread::load_bread(path, layout.centre(0))?;
@@ -598,6 +615,10 @@ pub struct SavePlates<'a> {
     pub plates: &'a [PlateInfo],
     /// Each object's plate (`None`: on none).
     pub plate_of: &'a [Option<usize>],
+    /// The machine's `machine_pause_gcode` and `template_custom_gcode`,
+    /// which Bambu writes beside each pause and template mark
+    /// ([`crate::custom_gcode::write`]).
+    pub machine_gcodes: (&'a str, &'a str),
 }
 
 impl SavePlates<'_> {
@@ -690,7 +711,7 @@ mod tests {
     #[test]
     fn plate_blocks_round_trip() {
         let plates = vec![
-            PlateInfo { name: "Side & top".into(), locked: false, settings: vec![("curr_bed_type".into(), "Cool Plate".into())] },
+            PlateInfo { name: "Side & top".into(), locked: false, settings: vec![("curr_bed_type".into(), "Cool Plate".into())], ..PlateInfo::default() },
             PlateInfo::default(),
         ];
         let ids = vec!["2".to_owned(), "4".to_owned(), "2".to_owned()];

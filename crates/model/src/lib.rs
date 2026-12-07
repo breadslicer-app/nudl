@@ -22,6 +22,7 @@ pub mod bread_scene;
 pub mod bread;
 #[cfg(not(target_os = "android"))]
 pub mod caliper;
+pub mod custom_gcode;
 mod fill_bed;
 pub mod filaments;
 pub mod flatten;

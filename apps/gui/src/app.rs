@@ -7,11 +7,13 @@ pub(crate) use backup::DEFAULT_INTERVAL as BACKUP_INTERVAL;
 mod backup_shots;
 mod below_shots;
 mod box_select;
+mod codes_shots;
 mod bread_save;
 mod gizmo_input;
 mod highlight_shots;
 mod lay_face;
 mod history;
+mod layer_codes;
 mod layer_profile;
 mod link;
 mod notify;
@@ -322,9 +324,9 @@ struct State {
     slot1_colour: String,
     /// The preview colours paths by filament instead of by feature.
     by_filament: bool,
-    /// The opened project's filament changes by height, `(z, 1-based
-    /// filament)` (Bambu's `ToolChange`, one filament per object).
-    height_changes: Vec<(f64, usize)>,
+    /// The top Z of the layer the custom G-code editor writes to
+    /// (`app/layer_codes.rs`).
+    code_edit: Option<f64>,
     /// The prime tower of the shown plate's slice, as a box on it.
     tower: Option<Arc<sc_mesh_core::IndexedMesh>>,
     /// Support painting, while on (`app/paint_mode.rs`).
@@ -399,6 +401,7 @@ struct Shots {
     /// `--only objects`: an object's own settings (`app/object_settings.rs`).
     only_objects: bool,
     only_layers: bool,
+    only_codes: bool,
     /// `--only backup`: the close and restore prompts (`backup_shots.rs`).
     only_backup: bool,
     /// `--only paths`: the toolpaths whole and close up (`paths_shots.rs`).
@@ -462,6 +465,8 @@ const START_SHOTS: u32 = 1300;
 const TITLEBAR_SHOTS: u32 = 1400;
 /// The first step of `--only highlight`.
 const HIGHLIGHT_SHOTS: u32 = 1500;
+/// The first step of `--only codes`.
+const CODE_SHOTS: u32 = 1600;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -601,7 +606,7 @@ impl App {
                 extra_slots: Vec::new(),
                 slot1_colour: String::new(),
                 by_filament: false,
-                height_changes: Vec::new(),
+                code_edit: None,
                 tower: None,
                 paint: None,
                 brush: Brush::default(),
@@ -656,6 +661,7 @@ impl App {
                 only_all: only == 9,
                 only_objects: only == 10,
                 only_layers: only == 11,
+                only_codes: only == 17,
                 only_backup: only == 12,
                 only_paths: only == 13,
                 only_start: only == 14,
@@ -862,6 +868,10 @@ impl App {
             app.update_layer_label();
             app.request_render();
         });
+        cb!(on_code_add, |app, kind: i32, slot: i32| app.code_add(kind, slot));
+        cb!(on_code_delete, |app| app.code_delete());
+        cb!(on_code_edit, |app| app.code_edit());
+        cb!(on_code_edit_done, |app, ok: bool| app.code_edit_done(ok));
         cb!(on_layers_changed, |app| {
             if app.all_on() {
                 app.all_layers_moved();
@@ -1087,7 +1097,6 @@ impl App {
             st.gizmo = None;
             st.twist = None;
             st.tower = None;
-            st.height_changes.clear();
             st.opened_at = None;
             st.plate_gen += 1;
             st.plates = plates::Plates::new();
@@ -1316,28 +1325,12 @@ impl App {
                     format!("{name}: {}", keys.join(", ")),
                 );
             }
-            if !colours.tool_changes.is_empty() {
-                if colours.multi_as_single {
-                    self.notify(
-                        Level::Info,
-                        &fill(
-                            tr("It changes filament at {} heights: your filaments 1 to {} are used (with one, it prints in one color)."),
-                            &[&colours.tool_changes.len(), &colours.tool_changes.iter().map(|c| c.1).max().unwrap_or(1)],
-                        ),
-                    );
-                } else {
-                    self.notify(Level::Warning, tr("Its filament changes by height do not apply with several filaments per object."));
-                }
+            // Its pauses, filament changes and G-code by layer (Bambu's
+            // slider marks) came with its plates.
+            let marks: usize = if replace { self.st.borrow().plates.list.iter().map(|p| p.custom_gcodes.items.len()).sum() } else { 0 };
+            if marks > 0 {
+                self.notify(Level::Info, &fill(tr("It has {} pauses, filament changes or G-code by layer: they are on the layer slider of Toolpaths."), &[&marks]));
             }
-            if colours.other > 0 {
-                self.notify(Level::Warning, &fill(tr("{} color changes, pauses or G-code by height are not printed."), &[&colours.other]));
-            }
-            if replace {
-                self.st.borrow_mut().height_changes =
-                    if colours.multi_as_single { colours.tool_changes } else { Vec::new() };
-            }
-        } else if replace {
-            self.st.borrow_mut().height_changes.clear();
         }
         if self.st.borrow().objects[first_new..].iter().any(Object::has_support_paint) {
             self.notify(Level::Info, &strings.get_paint_supports_loaded());
@@ -2036,6 +2029,7 @@ impl App {
     /// name.
     fn refresh_scene(&self) {
         self.refresh_plate_rows();
+        self.codes_refresh();
         let st = self.st.borrow();
         let mut outside_count = 0;
         let rows: Vec<ObjectRow> = st
@@ -2812,7 +2806,8 @@ impl App {
                         key: *key,
                         plate: p,
                         plate_name: st.plates.list.get(p).map(|i| i.name.clone()).unwrap_or_default(),
-                        multi: self.multi_job(&st, &on),
+                        multi: self.multi_job(&st, p, &on),
+                        custom_gcodes: st.plates.list.get(p).map(|i| i.custom_gcodes.clone()).unwrap_or_default(),
                         meshes: on.iter().map(|&i| st.world[i].clone()).collect(),
                         name: plate_name(&objects),
                         objects,
@@ -3650,6 +3645,7 @@ impl App {
     // ---------- 3D view ----------
 
     fn update_layer_label(&self) {
+        self.codes_refresh();
         if let Some(text) = self.all_layer_label() {
             self.ui.set_layer_label(text.into());
             return;
@@ -3944,14 +3940,15 @@ impl App {
             return;
         }
         let paths = self.ui.get_show_paths() && self.ui.get_layer_count() > 0;
+        let lo = usize::try_from(self.ui.get_layer_lo()).unwrap_or(0);
+        let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
+        // On a pause or G-code mark: what is printed when it runs.
+        let hi = if self.all_on() { hi } else { self.codes_shown_top(hi).max(lo) };
         let view = View {
             show_model: !paths,
             show_paths: paths,
             show_paint: self.painting() && !paths,
-            layers: (
-                usize::try_from(self.ui.get_layer_lo()).unwrap_or(0),
-                usize::try_from(self.ui.get_layer_hi()).unwrap_or(0),
-            ),
+            layers: (lo, hi),
         };
         let gizmo = self.gizmo_frame();
         self.lay_frame();
@@ -4023,6 +4020,9 @@ impl App {
                 }
                 if s.only_highlight {
                     s.step = HIGHLIGHT_SHOTS;
+                }
+                if s.only_codes {
+                    s.step = CODE_SHOTS;
                 }
             }
             self.next_shot(Duration::from_millis(600));
@@ -4246,6 +4246,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= CODE_SHOTS {
+            self.codes_shot(step - CODE_SHOTS, &save);
+            return;
+        }
         if step >= HIGHLIGHT_SHOTS {
             self.highlight_shot(step - HIGHLIGHT_SHOTS, &save);
             return;
@@ -5124,7 +5128,7 @@ impl App {
 
     /// The worker's multi-filament part for objects `on` (a plate's): `None`
     /// with one slot.
-    fn multi_job(&self, st: &State, on: &[usize]) -> Option<slicer::MultiJob> {
+    fn multi_job(&self, st: &State, plate: usize, on: &[usize]) -> Option<slicer::MultiJob> {
         // Filament changes (the AMS, colour by height) are Bambu's: another
         // vendor's printer prints the first filament.
         if st.extra_slots.is_empty() || !nudl_profile::is_bambu_machine(&st.profiles[0]) {
@@ -5157,11 +5161,14 @@ impl App {
             runs: on.iter().map(|&i| st.objects[i].filaments.clone()).collect(),
             colours,
             by_filament: st.by_filament,
+            // The plate's filament changes by height (Bambu's `ToolChange`
+            // marks, applied when its objects print with one filament).
             height_changes: st
-                .height_changes
-                .iter()
-                .map(|&(z, n)| (z, (n.max(1) - 1).min(slots.len().max(1) - 1)))
-                .collect(),
+                .plates
+                .list
+                .get(plate)
+                .map(|p| p.custom_gcodes.tool_changes(slots.len(), layer_codes::object_filaments(st, on)))
+                .unwrap_or_default(),
         })
     }
 

@@ -460,14 +460,14 @@ fn a_saved_project_keeps_its_plates_names_and_places() {
     objects[2].placement.rotate(&rotation_from_euler_deg([0.0, 0.0, 30.0]));
     let plates = vec![
         PlateInfo { name: "Base & feet".into(), ..PlateInfo::default() },
-        PlateInfo { name: String::new(), locked: false, settings: vec![("curr_bed_type".into(), "Cool Plate".into())] },
+        PlateInfo { name: String::new(), locked: false, settings: vec![("curr_bed_type".into(), "Cool Plate".into())], ..PlateInfo::default() },
         PlateInfo { name: "Lid".into(), ..PlateInfo::default() },
     ];
     let plate_of: Vec<Option<usize>> =
         objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); layout.plate_of(3, lo, hi) }).collect();
     assert_eq!(plate_of, vec![Some(0), Some(0), Some(1), Some(2)]);
     let path = std::env::temp_dir().join(format!("nudl-plates-{}.3mf", std::process::id()));
-    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of };
+    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of, machine_gcodes: ("", "") };
     save_project_plates(&objects, Some(&save), &path).expect("save");
     // On Bambu's grid in the file: 3 plates are 2 columns, plate 3 in row 2
     // (towards -Y), a fifth of the bed between plates.
@@ -545,7 +545,7 @@ fn an_object_off_the_plates_stays_off_them() {
         objects.iter().map(|o| { let (lo, hi) = o.world_bounds(); layout.plate_of(3, lo, hi) }).collect();
     assert_eq!(plate_of, vec![Some(0), Some(1), Some(2), None]);
     let path = std::env::temp_dir().join(format!("nudl-parked-{}.3mf", std::process::id()));
-    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of };
+    let save = SavePlates { layout, plates: &plates, plate_of: &plate_of, machine_gcodes: ("", "") };
     save_project_plates(&objects, Some(&save), &path).expect("save");
     let fp = plates::read_plates(&path).expect("plate list");
     assert_eq!(fp.listed, vec![Some(0), Some(1), Some(2), None]);
@@ -568,7 +568,7 @@ fn an_object_off_the_plates_stays_off_them() {
     // A Bambu project whose plate lists leave out an object that stands
     // where nudl has a plate: it stays off nudl's plates.
     let bambu = std::env::temp_dir().join(format!("nudl-unlisted-{}.3mf", std::process::id()));
-    let save = SavePlates { layout, plates: &plates, plate_of: &[Some(0), Some(1), Some(2), Some(0)] };
+    let save = SavePlates { layout, plates: &plates, plate_of: &[Some(0), Some(1), Some(2), Some(0)], machine_gcodes: ("", "") };
     let mut moved = objects.clone();
     // At Bambu's x of nudl's plate 3, behind Bambu's grid (y > 256).
     moved[3].placement.position = [c(2)[0], 400.0];

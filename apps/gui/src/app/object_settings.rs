@@ -373,7 +373,7 @@ impl App {
             (st.objects.clone(), st.plates.list.clone(), (0..st.objects.len()).map(|i| st.plate_of(i)).collect::<Vec<_>>(), st.layout(), st.bed)
         };
         let settings = nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name());
-        let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
+        let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of, machine_gcodes: ("", "") };
         let res = super::paint_mode::save_project_file(&objects, &save, Some(&settings), &path);
         let back = res.as_ref().ok().and_then(|()| nudl_model::plates::load_project(&path, &layout).ok());
         let same = back.as_ref().is_some_and(|b| {

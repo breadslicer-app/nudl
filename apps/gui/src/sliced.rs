@@ -172,7 +172,7 @@ fn plate_names(bytes: &[u8]) -> Vec<(usize, String)> {
 }
 
 /// Plate `number`'s G-code of a package (within a plate's 2 GiB).
-fn plate_gcode(bytes: &[u8], number: usize) -> Option<String> {
+pub(crate) fn plate_gcode(bytes: &[u8], number: usize) -> Option<String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
     let name = format!("Metadata/plate_{number}.gcode");
     nudl_zip::text(&mut zip, &name, nudl_zip::MAX_PART, &mut nudl_zip::Budget::new(nudl_zip::MAX_PART)).ok()

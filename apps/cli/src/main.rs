@@ -292,8 +292,9 @@ fn settings_checks(
 }
 
 /// What a project asks for about colours that nudl does not print as
-/// asked, told on stderr; `slots` is the number of filaments in use.
-fn colour_notes(model: &Path, slots: usize) -> nudl_model::filaments::ColourInfo {
+/// asked, told on stderr; `slots` is the number of filaments in use,
+/// `object_filaments` how many of them the objects print with.
+fn colour_notes(model: &Path, slots: usize, object_filaments: usize) -> nudl_model::filaments::ColourInfo {
     if !nudl_model::is_project_file(model) {
         return nudl_model::filaments::ColourInfo::default();
     }
@@ -301,20 +302,16 @@ fn colour_notes(model: &Path, slots: usize) -> nudl_model::filaments::ColourInfo
     if info.painted {
         eprintln!("warning: the model has painted colours; nudl does not print painting yet (each object prints with its own filament)");
     }
-    if !info.tool_changes.is_empty() {
+    let codes = info.plate(1);
+    let changes = codes.items.iter().filter(|i| i.kind == nudl_model::custom_gcode::Kind::ToolChange).count();
+    if changes > 0 && codes.tool_changes(slots, object_filaments).is_empty() {
         if slots < 2 {
             eprintln!(
-                "warning: the model changes filament at {} heights; give several filaments (--filaments a,b,...) to print them, or it prints in one colour",
-                info.tool_changes.len()
+                "warning: the model changes filament at {changes} heights; give several filaments (--filaments a,b,...) to print them, or it prints in one colour"
             );
-        } else if !info.multi_as_single {
-            eprintln!("note: the model's filament changes by height are for one filament per object; they are not applied here");
-        } else if info.tool_changes.iter().any(|&(_, n)| n > slots) {
-            eprintln!("note: the model asks for more filaments than the {slots} given; the extra ones print with the last");
+        } else {
+            eprintln!("note: the model's filament changes by height apply only when the plate prints with one filament (Bambu's rule); they are not applied here");
         }
-    }
-    if info.other > 0 {
-        eprintln!("note: {} colour changes, pauses or custom G-code by height in the model are not printed", info.other);
     }
     info
 }
@@ -385,7 +382,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         brim_ear_points: model.brim_ear_points,
     };
     let not_applied = settings_checks(&mut raw, &mut cfg, a.bed, &facts)?;
-    colour_notes(&a.model, 1);
+    let codes = colour_notes(&a.model, 1, 1).plate(1);
     support_paint_notes(&cfg, &paint);
     volume_notes(&cfg, &volumes, &model.object_only);
 
@@ -407,6 +404,8 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
             _ => Vec::new(),
         },
         not_applied,
+        custom_gcodes: codes,
+        custom_mode: nudl_model::custom_gcode::Mode::SingleExtruder,
     };
 
     if bench {
@@ -586,12 +585,8 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         })
         .collect::<Result<_, _>>()?;
     // A project's filament changes by height (one filament per object).
-    let colours = colour_notes(&a.model, slots.len());
-    let changes: Vec<(f64, usize)> = if colours.multi_as_single {
-        colours.tool_changes.iter().map(|&(z, n)| (z, (n - 1).min(slots.len() - 1))).collect()
-    } else {
-        Vec::new()
-    };
+    let codes = colour_notes(&a.model, slots.len(), by_slot.len()).plate(1);
+    let changes = codes.tool_changes(slots.len(), by_slot.len());
     let prints = nudl_gcode::multi::split_by_height(prints, &changes);
     let flush = set.flush_matrix(&slots);
     let (print, plan) = nudl_gcode::multi::merge(prints, &flush, slots.len());
@@ -602,6 +597,8 @@ fn slice_multi(a: &SliceArgs, set: &ProfileSet, t_total: Instant) -> Result<()> 
         end_lift: a.end_lift,
         objects: Vec::new(),
         not_applied,
+        custom_mode: nudl_model::custom_gcode::Mode::of_print(slots.len(), by_slot.len()),
+        custom_gcodes: codes,
     };
     let t = Instant::now();
     let multi = nudl_gcode::MultiFilament {

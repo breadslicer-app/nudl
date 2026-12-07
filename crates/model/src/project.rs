@@ -310,6 +310,17 @@ pub fn write_project_plates(objects: &[Object], plates: Option<&SavePlates<'_>>,
 ///
 /// When the package cannot be built or written.
 pub fn write_project_meta(objects: &[Object], plates: Option<&SavePlates<'_>>, meta: &ProjectMeta<'_>, out: &mut impl Write) -> Result<(), SaveError> {
+    // Each plate's G-code by layer (Bambu's `custom_gcode_per_layer.xml`),
+    // whether or not the plates are listed.
+    let codes = plates.map_or_else(String::new, |p| {
+        let infos: Vec<&crate::custom_gcode::Info> = p.plates.iter().map(|i| &i.custom_gcodes).collect();
+        crate::custom_gcode::write(&infos, p.machine_gcodes.0, p.machine_gcodes.1)
+    });
+    let mut files: Vec<(&str, &[u8])> = meta.files.to_vec();
+    if !codes.is_empty() {
+        files.push((crate::custom_gcode::FILE, codes.as_bytes()));
+    }
+    let meta = &ProjectMeta { metadata: meta.metadata, namespaces: meta.namespaces, files: &files };
     let plates = plates.filter(|p| p.listed());
     // Objects off the plates: where they stand in nudl, for the file.
     let mut parked = Vec::new();

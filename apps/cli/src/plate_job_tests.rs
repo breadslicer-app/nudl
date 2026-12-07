@@ -75,7 +75,7 @@ fn run(objects: &[Object], raw: &RawConfig, multi: Option<&MultiJob>) -> Result<
     let meshes: Vec<Arc<WorldMesh>> = objects.iter().map(|o| Arc::new(o.world_mesh())).collect();
     let input = PlateInput { objects, meshes: &meshes, raw, bed: BedType::TexturedPei, multi, cancel: nudl_engine::Cancel::NEVER };
     let sliced = plate_job::slice(&input)?;
-    let writer = WriterOptions { timelapse: false, end_lift: None, objects: Vec::new(), not_applied: Vec::new() };
+    let writer = WriterOptions { timelapse: false, end_lift: None, ..WriterOptions::default() };
     let exported = plate_job::export(&input, &sliced, &writer, "test", nudl_gcode::Plate::FIRST).map_err(Stop::Failed)?;
     Ok((String::from_utf8(exported.gcode.gcode.clone()).unwrap(), exported.package))
 }

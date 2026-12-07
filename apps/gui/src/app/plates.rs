@@ -316,6 +316,21 @@ pub(super) fn plate_label(info: &PlateInfo, i: usize) -> String {
 /// place on the plate (its offset taken off, to the nanometre as it is
 /// sliced: `plate_job::on_plate_one`), so a plate that moves to another
 /// slot keeps its key.
+/// The settings part of a plate's key with its G-code by layer (issue #48),
+/// which the slice writes: unchanged for a plate without any, so their
+/// slices keep their keys.
+pub(super) fn with_codes(settings: u64, plate: Option<&PlateInfo>) -> u64 {
+    match plate {
+        Some(p) if !p.custom_gcodes.is_empty() => {
+            let mut h = std::hash::DefaultHasher::new();
+            settings.hash(&mut h);
+            p.custom_gcodes.hash_into(&mut h);
+            h.finish()
+        }
+        _ => settings,
+    }
+}
+
 pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64, ids: &ContentIds) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     settings.hash(&mut h);
@@ -496,15 +511,16 @@ impl App {
                     return None;
                 }
                 let objects: Vec<&Object> = on.iter().map(|&i| &st.objects[i]).collect();
-                Some(plate_key(&objects, layout.offset(p), settings, &st.plates.ids))
+                Some(plate_key(&objects, layout.offset(p), with_codes(settings, st.plates.list.get(p)), &st.plates.ids))
             })
             .collect()
     }
 
     /// What every plate's slice depends on besides its objects: what the
     /// configuration and the filaments are made of (the profiles, the
-    /// overrides, the slots, the plate type, the filament changes by height;
-    /// `effective` and `multi_job` read nothing else).
+    /// overrides, the slots, the plate type; `effective` and `multi_job`
+    /// read nothing else; each plate's G-code by layer is in its key,
+    /// [`with_codes`]).
     pub(super) fn settings_key(&self) -> u64 {
         let st = self.st.borrow();
         let mut h = std::hash::DefaultHasher::new();
@@ -520,10 +536,6 @@ impl App {
         }
         st.slot1_colour.hash(&mut h);
         st.by_filament.hash(&mut h);
-        for (z, n) in &st.height_changes {
-            z.to_bits().hash(&mut h);
-            n.hash(&mut h);
-        }
         h.finish()
     }
 
@@ -537,7 +549,7 @@ impl App {
             return None;
         }
         let objects: Vec<&Object> = on.iter().map(|&i| &st.objects[i]).collect();
-        Some(plate_key(&objects, st.layout().offset(p), settings, &st.plates.ids))
+        Some(plate_key(&objects, st.layout().offset(p), with_codes(settings, st.plates.list.get(p)), &st.plates.ids))
     }
 
     /// Each plate's state, from its key.

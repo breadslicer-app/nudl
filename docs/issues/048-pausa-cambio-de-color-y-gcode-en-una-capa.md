@@ -11,11 +11,74 @@ escribe `machine_pause_gcode` (A1: `M400 U1`), el cambio de filamento (M600 o `c
 `template_custom_gcode` o el texto del usuario. En la app se agregan con el "+" del deslizador de capas
 (`GUI/IMSlider.cpp`).
 
-## nudl hoy
-`crates/model/src/filaments.rs` `parse_custom_gcodes` solo usa los ToolChange en modo `MultiAsSingle`; pausas,
-M600 y G-code propio se cuentan (`ColourInfo::other`) y se descartan con una nota. La app no puede agregarlos.
+## Dónde para Bambu (leído del código, 02.07.01.62)
+- La marca guarda la Z del tope de la capa en la que está la manija: `IMSlider::add_code_as_tick` →
+  `add_tick(tick, type, extruder, m_values[tick])` (`GUI/IMSlider.cpp:397`). El tooltip de Bambu dice "Insert a pause
+  command at the beginning of this layer" (`IMSlider.cpp:1327`).
+- `ToolOrdering::assign_custom_gcodes` (`GCode/ToolOrdering.cpp:2785`) la pone en la capa de tope más cercano (empate:
+  la de arriba; debajo de la primera: la primera; arriba de la última: ninguna), recorriendo de la última marca a la
+  primera (de dos en una capa queda la primera). Los `ToolChange` no van ahí: cambian el filamento de las capas
+  (`custom_tool_changes`, `ToolOrdering.cpp:515`, solo si la impresión y las marcas son `MultiAsSingle`).
+- `GCode::process_layer` la escribe con `emit_custom_gcode_per_print_z` (`GCode.cpp:4376`): después de
+  `change_layer` (`GCode.cpp:4259`: retracción + wipe de la capa anterior; la subida en Z queda pendiente,
+  `m_need_change_layer_lift_z`, `GCode.cpp:5601`), del `layer_change_gcode` (`M73 L`/`M991`, `GCode.cpp:4278`) y antes
+  de la primera travesía de la capa. O sea: **la capa N−1 está terminada, la N no empezó**. Con la manija en la capa
+  42, Bambu muestra la 42 impresa, pero la impresora para con la 41 terminada: esa es la confusión.
+- Lo escrito: pausa `; PAUSE_PRINTING` + `machine_pause_gcode` + línea vacía; plantilla/propio `; CUSTOM_GCODE` +
+  texto. El M600 de "cambio de color" está compilado fuera (`#if 0`, `GCode.cpp:3961`): un `ColorChange` (de otro
+  laminador) escribe solo `; CUSTOM_GCODE` y su `extra`.
+- Estimador: `process_M400` solo suma `S`/`P` (`GCode/GCodeProcessor.cpp:5624`): la pausa no suma tiempo.
 
-## Criterio de aceptación
-- Oráculo de un 3MF con pausa a 5 mm, cambio de color a 7 mm y G-code propio a 9 mm: las mismas líneas en la misma
-  capa, tiempo ±5 % (la pausa no suma tiempo, como en el estimador de Bambu).
-- En la app: agregar y quitar desde el deslizador; Ctrl+S los guarda y Bambu los abre igual.
+## Qué hace el A1 / A1 mini
+Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `template_custom_gcode` (Bambu no ofrece
+"Add Custom Template"). Bambu no tiene "cambiar color" con M600:
+- **Sin AMS lite** (un filamento): el menú solo ofrece Pausa y G-code propio. La pausa escribe `M400 U1`: la impresora
+  queda en pausa (la pantalla muestra la capa N+1 de M73, la que viene) con la capa N−1 terminada, la boquilla donde
+  terminó esa capa, retraída, sin subir. El cambio de color es a mano: descargar y cargar desde la pantalla y reanudar.
+- **Con AMS lite** (varios filamentos en el proyecto): "Change Filament → Filament n" es un `ToolChange`; desde esa capa
+  la placa imprime con el filamento n y el cambio es el `change_filament_gcode` normal (`M620 S[n]A` … `T[n]` …
+  `M621 S[n]A`: corte, cambio, purga), sin parar. El `A` de `M620` es "solo si hay AMS" (comportamiento del firmware,
+  no está en el código de Bambu).
+- Qué hace físicamente el firmware con `M400 U1` (si aparca el cabezal, si mantiene temperatura) no está en el código
+  de Bambu: falta probarlo en una impresión.
+
+## Hecho
+- `crates/model/src/custom_gcode.rs`: tipos de Bambu (`Kind`, `Item`, `Mode`, `Info`), lectura de todas las placas
+  (formato nuevo y el viejo de PrusaSlicer con `gcode=`), escritura como Bambu (`gcode` con la pausa/plantilla de la
+  máquina), `tool_changes` (`custom_tool_changes`: filamento de más → el 1, solo `MultiAsSingle` y objetos de un
+  filamento). `PlateInfo::custom_gcodes` por placa: `load_project` las lee, `write_project_meta` las guarda
+  (`SavePlates::machine_gcodes`). `filaments.rs` ya no las descarta.
+- `crates/gcode/src/custom.rs`: `assign` (port de `assign_custom_gcodes`, con la regla de color visible arriba) y
+  `emit` (`emit_custom_gcode_per_print_z`); el escritor (`writer.rs`) las escribe tras el `layer_change_gcode` y antes
+  de la subida/travesía, y las cronometra como Bambu (la pausa, 0 s). `WriterOptions::{custom_gcodes, custom_mode}`.
+- CLI (`main.rs`, `plates.rs`): cada placa con sus marcas; los cambios por altura siguen ahora la regla de Bambu.
+- App (`app/layer_codes.rs`, `ui/layer_codes.slint`): el deslizador de capas de Recorridos con las marcas de Bambu
+  (línea en la pista, bloque PAUSA / COLOR / PROPIO / PLANTILLA, banda del filamento nuevo arriba de un cambio), menú
+  con clic derecho en el deslizador, el "+" junto a la manija o pulsación larga (celular): agregar pausa, G-code propio
+  (editor), plantilla (si la máquina tiene), cambio de filamento (con 2+ filamentos y la placa en uno); editar/quitar
+  la marca de la capa. Cada cambio es un paso de deshacer, cambia la clave de la placa (se vuelve a laminar) y Ctrl+S
+  lo guarda; al abrir un 3MF vuelven las marcas de cada placa.
+- Lo claro (`.po` en/es): tooltip de la marca y aviso al agregar, por ejemplo "Pausa antes de la capa 24 (Z 5.00 mm).
+  La capa 23 queda terminada; al reanudar imprime la 24. La pantalla de la impresora muestra la capa 25/100 mientras
+  espera." Con la manija en una pausa o G-code la vista dibuja hasta la capa anterior y un recuadro dice "Se ve: capas
+  0–23, lo impreso cuando se ejecuta." Un cambio de filamento dice qué filamento queda en la capa de abajo y cuál
+  imprime desde la marcada; la vista pasa a "por filamento" y las capas desde el cambio salen en su color.
+- Oráculo (`scripts/make_custom_gcode_models.py`, `.local/oracle/codes/{single,two}`): cubo de 20 mm con pausa a 5 mm,
+  cambio a 7 mm y G-code propio a 9 mm. Un filamento: las mismas líneas en las mismas capas y en el mismo lugar
+  (después de `M991`, antes de la subida), tiempo 1167 s contra 1165 s de Bambu (+0,2 %). Dos filamentos (cambio a
+  filamento 2 a 7 mm): mismas capas, tiempo 1295 s contra 1248 s (+3,8 %). `nudl check` sin hallazgos. Sin marcas la
+  salida no cambia (`scripts/pinned_md5.sh` idéntico).
+- Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
+
+## Falta
+- Torre de purga con un cambio de filamento por altura: nudl hace torre (+0,7 cm³ en el oráculo de dos filamentos) y
+  entonces no escribe el timelapse de cada capa; Bambu, en ese caso, ni torre ni falta de timelapse. Es del camino de
+  varios filamentos (existía antes), lo mostró este oráculo.
+- El `.gcode.3mf` no lleva `Metadata/custom_gcode_per_layer.xml` (Bambu lo copia al paquete laminado).
+- `.bread` no guarda las marcas (PROG): guardar en `.bread` las pierde.
+- Segunda capa: Bambu escribe `M106`/`M1003 S1` antes de la marca; nudl después (el resto de las capas, igual).
+- El tooltip de Bambu suma el tiempo estimado hasta la marca; nudl todavía no.
+- "Jump to Layer" del menú de Bambu no está.
+- "Todas las placas" (deslizador por altura) no muestra marcas.
+- Con "Compatible con Bambu Studio" apagado, Bambu no lee las marcas (solo las lee de sus propios proyectos).
+- Probar en un A1 real qué hace el cabezal con `M400 U1`.

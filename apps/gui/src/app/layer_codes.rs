@@ -1,0 +1,435 @@
+//! G-code by layer on the layer slider (issue #48): Bambu's IMSlider ticks
+//! (`GUI/IMSlider.cpp`, `TickCode.cpp`) kept in the active plate's
+//! [`nudl_model::custom_gcode::Info`] (saved as Bambu's
+//! `custom_gcode_per_layer.xml`), each a step of the scene's undo.
+//!
+//! Where the printer runs a mark, from Bambu's code: the slider stores the
+//! top Z of the layer the handle is on (`m_values[tick]`);
+//! `ToolOrdering::assign_custom_gcodes` puts it on the layer with that top
+//! and `GCode::process_layer` writes it after that layer's layer change
+//! (retract, `M73 L`/`M991`), before its first travel and lift: the layer
+//! below is finished, the marked one not started. Every text here says it
+//! that way, in the slider's own layer numbers; the view on a mark shows
+//! what is printed when it runs.
+
+use std::rc::Rc;
+
+use nudl_model::custom_gcode::{Info, Item, Kind, Mode};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
+
+use super::{App, State, slint_colour, slot_colour};
+use crate::i18n::{fill, tr};
+use crate::notices::Level;
+use crate::ui::{CodeMark, CodeMenu, CodeSlot};
+
+/// Bambu's `EPSILON`.
+const EPSILON: f64 = 1e-4;
+
+/// The slider's layer of `item` among the layer tops `layer_z`: the nearest
+/// (`assign_custom_gcodes`), or for a filament change the first layer it
+/// prints (`custom_tool_changes`); `None` above the last layer.
+fn layer_of(item: &Item, layer_z: &[f64]) -> Option<usize> {
+    let n = layer_z.len();
+    if n == 0 {
+        return None;
+    }
+    let z = item.print_z;
+    if item.kind == Kind::ToolChange {
+        return layer_z.iter().position(|&lz| lz > z - EPSILON);
+    }
+    let upper = layer_z.partition_point(|&lz| lz <= z);
+    if upper == 0 {
+        Some(0)
+    } else if upper == n {
+        (z <= layer_z[n - 1] + EPSILON).then_some(n - 1)
+    } else {
+        let lower = upper - 1;
+        Some(if (z - layer_z[lower]).abs() < (z - layer_z[upper]).abs() { lower } else { upper })
+    }
+}
+
+/// The plate's objects' one filament (0-based), if they print with one
+/// (Bambu's `m_only_extruder`; `m_can_change_color`).
+fn only_slot(st: &State, plate: usize) -> Option<usize> {
+    let mut slots: Vec<usize> = st.printed_on(plate).iter().flat_map(|&i| st.objects[i].slots()).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    match slots.as_slice() {
+        [one] => Some(*one),
+        [] => Some(0),
+        _ => None,
+    }
+}
+
+/// How many filaments objects `on` print with (Bambu's
+/// `object_extruders().size()`, what makes a print `MultiAsSingle`).
+pub(super) fn object_filaments(st: &State, on: &[usize]) -> usize {
+    let mut slots: Vec<usize> = on.iter().flat_map(|&i| st.objects[i].slots()).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots.len()
+}
+
+/// The filament (0-based) printing layer `layer` with the plate's filament
+/// changes in force.
+fn slot_at(info: &Info, layer_z: &[f64], layer: usize, base: usize) -> usize {
+    let mut changes: Vec<(usize, usize)> = info
+        .items
+        .iter()
+        .filter(|i| i.kind == Kind::ToolChange)
+        .filter_map(|i| layer_of(i, layer_z).map(|l| (l, i.extruder.max(1) - 1)))
+        .collect();
+    changes.sort_unstable();
+    changes.iter().take_while(|(l, _)| *l <= layer).last().map_or(base, |c| c.1)
+}
+
+fn mm(z: f64) -> String {
+    format!("{z:.2}")
+}
+
+/// What the printer does at `item`, on layer `layer` of `count` (the
+/// slider's numbers): the tooltip and the add notice.
+fn describe(item: &Item, layer: usize, count: usize, z: f64, from_slot: usize, template: &str) -> String {
+    let below = layer.saturating_sub(1);
+    match item.kind {
+        Kind::PausePrint => {
+            let first = if layer == 0 {
+                fill(tr("Pause before layer 0 (Z {} mm), before anything is printed; on resume it prints layer 0."), &[&mm(z)])
+            } else {
+                fill(
+                    tr("Pause before layer {} (Z {} mm). Layer {} is finished; on resume it prints layer {}."),
+                    &[&layer, &mm(z), &below, &layer],
+                )
+            };
+            let screen = fill(tr("The printer's screen shows layer {}/{} while it waits."), &[&(layer + 1), &count]);
+            format!("{first}\n{screen}")
+        }
+        Kind::ToolChange => fill(
+            tr("Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."),
+            &[&layer, &mm(z), &below, &(from_slot + 1), &layer, &item.extruder.max(1)],
+        ),
+        Kind::ColorChange => fill(
+            tr("Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."),
+            &[&layer, &mm(z)],
+        ),
+        Kind::Custom | Kind::Template | Kind::Unknown => {
+            let head = if item.kind == Kind::Template {
+                fill(tr("Template G-code before layer {} (Z {} mm), after layer {} is finished:"), &[&layer, &mm(z), &below])
+            } else {
+                fill(tr("Custom G-code before layer {} (Z {} mm), after layer {} is finished:"), &[&layer, &mm(z), &below])
+            };
+            let code = if item.kind == Kind::Template { template } else { item.extra.as_str() };
+            let mut lines: Vec<&str> = code.lines().take(6).collect();
+            if code.lines().count() > 6 {
+                lines.push("…");
+            }
+            format!("{head}\n{}", lines.join("\n"))
+        }
+    }
+}
+
+/// Bambu's label block (`draw_custom_label_block`), in capitals as nudl's
+/// tags.
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::PausePrint => tr("PAUSE"),
+        Kind::ToolChange | Kind::ColorChange => tr("COLOR"),
+        Kind::Template => tr("TEMPLATE"),
+        Kind::Custom | Kind::Unknown => tr("CUSTOM"),
+    }
+}
+
+fn kind_number(kind: Kind) -> i32 {
+    match kind {
+        Kind::PausePrint => 0,
+        Kind::ToolChange => 1,
+        Kind::Custom | Kind::Unknown => 2,
+        Kind::Template => 3,
+        Kind::ColorChange => 4,
+    }
+}
+
+impl App {
+    /// The machine's `template_custom_gcode` (Bambu offers "Add Custom
+    /// Template" only when it has one).
+    fn template_gcode(&self) -> String {
+        self.st.borrow().profiles[0].str("template_custom_gcode").unwrap_or("").to_owned()
+    }
+
+    /// The active plate's marks on the slider, the menu at the handle's
+    /// layer, the view's chip when the handle is on a mark.
+    pub(super) fn codes_refresh(&self) {
+        let template = self.template_gcode();
+        let st = self.st.borrow();
+        let p = st.plates.active;
+        let Some(info) = st.plates.list.get(p).map(|i| &i.custom_gcodes) else { return };
+        let layer_z = &st.layer_z;
+        let n = layer_z.len();
+        let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n.saturating_sub(1));
+        let base = only_slot(&st, p).unwrap_or(0);
+        let mut marks = Vec::new();
+        let mut here: Option<(usize, &Item)> = None;
+        for item in &info.items {
+            let Some(layer) = layer_of(item, layer_z) else { continue };
+            let from = slot_at(info, layer_z, layer.saturating_sub(1), base);
+            let from = if layer == 0 { base } else { from };
+            let colour = if item.kind == Kind::ToolChange {
+                slint_colour(&slot_colour(&st, item.extruder.max(1) - 1))
+            } else {
+                slint::Color::default()
+            };
+            if layer == hi && here.is_none() {
+                here = Some((marks.len(), item));
+            }
+            marks.push(CodeMark {
+                layer: i32::try_from(layer).unwrap_or(0),
+                kind: kind_number(item.kind),
+                label: label(item.kind).into(),
+                tip: describe(item, layer, n, layer_z[layer], from, &template).into(),
+                colour,
+            });
+        }
+        let slots = st.extra_slots.len() + 1;
+        let menu = CodeMenu {
+            here: here.map_or(-1, |(k, _)| i32::try_from(k).unwrap_or(-1)),
+            here_kind: here.map_or(-1, |(_, i)| kind_number(i.kind)),
+            add_pause: fill(tr("Add pause before layer {}"), &[&hi]).into(),
+            add_custom: fill(tr("Add custom G-code before layer {}…"), &[&hi]).into(),
+            add_template: if template.trim().is_empty() {
+                SharedString::new()
+            } else {
+                fill(tr("Add template G-code before layer {}"), &[&hi]).into()
+            },
+            change_filament: if slots > 1 { fill(tr("Change filament from layer {}"), &[&hi]).into() } else { SharedString::new() },
+            can_change: only_slot(&st, p).is_some(),
+        };
+        let code_slots: Vec<CodeSlot> = (0..slots)
+            .map(|s| CodeSlot { name: fill(tr("Filament {}"), &[&(s + 1)]).into(), colour: slint_colour(&slot_colour(&st, s)) })
+            .collect();
+        let here_text = match here {
+            Some((k, item)) => {
+                let tip = marks[k].tip.to_string();
+                match item.kind {
+                    Kind::ToolChange => format!("{tip}\n{}", fill(tr("Shown: up to layer {}, the first in the new filament."), &[&hi])),
+                    Kind::ColorChange => tip,
+                    _ if hi == 0 => format!("{tip}\n{}", tr("Shown: nothing yet, what is printed when it runs.")),
+                    _ => format!("{tip}\n{}", fill(tr("Shown: layers 0–{}, what is printed when it runs."), &[&(hi - 1)])),
+                }
+            }
+            None => String::new(),
+        };
+        drop(st);
+        // Set only when changed: a new model rebuilds the marks (and their
+        // hover) on every move of the slider.
+        if !self.ui.get_code_marks().iter().eq(marks.iter().cloned()) {
+            self.ui.set_code_marks(ModelRc::new(VecModel::from(marks)));
+        }
+        if !self.ui.get_code_slots().iter().eq(code_slots.iter().cloned()) {
+            self.ui.set_code_slots(ModelRc::new(VecModel::from(code_slots)));
+        }
+        self.ui.set_code_menu(menu);
+        self.ui.set_code_here_text(here_text.into());
+    }
+
+    /// The top layer the view draws with the handle on `hi`: on a pause or
+    /// G-code mark, the layer below (what is printed when it runs).
+    pub(super) fn codes_shown_top(&self, hi: usize) -> usize {
+        let st = self.st.borrow();
+        let Some(info) = st.plates.list.get(st.plates.active).map(|i| &i.custom_gcodes) else { return hi };
+        let stops = info.items.iter().any(|i| {
+            matches!(i.kind, Kind::PausePrint | Kind::Custom | Kind::Template) && layer_of(i, &st.layer_z) == Some(hi)
+        });
+        if stops && hi > 0 { hi - 1 } else { hi }
+    }
+
+    /// The handle's layer and its top Z, when there is a preview.
+    fn code_layer(&self) -> Option<(usize, f64)> {
+        let st = self.st.borrow();
+        let n = st.layer_z.len();
+        if n == 0 || st.sliced.is_some() {
+            return None;
+        }
+        let hi = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0).min(n - 1);
+        Some((hi, st.layer_z[hi]))
+    }
+
+    /// The index of the active plate's mark on layer `layer`.
+    fn code_here(&self, layer: usize) -> Option<usize> {
+        let st = self.st.borrow();
+        let info = &st.plates.list.get(st.plates.active)?.custom_gcodes;
+        info.items.iter().position(|i| layer_of(i, &st.layer_z) == Some(layer))
+    }
+
+    /// A mark changed: one undo step was taken before; the plate slices
+    /// again (its key holds the marks) and the slider shows it.
+    fn codes_changed(self: &Rc<Self>) {
+        self.refresh_plate_rows();
+        self.codes_refresh();
+        self.schedule_slice();
+        self.request_render();
+    }
+
+    /// The menu's add (Bambu's `add_code_as_tick`): `kind` 0 pause, 1
+    /// filament change to slot `slot`, 2 custom G-code (the editor first),
+    /// 3 the machine's template.
+    pub(super) fn code_add(self: &Rc<Self>, kind: i32, slot: i32) {
+        let Some((layer, z)) = self.code_layer() else { return };
+        if kind == 2 {
+            self.code_open_editor(layer, z, String::new());
+            return;
+        }
+        let kind = match kind {
+            0 => Kind::PausePrint,
+            1 => Kind::ToolChange,
+            3 => Kind::Template,
+            _ => return,
+        };
+        let here = self.code_here(layer);
+        // A layer holds one mark; a filament change there may switch to
+        // another filament (`switch_code_for_tick`).
+        if here.is_some() && kind != Kind::ToolChange {
+            return;
+        }
+        let slot = usize::try_from(slot).unwrap_or(0);
+        let (colour, extruder) = {
+            let st = self.st.borrow();
+            let only = only_slot(&st, st.plates.active);
+            if kind == Kind::ToolChange && only.is_none() {
+                return;
+            }
+            let colour = if kind == Kind::ToolChange { slot_colour(&st, slot) } else { String::new() };
+            (colour, if kind == Kind::ToolChange { slot + 1 } else { only.unwrap_or(0) + 1 })
+        };
+        let item = Item { print_z: z, kind, extruder, color: colour, extra: String::new() };
+        self.code_put(here, item);
+        if kind == Kind::ToolChange && !self.st.borrow().by_filament {
+            // The layers from the change up in the new filament's colour.
+            self.st.borrow_mut().by_filament = true;
+            self.ui.set_colour_by_filament(true);
+        }
+    }
+
+    /// Puts `item` on its layer (replacing mark `here`), one undo step, and
+    /// tells where the printer runs it.
+    fn code_put(self: &Rc<Self>, here: Option<usize>, item: Item) {
+        self.checkpoint();
+        let slots = self.st.borrow().extra_slots.len() + 1;
+        {
+            let mut st = self.st.borrow_mut();
+            let p = st.plates.active;
+            let Some(info) = st.plates.list.get_mut(p).map(|i| &mut i.custom_gcodes) else { return };
+            match here {
+                Some(k) => info.items[k] = item,
+                None => {
+                    info.items.push(item);
+                    // Bambu keeps its ticks by layer.
+                    info.items.sort_by(|a, b| a.print_z.total_cmp(&b.print_z));
+                }
+            }
+            // Bambu's slider mode: one filament, or one per object.
+            info.mode = if slots > 1 { Mode::MultiAsSingle } else { Mode::SingleExtruder };
+        }
+        self.codes_changed();
+        // Said where the printer runs it, as the mark's tooltip says it.
+        if let Some((layer, _)) = self.code_layer()
+            && let Some(m) = self.ui.get_code_marks().iter().find(|m| usize::try_from(m.layer).ok() == Some(layer))
+        {
+            self.notify(Level::Info, &m.tip);
+        }
+    }
+
+    /// The menu's delete: the mark on the handle's layer.
+    pub(super) fn code_delete(self: &Rc<Self>) {
+        let Some((layer, _)) = self.code_layer() else { return };
+        let Some(k) = self.code_here(layer) else { return };
+        self.checkpoint();
+        {
+            let mut st = self.st.borrow_mut();
+            let p = st.plates.active;
+            if let Some(info) = st.plates.list.get_mut(p).map(|i| &mut i.custom_gcodes) {
+                info.items.remove(k);
+            }
+        }
+        self.ui.set_hint(fill(tr("Mark of layer {} deleted"), &[&layer]).into());
+        self.clear_hint_later();
+        self.codes_changed();
+    }
+
+    /// The menu's "Edit custom G-code": the editor with its text.
+    pub(super) fn code_edit(self: &Rc<Self>) {
+        let Some((layer, z)) = self.code_layer() else { return };
+        let Some(k) = self.code_here(layer) else { return };
+        let text = {
+            let st = self.st.borrow();
+            st.plates.list[st.plates.active].custom_gcodes.items[k].extra.clone()
+        };
+        self.code_open_editor(layer, z, text);
+    }
+
+    fn code_open_editor(&self, layer: usize, z: f64, text: String) {
+        self.st.borrow_mut().code_edit = Some(z);
+        let where_text = if layer == 0 {
+            fill(tr("Runs before layer 0 (Z {} mm), before anything is printed."), &[&mm(z)])
+        } else {
+            fill(tr("Runs before layer {} (Z {} mm), once layer {} is finished."), &[&layer, &mm(z), &(layer - 1)])
+        };
+        self.ui.set_code_edit_where(where_text.into());
+        self.ui.set_code_edit_text(text.into());
+        self.ui.invoke_show_code_edit();
+    }
+
+    /// The editor closed: `ok` keeps its text as the layer's custom G-code.
+    pub(super) fn code_edit_done(self: &Rc<Self>, ok: bool) {
+        let Some(z) = self.st.borrow_mut().code_edit.take() else { return };
+        let text = self.ui.get_code_edit_text().to_string();
+        if !ok || text.trim().is_empty() {
+            return;
+        }
+        let here = {
+            let st = self.st.borrow();
+            let info = &st.plates.list[st.plates.active].custom_gcodes;
+            let layer = layer_of(&Item { print_z: z, ..Item::default() }, &st.layer_z);
+            info.items.iter().position(|i| layer.is_some() && layer_of(i, &st.layer_z) == layer)
+        };
+        // Only a custom mark is edited in place; another kind keeps its layer.
+        if let Some(k) = here {
+            let kind = self.st.borrow().plates.list[self.st.borrow().plates.active].custom_gcodes.items[k].kind;
+            if kind != Kind::Custom {
+                return;
+            }
+        }
+        let extruder = {
+            let st = self.st.borrow();
+            only_slot(&st, st.plates.active).unwrap_or(0) + 1
+        };
+        self.code_put(here, Item { print_z: z, kind: Kind::Custom, extruder, color: String::new(), extra: text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_land_on_their_layer() {
+        let z: Vec<f64> = (1..=10).map(|i| f64::from(i) * 0.2).collect();
+        let at = |print_z: f64, kind: Kind| layer_of(&Item { print_z, kind, ..Item::default() }, &z);
+        assert_eq!(at(1.0, Kind::PausePrint), Some(4));
+        assert_eq!(at(1.0, Kind::ToolChange), Some(4));
+        // Nearer 1.0: a pause goes there; a filament change prints from the
+        // first layer above it.
+        assert_eq!(at(1.05, Kind::PausePrint), Some(4));
+        assert_eq!(at(1.05, Kind::ToolChange), Some(5));
+        assert_eq!(at(0.01, Kind::Custom), Some(0));
+        assert_eq!(at(2.5, Kind::Custom), None);
+    }
+
+    #[test]
+    fn a_pause_says_which_layer_is_done() {
+        let item = Item { print_z: 8.4, kind: Kind::PausePrint, ..Item::default() };
+        let text = describe(&item, 42, 100, 8.4, 0, "");
+        assert!(text.contains("before layer 42"), "{text}");
+        assert!(text.contains("Layer 41 is finished"), "{text}");
+        assert!(text.contains("43/100"), "{text}");
+    }
+}

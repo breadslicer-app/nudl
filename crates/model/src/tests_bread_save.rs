@@ -425,7 +425,7 @@ fn places_and_plates_come_back() {
     let original = bytes(&shared_file());
     let mut l = load(original);
     by_name(&mut l.objects, "B").placement.position = [330.0, 128.0];
-    let plates = [PlateInfo { name: "one".into(), ..PlateInfo::default() }, PlateInfo { name: "two".into(), locked: true, settings: vec![] }];
+    let plates = [PlateInfo { name: "one".into(), ..PlateInfo::default() }, PlateInfo { name: "two".into(), locked: true, settings: vec![], ..PlateInfo::default() }];
     let saved = save_with(&l.objects, &plates).unwrap().bytes;
     let back = load(saved.clone());
     assert!(back.placed);

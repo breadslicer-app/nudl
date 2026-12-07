@@ -310,7 +310,8 @@ fn parse_args(args: Vec<String>) -> Result<Cli, String> {
                     "start" => 14,
                     "titlebar" => 15,
                     "highlight" => 16,
-                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths, start, titlebar or highlight, got {what:?}")),
+                    "codes" => 17,
+                    _ => return Err(format!("--only takes paint, plates, priority, pack, notices, link, settings, below, allplates, objects, layers, backup, paths, start, titlebar, highlight or codes, got {what:?}")),
                 };
             }
             other if !other.starts_with('-') => cli.open.push(PathBuf::from(other)),

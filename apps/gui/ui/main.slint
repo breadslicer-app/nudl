@@ -6,7 +6,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "kit/theme.slint";
 import { Icons } from "kit/icons.slint";
 import {
-    ButtonKind, CaptionButton, CaptionKind, Card, Dot, Icon, LayerRuler, NumberField, ScButton,
+    ButtonKind, CaptionButton, CaptionKind, Card, Dot, Icon, NumberField, ScButton,
     ScCheckBox, ScComboBox,
     ScLineEdit, ScProgress, ScSlider, Segmented, StatTile, ToolButton, ToolTip, WorkflowTab,
 } from "kit/controls.slint";
@@ -20,12 +20,13 @@ import { PairedDevice, PcPair, PcPairPanel, PhonePrinters, PhoneRemoteSheets, Re
 import { Scan } from "scan.slint";
 import { ObjectSetting, ObjectSettings } from "object_settings.slint";
 import { LayerProfile } from "layer_profile.slint";
+import { CodeEditPanel, CodeMark, CodeMenu, CodeRuler, CodeSlot } from "layer_codes.slint";
 import { Download, NoticeBell, NoticeHistory, NoticeRow, NoticeStack, PackProgress } from "notices.slint";
 import { AllPlatesResult, HeightRuler } from "paths.slint";
 import { ExportWaiting, NameEdit, PhonePlateSheet, PhonePlateStrip, PlateAction, PlateBar, PlateHeader, PlateLook, PlateMark, PlateMenu, PlateRow, PlateTool, SceneRow, StatusDot } from "plates.slint";
 import "../assets/fonts/NotoSans-Variable.ttf";
 
-export { Backup, Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, RecentFileRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Start, StartOpen, Strings, Updater }
+export { Backup, CodeMark, CodeMenu, CodeSlot, Download, MakerWorld, NoticeRow, ObjectSetting, Language, PcPair, PairedDevice, PlateAction, PlateRow, Project, RecentFileRow, Remote, RemoteFile, RemotePrinter, Scan, SceneRow, Start, StartOpen, Strings, Updater }
 
 export struct OptionRow {
     key: string,
@@ -731,6 +732,22 @@ export component MainWindow inherits Window {
     callback mode-changed();
     callback preview-changed();
     callback layers-changed();
+    // The layer slider's marks (issue #48, `app/layer_codes.rs`): pauses,
+    // filament changes, custom G-code; the menu at the handle's layer; the
+    // filaments a change can switch to.
+    in property <[CodeMark]> code-marks;
+    in property <CodeMenu> code-menu: { here: -1 };
+    in property <[CodeSlot]> code-slots;
+    // The handle sits on a mark: what the printer does there, and what the
+    // view shows (the layers printed when it stops).
+    in property <string> code-here-text;
+    callback code-add(int, int);
+    callback code-delete();
+    callback code-edit();
+    // The custom G-code editor: where it runs, its text.
+    in property <string> code-edit-where;
+    in-out property <string> code-edit-text;
+    callback code-edit-done(bool);
     callback viewport-changed();
     // kind (0 down, 1 up, 2 moved pressed, 3 hover), button, x, y, shift.
     callback pointer(int, int, length, length, bool, bool);
@@ -831,6 +848,11 @@ export component MainWindow inherits Window {
     public function close-settings() {
         root.settings-shown = false;
         settings-popup.close();
+    }
+
+    /// The custom G-code editor of the layer slider (`layer_codes.rs`).
+    public function show-code-edit() {
+        code-edit-popup.show();
     }
 
     /// Asks Save / Don't save / Cancel before closing (`backup.rs`).
@@ -1083,6 +1105,40 @@ export component MainWindow inherits Window {
 
     // Closing with changes not saved: Save / Don't save / Cancel over the
     // dimmed window; Escape and the backdrop cancel.
+    code-edit-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    code-edit-popup.close();
+                    root.code-edit-done(false);
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: #00000099;
+                CodeEditPanel {
+                    phone: root.phone;
+                    where: root.code-edit-where;
+                    text <=> root.code-edit-text;
+                    width: root.phone ? root.width - 24px : min(520px, root.width - 32px);
+                    height: self.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: root.phone ? max(root.safe-area-insets.top + 12px, (parent.height - self.height) / 4) : max(Theme.topbar-height + 8px, (parent.height - self.height) / 3);
+                    done(ok) => {
+                        code-edit-popup.close();
+                        root.code-edit-done(ok);
+                    }
+                }
+            }
+        }
+    }
+
     close-ask-popup := PopupWindow {
         x: 0;
         y: 0;
@@ -2397,22 +2453,51 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // The top layer shown: Breadslicer's layer ruler.
+                    // The top layer shown: Breadslicer's layer ruler, with
+                    // the marks of G-code by layer (Bambu's slider ticks).
                     if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                         x: parent.width - self.width - 8px;
                         y: 48px;
                         width: 92px;
                         height: parent.height - 96px;
-                        LayerRuler {
+                        CodeRuler {
                             width: parent.width;
                             height: parent.height;
                             count: root.layer-count;
                             value <=> root.hi-f;
+                            editable: !root.sliced-file;
+                            marks: root.code-marks;
+                            menu: root.code-menu;
+                            slots: root.code-slots;
                             changed(v) => {
                                 root.layer-hi = Math.round(v);
                                 if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
                                 root.layers-changed();
                             }
+                            add(kind, slot) => { root.code-add(kind, slot); }
+                            delete-here => { root.code-delete(); }
+                            edit-here => { root.code-edit(); }
+                        }
+                    }
+                    // The handle on a mark: where the printer stops and what
+                    // is printed then.
+                    if root.show-paths && root.layer-count > 0 && !root.all-paths && root.code-here-text != "": Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 46px;
+                        width: min(560px, parent.width - 240px);
+                        height: here-text.preferred-height + 14px;
+                        background: Theme.chrome;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        border-radius: Theme.radius;
+                        here-text := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: root.code-here-text;
+                            font-size: Theme.font-sm;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
                         }
                     }
 
@@ -3480,22 +3565,50 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                // The top layer shown.
+                // The top layer shown, with its marks: a long press or the
+                // "+" opens their menu.
                 if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                     x: parent.width - self.width - 4px;
                     y: 54px;
-                    width: 96px;
+                    width: 104px;
                     height: parent.height - 96px;
-                    LayerRuler {
+                    CodeRuler {
                         width: parent.width;
                         height: parent.height;
                         count: root.layer-count;
                         value <=> root.hi-f;
+                        touch: true;
+                        editable: !root.sliced-file;
+                        marks: root.code-marks;
+                        menu: root.code-menu;
+                        slots: root.code-slots;
                         changed(v) => {
                             root.layer-hi = Math.round(v);
                             if (root.layer-lo > root.layer-hi) { root.layer-lo = root.layer-hi; }
                             root.layers-changed();
                         }
+                        add(kind, slot) => { root.code-add(kind, slot); }
+                        delete-here => { root.code-delete(); }
+                        edit-here => { root.code-edit(); }
+                    }
+                }
+                if root.show-paths && root.layer-count > 0 && !root.all-paths && root.code-here-text != "": Rectangle {
+                    x: 10px;
+                    y: parent.height - 28px - 10px - self.height - 6px;
+                    width: parent.width - 150px;
+                    height: phone-here.preferred-height + 12px;
+                    background: Theme.chrome;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    border-radius: Theme.radius;
+                    phone-here := Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: root.code-here-text;
+                        font-size: Theme.font-xs;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
                     }
                 }
                 if root.show-paths && root.layer-count > 0: Rectangle {

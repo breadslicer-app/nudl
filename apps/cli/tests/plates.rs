@@ -69,7 +69,7 @@ fn each_plate_of_the_export_is_that_plate_sliced_alone() {
         PlateInfo { name: "Post".into(), ..PlateInfo::default() },
     ];
     let project = dir.join("three.3mf");
-    let save = SavePlates { layout, plates: &info, plate_of: &plate_of };
+    let save = SavePlates { layout, plates: &info, plate_of: &plate_of, machine_gcodes: ("", "") };
     nudl_model::save_project_plates(&all, Some(&save), &project).expect("save");
     let merged = slice(&dir, &project, "all.gcode.3mf", &["--all-plates"]);
     // Plate 2 alone, as Bambu exports one plate: its files numbered 2.

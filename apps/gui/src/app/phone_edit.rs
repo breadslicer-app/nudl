@@ -509,9 +509,6 @@ impl App {
             st.selection.clear();
             st.multi = false;
             st.lay_mode = false;
-            if st.objects.is_empty() {
-                st.height_changes.clear();
-            }
             st.tower = None;
             st.drag = None;
             st.gizmo = None;

@@ -51,6 +51,12 @@ pub struct WriterOptions {
     /// header names each one after `HEADER_BLOCK_END`, which `nudl check`
     /// reads back. Empty: the header is as Bambu's.
     pub not_applied: Vec<nudl_profile::Substitution>,
+    /// The plate's G-code by layer (pauses, custom G-code; issue #48),
+    /// written at the start of its layer ([`crate::custom`]); its filament
+    /// changes are the caller's (`multi::split_by_height`).
+    pub custom_gcodes: nudl_model::custom_gcode::Info,
+    /// The print's mode for them ([`nudl_model::custom_gcode::Mode::of_print`]).
+    pub custom_mode: nudl_model::custom_gcode::Mode,
 }
 
 /// An object of the plate as Klipper's `EXCLUDE_OBJECT_DEFINE` names it.
@@ -106,6 +112,8 @@ impl Default for WriterOptions {
             end_lift: None,
             objects: Vec::new(),
             not_applied: Vec::new(),
+            custom_gcodes: nudl_model::custom_gcode::Info::default(),
+            custom_mode: nudl_model::custom_gcode::Mode::SingleExtruder,
         }
     }
 }
@@ -1787,6 +1795,24 @@ fn write_gcode_inner(
     } else {
         Vec::new()
     };
+    // Each layer's mark (Bambu's `assign_custom_gcodes`), and the machine's
+    // pause and template G-code it may write.
+    let custom_at = if opts.custom_gcodes.is_empty() {
+        Vec::new()
+    } else {
+        let layer_z: Vec<f64> = print.layers.iter().map(|l| l.print_z).collect();
+        let (printing, filaments): (Vec<Vec<usize>>, usize) = match multi {
+            Some(m) => (m.plan.runs.iter().map(|r| r.iter().map(|&(_, f)| f).collect()).collect(), m.plan.slots),
+            None => (vec![vec![0]; layer_z.len()], 1),
+        };
+        crate::custom::assign(&opts.custom_gcodes, &layer_z, &printing, filaments, opts.custom_mode)
+    };
+    // Parsed only for a plate with marks: nothing else reads them.
+    let (pause_gcode, template_gcode) = if custom_at.iter().any(Option::is_some) {
+        (parse(raw, "machine_pause_gcode")?, parse(raw, "template_custom_gcode")?)
+    } else {
+        (None, None)
+    };
     for (li, layer) in print.layers.iter().enumerate() {
         let first = li == 0;
         // Overhangs of this layer and those up to 0.4 mm below it.
@@ -1834,6 +1860,29 @@ fn write_gcode_inner(
         }
         set_layer(&mut vars, li, layer.print_z, layer.print_z);
         b.ops.push(Op::Raw(render(&ctx.layer_change, &vars, "layer_change_gcode")?));
+        // The layer's pause or custom G-code (`emit_custom_gcode_per_print_z`):
+        // after the layer change, before the lift and the travel into the
+        // layer, so the printer stops with the layer below finished.
+        if let Some(item) = custom_at.get(li).copied().flatten().map(|k| &opts.custom_gcodes.items[k]) {
+            let rendered = |t: &Option<Template>, which: &'static str| -> Result<String, GcodeError> {
+                t.as_ref().map_or_else(|| Ok(String::new()), |t| t.render(&vars).map_err(|error| GcodeError::Template { which, error }))
+            };
+            let pause = if item.kind == nudl_model::custom_gcode::Kind::PausePrint {
+                rendered(&pause_gcode, "machine_pause_gcode")?
+            } else {
+                String::new()
+            };
+            let template = if item.kind == nudl_model::custom_gcode::Kind::Template {
+                rendered(&template_gcode, "template_custom_gcode")?
+            } else {
+                String::new()
+            };
+            let text = crate::custom::emit(item, &pause, &template);
+            let (hx, hy) = mm(b.pos);
+            let t = estimate_text(&text, &limits, ctx.accel0, [hx, hy, b.z], &ctx.machine_times);
+            b.ops.push(Op::Raw(text));
+            b.ops.push(Op::CustomTime(t));
+        }
         // Bambu lifts right away at a layer change (a spiral with Auto Lift),
         // unless the timelapse at the end of the last layer already did.
         if !first && cfg.retract_when_changing_layer && b.z <= layer.print_z + 1e-6 {

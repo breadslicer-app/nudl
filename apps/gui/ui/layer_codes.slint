@@ -1,0 +1,486 @@
+// G-code by layer on the Toolpaths view's layer slider (issue #48): Bambu's
+// IMSlider ticks (`GUI/IMSlider.cpp`) on the kit's LayerRuler. A mark is a
+// pause, a filament change, custom G-code or the machine's template, put on
+// the layer the handle is on: the printer runs it before that layer starts,
+// with the layer below finished. The menu opens with a right click on the
+// slider, the "+" beside the handle or a long press (phone).
+
+import { Theme } from "kit/theme.slint";
+import { ScButton } from "kit/controls.slint";
+import { Strings } from "strings.slint";
+
+// One mark (Bambu's `TickCode`).
+export struct CodeMark {
+    layer: int,
+    // 0 pause, 1 filament change, 2 custom G-code, 3 template, 4 colour change.
+    kind: int,
+    // Bambu's label block: "Pause", "Color", "Custom", "Template".
+    label: string,
+    // What the printer does there, in full (the tooltip).
+    tip: string,
+    // The filament a filament change switches to: the band above it.
+    colour: color,
+}
+
+// A filament of the "Change filament" menu.
+export struct CodeSlot {
+    name: string,
+    colour: color,
+}
+
+// What the menu says at the handle's layer (texts made in Rust: they name
+// the layer).
+export struct CodeMenu {
+    // The mark on the handle's layer (-1: none) and its kind.
+    here: int,
+    here-kind: int,
+    add-pause: string,
+    add-custom: string,
+    // Empty: the machine has no template (Bambu hides the item).
+    add-template: string,
+    // Empty: one filament (Bambu hides it).
+    change-filament: string,
+    // The plate's objects print with one filament (Bambu's
+    // `m_can_change_color`).
+    can-change: bool,
+}
+
+// The marks' menu: Bambu's add menu, or the edit menu of the mark the
+// handle is on.
+component CodeMenuArea inherits ContextMenuArea {
+    in property <CodeMenu> menu;
+    in property <[CodeSlot]> slots;
+    callback add(int, int);
+    callback delete-here();
+    callback edit-here();
+
+    Menu {
+        if root.menu.here < 0: MenuItem {
+            title: root.menu.add-pause;
+            activated => { root.add(0, 0); }
+        }
+        if root.menu.here < 0: MenuItem {
+            title: root.menu.add-custom;
+            activated => { root.add(2, 0); }
+        }
+        if root.menu.here < 0 && root.menu.add-template != "": MenuItem {
+            title: root.menu.add-template;
+            activated => { root.add(3, 0); }
+        }
+        if (root.menu.here < 0 || root.menu.here-kind == 1) && root.menu.change-filament != "": Menu {
+            title: root.menu.change-filament;
+            enabled: root.menu.can-change;
+            for s[i] in root.slots: MenuItem {
+                title: s.name;
+                activated => { root.add(1, i); }
+            }
+        }
+        if root.menu.here >= 0 && root.menu.here-kind == 2: MenuItem {
+            title: Strings.code-edit-custom;
+            activated => { root.edit-here(); }
+        }
+        if root.menu.here >= 0: MenuItem {
+            title: root.menu.here-kind == 0 ? Strings.code-delete-pause
+                : root.menu.here-kind == 1 ? Strings.code-delete-filament
+                : root.menu.here-kind == 2 ? Strings.code-delete-custom
+                : root.menu.here-kind == 3 ? Strings.code-delete-template
+                : Strings.code-delete-colour;
+            activated => { root.delete-here(); }
+        }
+    }
+}
+
+// The layer slider with its marks: the kit's LayerRuler (#507) as it is,
+// plus Bambu's ticks (a line across the track, the label block on its left,
+// the band of a filament change in the new filament's colour), the "+"
+// beside the handle's tag and the menu.
+export component CodeRuler inherits Rectangle {
+    in property <int> count;
+    in-out property <float> value;
+    in property <bool> enabled: true;
+    in property <[CodeMark]> marks;
+    in property <CodeMenu> menu;
+    in property <[CodeSlot]> slots;
+    // Larger targets and a long press (the phone).
+    in property <bool> touch;
+    // Marks can be added and changed (not in a sliced file opened as is).
+    in property <bool> editable: true;
+    callback changed(float);
+    callback add(int, int);
+    callback delete-here();
+    callback edit-here();
+
+    property <int> last: Math.max(0, root.count - 1);
+    property <length> inset: 8px;
+    property <length> travel: root.height - 2 * root.inset;
+    property <length> track-x: root.width - 10px;
+    property <length> label-right: root.track-x - 12px;
+    property <length> step-px: root.last > 0 ? root.travel / root.last : 0px;
+    property <bool> minor-shown: root.step-px * 100 >= 5px;
+    property <length> label-gap: 18px;
+    property <int> hovered: -1;
+    property <length> plus-size: root.touch ? 30px : 20px;
+
+    function y-of(layer: float) -> length {
+        return root.last > 0 ? root.inset + (1 - layer / root.last) * root.travel : root.inset + root.travel;
+    }
+    function layer-at(y: length) -> float {
+        return root.last > 0
+            ? Math.round(Math.clamp(1 - (y - root.inset) / root.travel, 0, 1) * root.last) : 0;
+    }
+    function open-menu(x: length, y: length) {
+        if root.editable {
+            menu-area.show({ x: x, y: y });
+        }
+    }
+
+    min-width: 92px;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: slider;
+    accessible-value: Math.round(root.value);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.last;
+
+    Rectangle {
+        x: root.track-x - 1px;
+        y: root.inset;
+        width: 2px;
+        height: root.travel;
+        background: Theme.border-strong;
+    }
+    Rectangle {
+        x: root.track-x - 1px;
+        y: root.y-of(root.value);
+        width: 2px;
+        height: root.inset + root.travel - self.y;
+        background: Theme.text-muted;
+    }
+    // A filament change: the track above it in the new filament's colour
+    // (Bambu's `draw_colored_band`; a later change paints over).
+    for m in root.marks: Rectangle {
+        visible: m.kind == 1;
+        x: root.track-x - 2px;
+        y: root.inset;
+        width: 4px;
+        height: Math.max(0px, root.y-of(m.layer) - root.inset);
+        background: m.colour;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+    }
+
+    if root.minor-shown && root.last > 0: Rectangle {
+        for k in Math.floor(root.last / 100): Rectangle {
+            property <int> layer: (k + 1) * 100;
+            property <bool> major: Math.mod(self.layer, 500) == 0;
+            x: root.track-x - 6px - (self.major ? 4px : 0px);
+            y: root.y-of(self.layer);
+            width: self.major ? 9px : 5px;
+            height: 1px;
+            background: self.major ? Theme.text-faint : Theme.border-strong;
+        }
+    }
+    if !root.minor-shown && root.last > 0: Rectangle {
+        for k in Math.floor(root.last / 500): Rectangle {
+            x: root.track-x - 10px;
+            y: root.y-of((k + 1) * 500);
+            width: 9px;
+            height: 1px;
+            background: Theme.text-faint;
+        }
+    }
+    for layer in [0, root.last]: Rectangle {
+        x: root.track-x - 10px;
+        y: root.y-of(layer);
+        width: 9px;
+        height: 1px;
+        background: Theme.text-muted;
+    }
+    for k in Math.floor(root.last / 500): Text {
+        property <int> layer: (k + 1) * 500;
+        visible: (root.y-of(0) - root.y-of(self.layer)) >= root.label-gap
+            && (root.y-of(self.layer) - root.y-of(root.last)) >= root.label-gap;
+        x: root.label-right - self.width;
+        y: root.y-of(self.layer) - self.height / 2;
+        text: self.layer;
+        font-family: Theme.mono;
+        font-size: 12px;
+        color: Theme.text-muted;
+    }
+    for layer in [0, root.last]: Text {
+        visible: root.count > 0 && (layer == 0 || root.last > 0);
+        x: root.label-right - self.width;
+        y: root.y-of(layer) - self.height / 2;
+        text: layer;
+        font-family: Theme.mono;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-soft;
+    }
+
+    // The marks: a line across the track and Bambu's label block.
+    for m[i] in root.marks: Rectangle {
+        property <length> at: root.y-of(m.layer);
+        Rectangle {
+            x: root.track-x - 9px;
+            y: parent.at - 1px;
+            width: 16px;
+            height: 2px;
+            background: Theme.accent;
+        }
+        Rectangle {
+            // The handle's mark: left of its tag and "+", so both show.
+            x: m.layer == Math.round(root.value) && root.editable
+                ? plus.x - self.width - 4px : root.track-x - 11px - self.width;
+            y: parent.at - self.height / 2;
+            width: block.preferred-width + 8px;
+            height: 15px;
+            border-radius: 2px;
+            background: root.hovered == i ? Theme.accent-hover : Theme.accent;
+            block := Text {
+                text: m.label;
+                font-size: 10px;
+                font-weight: 600;
+                color: Theme.on-accent;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // The handle, and the tag with its layer.
+    Rectangle {
+        x: root.track-x - self.width / 2;
+        y: root.y-of(root.value) - self.height / 2;
+        width: 14px;
+        height: 6px;
+        border-radius: 1px;
+        background: touch-area.pressed || touch-area.has-hover ? Theme.action-hover : Theme.action;
+    }
+    tag-box := Rectangle {
+        visible: root.count > 0;
+        x: root.label-right - self.width + 4px;
+        y: root.y-of(root.value) - self.height / 2;
+        width: tag.preferred-width + 10px;
+        height: 22px;
+        border-radius: Theme.radius-sm;
+        background: Theme.chrome;
+        border-width: 1px;
+        border-color: root.menu.here >= 0 ? Theme.accent : Theme.indicator;
+        tag := Text {
+            text: Math.round(root.value);
+            font-family: Theme.mono;
+            font-size: 13px;
+            font-weight: 700;
+            color: root.menu.here >= 0 ? Theme.accent : Theme.indicator;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch-area := TouchArea {
+        enabled: root.enabled && root.count > 0;
+        mouse-cursor: pointer;
+        property <length> down-y;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.value = root.layer-at(self.mouse-y);
+                root.changed(root.value);
+                self.down-y = self.mouse-y;
+                long-press.running = root.touch;
+            }
+            if event.kind == PointerEventKind.up {
+                long-press.running = false;
+            }
+            // Bambu opens its menu with a right click on the handle; here
+            // anywhere on the slider, at that layer.
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                let at = root.layer-at(self.mouse-y);
+                if at != root.value {
+                    root.value = at;
+                    root.changed(at);
+                }
+                root.open-menu(self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                if Math.abs(self.mouse-y - self.down-y) > 6px {
+                    long-press.running = false;
+                }
+                let at = root.layer-at(self.mouse-y);
+                if at != root.value {
+                    root.value = at;
+                    root.changed(at);
+                }
+            }
+        }
+        scroll-event(event) => {
+            let at = Math.clamp(root.value + (event.delta-y > 0 ? 1 : event.delta-y < 0 ? -1 : 0), 0, root.last);
+            if at != root.value {
+                root.value = at;
+                root.changed(at);
+            }
+            accept
+        }
+    }
+    long-press := Timer {
+        interval: 550ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.open-menu(touch-area.mouse-x, touch-area.mouse-y);
+        }
+    }
+
+    // Hovering a mark tells what it does (Bambu's tick tooltip); a click
+    // takes the handle there.
+    for m[i] in root.marks: TouchArea {
+        x: root.track-x - 26px;
+        y: root.y-of(m.layer) - 8px;
+        width: 34px;
+        height: 16px;
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if self.has-hover { root.hovered = i; } else if root.hovered == i { root.hovered = -1; }
+        }
+        clicked => {
+            root.value = m.layer;
+            root.changed(m.layer);
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.value = m.layer;
+                root.changed(m.layer);
+                root.open-menu(self.x + self.mouse-x, self.y + self.mouse-y);
+            }
+        }
+    }
+
+    // "+": the menu at the handle's layer (Bambu's add, or edit when a mark
+    // is there).
+    plus := Rectangle {
+        visible: root.count > 0 && root.enabled && root.editable;
+        x: tag-box.x - self.width - 4px;
+        y: root.y-of(root.value) - self.height / 2;
+        width: root.plus-size;
+        height: root.plus-size;
+        border-radius: self.height / 2;
+        background: plus-touch.has-hover || plus-touch.pressed ? Theme.hover : Theme.chrome;
+        border-width: 1px;
+        border-color: root.menu.here >= 0 ? Theme.accent : Theme.border-strong;
+        accessible-role: button;
+        accessible-label: root.menu.here >= 0 ? Strings.code-edit : Strings.code-add;
+        Text {
+            text: root.menu.here >= 0 ? "…" : "+";
+            font-size: root.touch ? 18px : 14px;
+            font-weight: 700;
+            color: root.menu.here >= 0 ? Theme.accent : Theme.text-soft;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        plus-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.open-menu(plus.x, plus.y + plus.height);
+            }
+        }
+    }
+
+    // The tooltip of the mark under the mouse, to the left of the slider.
+    if root.hovered >= 0 && root.hovered < root.marks.length: Rectangle {
+        property <length> w: 280px;
+        x: -self.w - 6px;
+        y: Math.clamp(root.y-of(root.marks[root.hovered].layer) - self.height / 2, 0px, root.height - self.height);
+        width: self.w;
+        height: tip.preferred-height + 14px;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: Theme.chrome;
+        tip := Text {
+            x: 8px;
+            width: parent.width - 16px;
+            text: root.marks[root.hovered].tip;
+            font-size: Theme.font-sm;
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+
+    menu-area := CodeMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        menu: root.menu;
+        slots: root.slots;
+        add(kind, slot) => { root.add(kind, slot); }
+        delete-here => { root.delete-here(); }
+        edit-here => { root.edit-here(); }
+    }
+}
+
+// The custom G-code editor (Bambu's "Custom G-code" popup: "Enter Custom
+// G-code used on current layer"), saying where it runs.
+export component CodeEditPanel inherits Rectangle {
+    in property <string> where;
+    in-out property <string> text;
+    in property <bool> phone;
+    callback done(bool);
+
+    background: Theme.raised;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Text {
+            text: Strings.code-custom-title;
+            font-size: Theme.font-lg;
+            font-weight: 700;
+            color: Theme.text;
+        }
+        Text {
+            text: root.where;
+            font-size: Theme.font-sm;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            min-height: root.phone ? 140px : 160px;
+            background: Theme.well;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.indicator : Theme.border;
+            border-radius: Theme.radius-sm;
+            input := TextInput {
+                x: 8px;
+                y: 6px;
+                width: parent.width - 16px;
+                height: parent.height - 12px;
+                text <=> root.text;
+                single-line: false;
+                wrap: word-wrap;
+                font-family: Theme.mono;
+                font-size: Theme.font-sm;
+                color: Theme.text;
+                init => { self.focus(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            ScButton {
+                text: Strings.save-cancel;
+                clicked => { root.done(false); }
+            }
+            ScButton {
+                text: Strings.code-custom-ok;
+                primary: true;
+                enabled: root.text != "";
+                clicked => { root.done(true); }
+            }
+        }
+    }
+}

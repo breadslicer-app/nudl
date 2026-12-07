@@ -516,7 +516,7 @@ fn restore_places(file: &BreadFile, load: &mut BreadLoad) -> bool {
     load.plates = doc
         .plates
         .iter()
-        .map(|p| PlateInfo { name: p.name.clone(), locked: p.locked, settings: p.settings.clone() })
+        .map(|p| PlateInfo { name: p.name.clone(), locked: p.locked, settings: p.settings.clone(), ..PlateInfo::default() })
         .collect();
     true
 }

@@ -151,7 +151,7 @@ impl App {
         let plain = path.with_file_name(format!("{}-nudl.3mf", path.file_stem().and_then(|s| s.to_str()).unwrap_or("plates")));
         for (file, settings, what) in [(&path, Some(settings.as_slice()), "Bambu Studio compatible"), (&plain, None, "nudl only")] {
             let t = Instant::now();
-            let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
+            let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of, machine_gcodes: ("", "") };
             let res = super::paint_mode::save_project_file(&objects, &save, settings, file);
             let saved = t.elapsed().as_secs_f64() * 1000.0;
             let t = Instant::now();

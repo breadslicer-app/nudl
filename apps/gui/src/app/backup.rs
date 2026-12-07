@@ -822,7 +822,7 @@ fn alive(dir: &Path) -> bool {
 /// last, so a crash mid-write leaves the last one whole.
 fn write_backup(dir: &Path, objects: &[Object], plates: &[PlateInfo], plate_of: &[Option<usize>], layout: PlateLayout, name: &str) -> Result<(), String> {
     let tmp = dir.join(format!("{PROJECT}.tmp"));
-    let save = SavePlates { layout, plates, plate_of };
+    let save = SavePlates { layout, plates, plate_of, machine_gcodes: ("", "") };
     super::paint_mode::save_project_file(objects, &save, None, &tmp).map_err(|e| e.to_string())?;
     let side_tmp = dir.join(format!("{SIDE}.tmp"));
     std::fs::write(&side_tmp, Side::of(name, objects).to_json()).map_err(|e| e.to_string())?;
@@ -912,8 +912,8 @@ mod tests {
         let c = Object::new("On plate 2".into(), cube.clone(), [c2[0] + 15.0, c2[1] - 20.0]);
         let parked = Object::new("Parked".into(), cube, [-80.0, 40.0]);
         let plates = vec![
-            PlateInfo { name: "First".into(), locked: false, settings: Vec::new() },
-            PlateInfo { name: "Second".into(), locked: true, settings: Vec::new() },
+            PlateInfo { name: "First".into(), locked: false, settings: Vec::new(), ..PlateInfo::default() },
+            PlateInfo { name: "Second".into(), locked: true, settings: Vec::new(), ..PlateInfo::default() },
         ];
         (vec![a, b, c, parked], plates, layout)
     }

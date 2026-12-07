@@ -690,12 +690,24 @@ impl App {
         // For Bambu Studio to open it as its own project: its settings,
         // from the profiles in use.
         let settings = bambu.then(|| nudl_gcode::export::project_settings_config(&self.effective(), bed.bambu_name()));
+        // Bambu writes the machine's pause and template G-code beside its
+        // marks (`custom_gcode_per_layer.xml`).
+        let machine_gcodes = {
+            let st = self.st.borrow();
+            let text = |k: &str| st.profiles[0].str(k).unwrap_or("").to_owned();
+            (text("machine_pause_gcode"), text("template_custom_gcode"))
+        };
         // What the save holds, for the project to be unchanged after it.
         let at = self.st.borrow().history.mark();
         let token = self.save_begin();
         std::thread::spawn(move || {
             let t = Instant::now();
-            let save = nudl_model::plates::SavePlates { layout, plates: &plates, plate_of: &plate_of };
+            let save = nudl_model::plates::SavePlates {
+                layout,
+                plates: &plates,
+                plate_of: &plate_of,
+                machine_gcodes: (machine_gcodes.0.as_str(), machine_gcodes.1.as_str()),
+            };
             let res = save_project_file(&objects, &save, settings.as_deref(), &path);
             let took = ms(t);
             if check && res.is_ok() {

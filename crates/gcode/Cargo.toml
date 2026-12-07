@@ -14,6 +14,7 @@ itoa.workspace = true
 nudl-bambu.workspace = true
 nudl-engine.workspace = true
 nudl-geom.workspace = true
+nudl-model.workspace = true
 nudl-profile.workspace = true
 rayon.workspace = true
 sc-mesh-core.workspace = true
@@ -21,7 +22,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 nudl-check.workspace = true
-nudl-model.workspace = true
 sc-mesh-formats.workspace = true
 sc-scene.workspace = true
 sc-sl1cer.workspace = true

@@ -9,6 +9,7 @@
 //!   change G-code and the prime tower.
 
 mod arc;
+pub mod custom;
 pub mod flavor;
 pub mod multi;
 mod num;

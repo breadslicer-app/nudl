@@ -619,9 +619,18 @@ fn trim_skirts(prints: &mut [(usize, nudl_engine::SlicedPrint)], skirt_height: u
     }
 }
 
+/// How many filaments the objects print with (Bambu's
+/// `object_extruders().size()`): what makes a print `MultiAsSingle`.
+pub(crate) fn object_filaments(objects: &[Object]) -> usize {
+    let mut slots: Vec<usize> = objects.iter().flat_map(|o| o.filaments.iter().map(|r| r.1)).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots.len()
+}
+
 /// The plate's G-code and package, as plate `plate` of its project.
-/// `writer` gives the timelapse and the end lift; the object labels and the
-/// settings not applied come from the plate.
+/// `writer` gives the timelapse, the end lift and the G-code by layer; the
+/// object labels and the settings not applied come from the plate.
 ///
 /// # Errors
 ///

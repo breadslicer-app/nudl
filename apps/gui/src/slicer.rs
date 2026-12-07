@@ -53,6 +53,8 @@ const WRITER_OPTIONS: WriterOptions = WriterOptions {
     end_lift: Some(15.0),
     objects: Vec::new(),
     not_applied: Vec::new(),
+    custom_gcodes: nudl_model::custom_gcode::Info { mode: nudl_model::custom_gcode::Mode::SingleExtruder, items: Vec::new() },
+    custom_mode: nudl_model::custom_gcode::Mode::SingleExtruder,
 };
 
 /// One plate to slice.
@@ -70,6 +72,8 @@ pub(crate) struct Job {
     /// Where the plate lies from plate 1, mm.
     pub(crate) offset: [f64; 2],
     pub(crate) multi: Option<MultiJob>,
+    /// The plate's G-code by layer (issue #48).
+    pub(crate) custom_gcodes: nudl_model::custom_gcode::Info,
     pub(crate) raw: RawConfig,
     pub(crate) bed: BedType,
     pub(crate) name: String,
@@ -605,7 +609,13 @@ fn run(job: &Job, flags: &Flags, post: &dyn Fn(Outcome)) {
     }
     let t = Instant::now();
     let plate = nudl_gcode::Plate::new(job.plate + 1, &job.plate_name);
-    let exported = match plate_job::export(&input, &sliced, &WRITER_OPTIONS, &job.name, plate) {
+    let filaments = job.multi.as_ref().map_or(1, |m| m.slot_raws.len());
+    let writer = WriterOptions {
+        custom_gcodes: job.custom_gcodes.clone(),
+        custom_mode: nudl_model::custom_gcode::Mode::of_print(filaments, plate_job::object_filaments(&job.objects)),
+        ..WRITER_OPTIONS
+    };
+    let exported = match plate_job::export(&input, &sliced, &writer, &job.name, plate) {
         Ok(e) => e,
         Err(message) => {
             post(Outcome::Failed { key, message });
