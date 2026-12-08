@@ -255,7 +255,8 @@ pub fn parse(text: &str) -> Vec<(usize, Info)> {
                 };
             }
             b"layer" => {
-                let Some(print_z) = attr(&e, b"top_z").and_then(|v| v.parse::<f64>().ok()) else { continue };
+                // A height that is no number (`nan`, `inf` parse) is no layer.
+                let Some(print_z) = attr(&e, b"top_z").and_then(|v| v.parse::<f64>().ok()).filter(|z| z.is_finite()) else { continue };
                 let extruder = attr(&e, b"extruder").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(0);
                 let color = attr(&e, b"color").unwrap_or_default();
                 let (kind, extra) = match attr(&e, b"type").and_then(|v| v.parse::<i64>().ok()) {
@@ -334,7 +335,7 @@ pub fn write(plates: &[&Info], pause_gcode: &str, template_gcode: &str) -> Strin
             continue;
         }
         let _ = write!(out, "<plate>\n<plate_info id=\"{}\"/>\n", i + 1);
-        for item in &p.items {
+        for item in p.items.iter().filter(|i| i.print_z.is_finite()) {
             let gcode = match item.kind {
                 Kind::PausePrint => pause_gcode,
                 Kind::Template => template_gcode,
@@ -412,6 +413,20 @@ mod tests {
         assert!(!text.contains(r#"id="2""#));
         let again = parse(&text);
         assert_eq!(again, plates);
+    }
+
+    /// A height that is no number is no layer: left out when read, and
+    /// never written.
+    #[test]
+    fn heights_that_are_no_number_are_left_out() {
+        let xml = r#"<custom_gcodes_per_layer><plate><plate_info id="1"/><layer top_z="nan" type="1" extruder="1" color="" extra=""/><layer top_z="inf" type="1" extruder="1" color="" extra=""/><layer top_z="-inf" type="4" extruder="1" color="" extra="G28"/><layer top_z="5" type="1" extruder="1" color="" extra=""/><mode value="SingleExtruder"/></plate></custom_gcodes_per_layer>"#;
+        let p = parse(xml);
+        assert_eq!(p[0].1.items.len(), 1);
+        assert!((p[0].1.items[0].print_z - 5.0).abs() < 1e-12);
+        let mut info = p[0].1.clone();
+        info.items.push(Item { print_z: f64::NAN, ..Item::default() });
+        let text = write(&[&info], "M400 U1", "");
+        assert!(!text.to_lowercase().contains("nan") && text.matches("<layer ").count() == 1, "{text}");
     }
 
     #[test]

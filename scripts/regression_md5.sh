@@ -27,15 +27,18 @@ run mini $M/3DBenchy.stl --machine "Bambu Lab A1 mini 0.4 nozzle"
 run multi $M/two-cubes.3mf --filaments "#FFFFFF,#E02020"
 run a1-06 $M/shelf.stl --machine "Bambu Lab A1 0.6 nozzle"
 suite=$(sed -n '/^suite="/,/^"/p' "$here/scripts/oracle_suite.sh" | sed '1d;$d')
-while IFS='|' read -r name model sets; do
+while IFS='|' read -r name model sets colours; do
   [ -n "$name" ] || continue
   args=()
   for kv in $sets; do args+=(--set "$kv"); done
+  [ -n "$colours" ] && args+=(--filaments "$colours")
   run "suite-$name" "$M/$model" --bed cool "${args[@]}"
 done <<< "$suite"
 for f in "$M"/*.3mf; do
   case "$(basename "$f")" in obj-*|*.gcode.3mf) continue;; esac
   run "3mf-$(basename "$f" .3mf)" "$f"
 done
+# A filament change by height on two filaments (no tower, #48).
+[ -f "$M/codes2/codes-two.3mf" ] && run codes-two-multi "$M/codes2/codes-two.3mf" --filaments "#FFFFFF,#E02020"
 [ -f "$here/.local/oracle/two-plates/model.3mf" ] && run two-plates "$here/.local/oracle/two-plates/model.3mf" --all-plates
 rm -rf "$T"

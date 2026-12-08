@@ -554,11 +554,17 @@ impl LayerBuilder<'_, '_, '_> {
 
     /// Retracts, wiping along the last extrusion first when it can.
     fn retract(&mut self) {
+        self.retract_by(self.ctx.retract_len, self.wipe_speed);
+    }
+
+    /// [`Self::retract`] by `len` mm, wiping at `wipe_speed` mm/s: Bambu's
+    /// `GCode::retract` (a filament change's is its toolchange length at
+    /// the tower's speed, `Wipe::wipe(toolchange)`).
+    fn retract_by(&mut self, len: f64, wipe_speed: f64) {
         if self.retracted {
             return;
         }
         let c = self.ctx;
-        let len = c.retract_len;
         if len <= 0.0 {
             self.retracted = true;
             return;
@@ -600,7 +606,7 @@ impl LayerBuilder<'_, '_, '_> {
                 self.ops.push(Op::Static("; WIPE_START\n"));
                 for (p, seg) in moves {
                     let e = -wipe_e * seg / wiped;
-                    self.push_move(Some(p), None, Some(e), Some(self.wipe_speed), None);
+                    self.push_move(Some(p), None, Some(e), Some(wipe_speed), None);
                 }
                 self.ops.push(Op::Static("; WIPE_END\n"));
                 left -= wipe_e;
@@ -1893,8 +1899,11 @@ fn write_gcode_inner(
             b.ops.push(Op::CustomTime(t));
         }
         // Bambu lifts right away at a layer change (a spiral with Auto Lift),
-        // unless the timelapse at the end of the last layer already did.
-        if !first && cfg.retract_when_changing_layer && b.z <= layer.print_z + 1e-6 {
+        // unless the timelapse at the end of the last layer already did, or
+        // the layer starts with a filament change without a tower, which
+        // lifts after its retraction (`GCode::set_extruder`).
+        let change_lifts = mf.as_ref().is_some_and(|m| m.changes_at_start(li));
+        if !first && cfg.retract_when_changing_layer && b.z <= layer.print_z + 1e-6 && !change_lifts {
             b.eager_lift(ctx.z_hop_type.layer_change_lift());
         }
         // Not a bed slinger: Bambu's timelapse goes here, at the layer change.

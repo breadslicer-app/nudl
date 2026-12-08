@@ -37,6 +37,9 @@ pub(super) struct MultiState<'a> {
     /// `single_extruder_multi_material`: a change with no tower sets the new
     /// filament's temperature.
     single_extruder_mm: bool,
+    /// The wipe before a change without a tower, mm/s (Bambu's
+    /// `prime_tower_max_speed`, `Wipe::wipe(toolchange)`).
+    toolchange_wipe_speed: f64,
 }
 
 /// Adds `e` mm to slot `tool`'s total.
@@ -101,6 +104,7 @@ impl<'a> MultiState<'a> {
             run: 0,
             k: 0,
             single_extruder_mm: raw.bool_or("single_extruder_multi_material", true),
+            toolchange_wipe_speed: raw.f64_or("prime_tower_max_speed", 90.0),
         })
     }
 
@@ -125,6 +129,13 @@ impl<'a> MultiState<'a> {
         b.width = f64::NAN;
         b.accel = 500.0;
         b.wipe_path.clear();
+    }
+
+    /// Whether layer `li` starts with a filament change written without a
+    /// tower (it lifts itself, after its retraction).
+    pub(super) fn changes_at_start(&self, li: usize) -> bool {
+        self.tower.is_none()
+            && self.plan.runs.get(li).and_then(|r| r.first()).is_some_and(|&(pi, to)| pi == 0 && to != self.current)
     }
 
     /// Before path `pi` of layer `li`: the changes the plan puts there.
@@ -276,11 +287,16 @@ impl<'a> MultiState<'a> {
     ) -> Result<(), GcodeError> {
         let from = self.current;
         let z = layer.print_z;
-        // `retract(true)`: up to the old filament's toolchange length.
-        b.retract();
-        let more = self.changer.retract_toolchange(from) - b.ctx.retract_len.max(0.0);
-        if more > 1e-9 {
-            b.push_move(None, None, Some(-more), Some(b.ctx.retract_speed), None);
+        // `retract(true)`: the old filament's toolchange length, wiping at
+        // the tower's speed; after a layer change's retraction, the rest.
+        let toolchange = self.changer.retract_toolchange(from);
+        if b.retracted {
+            let more = toolchange - b.ctx.retract_len.max(0.0);
+            if more > 1e-9 {
+                b.push_move(None, None, Some(-more), Some(b.ctx.retract_speed), None);
+            }
+        } else {
+            b.retract_by(toolchange, self.toolchange_wipe_speed);
         }
         b.ops.push(Op::Static("; filament end gcode \n\n"));
         // The lift the change G-code had once (`retract(..., SpiralLift,

@@ -106,9 +106,12 @@ impl From<&Info> for CustomGcodeDoc {
     fn from(info: &Info) -> Self {
         Self {
             mode: info.mode.name().to_owned(),
+            // A height that is no number would be written `null`, and the
+            // whole document would not read back.
             marks: info
                 .items
                 .iter()
+                .filter(|i| i.print_z.is_finite())
                 .map(|i| MarkDoc {
                     print_z: i.print_z,
                     kind: match i.kind {

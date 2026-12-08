@@ -98,6 +98,18 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   timelapse de cada capa. Objetos en varios filamentos siguen con torre (test
   `a_filament_change_by_height_has_no_prime_tower`). Para volver al comportamiento de Bambu alcanza con no llamar a
   esa regla.
+- El cambio sin torre vale para todo cambio sin torre, también objetos en dos filamentos con `enable_prime_tower=0`
+  sin marcas (antes iba por el bloque `CP TOOLCHANGE`): es lo que hace Bambu. Oráculo de Bambu, dos cubos con dos
+  perfiles distintos (PLA Basic, PLA Matte) y la torre apagada (`.local/oracle/two-cubes-notower`): sin torre, 100
+  cambios, 97 con la misma secuencia de comandos que nudl (los otros 3 difieren solo en cuántos tramos tiene el
+  barrido), purga 15,35 m igual, filamento 53,80 g contra 53,78 g, tiempo -2,1 %. Como Bambu, antes de un cambio a
+  mitad de capa barre con la retracción de cambio (`retract_length_toolchange`, a `prime_tower_max_speed`), y una
+  capa que empieza con un cambio sube recién en el cambio, después del ventilador, la retracción y el G-code de fin de
+  filamento (`M991`, `M106`, `G1 E-1.2`, fin de filamento, `G3 Z`). Caso en `oracle_suite.sh`
+  (`multi-notower`, cuarto campo: colores de los filamentos) y en `regression_md5.sh` (también `codes-two-multi`).
+- Una altura que no es un número (`top_z="nan"` o `"inf"` en un 3MF) no es una capa: se deja afuera al leer y al
+  escribir (3MF y `.bread`; en `.bread` se escribía `null` y el documento entero de nudl dejaba de leerse, con los
+  nombres, bloqueos, ajustes y lugares de las placas).
 - `.bread` guarda las marcas en la entrada `PROG` de nudl (SPEC §13, sujeto `FFFFFFFF`, `DOC_VERSION` 1, sin cambio
   de spec): `PlateDoc.custom_gcode` (`mode`, `marks`: `print_z`, `type`, `extruder`, `color`, `extra`), opcional, así
   que los archivos de antes abren sin marcas. Una placa con marcas siempre se escribe (con los lugares de los
@@ -115,6 +127,14 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   las placas, no capas de la activa).
 - Con "Compatible con Bambu Studio" apagado, Bambu no lee las marcas (solo las lee de sus propios proyectos).
 - Probar en un A1 real qué hace el cabezal con `M400 U1`.
+- `plate_job.rs` (`slice_objects`): el rechazo `TowerLayerHeights` corre con la torre todavía encendida: una placa con
+  objetos en un filamento a distintas alturas de capa y un cambio por altura se rechaza aunque no se haga torre (en
+  parte de antes).
+- `slicer.rs` `run`: los pasos guardados copian el corte de cada filamento en cada laminado completo, aun sin marcas,
+  y el trabajador guarda hasta 2 juegos de objetos y 2 ensamblados que no suelta al reemplazar la escena (cientos de
+  MB en un celular). Ideas: guardarlos solo cuando un cambio por altura podría aplicarse, soltarlos al reemplazar la
+  escena, o que `assemble` tome prestado.
+- Los ajustes propios de cada placa no están en ninguna clave de caché (de antes).
 - `load_project_placing` llama a `read_3mf_colours`, que descomprime todas las partes del modelo para buscar
   `paint_color`, solo para las marcas (`plates.rs`): debería leer solo `custom_gcode_per_layer.xml`.
 - "Pausa antes de la capa 0 … antes de imprimir nada" no es del todo cierto: la línea de purga ya está hecha.

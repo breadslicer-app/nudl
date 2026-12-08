@@ -578,6 +578,14 @@ fn a_filament_change_by_height_has_no_prime_tower() {
     }
     assert!(gcode.contains("M620 S1A") && gcode.contains("\nT1\n"), "the change is there");
     assert!(gcode.contains("; filament end gcode \n") && gcode.contains("M104 S220 ; set nozzle temperature\n; filament start gcode\n"));
+    // The layer starts with the change: Bambu's order, the lift only after
+    // the toolchange retraction and the old filament's end G-code.
+    let at = gcode.find("M620 S1A").unwrap();
+    let start = gcode[..at].rfind("; CHANGE_LAYER").unwrap();
+    let head = &gcode[start..at];
+    let pos = |s: &str| head.find(s).unwrap_or_else(|| panic!("{s} missing before the change:\n{head}"));
+    assert!(pos("M991") < pos("G1 E-1.2") && pos("G1 E-1.2") < pos("; filament end gcode") && pos("; filament end gcode") < pos("G3 Z"), "{head}");
+    assert_eq!(head.matches("G3 Z").count(), 1, "one lift:\n{head}");
     assert!(figures.contains(" 1 100"), "{figures}");
     let layers = gcode.matches("; CHANGE_LAYER").count();
     assert_eq!(gcode.matches("\nM1004 S5 P1").count(), layers, "a timelapse frame every layer");

@@ -508,6 +508,24 @@ fn marks_come_back_with_the_places() {
     assert!(!back.notes.iter().any(|n| n.contains("G-code by layer")));
 }
 
+/// A mark whose height is no number (a 3MF said `top_z="nan"`) never makes
+/// nudl's file document unreadable: it is left out, and the plates, their
+/// names and the places come back.
+#[test]
+fn a_mark_that_is_no_number_does_not_lose_the_plates() {
+    let original = bytes(&shared_file());
+    let l = load(original);
+    let mut info = marks(2, 5);
+    info.items.insert(1, crate::custom_gcode::Item { print_z: f64::NAN, ..crate::custom_gcode::Item::default() });
+    info.items.push(crate::custom_gcode::Item { print_z: f64::INFINITY, ..crate::custom_gcode::Item::default() });
+    let plates = [PlateInfo { name: "one".into(), locked: true, custom_gcodes: info, ..PlateInfo::default() }, PlateInfo { name: "two".into(), ..PlateInfo::default() }];
+    let back = load(save_with(&l.objects, &plates).unwrap().bytes);
+    assert!(back.placed, "the places came back");
+    assert_eq!(back.plates.len(), 2);
+    assert_eq!((back.plates[0].name.as_str(), back.plates[0].locked, back.plates[1].name.as_str()), ("one", true, "two"));
+    assert_eq!(back.plates[0].custom_gcodes, marks(2, 5), "the marks that are numbers");
+}
+
 #[test]
 fn saved_twice_the_second_save_starts_from_the_first() {
     let original = bytes(&shared_file());

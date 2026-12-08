@@ -16,6 +16,11 @@
 # no oracle for adaptive layers + tree (hybrid in Bambu): its CLI ignores
 # adaptive_layer_height.
 #
+# Several filaments: a fourth field, the slots' colours (`FILAMENTS` for
+# bambu_oracle.sh, `--filaments` for nudl). multi-notower is two cubes on two
+# filaments with the prime tower off: each change is Bambu's
+# `GCode::set_extruder` (#48).
+#
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,7 +28,7 @@ nudl="${1:-$here/target/quick-release/nudl.exe}"
 make_oracles="${2:-}"
 M="$here/.local/models"; O="$here/.local/oracle"; OUT="$here/.local/out/suite"
 mkdir -p "$OUT"
-# name | model | overrides (key=value, for both slicers)
+# name | model | overrides (key=value, for both slicers) [| filament colours]
 suite="
 benchy|3DBenchy.stl|
 pin|pin.stl|
@@ -62,19 +67,21 @@ vol-negative|vol-negative.3mf|
 vol-enforcer|vol-enforcer.3mf|enable_support=1 support_type=tree(manual)
 vol-enforcer-normal|vol-enforcer.3mf|enable_support=1 support_type=normal(manual)
 vol-blocker|vol-blocker.3mf|enable_support=1
+multi-notower|two-cubes.3mf|enable_prime_tower=0|#FFFFFF,#E02020
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
 [ -f "$M/paint-shelf-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
 [ -f "$M/vol-blocker.3mf" ] || python -I "$here/scripts/make_volume_models.py" "$M" >/dev/null
-echo "$suite" | while IFS='|' read -r name model sets; do
+echo "$suite" | while IFS='|' read -r name model sets colours; do
   [ -n "$name" ] || continue
   if [ "$make_oracles" = "--make-oracles" ] || [ ! -f "$O/$name/oracle.gcode.3mf" ]; then
     # shellcheck disable=SC2086
-    bash "$here/scripts/bambu_oracle.sh" "$M/$model" "$O/$name" $sets >/dev/null
+    FILAMENTS="$colours" bash "$here/scripts/bambu_oracle.sh" "$M/$model" "$O/$name" $sets >/dev/null
   fi
   args=()
   for kv in $sets; do args+=(--set "$kv"); done
+  [ -n "$colours" ] && args+=(--filaments "$colours")
   t=$( { "$nudl" slice "$M/$model" -o "$OUT/$name.gcode.3mf" --bed cool "${args[@]}" | grep -o "total [0-9.]* ms"; } 2>&1 )
   echo "== $name ($t)"
   "$nudl" compare "$O/$name/oracle.gcode.3mf" "$OUT/$name.gcode.3mf" | grep -E "verdict|filament g|retractions|Support|Brim|Skirt|wall mm" | sed 's/^/  /'
