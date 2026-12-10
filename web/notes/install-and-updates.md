@@ -1,49 +1,54 @@
 ---
 title: Install and updates
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 Both builds are on GitHub's release page (`[project] download`), nowhere else.
 
 ## Windows
 
-- **`nudl-<version>-windows-x64-setup.exe`** (`installer_mb` MB for 0.2.1), an Inno Setup installer in Spanish.
+- **`nudl-<version>-windows-x64-setup.exe`** (`installer_mb` MB for 0.3.0), an Inno Setup installer in English
+  (`/LANG=es` runs it in Spanish).
 - **Per user, no admin rights:** it installs into the user's programs folder (`PrivilegesRequired=lowest`), and
   everything it registers is under the user's own registry keys. Installed size: `install_mb` MB (the app, the
   command line, the daemon and the Visual C++ runtime beside them).
-- **Options:** a desktop icon (off by default), "open with nudl" for STL and 3MF files, and "Instalar nudl daemon"
-  (the bridge, started at login from the user's `Run` key, with its tray icon).
+- **Options:** a desktop icon (off by default), nudl in "Open with" for STL and 3MF files, and "Install the nudl
+  daemon" (the bridge, started at login from the user's `Run` key, with its tray icon).
 - **Updating over an older version:** the installer first stops the daemon running from its folder (asking it to
   quit cleanly, so its tray icon goes), copies the new files and starts it again.
 - **Silent install:** `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,openwith,bridge"`.
-- **Uninstall** from Windows' apps list; it removes the daemon's login entry.
+- **Uninstall** from Windows' apps list; it removes the daemon's login entry and gives MakerWorld's "Open in Bambu
+  Studio" links back: if "Open MakerWorld links in nudl" was on, the program that had them before (Bambu Studio, or
+  another program's own link entry that nudl kept aside) gets them again. Another nudl copy that still exists keeps
+  them.
 - The installer is not code-signed: Windows SmartScreen may ask for confirmation the first time.
 
 ## Android
 
-- **`nudl-<version>-android-arm64.apk`** (`apk_mb` MB for 0.2.1), signed with nudl's release key, Android 10 or
+- **`nudl-<version>-android-arm64.apk`** (`apk_mb` MB for 0.3.0), signed with nudl's release key, Android 10 or
   later, arm64.
 - Installed by opening the APK; Android asks to allow installing from the browser or file manager used.
 
 ## Updates, on both
 
-- 4 seconds after the app starts it asks GitHub's API for the repository's latest releases (a switch turns this off;
-  "Buscar actualizaciones" checks by hand).
+- 4 seconds after the app starts it asks GitHub's API for the repository's latest releases ("Check when nudl opens"
+  in Settings turns this off; "Check for updates" checks by hand).
 - A newer release is offered only if it has this platform's file (`…-windows-x64-setup.exe` or
   `…-android-arm64.apk`).
 - The download is checked before anything runs: its size, and its SHA-256 against the `digest` GitHub publishes for
   that release asset. A file that does not match is discarded.
-- On Windows the new installer runs and replaces the app; on Android the APK goes to Android's installer (nudl asks
+- On Windows the new installer runs and replaces the app (if the project has unsaved changes, nudl asks first); on
+  Android the APK goes to Android's installer (nudl asks
   once for "install unknown apps").
 - Only HTTPS is used, with Mozilla's root certificates built into the app (rustls), not the system's.
 
-## 0.2.1's files
+## 0.3.0's files
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `nudl-0.2.1-windows-x64-setup.exe` | 37,832,622 bytes | `3b45abbe7df43af894ce9481cc15eb30d545b93f011f6095927b416d153431ec` |
-| `nudl-0.2.1-android-arm64.apk` | 21,402,218 bytes | `11f884a3a35b3ea84ea2f98cecf4024299848970b3f97ddea3417a87da3e3715` |
+| `nudl-0.3.0-windows-x64-setup.exe` | 41,971,478 bytes | `30eeb50fbe005d8f9affd01b8efc4718dd22f1f63caae027edbc21f6d06b6a40` |
+| `nudl-0.3.0-android-arm64.apk` | 25,412,202 bytes | `cec565c9c3dd71231018f1da91a9b2bb1d80721769ffb1af3aa623e7b79a7679` |
 
 ## Building from source
 

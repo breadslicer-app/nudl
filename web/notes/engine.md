@@ -1,7 +1,7 @@
 ---
 title: The engine: Bambu Studio's slicer, in Rust
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 `crates/engine` (slicing to toolpaths), `crates/gcode` (G-code, cooling, time, arcs, the `.gcode.3mf`),
@@ -20,13 +20,17 @@ Rust in the engine crate alone, `rust_lines` in the workspace (`rust_files` file
 | Surfaces | top, bottom, bridges, internal solid, floating shells | ported |
 | Fills | rectilinear (monotonic, zig-zag, aligned), line, grid, triangles, tri-hexagon, cubic, star, honeycomb, gyroid, concentric, lightning | ported; the missing ones are in `limits.md` |
 | Gap fill | thin fills along a medial axis | a different medial axis (below), same output rules |
-| Supports | normal, organic tree, slim / strong / hybrid trees, painted and volume enforcers/blockers | ported, line by line |
+| Supports | normal, organic tree, slim / strong / hybrid trees, painted and volume enforcers/blockers | ported, line by line (the organic tree again in 0.3.0: tips, growth, branch meshes, toolpaths) |
 | Brim and skirt | including the auto brim per object | ported |
 | Modifiers | modifier parts, negative volumes, per-object settings and layer ranges from a 3MF | ported |
+| Objects with their own settings | each object sliced with its own `PrintObjectConfig` and layers, merged by Z; the conflict check between objects | ported (0.3.0) |
+| Variable layer height | `Slicing.cpp`: adaptive, smoothing, the per-object profile | ported (0.3.0) |
+| Pause, filament change, custom G-code at a layer | `CustomGCode`, `custom_gcode_per_layer.xml` | ported (0.3.0); a filament change by height prints no prime tower (below) |
+| Other printers | Bambu's G-code writer per firmware flavour (Marlin, Klipper, RepRapFirmware) for other vendors | ported (0.3.0), one filament |
 | Several filaments | extruder order, flush volumes, prime tower | ported (plain square tower) |
 | Ironing, fuzzy skin, adaptive layer height | | ported |
 | G-code | Bambu's templates, A1 start/end, timelapse placement, arc fitting (ArcFitter) | ported, arcs byte-identical to the port's reference |
-| Cooling and time | CoolingBuffer, GCodeProcessor's estimate | ported |
+| Cooling and time | CoolingBuffer, GCodeProcessor's estimate | ported; every printer timed by it since 0.3.0, the A1 and A1 mini included |
 | Arrange, orient, fill bed | `Arrange.cpp` + libnest2d NFP placer, `Orient.cpp`, `FillBedJob` | ported |
 
 ## Rules the port keeps
@@ -48,6 +52,9 @@ Rust in the engine crate alone, `rust_lines` in the workspace (`rust_files` file
 - **"Zonal" infill**, a sparse pattern of nudl's own (`sparse_infill_pattern=zonal`): a kagome lattice whose lines
   repeat every layer, with denser lines in the two layers under a solid surface, so the bridge above is supported
   (it is written as `tri-hexagon` in the package for Bambu's tools). No Bambu reference exists for it.
+- **A filament change by height prints no prime tower:** the AMS's own change block already purges into the chute,
+  so a plate whose objects print with one filament and change it by height gets none; Bambu Studio builds one there.
+  Objects on two filaments keep their tower.
 - **The end of a print in the app** rises 15 mm and parks, where Bambu's A1 end G-code climbs 100 mm at 10 mm/s.
 - **Parallelism:** per-layer work (slicing, surfaces, walls and fills, supports, the seam placer beside slicing, arc
   fitting) runs on rayon's thread pool; the G-code is still written in layer order.

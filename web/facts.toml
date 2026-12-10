@@ -1,16 +1,20 @@
 # nudl's corpus: what is true about it and can be published. Format: synrgs-web's CORPUS.md.
-# Numbers come from the v0.2.1 release (its files and its source), or from runs on the PC and phone below; each
-# says which. How the speed numbers were taken: notes/performance.md. What is never published: rules.md.
+# Numbers come from a release (its files and its source: v0.3.0, or v0.2.1 where a fact says so and was not taken
+# again), or from runs on the PC and phone below; each says which. How the speed numbers were taken: notes/performance.md. What is never published: rules.md.
 
 [project]
 name = "nudl"
-version = "0.2.1"
-released = 2026-11-27
+version = "0.3.0"
+released = 2026-12-09
 license = "AGPL-3.0-or-later"
 platforms = ["Windows 10", "Windows 11", "Android 10 or later (arm64)"]
-printers = ["Bambu Lab A1", "Bambu Lab A1 mini"]
+# Bambu printers the pickers offer and nudl can send to (profiles/offered.txt at v0.3.0). Only the A1 has been printed
+# on (notes/limits.md); sending to the others uses the same LAN protocol and is not tested on a real printer.
+printers = ["Bambu Lab A1", "Bambu Lab A1 mini", "Bambu Lab P1P", "Bambu Lab P1S", "Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E"]
+# Other vendors' printers offered for slicing only: one filament, exported as a plain .gcode, never sent by nudl.
+printers_other_vendors = ["Anycubic", "Creality", "Elegoo", "Geeetech", "Qidi"]
 language = "Rust (edition 2024); interface in Slint, drawn with Skia on wgpu"
-ui_language = "Spanish"
+ui_language = "English; Spanish as a second language"
 repo = "https://github.com/breadslicer-app/nudl"
 download = "https://github.com/breadslicer-app/nudl/releases/latest"
 releases = "https://github.com/breadslicer-app/nudl/releases"
@@ -53,27 +57,26 @@ mark = "mark.svg"           # the waves alone (24 x 24 grid), as in the app's ti
 mark_path = "M3 7.5 C6 4.5 9 10.5 12 7.5 C15 4.5 18 10.5 21 7.5 M3 12.5 C6 9.5 9 15.5 12 12.5 C15 9.5 18 15.5 21 12.5 M3 17.5 C6 14.5 9 20.5 12 17.5 C15 14.5 18 20.5 21 17.5"
 
 # ---------------------------------------------------------------- the release
-
 [facts.installer_mb]
-value = 37.8
+value = 42.0
 unit = "MB"
-what = "size of the Windows installer of 0.2.1 as published (37,832,622 bytes), in decimal MB"
-source = "GitHub release v0.2.1, asset nudl-0.2.1-windows-x64-setup.exe (SHA-256 3b45abbe7df43af894ce9481cc15eb30d545b93f011f6095927b416d153431ec)"
-date = 2026-11-27
+what = "size of the Windows installer of 0.3.0 as published (41,971,478 bytes), in decimal MB"
+source = "GitHub release v0.3.0, asset nudl-0.3.0-windows-x64-setup.exe (SHA-256 30eeb50fbe005d8f9affd01b8efc4718dd22f1f63caae027edbc21f6d06b6a40)"
+date = 2026-12-09
 
 [facts.apk_mb]
-value = 21.4
+value = 25.4
 unit = "MB"
-what = "size of the Android APK of 0.2.1 as published (21,402,218 bytes), in decimal MB; the whole slicer and every Bambu system profile are inside"
-source = "GitHub release v0.2.1, asset nudl-0.2.1-android-arm64.apk (SHA-256 11f884a3a35b3ea84ea2f98cecf4024299848970b3f97ddea3417a87da3e3715)"
-date = 2026-11-27
+what = "size of the Android APK of 0.3.0 as published (25,412,202 bytes), in decimal MB; the whole slicer and every bundled system profile are inside"
+source = "GitHub release v0.3.0, asset nudl-0.3.0-android-arm64.apk (SHA-256 cec565c9c3dd71231018f1da91a9b2bb1d80721769ffb1af3aa623e7b79a7679)"
+date = 2026-12-09
 
 [facts.install_mb]
-value = 121
+value = 134
 unit = "MB"
-what = "disk space of nudl 0.2.1 once installed on Windows: the app, the command line, the daemon, the Visual C++ runtime and the uninstaller"
-source = "du -sm of the install folder after running the 0.2.1 installer"
-date = 2026-11-27
+what = "disk space of nudl 0.3.0 once installed on Windows: the app, the command line, the daemon and the Visual C++ runtime (the uninstaller, a few MB, not counted)"
+source = "du -sm of the folder release.sh stages for the 0.3.0 installer (the files it installs)"
+date = 2026-12-09
 
 [facts.bambu_studio_install_mb]
 value = 775
@@ -86,17 +89,18 @@ date = 2026-11-27
 value = 10
 unit = "Android version"
 what = "oldest Android the app installs on (minSdk 29); it also needs a GPU with Vulkan"
-source = "apps/gui/android/AndroidManifest.xml at v0.2.1"
-date = 2026-11-27
+source = "apps/gui/android/AndroidManifest.xml at v0.3.0 (unchanged since v0.2.1)"
+date = 2026-12-09
 
 [facts.releases]
-value = 3
+value = 4
 unit = "releases"
-what = "published releases: 0.1.0, 0.2.0 and 0.2.1, all on 2026-11-27"
+what = "published releases: 0.1.0, 0.2.0 and 0.2.1 on 2026-11-27, 0.3.0 on 2026-12-09"
 source = "gh release list --repo breadslicer-app/nudl"
-date = 2026-11-27
+date = 2026-12-09
 
 # ---------------------------------------------------------------- the code
+# Counted at v0.2.1 and not counted again for 0.3.0: say "in 0.2.1" next to them, or count them again.
 
 [facts.rust_lines]
 value = 65704
@@ -178,60 +182,81 @@ date = 2026-11-27
 # ---------------------------------------------------------------- profiles
 
 [facts.profiles_total]
-value = 2311
+value = 3379
 unit = "profiles"
-what = "Bambu's BBL system profiles built into every nudl binary (printer models, machines, processes, filaments), BBL.json 02.07.00.08 as Bambu Studio 02.07.01.62 installs them"
-source = "profiles/bbl-system.gz at v0.2.1, entries counted"
-date = 2026-11-27
+what = "system profiles built into every nudl binary (printer models, machines, processes, filaments): the 12 vendors Bambu Studio 02.07.01.62 installs, Bambu's BBL set (BBL.json 02.07.00.08, 2,311 of them, unchanged since 0.2.1) and Anker, Anycubic, Creality, Elegoo, Geeetech, Prusa, Qidi, Tronxy, Vivedino, Voron and Voxelab"
+source = "profiles/system.gz at v0.3.0, entries counted"
+date = 2026-12-09
+
+[facts.profiles_vendors]
+value = 12
+unit = "vendors"
+what = "printer vendors whose system profiles are in the bundle (as Bambu Studio 02.07.01.62 installs them)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profiles_machine_models]
-value = 14
+value = 92
 unit = "printer models"
-what = "printer models in the bundle"
-source = "profiles/bbl-system.gz at v0.2.1"
-date = 2026-11-27
+what = "printer models in the bundle, every vendor (Bambu Lab's: 14)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profiles_machines]
-value = 148
+value = 315
 unit = "machines"
-what = "machine profiles (printer + nozzle) in the bundle"
-source = "profiles/bbl-system.gz at v0.2.1"
-date = 2026-11-27
+what = "machine profiles (printer + nozzle) in the bundle, every vendor (Bambu Lab's: 148)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profiles_processes]
-value = 276
+value = 704
 unit = "processes"
-what = "process profiles in the bundle"
-source = "profiles/bbl-system.gz at v0.2.1"
-date = 2026-11-27
+what = "process profiles in the bundle, every vendor (Bambu Lab's: 276)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profiles_filaments]
-value = 1873
+value = 2268
 unit = "filaments"
-what = "filament profiles in the bundle"
-source = "profiles/bbl-system.gz at v0.2.1"
-date = 2026-11-27
+what = "filament profiles in the bundle, every vendor (Bambu Lab's: 1,873)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profile_bundle_kb]
-value = 149
+value = 218
 unit = "KB"
-what = "size of the bundle of all 2,311 profiles, minified and gzipped (152,885 bytes, in KiB)"
-source = "profiles/bbl-system.gz at v0.2.1"
-date = 2026-11-27
+what = "size of the bundle of all 3,379 profiles, minified and gzipped (223,645 bytes, in KiB)"
+source = "profiles/system.gz at v0.3.0"
+date = 2026-12-09
 
 [facts.profile_bundle_raw_mb]
-value = 2.9
+value = 4.0
 unit = "MB"
-what = "the same profiles as minified JSON before gzip (2,884,272 bytes)"
-source = "profiles/bbl-system.gz at v0.2.1, decompressed"
-date = 2026-11-27
+what = "the same profiles as minified JSON before gzip (4,045,365 bytes)"
+source = "profiles/system.gz at v0.3.0, decompressed"
+date = 2026-12-09
+
+[facts.machines_offered]
+value = 51
+unit = "machines"
+what = "printer + nozzle combinations the app's pickers offer: those whose output passes the parity gate against Bambu Studio's command line (Benchy and a tree-supported shelf: layers, start and end G-code, grams, time within 5%, material per layer)"
+source = "profiles/offered.txt at v0.3.0 (written by scripts/parity_all_machines.py)"
+date = 2026-12-09
+
+[facts.machines_offered_bambu]
+value = 20
+unit = "machines"
+what = "of those, Bambu Lab's: A1 0.4/0.6, A1 mini 0.2/0.4/0.6, and P1P, P1S, X1, X1 Carbon and X1E with 0.2/0.4/0.6 nozzles; the other 31 are Anycubic, Creality, Elegoo, Geeetech and Qidi printers"
+source = "profiles/offered.txt at v0.3.0"
+date = 2026-12-09
 
 [facts.printer_nozzles]
-value = 4
+value = 3
 unit = "nozzles"
-what = "nozzle sizes offered for each printer (0.2, 0.4, 0.6, 0.8 mm)"
-source = "nudl profiles list machine, v0.2.1"
-date = 2026-11-27
+what = "nozzle sizes nudl offers for Bambu printers (0.2, 0.4, 0.6 mm); the A1 is offered with 0.4 and 0.6. The A1 0.2 and the A1 and A1 mini 0.8 nozzles, offered in 0.2.1, are held back in 0.3.0: they do not pass the parity gate yet (tree supports' footprint and grams)"
+source = "profiles/offered.txt at v0.3.0"
+date = 2026-12-09
 
 # ---------------------------------------------------------------- the daemon (from the source of v0.2.1)
 
@@ -486,6 +511,9 @@ source = "gzip -9 of data/benchy-toolpaths.json"
 date = 2026-11-27
 
 # ---------------------------------------------------------------- media
+# TODO(0.3.0): every screenshot below shows 0.2.1's Spanish interface; 0.3.0's is in English, with plates, the gear
+# and the selection outline. Take them again with the 0.3.0 build (same demo data, rules.md 4) before using them as
+# pictures of the current app.
 
 [media.icon]
 file = "icon.svg"

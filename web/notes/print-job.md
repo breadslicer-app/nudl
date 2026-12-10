@@ -1,11 +1,13 @@
 ---
 title: The path of a print job, hop by hop
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 For the page's network diagram: every hop a job and the printer's answers take, with the protocol, the port and who
-can read what. Everything here is in v0.2.1's source (`crates/send`, `crates/bridge`).
+can read what. Everything here is in v0.3.0's source (`crates/send`, `crates/bridge`), unchanged since v0.2.1 apart
+from the plate (a job of several plates sends the plate chosen) and the printers it applies to (every Bambu printer
+nudl offers; it was measured on an A1 only).
 
 ```
  phone (nudl app)                     PC (nudl-bridge daemon)                 printer (A1 / A1 mini)
@@ -56,7 +58,8 @@ from the daemon's settings file in its first message. If no daemon answers, the 
   for 60 s and reconnects with a backoff from 1 s to 60 s.
 - **Upload:** FTPS with implicit TLS on port 990 to the SD card's root, then an MQTT `project_file` command starts it
   (bed levelling and vibration calibration on, flow calibration and timelapse off unless the user switches them).
-- **Camera:** the A1's own JPEG stream over TLS on port 6000, one connection per printer for every viewer.
+- **Camera:** the A1's own JPEG stream over TLS on port 6000, one connection per printer for every viewer. The X1's
+  camera is an RTSP stream nudl does not read: the daemon answers "no camera" for it.
 - **TLS to the printer:** the A1's certificates are self-signed X.509 v1. nudl pins the leaf's SHA-256 on first use
   and still verifies every handshake signature against that key.
 - **Finding printers:** the printers announce themselves on UDP 2021 and 1990 every few seconds; `nudl printers

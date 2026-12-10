@@ -17,15 +17,20 @@ These rules come before everything else in this corpus. Read them before every c
    works with or is compared against.
    *Why: it is true, the licences ask for it, and the names are theirs.*
 
-3. **Only what a published release has.** The corpus describes v0.2.1 (2026-11-27). Nothing that is not in a published
+3. **Only what a published release has.** The corpus describes v0.3.0 (2026-12-09). Nothing that is not in a published
    release is announced, shown or hinted at, including:
    - a paid or managed relay, a "nudl Remoto" service, accounts, pricing or subscriptions;
    - a relay of nudl's own (on a VPS or anywhere else);
-   - bed clearing ("Limpiar cama"; the protocol has a `ClearBed` request that 0.2.1 answers as not implemented),
-     print queues;
+   - bed clearing ("Limpiar cama"; the protocol has a `ClearBed` request that the daemon answers as not
+     implemented), print queues, a farm mode;
    - notifications on the phone;
-   - other printers (P1S, P1P, X1C, H2D...), store listings, signed installers;
-   - the missing infill patterns, raft, colour painting and the other gaps in `limits.md`.
+   - printers nudl does not offer (H2D, H2S, A2L, P2S, the 0.8 mm nozzles, any machine not in
+     `profiles/offered.txt`), sending to other vendors' printers, several filaments on them, store listings, signed
+     installers. The P1P, P1S, X1, X1 Carbon and X1E are offered in 0.3.0, but say every time that sending to them is
+     not tested on a real printer (`notes/limits.md`);
+   - the missing infill patterns, raft, colour painting and the other gaps in `limits.md`;
+   - the screenshots in `media/` are of 0.2.1 (Spanish interface): don't present them as 0.3.0 until they are taken
+     again.
    `limits.md` says what is missing today; it is not a roadmap. No "coming soon", no dates.
    *Why: someone who installs nudl from the page must find what the page shows.*
 
@@ -36,12 +41,13 @@ These rules come before everything else in this corpus. Read them before every c
    (crop or use demo data).
    *Why: privacy, and a pairing code or access code in a picture is a key to someone's printer.*
 
-5. **Only measured numbers.** Every number on the page is a `fact` in `facts.toml`, with its source. Speed claims come
-   only from `data/bench.json` and must name the machine, the versions and the model (`notes/performance.md`). Say
-   where Bambu Studio does better or where nudl differs (`parity_*` facts, `notes/parity.md`): estimated print time
-   about 4–5% longer, more retractions, fewer arcs, missing features. No "N× faster" without the model and machine
-   next to it, and no comparison with any other slicer: none was measured. Phone numbers are single runs on one
-   phone from the app's own log; say so.
+5. **Only measured numbers.** Every number on the page is a `fact` in `facts.toml`, with its source. Speed claims
+   come only from `data/bench.json` and must name the machine, the versions and the model (`notes/performance.md`).
+   Say where Bambu Studio does better or where nudl differs (`parity_*` facts, `notes/parity.md`): more retractions,
+   fewer arcs, missing features. The `parity_*` facts were measured on 0.2.1 (estimated print time about 4–5% longer
+   then); 0.3.0 times prints with Bambu Studio's own estimator and was not measured again: quote them as 0.2.1's. No
+   "N× faster" without the model and machine next to it, and no comparison with any other slicer: none was measured.
+   Phone numbers are single runs on one phone from the app's own log; say so.
    Numbers in `notes/` that describe behaviour (a 10-minute ticket, 5 wrong tries, a 20 s ping) come from the source
    and can be used as written there.
    *Why: the facts are what make the page trustworthy.*

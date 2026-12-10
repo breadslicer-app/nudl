@@ -1,7 +1,7 @@
 ---
 title: The daemon, nudl-bridge
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 `nudl-bridge.exe` runs on the Windows PC from login, with no console window. It owns the connection to every saved
@@ -64,12 +64,12 @@ line, the tray) and paired phones from anywhere.
 
 - An icon in the Windows tray, a menu, and a panel (Slint's software renderer, the same interface kit as the app):
   the printers and their state, a pairing QR, remote access status and relay, who is connected now, paired phones
-  (revoke), "Abrir nudl".
+  (revoke), "Open nudl". In English or Spanish, as the app is set.
 - It is a client of the daemon like any other, on its own thread: if it fails, the daemon goes on.
 - Login start is a value under the user's `Run` registry key (no admin, no Task Scheduler: a scheduled task is
   stopped after 72 hours by default and does not start on battery).
 
-## What the phone can do through it (0.2.1)
+## What the phone can do through it (0.3.0)
 
 Live state (stage, progress, layer, time left, temperatures, HMS warnings), the camera, the SD card's files (print
-again, delete), sending a sliced job with its switches, pause, resume, stop, speed level and light.
+again, delete), sending a sliced plate with its switches, pause, resume, stop, speed level and light.

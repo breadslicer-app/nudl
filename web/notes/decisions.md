@@ -1,7 +1,7 @@
 ---
 title: Why it is built the way it is
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 Each choice that shaped nudl, why, and what was turned down. Numbers in backticks are facts in `facts.toml`.
@@ -125,6 +125,22 @@ Bambu's whole BBL system set, `profiles_total` printer, process and filament pro
   and phone then slices the same way, with or without Bambu Studio installed.
 - **Turned down:** nudl's own profiles (untested on real printers, unfamiliar names); reading them only from an
   installed Bambu Studio (no phone has one).
+
+## Offer only what matches Bambu Studio
+
+Every system profile is bundled, but the pickers offer only the printer + nozzle combinations whose output passes a
+parity gate against Bambu Studio's own command line (`machines_offered`, `notes/parity.md`).
+
+- **Why:** the promise is Bambu Studio's output; a printer that is in the bundle but prints differently would break
+  it quietly. A combination that fails is held back (0.3.0 holds back the A1 0.2 mm and the 0.8 mm nozzles that 0.2.1
+  offered) until it passes.
+- **Other vendors' printers get one filament and a plain `.gcode`:** filament changes are the A1's logic and were not
+  measured elsewhere, and nudl sends only to Bambu printers.
+
+## Opening a file never changes the user's profiles
+
+A 3MF's printer, filament and process (a MakerWorld project's, for example) are never loaded, and nudl does not ask:
+the plates, objects, painting, modifiers and per-object settings are read, the user's own choice of profiles stays.
 
 ## A safety check on every output
 

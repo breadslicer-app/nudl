@@ -1,12 +1,25 @@
 ---
 title: How close nudl's output is to Bambu Studio's
 status: stable
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
 nudl is checked against Bambu Studio's own command line, not against how a print looks. The tool is `nudl compare
 <bambu.gcode.3mf> <nudl.gcode.3mf>`; the raw output for the Benchy is `data/compare-benchy.json`, and the other bench
 models' comparisons are in `data/bench.json` (`compare` of each model).
+
+**The table below was measured on nudl 0.2.1 and has not been taken again for 0.3.0.** 0.3.0 changes what it
+compares: the A1 and A1 mini are now timed with Bambu Studio's own estimator and count layers as it does (0.2.1 used
+nudl's planner), and the organic tree supports were ported again from Bambu Studio's code. Until it is measured
+again, quote it as 0.2.1's.
+
+## Every printer nudl offers
+
+Since 0.3.0 the pickers offer only the printers that pass a parity gate (`scripts/parity_all_machines.py`): each
+machine preset of every vendor, with its default process and filament, slices a Benchy and a shelf with tree
+supports in Bambu Studio's command line and in nudl, and both outputs must agree on the layers, the start and end
+G-code, the grams, the time (within 5%) and the material per layer. `machines_offered` pass (`profiles/offered.txt`);
+the others are listed in `notes/limits.md`.
 
 ## How the comparison is set up
 
@@ -39,15 +52,15 @@ models' comparisons are in `data/bench.json` (`compare` of each model).
   first layer as with Bambu Studio.
 - **Walls match to the cubic millimetre;** infill within half a percent; filament within `parity_benchy_filament_pct`
   %.
-- **nudl's time estimate is about 4–5% longer than Bambu's** for the same model. Its time model is Bambu's
+- **nudl 0.2.1's time estimate was about 4–5% longer than Bambu's** for the same model. Its time model is Bambu's
   (`GCodeProcessor`'s rules, the cooling buffer, the start G-code timed the same way), so the difference comes from
   the paths: more retractions (each one is a z-hop on the A1) and shorter arcs. Whether the real print takes longer
   by the same amount has not been measured on the printer.
 - **More retractions** (+`parity_benchy_retractions_pct` %): Bambu's retraction rule is ported, the extra ones come
   from path structure (sparse lines not linked along the walls as Bambu links them).
 - **Some features differ by more:** "floating vertical shell" −13.5%, internal solid infill +5.2%, bridges +3.8% in
-  volume. Supports differ the most: the organic tree's body is 13–33% larger than Bambu's on the test models
-  (`notes/limits.md`).
+  volume. Supports differed the most in 0.2.1: the organic tree's body was 13–33% larger than Bambu's on the test
+  models; 0.3.0 ports the tree again (not measured again here).
 - **Packages are smaller** because nudl's `.gcode.3mf` carries no copy of the model mesh and fewer preview images;
   the G-code inside is the same size (−0.2%).
 - The gram figure Bambu's command line reports itself (11.74 g) is computed differently from `nudl compare`'s (which
