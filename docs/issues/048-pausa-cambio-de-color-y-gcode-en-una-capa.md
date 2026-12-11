@@ -53,7 +53,7 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   de la subida/travesía, y las cronometra como Bambu (la pausa, 0 s). `WriterOptions::{custom_gcodes, custom_mode}`.
 - CLI (`main.rs`, `plates.rs`): cada placa con sus marcas; los cambios por altura siguen ahora la regla de Bambu.
 - App (`app/layer_codes.rs`, `ui/layer_codes.slint`): el deslizador de capas de Recorridos con las marcas de Bambu
-  (línea en la pista, bloque PAUSA / COLOR / PROPIO / PLANTILLA, banda del filamento nuevo arriba de un cambio), menú
+  (línea en la pista, bloque PAUSA / AMS / PROPIO / PLANTILLA, banda del filamento nuevo arriba de un cambio), menú
   con clic derecho en el deslizador, el "+" junto a la manija o pulsación larga (celular): agregar pausa, G-code propio
   (editor), plantilla (si la máquina tiene), cambio de filamento (con 2+ filamentos y la placa en uno); editar/quitar
   la marca de la capa. Cada cambio es un paso de deshacer, cambia la clave de la placa (se vuelve a laminar) y Ctrl+S
@@ -117,6 +117,29 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   Ida y vuelta exacta al bit (test `marks_come_back_with_the_places`, con `float_roundtrip` de serde_json activado
   en el workspace: sin él algunas alturas volvían 1-2 ULP distintas; las salidas no cambian, md5 idénticos).
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
+- Cambio AMS ↔ pausa (pedido de Damian: un proyecto de MakerWorld con un cambio de filamento por altura, impreso en un
+  A1 sin AMS lite, salió de un color: el `M620 S1A` del cambio es "solo si hay AMS" y la impresora lo saltea). **Propio
+  de nudl:** el menú de Bambu (`IMSlider::render_edit_menu`) no cambia el tipo de una marca; solo cambia el filamento
+  de un `ToolChange` (`TickCodeInfo::switch_code_for_tick`, que pone tipo, filamento y color juntos, lo que sigue
+  `Item::as_tool_change`). En el menú de una marca (clic derecho, el "…" junto a la manija o, en el celular,
+  pulsación larga, ahora también sobre la marca misma): "Convertir en pausa (cambio de filamento a mano, sin AMS)" y,
+  en una pausa con 2+ filamentos, "Convertir en cambio AMS al filamento n" (el que recuerda) o un submenú de
+  filamentos. La marca queda en su capa (si su altura no era el tope de una capa pasa al tope de la capa en que se
+  mostraba: un cambio y una pausa entre dos topes caen en capas distintas). La pausa guarda el filamento y el color
+  del cambio en `extruder`/`color` (`Item::as_pause`, `remembered_filament`): 3MF y `.bread` ya los escriben para
+  toda marca, así que vuelve igual (tests `a_change_turned_into_a_pause_and_back`,
+  `a_change_turned_into_a_pause_comes_back`). Las pausas de Bambu dejan `color` vacío y no leen ninguno de los dos;
+  si Bambu Studio vuelve a guardar el proyecto, no está probado que los conserve. Es una edición de marca más: un
+  paso de deshacer y solo se reexporta (`codes shot: timing … slice 0 ms`). Con el modelo del usuario
+  (`--filaments "#FFFFFF,#000000"`): el cambio escribe `M620 S1A` … `T1` … `M621 S1A` al empezar la capa de Z 2.2
+  (la 11/15, con la de Z 2.0 terminada); convertido en pausa, en el mismo lugar `; PAUSE_PRINTING` + `M400 U1`
+  (el `machine_pause_gcode` del A1), sin `M620 S1A`, y el paquete queda de un filamento.
+- Rótulos: el bloque de un cambio de filamento dice AMS (antes COLOR, que parecía una pausa) y el texto "Cambio AMS
+  antes de la capa n … El AMS lo cambia solo, sin parar. Una impresora sin AMS lo saltea y sigue con el mismo
+  filamento: convertilo en pausa para cambiarlo a mano."; "Cambio AMS desde la capa n" en el menú. COLOR queda solo
+  para el `ColorChange` de otros laminadores. Una pausa hecha de un cambio dice "cargá el filamento n a mano y
+  reanudá". Capturas `codes-to-pause-menu.png`, `codes-to-pause.png` (también `phone-`); en el celular el menú de las
+  capturas se abre con el "+" o la pulsación larga sobre la marca (antes la captura no mostraba ningún menú).
 
 ## Falta
 - El `.gcode.3mf` no lleva `Metadata/custom_gcode_per_layer.xml` (Bambu lo copia al paquete laminado).
@@ -139,3 +162,13 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   `paint_color`, solo para las marcas (`plates.rs`): debería leer solo `custom_gcode_per_layer.xml`.
 - "Pausa antes de la capa 0 … antes de imprimir nada" no es del todo cierto: la línea de purga ya está hecha.
 - Un `ToolChange` con `extruder="0"` pasa a ser el filamento 1; en Bambu 0 es "sin cambio".
+- Enviar a una impresora sin AMS una placa con cambios AMS no avisa. Bambu no convierte marcas: su diálogo de envío
+  (`SelectMachine.cpp`) muestra "Multi-color with external" ("Manually change external spool during printing for
+  multi-color printing", `m_ext_change_assist`) cuando el firmware lo anuncia (`is_support_ext_change_assist`, bit 48
+  de `fun` o bit 16 de `flag3`, `DeviceManager.cpp`) y 2+ filamentos van al carrete externo
+  (`is_enable_external_change_assist`); lo manda como `task_ext_change_assist` al plugin de red cerrado, así que el
+  campo MQTT no está en el código de Bambu. nudl manda siempre `use_ams: true` con 2+ filamentos (`nudl_send::job`
+  `with_ams`), y ni `Status` ni el `PrinterState` del puente dicen si hay AMS (está en `raw`: `ams.ams`,
+  `ams_exist_bits`); `state.json` `slots` son los filamentos de la app, no el AMS. Hace falta: el AMS en el estado
+  (protocolo del puente y envío directo), el aviso en el diálogo de envío con "convertir en pausas" (y reexportar
+  antes de subir), o averiguar el campo de `ext_change_assist` y portarlo.

@@ -73,6 +73,36 @@ pub struct Item {
     pub extra: String,
 }
 
+impl Item {
+    /// The filament change as a pause at the same height: the printer stops
+    /// and the filament is changed by hand (a printer without an AMS skips
+    /// the change's `M620 S[n]A` block). nudl's own: Bambu's slider has no
+    /// switch between kinds, only `switch_code_for_tick` from one filament
+    /// to another. The target filament and its colour stay in `extruder`
+    /// and `color` (Bambu's own pauses leave `color` empty and ignore both),
+    /// so [`Item::as_tool_change`] can turn it back.
+    #[must_use]
+    pub fn as_pause(&self) -> Self {
+        Self { kind: Kind::PausePrint, ..self.clone() }
+    }
+
+    /// The pause as a filament change to `extruder` (1-based) with
+    /// `colour`, at the same height (Bambu's `switch_code_for_tick` sets
+    /// type, extruder and colour together).
+    #[must_use]
+    pub fn as_tool_change(&self, extruder: usize, colour: String) -> Self {
+        Self { kind: Kind::ToolChange, extruder: extruder.max(1), color: colour, ..self.clone() }
+    }
+
+    /// The filament (1-based) a pause made from a filament change still
+    /// names ([`Item::as_pause`]); `None` for any other mark, also for a
+    /// pause added as one (no colour).
+    #[must_use]
+    pub fn remembered_filament(&self) -> Option<usize> {
+        (self.kind == Kind::PausePrint && !self.color.is_empty() && self.extruder >= 1).then_some(self.extruder)
+    }
+}
+
 /// Bambu's `CustomGCode::Mode`: what the marks were made for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -427,6 +457,31 @@ mod tests {
         info.items.push(Item { print_z: f64::NAN, ..Item::default() });
         let text = write(&[&info], "M400 U1", "");
         assert!(!text.to_lowercase().contains("nan") && text.matches("<layer ").count() == 1, "{text}");
+    }
+
+    /// A filament change turned into a pause keeps its height, its target
+    /// filament and colour through the 3MF, and turns back into the same
+    /// change.
+    #[test]
+    fn a_change_turned_into_a_pause_and_back() {
+        let plates = parse(BAMBU);
+        let change = plates[0].1.items[1].clone();
+        let pause = change.as_pause();
+        assert_eq!(pause.kind, Kind::PausePrint);
+        assert_eq!(pause.print_z.to_bits(), change.print_z.to_bits());
+        assert_eq!(pause.remembered_filament(), Some(2));
+        assert_eq!(change.remembered_filament(), None);
+        // A pause added as one names no filament.
+        assert_eq!(plates[0].1.items[0].remembered_filament(), None);
+        let info = Info { mode: Mode::MultiAsSingle, items: vec![pause.clone()] };
+        let text = write(&[&info], "M400 U1", "");
+        assert!(text.contains(r##"type="1" extruder="2" color="#E02020" extra="" gcode="M400 U1""##), "{text}");
+        let back = parse(&text);
+        assert_eq!(back[0].1, info);
+        // No filament change left: nothing switches by height.
+        assert!(back[0].1.tool_changes(2, 1).is_empty());
+        let again = back[0].1.items[0].as_tool_change(2, back[0].1.items[0].color.clone());
+        assert_eq!(again, change);
     }
 
     #[test]

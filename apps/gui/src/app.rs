@@ -877,6 +877,8 @@ impl App {
         cb!(on_code_add, |app, kind: i32, slot: i32| app.code_add(kind, slot));
         cb!(on_code_delete, |app| app.code_delete());
         cb!(on_code_edit, |app| app.code_edit());
+        cb!(on_code_to_pause, |app| app.code_to_pause());
+        cb!(on_code_to_change, |app, slot: i32| app.code_to_change(slot));
         cb!(on_code_edit_done, |app, ok: bool| app.code_edit_done(ok));
         cb!(on_layers_changed, |app| {
             if app.all_on() {
@@ -3153,7 +3155,7 @@ impl App {
                     && let Some((t, shared)) = self.shots.borrow_mut().as_mut().and_then(|s| s.codes_timed.take().map(|t| (t, s.codes_shared)))
                 {
                     eprintln!(
-                        "[nudl-gui] codes shot: timing: pause added -> G-code and time in {:.0} ms (slice {:.0} ms, export {:.0} ms, check {:.0} ms), preview kept {}, time {}",
+                        "[nudl-gui] codes shot: timing: mark edited -> G-code and time in {:.0} ms (slice {:.0} ms, export {:.0} ms, check {:.0} ms), preview kept {}, time {}",
                         t.elapsed().as_secs_f64() * 1000.0,
                         e.slice_ms,
                         e.export_ms,

@@ -747,6 +747,10 @@ export component MainWindow inherits Window {
     callback code-add(int, int);
     callback code-delete();
     callback code-edit();
+    // A filament change made a pause, a pause an AMS filament change to a
+    // filament (0-based).
+    callback code-to-pause();
+    callback code-to-change(int);
     // The custom G-code editor: where it runs, its text.
     in property <string> code-edit-where;
     in-out property <string> code-edit-text;
@@ -2484,6 +2488,8 @@ export component MainWindow inherits Window {
                             add(kind, slot) => { root.code-add(kind, slot); }
                             delete-here => { root.code-delete(); }
                             edit-here => { root.code-edit(); }
+                            to-pause => { root.code-to-pause(); }
+                            to-change(slot) => { root.code-to-change(slot); }
                         }
                     }
                     // The handle on a mark: where the printer stops and what
@@ -3597,6 +3603,8 @@ export component MainWindow inherits Window {
                         add(kind, slot) => { root.code-add(kind, slot); }
                         delete-here => { root.code-delete(); }
                         edit-here => { root.code-edit(); }
+                        to-pause => { root.code-to-pause(); }
+                        to-change(slot) => { root.code-to-change(slot); }
                     }
                 }
                 if root.show-paths && root.layer-count > 0 && !root.all-paths && root.code-here-text != "": Rectangle {

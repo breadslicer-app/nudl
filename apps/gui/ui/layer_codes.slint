@@ -3,7 +3,8 @@
 // pause, a filament change, custom G-code or the machine's template, put on
 // the layer the handle is on: the printer runs it before that layer starts,
 // with the layer below finished. The menu opens with a right click on the
-// slider, the "+" beside the handle or a long press (phone).
+// slider or a mark, the "+" beside the handle or a long press (phone, also on
+// a mark).
 
 import { Theme } from "kit/theme.slint";
 import { ScButton } from "kit/controls.slint";
@@ -14,7 +15,8 @@ export struct CodeMark {
     layer: int,
     // 0 pause, 1 filament change, 2 custom G-code, 3 template, 4 colour change.
     kind: int,
-    // Bambu's label block: "Pause", "Color", "Custom", "Template".
+    // Bambu's label block: "Pause", "AMS" (Bambu's "Color": a filament
+    // change the AMS makes without stopping), "Custom", "Template".
     label: string,
     // What the printer does there, in full (the tooltip).
     tip: string,
@@ -46,6 +48,12 @@ export struct CodeMenu {
     // The plate's objects print with one filament (Bambu's
     // `m_can_change_color`).
     can-change: bool,
+    // On a filament change: "make it a pause" (empty: hidden).
+    to-pause: string,
+    // On a pause: "make it an AMS filament change" (empty: hidden), to
+    // filament `to-change-slot` (0-based) or, -1, picked from a submenu.
+    to-change: string,
+    to-change-slot: int,
 }
 
 // The marks' menu: Bambu's add menu, or the edit menu of the mark the
@@ -56,6 +64,8 @@ component CodeMenuArea inherits ContextMenuArea {
     callback add(int, int);
     callback delete-here();
     callback edit-here();
+    callback to-pause();
+    callback to-change(int);
 
     Menu {
         if root.menu.here < 0: MenuItem {
@@ -76,6 +86,23 @@ component CodeMenuArea inherits ContextMenuArea {
             for s[i] in root.slots: MenuItem {
                 title: s.name;
                 activated => { root.add(1, i); }
+            }
+        }
+        // The switch between an AMS filament change and a pause (the
+        // filament changed by hand), at the same layer.
+        if root.menu.here >= 0 && root.menu.here-kind == 1 && root.menu.to-pause != "": MenuItem {
+            title: root.menu.to-pause;
+            activated => { root.to-pause(); }
+        }
+        if root.menu.here >= 0 && root.menu.here-kind == 0 && root.menu.to-change != "" && root.menu.to-change-slot >= 0: MenuItem {
+            title: root.menu.to-change;
+            activated => { root.to-change(root.menu.to-change-slot); }
+        }
+        if root.menu.here >= 0 && root.menu.here-kind == 0 && root.menu.to-change != "" && root.menu.to-change-slot < 0: Menu {
+            title: root.menu.to-change;
+            for s[i] in root.slots: MenuItem {
+                title: s.name;
+                activated => { root.to-change(i); }
             }
         }
         if root.menu.here >= 0 && root.menu.here-kind == 2: MenuItem {
@@ -112,6 +139,8 @@ export component CodeRuler inherits Rectangle {
     callback add(int, int);
     callback delete-here();
     callback edit-here();
+    callback to-pause();
+    callback to-change(int);
 
     property <int> last: Math.max(0, root.count - 1);
     property <length> inset: 8px;
@@ -123,6 +152,9 @@ export component CodeRuler inherits Rectangle {
     property <length> label-gap: 18px;
     property <int> hovered: -1;
     property <length> plus-size: root.touch ? 30px : 20px;
+    // Where a press began (the long press opens the menu there).
+    property <length> press-x;
+    property <length> press-y;
 
     function y-of(layer: float) -> length {
         return root.last > 0 ? root.inset + (1 - layer / root.last) * root.travel : root.inset + root.travel;
@@ -289,6 +321,8 @@ export component CodeRuler inherits Rectangle {
                 root.value = root.layer-at(self.mouse-y);
                 root.changed(root.value);
                 self.down-y = self.mouse-y;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
                 long-press.running = root.touch;
             }
             if event.kind == PointerEventKind.up {
@@ -331,12 +365,13 @@ export component CodeRuler inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            root.open-menu(touch-area.mouse-x, touch-area.mouse-y);
+            root.open-menu(root.press-x, root.press-y);
         }
     }
 
     // Hovering a mark tells what it does (Bambu's tick tooltip); a click
-    // takes the handle there.
+    // takes the handle there; a right click or (phone) a long press opens
+    // its menu.
     for m[i] in root.marks: TouchArea {
         x: root.track-x - 26px;
         y: root.y-of(m.layer) - 8px;
@@ -355,6 +390,21 @@ export component CodeRuler inherits Rectangle {
                 root.value = m.layer;
                 root.changed(m.layer);
                 root.open-menu(self.x + self.mouse-x, self.y + self.mouse-y);
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.touch {
+                root.value = m.layer;
+                root.changed(m.layer);
+                root.press-x = self.x + self.mouse-x;
+                root.press-y = self.y + self.mouse-y;
+                long-press.running = true;
+            }
+            if event.kind == PointerEventKind.up {
+                long-press.running = false;
+            }
+        }
+        moved => {
+            if self.pressed && Math.abs(self.y + self.mouse-y - root.press-y) > 6px {
+                long-press.running = false;
             }
         }
     }
@@ -425,6 +475,8 @@ export component CodeRuler inherits Rectangle {
         add(kind, slot) => { root.add(kind, slot); }
         delete-here => { root.delete-here(); }
         edit-here => { root.edit-here(); }
+        to-pause => { root.to-pause(); }
+        to-change(slot) => { root.to-change(slot); }
     }
 }
 

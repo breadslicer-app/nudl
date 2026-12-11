@@ -6,9 +6,13 @@
 //! (desktop: the mouse over the mark) and the view showing what is printed
 //! when the printer stops (`codes-pause.png`); a pause added on another
 //! layer with its notice (`codes-added.png`), undone and redone; the
-//! slider's menu (`codes-menu.png`: a right click; on the phone a long
-//! press); a second filament and a filament change, the layers above in its
-//! colour (`codes-colour.png`); the custom G-code editor
+//! slider's menu (`codes-menu.png`: a right click; on the phone a tap on
+//! the "+" beside the handle); a second filament and a filament change, the layers above in its
+//! colour (`codes-colour.png`); the change's menu (on the phone a long press
+//! on the mark) with "Make it a pause"
+//! (`codes-to-pause-menu.png`), the change made a pause (`codes-to-pause.png`:
+//! its G-code has the pause and no AMS change) and back to the change; the
+//! custom G-code editor
 //! (`codes-custom.png`); the project saved and read back and the sliced
 //! G-code checked; the status bar on the pause; one filament again, the
 //! filament change greyed as not applied (`codes-skipped.png`); "All
@@ -160,29 +164,12 @@ impl App {
                 let n = self.st.borrow().layer_z.len();
                 let layer = n / 2 + 3;
                 self.codes_go(layer);
-                self.render_now();
-                let at = self.codes_mark_at(layer);
-                let win = self.ui.window();
-                if phone {
-                    // A long press.
-                    win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
-                } else {
-                    win.dispatch_event(WindowEvent::PointerMoved { position: at });
-                    win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Right });
-                    win.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Right });
-                }
+                self.codes_open_menu(layer, false);
                 wait = Duration::from_millis(1100);
             }
             5 => {
                 save(&format!("{prefix}-menu.png"));
-                let win = self.ui.window();
-                if phone {
-                    let at = self.codes_mark_at(usize::try_from(self.ui.get_layer_hi()).unwrap_or(0));
-                    win.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
-                }
-                let esc = slint::SharedString::from(slint::platform::Key::Escape);
-                win.dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
-                win.dispatch_event(WindowEvent::KeyReleased { text: esc });
+                self.codes_close_menu();
                 // A second filament, red, and a change to it.
                 self.slot_add();
                 self.slot_colour(1, 2);
@@ -217,13 +204,64 @@ impl App {
             }
             9 => {
                 save(&format!("{prefix}-colour-here.png"));
+                // The menu on the filament change: "Make it a pause".
+                let layer = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
+                self.codes_open_menu(layer, true);
+                wait = Duration::from_millis(1100);
+            }
+            10 => {
+                save(&format!("{prefix}-to-pause-menu.png"));
+                self.codes_close_menu();
+                let menu = self.ui.get_code_menu();
+                let before = self.codes_items();
+                let change = before.iter().find(|i| i.kind == Kind::ToolChange).cloned();
+                if let Some(s) = self.shots.borrow_mut().as_mut() {
+                    s.codes_timed = Some(std::time::Instant::now());
+                    s.codes_shared = false;
+                }
+                self.code_to_pause();
+                let after = self.codes_items();
+                let pause = change.as_ref().and_then(|c| after.iter().find(|i| i.print_z.to_bits() == c.print_z.to_bits()));
+                eprintln!(
+                    "[nudl-gui] codes shot: menu offers \"{}\" {}; made a pause {}, same height {}, remembers filament {:?}",
+                    menu.to_pause,
+                    ok(menu.here_kind == 1 && !menu.to_pause.is_empty()),
+                    ok(pause.is_some_and(|p| p.kind == Kind::PausePrint) && after.len() == before.len()),
+                    ok(pause.is_some()),
+                    pause.and_then(nudl_model::custom_gcode::Item::remembered_filament),
+                );
+                wait = Duration::ZERO;
+            }
+            11 => {
+                save(&format!("{prefix}-to-pause.png"));
+                let gcode = self.codes_plate_gcode();
+                eprintln!(
+                    "[nudl-gui] codes shot: as a pause the G-code has a pause {}, no AMS change to filament 2 {}",
+                    ok(gcode.contains("; PAUSE_PRINTING")),
+                    ok(!gcode.contains("M620 S1A")),
+                );
+                // And back, from the pause's own menu item.
+                let menu = self.ui.get_code_menu();
+                self.code_to_change(menu.to_change_slot);
+                let back = self.codes_items().into_iter().find(|i| i.kind == Kind::ToolChange);
+                eprintln!(
+                    "[nudl-gui] codes shot: menu offers \"{}\"; back to an AMS change to filament {} {}",
+                    menu.to_change,
+                    back.as_ref().map_or(0, |b| b.extruder),
+                    ok(back.is_some_and(|b| b.extruder == 2)),
+                );
+                wait = Duration::ZERO;
+            }
+            12 => {
+                let gcode = self.codes_plate_gcode();
+                eprintln!("[nudl-gui] codes shot: back as a change the G-code changes to filament 2 again {}", ok(gcode.contains("M620 S1A")));
                 // The custom G-code editor on a free layer.
                 let n = self.st.borrow().layer_z.len();
                 self.codes_go(n / 3);
                 self.code_add(2, 0);
                 self.ui.set_code_edit_text("M117 Check the print\nG4 S5".into());
             }
-            10 => {
+            13 => {
                 save(&format!("{prefix}-custom.png"));
                 let before = self.codes_items().len();
                 // As the editor's OK: it closes, then keeps the text.
@@ -234,7 +272,7 @@ impl App {
                 eprintln!("[nudl-gui] codes shot: custom G-code kept {}", ok(items.len() == before + 1 && custom));
                 wait = Duration::ZERO;
             }
-            11 => {
+            14 => {
                 self.codes_check_saved();
                 self.codes_check_gcode();
                 // The status bar says what is drawn: on the pause, up to
@@ -248,7 +286,7 @@ impl App {
                 self.slot_remove(1);
                 wait = Duration::ZERO;
             }
-            12 => {
+            15 => {
                 let layer = {
                     let st = self.st.borrow();
                     let z = st.plates.list[st.plates.active].custom_gcodes.items.iter().find(|i| i.kind == Kind::ToolChange).map_or(0.0, |i| i.print_z);
@@ -266,7 +304,7 @@ impl App {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
                 }
             }
-            13 => {
+            16 => {
                 save(&format!("{prefix}-skipped.png"));
                 if !phone {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(20.0, 300.0) });
@@ -293,7 +331,7 @@ impl App {
                 self.ui.set_show_paths(true);
                 wait = Duration::ZERO;
             }
-            14 => {
+            17 => {
                 // Delete all: the plate's marks go with its objects, in the
                 // same undo step.
                 let before = self.codes_items().len();
@@ -319,6 +357,50 @@ impl App {
         } else {
             self.next_shot(wait);
         }
+    }
+
+    /// The slider's menu at layer `layer` (the handle's): a right click on
+    /// it; on the phone a long press on the mark there (`on_mark`, held
+    /// until [`App::codes_close_menu`]), or a tap on the "+" beside the
+    /// handle's tag.
+    fn codes_open_menu(&self, layer: usize, on_mark: bool) {
+        self.render_now();
+        let at = self.codes_mark_at(layer);
+        let win = self.ui.window();
+        if self.ui.get_phone() && on_mark {
+            win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+        } else if self.ui.get_phone() {
+            // `CodeRuler`: the tag is its digits (13 px mono, ~8 px each)
+            // + 10 px wide, ending 8 px left of the track; the 30 px button
+            // 4 px left of it.
+            let tag = layer.to_string().len() as f32 * 8.0 + 10.0;
+            let plus = slint::LogicalPosition::new(at.x - 18.0 - tag, at.y);
+            win.dispatch_event(WindowEvent::PointerMoved { position: plus });
+            win.dispatch_event(WindowEvent::PointerPressed { position: plus, button: PointerEventButton::Left });
+            win.dispatch_event(WindowEvent::PointerReleased { position: plus, button: PointerEventButton::Left });
+        } else {
+            win.dispatch_event(WindowEvent::PointerMoved { position: at });
+            win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Right });
+            win.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Right });
+        }
+    }
+
+    /// The finger lifted (phone) and Escape: the menu closed.
+    fn codes_close_menu(&self) {
+        let win = self.ui.window();
+        if self.ui.get_phone() {
+            let at = self.codes_mark_at(usize::try_from(self.ui.get_layer_hi()).unwrap_or(0));
+            win.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+        }
+        let esc = slint::SharedString::from(slint::platform::Key::Escape);
+        win.dispatch_event(WindowEvent::KeyPressed { text: esc.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: esc });
+    }
+
+    /// The active plate's G-code in the package shown (empty: none).
+    fn codes_plate_gcode(&self) -> String {
+        let number = self.active_result().map_or(1, |r| r.out.plate + 1);
+        self.current_package().and_then(|(bytes, _)| crate::sliced::plate_gcode(&bytes, number)).unwrap_or_default()
     }
 
     /// The project saved as a 3MF and read back: the same marks.

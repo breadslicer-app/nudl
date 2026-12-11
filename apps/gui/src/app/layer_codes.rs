@@ -115,32 +115,50 @@ fn describe(item: &Item, layer: usize, count: usize, z: f64, change: &Change, te
                 )
             };
             let screen = fill(tr("The printer's screen shows layer {}/{} while it waits."), &[&(layer + 1), &count]);
-            format!("{first}\n{screen}")
+            match item.remembered_filament() {
+                Some(f) => {
+                    let by_hand = fill(tr("Made from an AMS filament change: load filament {} by hand, then resume."), &[&f]);
+                    format!("{first}\n{screen}\n{by_hand}")
+                }
+                None => format!("{first}\n{screen}"),
+            }
         }
-        Kind::ToolChange => match change.to {
-            Ok(to) if item.extruder == to + 1 => fill(
-                tr("Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."),
-                &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1)],
-            ),
-            // Bambu's `custom_tool_changes`: a filament the print lacks is
-            // the first.
-            Ok(to) => fill(
-                tr("Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."),
-                &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1), &item.extruder, &change.filaments],
-            ),
-            Err(Skipped::OneFilament) => fill(
-                tr("Filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it."),
-                &[&layer, &mm(z), &item.extruder],
-            ),
-            Err(Skipped::ObjectsOnSeveral) => fill(
-                tr("Filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."),
-                &[&layer, &mm(z), &item.extruder],
-            ),
-            Err(Skipped::OtherMode) => fill(
-                tr("Filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."),
-                &[&layer, &mm(z), &item.extruder],
-            ),
-        },
+        Kind::ToolChange => {
+            let what = match change.to {
+                Ok(to) if item.extruder == to + 1 => fill(
+                    tr("AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."),
+                    &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1)],
+                ),
+                // Bambu's `custom_tool_changes`: a filament the print lacks
+                // is the first.
+                Ok(to) => fill(
+                    tr("AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."),
+                    &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1), &item.extruder, &change.filaments],
+                ),
+                Err(Skipped::OneFilament) => fill(
+                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it, or make it a pause."),
+                    &[&layer, &mm(z), &item.extruder],
+                ),
+                Err(Skipped::ObjectsOnSeveral) => fill(
+                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."),
+                    &[&layer, &mm(z), &item.extruder],
+                ),
+                Err(Skipped::OtherMode) => fill(
+                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."),
+                    &[&layer, &mm(z), &item.extruder],
+                ),
+            };
+            if change.to.is_ok() {
+                // The A1's change block is `M620 S[n]A`: "only if an AMS
+                // is there" (#48).
+                format!(
+                    "{what}\n{}",
+                    tr("The AMS swaps it by itself, without stopping. A printer without AMS skips it and goes on in the same filament: make it a pause to change it by hand.")
+                )
+            } else {
+                what
+            }
+        }
         Kind::ColorChange => fill(
             tr("Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."),
             &[&layer, &mm(z)],
@@ -166,7 +184,9 @@ fn describe(item: &Item, layer: usize, count: usize, z: f64, change: &Change, te
 fn label(kind: Kind) -> &'static str {
     match kind {
         Kind::PausePrint => tr("PAUSE"),
-        Kind::ToolChange | Kind::ColorChange => tr("COLOR"),
+        // An AMS filament change, not a stop: "COLOR" read as a pause.
+        Kind::ToolChange => tr("AMS"),
+        Kind::ColorChange => tr("COLOR"),
         Kind::Template => tr("TEMPLATE"),
         Kind::Custom | Kind::Unknown => tr("CUSTOM"),
     }
@@ -246,8 +266,18 @@ impl App {
             } else {
                 fill(tr("Add template G-code before layer {}"), &[&hi]).into()
             },
-            change_filament: if slots > 1 { fill(tr("Change filament from layer {}"), &[&hi]).into() } else { SharedString::new() },
+            change_filament: if slots > 1 { fill(tr("AMS filament change from layer {}"), &[&hi]).into() } else { SharedString::new() },
             can_change: only_slot(&st, p).is_some(),
+            to_pause: tr("Make it a pause (change the filament by hand, no AMS)").into(),
+            to_change: match here.map(|(_, i)| i.remembered_filament()) {
+                _ if slots < 2 || only_slot(&st, p).is_none() => SharedString::new(),
+                Some(Some(f)) if f <= slots => fill(tr("Make it an AMS filament change to filament {}"), &[&f]).into(),
+                _ => tr("Make it an AMS filament change").into(),
+            },
+            to_change_slot: here
+                .and_then(|(_, i)| i.remembered_filament())
+                .filter(|&f| f <= slots)
+                .map_or(-1, |f| i32::try_from(f - 1).unwrap_or(-1)),
         };
         let code_slots: Vec<CodeSlot> = (0..slots)
             .map(|s| CodeSlot { name: fill(tr("Filament {}"), &[&(s + 1)]).into(), colour: slint_colour(&slot_colour(&st, s)) })
@@ -411,6 +441,57 @@ impl App {
         self.ui.set_hint(fill(tr("Mark of layer {} deleted"), &[&layer]).into());
         self.clear_hint_later();
         self.codes_changed();
+    }
+
+    /// The mark on the handle's layer, its index, and that layer's top
+    /// (where a switched mark goes, so it stays on the layer it is shown
+    /// on: a filament change and a pause between two layer tops land on
+    /// different layers, `layer_of`).
+    fn code_switch_target(&self) -> Option<(usize, Item)> {
+        let (layer, z) = self.code_layer()?;
+        let k = self.code_here(layer)?;
+        let st = self.st.borrow();
+        let mut item = st.plates.list[st.plates.active].custom_gcodes.items[k].clone();
+        if (item.print_z - z).abs() >= EPSILON {
+            item.print_z = z;
+        }
+        Some((k, item))
+    }
+
+    /// The menu's "Make it a pause": the AMS filament change on the
+    /// handle's layer becomes a pause there, the filament changed by hand
+    /// (a printer without AMS skips the change). It keeps the filament it
+    /// changed to, so it can turn back. nudl's own: Bambu's slider only
+    /// switches a change to another filament.
+    pub(super) fn code_to_pause(self: &Rc<Self>) {
+        let Some((k, item)) = self.code_switch_target() else { return };
+        if item.kind != Kind::ToolChange {
+            return;
+        }
+        self.code_put(Some(k), item.as_pause());
+    }
+
+    /// The menu's "Make it an AMS filament change": the pause on the
+    /// handle's layer becomes a change to filament `slot` (0-based), as
+    /// "Change filament" would add it (`add_code_as_tick`).
+    pub(super) fn code_to_change(self: &Rc<Self>, slot: i32) {
+        let Some((k, item)) = self.code_switch_target() else { return };
+        let Ok(slot) = usize::try_from(slot) else { return };
+        if item.kind != Kind::PausePrint {
+            return;
+        }
+        let colour = {
+            let st = self.st.borrow();
+            if slot > st.extra_slots.len() || only_slot(&st, st.plates.active).is_none() {
+                return;
+            }
+            slot_colour(&st, slot)
+        };
+        self.code_put(Some(k), item.as_tool_change(slot + 1, colour));
+        if !self.st.borrow().by_filament {
+            self.st.borrow_mut().by_filament = true;
+            self.ui.set_colour_by_filament(true);
+        }
     }
 
     /// The menu's "Edit custom G-code": the editor with its text.

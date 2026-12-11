@@ -622,8 +622,8 @@ msgid "Delete pause"
 msgstr "Quitar pausa"
 
 #: apps/gui/ui/strings.slint
-msgid "Delete filament change"
-msgstr "Quitar cambio de filamento"
+msgid "Delete AMS filament change"
+msgstr "Quitar cambio AMS"
 
 #: apps/gui/ui/strings.slint
 msgid "Delete custom G-code"
@@ -1926,24 +1926,32 @@ msgid "The printer's screen shows layer {}/{} while it waits."
 msgstr "La pantalla de la impresora muestra la capa {}/{} mientras espera."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."
-msgstr "Cambio de filamento antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}."
+msgid "Made from an AMS filament change: load filament {} by hand, then resume."
+msgstr "Viene de un cambio AMS: cargá el filamento {} a mano y reanudá."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."
-msgstr "Cambio de filamento antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}: la marca pide el filamento {}, que no está entre tus {} filamentos."
+msgid "AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."
+msgstr "Cambio AMS antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it."
-msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, la placa imprime con un solo filamento. Agregá filamentos para usarlo."
+msgid "AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."
+msgstr "Cambio AMS antes de la capa {} (Z {} mm). La capa {} queda terminada con el filamento {}; desde la capa {} imprime con el filamento {}: la marca pide el filamento {}, que no está entre tus {} filamentos."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."
-msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, los objetos usan varios filamentos."
+msgid "AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it, or make it a pause."
+msgstr "Cambio AMS antes de la capa {} (Z {} mm) al filamento {}: no se aplica, la placa imprime con un solo filamento. Agregá filamentos para usarlo, o convertilo en pausa."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."
-msgstr "Cambio de filamento antes de la capa {} (Z {} mm) al filamento {}: no se aplica, se hizo para objetos de varios filamentos."
+msgid "AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."
+msgstr "Cambio AMS antes de la capa {} (Z {} mm) al filamento {}: no se aplica, los objetos usan varios filamentos."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "AMS filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."
+msgstr "Cambio AMS antes de la capa {} (Z {} mm) al filamento {}: no se aplica, se hizo para objetos de varios filamentos."
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "The AMS swaps it by itself, without stopping. A printer without AMS skips it and goes on in the same filament: make it a pause to change it by hand."
+msgstr "El AMS lo cambia solo, sin parar. Una impresora sin AMS lo saltea y sigue con el mismo filamento: convertilo en pausa para cambiarlo a mano."
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."
@@ -1960,6 +1968,10 @@ msgstr "G-code propio antes de la capa {} (Z {} mm), con la capa {} terminada:"
 #: apps/gui/src/app/layer_codes.rs
 msgid "PAUSE"
 msgstr "PAUSA"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "AMS"
+msgstr "AMS"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "COLOR"
@@ -1986,8 +1998,20 @@ msgid "Add template G-code before layer {}"
 msgstr "Agregar G-code de plantilla antes de la capa {}"
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Change filament from layer {}"
-msgstr "Cambiar de filamento desde la capa {}"
+msgid "AMS filament change from layer {}"
+msgstr "Cambio AMS desde la capa {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Make it a pause (change the filament by hand, no AMS)"
+msgstr "Convertir en pausa (cambio de filamento a mano, sin AMS)"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Make it an AMS filament change to filament {}"
+msgstr "Convertir en cambio AMS al filamento {}"
+
+#: apps/gui/src/app/layer_codes.rs
+msgid "Make it an AMS filament change"
+msgstr "Convertir en cambio AMS"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Filament {}"

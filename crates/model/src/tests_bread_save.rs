@@ -508,6 +508,23 @@ fn marks_come_back_with_the_places() {
     assert!(!back.notes.iter().any(|n| n.contains("G-code by layer")));
 }
 
+/// A filament change turned into a pause on the slider keeps its target
+/// filament and colour through a `.bread`, and turns back.
+#[test]
+fn a_change_turned_into_a_pause_comes_back() {
+    use crate::custom_gcode::{Info, Item, Kind, Mode};
+    let l = load(bytes(&shared_file()));
+    let change = Item { print_z: f64::from(2.2_f32), kind: Kind::ToolChange, extruder: 2, color: "#000000".into(), extra: String::new() };
+    let info = Info { mode: Mode::MultiAsSingle, items: vec![change.as_pause()] };
+    let plates = [PlateInfo { custom_gcodes: info, ..PlateInfo::default() }];
+    let back = load(save_with(&l.objects, &plates).unwrap().bytes);
+    assert_eq!(back.plates, plates);
+    let pause = &back.plates[0].custom_gcodes.items[0];
+    assert_eq!(pause.kind, Kind::PausePrint);
+    assert_eq!(pause.remembered_filament(), Some(2));
+    assert_eq!(pause.as_tool_change(2, pause.color.clone()), change);
+}
+
 /// A mark whose height is no number (a 3MF said `top_z="nan"`) never makes
 /// nudl's file document unreadable: it is left out, and the plates, their
 /// names and the places come back.
