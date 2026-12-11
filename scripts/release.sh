@@ -19,7 +19,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-target_dir=${CARGO_TARGET_DIR:-$root/target}
+target_dir=$("$root/scripts/target_dir.sh")
 out=
 windows=1
 android=1

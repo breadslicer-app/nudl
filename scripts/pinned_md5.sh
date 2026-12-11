@@ -2,7 +2,7 @@
 # md5 of nudl's G-code (and package settings) for A1 / A1 mini cases: run before and after a change and diff;
 # for a change that must not change the A1 / A1 mini output. Usage: scripts/pinned_md5.sh [nudl.exe]
 here="$(cd "$(dirname "$0")/.." && pwd)"
-N="${1:-${CARGO_TARGET_DIR:-$here/target}/quick-release/nudl.exe}"
+N="${1:-$("$here/scripts/target_dir.sh")/quick-release/nudl.exe}"
 M="$here/.local/models"
 T=$(mktemp -d)
 run() { local name="$1"; shift; "$N" slice "$@" --gcode "$T/$name.gcode" -o "$T/$name.gcode.3mf" >/dev/null 2>&1; printf '%s %s %s\n' "$(md5sum < "$T/$name.gcode" | cut -c1-12)" "$(unzip -p "$T/$name.gcode.3mf" Metadata/project_settings.config | md5sum | cut -c1-8)" "$name"; }

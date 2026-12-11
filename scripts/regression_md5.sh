@@ -5,7 +5,7 @@
 # old and the new binary and diff, for a change that must leave output alone:
 #   scripts/regression_md5.sh old/nudl.exe > before; scripts/regression_md5.sh > after; diff before after
 here="$(cd "$(dirname "$0")/.." && pwd)"
-N="${1:-${CARGO_TARGET_DIR:-$here/target}/quick-release/nudl.exe}"
+N="${1:-$("$here/scripts/target_dir.sh")/quick-release/nudl.exe}"
 M="$here/.local/models"
 T=$(mktemp -d)
 run() {

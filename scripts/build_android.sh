@@ -14,9 +14,9 @@
 # %APPDATA%/nudl/release/nudl-release.jks, outside the repo; never commit it), its password in
 # NUDL_RELEASE_KEYSTORE_PASS or in the .pass file beside it, alias NUDL_RELEASE_KEY_ALIAS (default nudl).
 #
-# Needs the Android SDK (ANDROID_HOME, default D:/android/sdk) with an NDK, build-tools and a platform, a JDK 17+
-# (JAVA_HOME, else D:/android/jdk*, else ~/.jdks/jdk-17*) and the Rust targets aarch64-linux-android and
-# x86_64-linux-android. Cargo's target dir: CARGO_TARGET_DIR (default D:/nudl-build/android). The APK lands in
+# Needs the Android SDK (ANDROID_HOME, default F:/android/sdk) with an NDK, build-tools and a platform, a JDK 17+
+# (JAVA_HOME, else jdk* beside the SDK, else ~/.jdks/jdk-17*) and the Rust targets aarch64-linux-android and
+# x86_64-linux-android. Cargo's target dir: scripts/target_dir.sh (CARGO_TARGET_DIR, else cargo's). The APK lands in
 # <target dir>/apk/nudl-<abi>.apk unless --out says otherwise.
 set -euo pipefail
 
@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-sdk=${ANDROID_HOME:-D:/android/sdk}
+sdk=${ANDROID_HOME:-F:/android/sdk}
 [ -d "$sdk" ] || { echo "no Android SDK at $sdk (set ANDROID_HOME)" >&2; exit 1; }
 newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1 || true; }
 ndk=${ANDROID_NDK_HOME:-$(newest "$sdk"/ndk/*)}
@@ -44,13 +44,13 @@ bt=$(newest "$sdk"/build-tools/*)
 platform=$(newest "$sdk"/platforms/android-*)
 [ -n "$ndk" ] && [ -n "$bt" ] && [ -n "$platform" ] || { echo "the SDK lacks an NDK, build-tools or a platform" >&2; exit 1; }
 if [ -z "${JAVA_HOME:-}" ]; then
-    JAVA_HOME=$(newest D:/android/jdk*)
+    JAVA_HOME=$(newest "$(dirname "$sdk")"/jdk*)
     [ -n "$JAVA_HOME" ] || JAVA_HOME=$(newest "$HOME"/.jdks/jdk-17*)
 fi
 [ -x "$JAVA_HOME/bin/javac" ] || [ -x "$JAVA_HOME/bin/javac.exe" ] || { echo "no JDK (set JAVA_HOME)" >&2; exit 1; }
 export JAVA_HOME ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk ANDROID_NDK_HOME=$ndk ANDROID_NDK_ROOT=$ndk ANDROID_NDK=$ndk
 android_jar=$platform/android.jar
-target_dir=${CARGO_TARGET_DIR:-D:/nudl-build/android}
+target_dir=$("$root/scripts/target_dir.sh")
 export CARGO_TARGET_DIR=$target_dir
 
 # The NDK's clang for a Rust target, at the APK's minimum API.
