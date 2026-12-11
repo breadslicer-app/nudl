@@ -71,6 +71,12 @@ pub struct Item {
     pub color: String,
     /// The G-code of a `Custom` item, the message of a pause.
     pub extra: String,
+    /// nudl's own: the 1-based filament an AMS filament change turned into a
+    /// pause changed to ([`Item::as_pause`]); 0 for every other mark. The
+    /// 3MF writes it as `nudl_target` (Bambu's reader takes only the
+    /// attributes it names, and its writer drops this one), `.bread` as
+    /// `target`.
+    pub target: usize,
 }
 
 impl Item {
@@ -78,12 +84,15 @@ impl Item {
     /// and the filament is changed by hand (a printer without an AMS skips
     /// the change's `M620 S[n]A` block). nudl's own: Bambu's slider has no
     /// switch between kinds, only `switch_code_for_tick` from one filament
-    /// to another. The target filament and its colour stay in `extruder`
-    /// and `color` (Bambu's own pauses leave `color` empty and ignore both),
-    /// so [`Item::as_tool_change`] can turn it back.
+    /// to another. The pause is Bambu's: `extruder` the filament printing
+    /// there (`printing`, 1-based; Bambu's slider gives a pause the plate's
+    /// filament, `IMSlider::add_code_as_tick`, and its legend reads that
+    /// filament's colour, `last_color[extruder - 1]`), no colour. The
+    /// change's filament goes to [`Item::target`], so
+    /// [`Item::as_tool_change`] can turn it back.
     #[must_use]
-    pub fn as_pause(&self) -> Self {
-        Self { kind: Kind::PausePrint, ..self.clone() }
+    pub fn as_pause(&self, printing: usize) -> Self {
+        Self { kind: Kind::PausePrint, extruder: printing.max(1), color: String::new(), target: self.extruder, ..self.clone() }
     }
 
     /// The pause as a filament change to `extruder` (1-based) with
@@ -91,15 +100,15 @@ impl Item {
     /// type, extruder and colour together).
     #[must_use]
     pub fn as_tool_change(&self, extruder: usize, colour: String) -> Self {
-        Self { kind: Kind::ToolChange, extruder: extruder.max(1), color: colour, ..self.clone() }
+        Self { kind: Kind::ToolChange, extruder: extruder.max(1), color: colour, target: 0, ..self.clone() }
     }
 
     /// The filament (1-based) a pause made from a filament change still
-    /// names ([`Item::as_pause`]); `None` for any other mark, also for a
-    /// pause added as one (no colour).
+    /// names ([`Item::target`]); `None` for any other mark, also for a
+    /// pause added as one.
     #[must_use]
     pub fn remembered_filament(&self) -> Option<usize> {
-        (self.kind == Kind::PausePrint && !self.color.is_empty() && self.extruder >= 1).then_some(self.extruder)
+        (self.kind == Kind::PausePrint && self.target >= 1).then_some(self.target)
     }
 }
 
@@ -308,12 +317,14 @@ pub fn parse(text: &str) -> Vec<(usize, Info)> {
                         (kind, extra)
                     }
                 };
+                let made_from = attr(&e, b"nudl_target").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
                 target.items.push(Item {
                     print_z,
                     kind,
                     extruder: usize::try_from(extruder).unwrap_or(1),
                     color,
                     extra,
+                    target: made_from,
                 });
             }
             _ => {}
@@ -372,9 +383,11 @@ pub fn write(plates: &[&Info], pause_gcode: &str, template_gcode: &str) -> Strin
                 Kind::ToolChange => "tool_change",
                 _ => item.extra.as_str(),
             };
+            // nudl's own attribute last, only where there is one.
+            let made_from = if item.target > 0 { format!(r#" nudl_target="{}""#, item.target) } else { String::new() };
             let _ = writeln!(
                 out,
-                r#"<layer top_z="{}" type="{}" extruder="{}" color="{}" extra="{}" gcode="{}"/>"#,
+                r#"<layer top_z="{}" type="{}" extruder="{}" color="{}" extra="{}" gcode="{}"{made_from}/>"#,
                 number(item.print_z),
                 item.kind.number(),
                 item.extruder,
@@ -466,7 +479,8 @@ mod tests {
     fn a_change_turned_into_a_pause_and_back() {
         let plates = parse(BAMBU);
         let change = plates[0].1.items[1].clone();
-        let pause = change.as_pause();
+        // Filament 1 prints below it.
+        let pause = change.as_pause(1);
         assert_eq!(pause.kind, Kind::PausePrint);
         assert_eq!(pause.print_z.to_bits(), change.print_z.to_bits());
         assert_eq!(pause.remembered_filament(), Some(2));
@@ -475,13 +489,20 @@ mod tests {
         assert_eq!(plates[0].1.items[0].remembered_filament(), None);
         let info = Info { mode: Mode::MultiAsSingle, items: vec![pause.clone()] };
         let text = write(&[&info], "M400 U1", "");
-        assert!(text.contains(r##"type="1" extruder="2" color="#E02020" extra="" gcode="M400 U1""##), "{text}");
+        // Bambu's pause (the filament printing, no colour), nudl's target
+        // in an attribute of its own.
+        assert!(text.contains(r#"type="1" extruder="1" color="" extra="" gcode="M400 U1" nudl_target="2"/>"#), "{text}");
         let back = parse(&text);
         assert_eq!(back[0].1, info);
+        // What Bambu writes back (no `nudl_target`): a plain pause.
+        let bambu = text.replace(r#" nudl_target="2""#, "");
+        assert_eq!(parse(&bambu)[0].1.items[0].remembered_filament(), None);
         // No filament change left: nothing switches by height.
         assert!(back[0].1.tool_changes(2, 1).is_empty());
-        let again = back[0].1.items[0].as_tool_change(2, back[0].1.items[0].color.clone());
+        let again = back[0].1.items[0].as_tool_change(2, change.color.clone());
         assert_eq!(again, change);
+        // Marks without it are written as before.
+        assert!(!write(&[&plates[0].1], "M400 U1", "").contains("nudl_target"));
     }
 
     #[test]
@@ -491,6 +512,8 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].1.items[0].kind, Kind::PausePrint);
         assert_eq!(p[0].1.items[0].extra, "stop here");
+        // Its message in `color` names no filament to load.
+        assert_eq!(p[0].1.items[0].remembered_filament(), None);
         assert_eq!(p[0].1.items[1].kind, Kind::Custom);
         assert_eq!(p[0].1.items[1].extra, "G28");
     }

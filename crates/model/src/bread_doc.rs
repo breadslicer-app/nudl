@@ -95,6 +95,10 @@ pub struct MarkDoc {
     /// A custom mark's G-code, a pause's message.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub extra: String,
+    /// nudl's own: the filament an AMS filament change turned into a pause
+    /// changed to (`Item::target`); absent for every other mark.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub target: u32,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -126,6 +130,7 @@ impl From<&Info> for CustomGcodeDoc {
                     extruder: u32::try_from(i.extruder).unwrap_or(0),
                     color: i.color.clone(),
                     extra: i.extra.clone(),
+                    target: u32::try_from(i.target).unwrap_or(0),
                 })
                 .collect(),
         }
@@ -157,6 +162,7 @@ impl From<&CustomGcodeDoc> for Info {
                     extruder: usize::try_from(m.extruder).unwrap_or(0),
                     color: m.color.clone(),
                     extra: m.extra.clone(),
+                    target: usize::try_from(m.target).unwrap_or(0),
                 })
                 .collect(),
         }

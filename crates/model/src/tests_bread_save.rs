@@ -460,6 +460,8 @@ fn marks(n: usize, first_layer: usize) -> crate::custom_gcode::Info {
                 extruder: if kinds[k % kinds.len()] == Kind::ToolChange { 2 } else { 1 },
                 color: if k % 2 == 0 { "#E02020".into() } else { String::new() },
                 extra: if kinds[k % kinds.len()] == Kind::Custom { format!("M117 mark {k}\nG4 S1") } else { String::new() },
+                // Some pauses made from a filament change.
+                target: if kinds[k % kinds.len()] == Kind::PausePrint && k % 2 == 1 { 2 } else { 0 },
             });
         }
     }
@@ -514,15 +516,16 @@ fn marks_come_back_with_the_places() {
 fn a_change_turned_into_a_pause_comes_back() {
     use crate::custom_gcode::{Info, Item, Kind, Mode};
     let l = load(bytes(&shared_file()));
-    let change = Item { print_z: f64::from(2.2_f32), kind: Kind::ToolChange, extruder: 2, color: "#000000".into(), extra: String::new() };
-    let info = Info { mode: Mode::MultiAsSingle, items: vec![change.as_pause()] };
+    let change = Item { print_z: f64::from(2.2_f32), kind: Kind::ToolChange, extruder: 2, color: "#000000".into(), ..Item::default() };
+    let info = Info { mode: Mode::MultiAsSingle, items: vec![change.as_pause(1)] };
     let plates = [PlateInfo { custom_gcodes: info, ..PlateInfo::default() }];
     let back = load(save_with(&l.objects, &plates).unwrap().bytes);
     assert_eq!(back.plates, plates);
     let pause = &back.plates[0].custom_gcodes.items[0];
     assert_eq!(pause.kind, Kind::PausePrint);
+    assert_eq!((pause.extruder, pause.color.as_str()), (1, ""), "Bambu's pause");
     assert_eq!(pause.remembered_filament(), Some(2));
-    assert_eq!(pause.as_tool_change(2, pause.color.clone()), change);
+    assert_eq!(pause.as_tool_change(2, change.color.clone()), change);
 }
 
 /// A mark whose height is no number (a 3MF said `top_z="nan"`) never makes

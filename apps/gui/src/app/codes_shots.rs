@@ -223,12 +223,14 @@ impl App {
                 let after = self.codes_items();
                 let pause = change.as_ref().and_then(|c| after.iter().find(|i| i.print_z.to_bits() == c.print_z.to_bits()));
                 eprintln!(
-                    "[nudl-gui] codes shot: menu offers \"{}\" {}; made a pause {}, same height {}, remembers filament {:?}",
+                    "[nudl-gui] codes shot: menu offers \"{}\" {}; made a pause {}, same height {}, remembers filament {:?}, its filament (Bambu's: the one printing) {} {}",
                     menu.to_pause,
                     ok(menu.here_kind == 1 && !menu.to_pause.is_empty()),
                     ok(pause.is_some_and(|p| p.kind == Kind::PausePrint) && after.len() == before.len()),
                     ok(pause.is_some()),
                     pause.and_then(nudl_model::custom_gcode::Item::remembered_filament),
+                    pause.map_or(0, |p| p.extruder),
+                    ok(pause.is_some_and(|p| p.extruder == 1 && p.color.is_empty())),
                 );
                 wait = Duration::ZERO;
             }

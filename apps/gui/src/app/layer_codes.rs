@@ -117,7 +117,12 @@ fn describe(item: &Item, layer: usize, count: usize, z: f64, change: &Change, te
             let screen = fill(tr("The printer's screen shows layer {}/{} while it waits."), &[&(layer + 1), &count]);
             match item.remembered_filament() {
                 Some(f) => {
-                    let by_hand = fill(tr("Made from an AMS filament change: load filament {} by hand, then resume."), &[&f]);
+                    // The print goes on with the settings of the filament
+                    // printing (temperature, flow), whatever is loaded.
+                    let by_hand = fill(
+                        tr("Made from an AMS filament change: load filament {} by hand, then resume (filament {}'s temperature and flow stay)."),
+                        &[&f, &item.extruder.max(1)],
+                    );
                     format!("{first}\n{screen}\n{by_hand}")
                 }
                 None => format!("{first}\n{screen}"),
@@ -388,7 +393,7 @@ impl App {
             let colour = if kind == Kind::ToolChange { slot_colour(&st, slot) } else { String::new() };
             (colour, if kind == Kind::ToolChange { slot + 1 } else { only.unwrap_or(0) + 1 })
         };
-        let item = Item { print_z: z, kind, extruder, color: colour, extra: String::new() };
+        let item = Item { print_z: z, kind, extruder, color: colour, ..Item::default() };
         self.code_put(here, item);
         if kind == Kind::ToolChange && !self.st.borrow().by_filament {
             // The layers from the change up in the new filament's colour.
@@ -468,7 +473,22 @@ impl App {
         if item.kind != Kind::ToolChange {
             return;
         }
-        self.code_put(Some(k), item.as_pause());
+        // The filament printing there once this change is gone: the plate's,
+        // or an earlier change's.
+        let printing = {
+            let st = self.st.borrow();
+            let p = st.plates.active;
+            let mut info = st.plates.list[p].custom_gcodes.clone();
+            info.items.remove(k);
+            let base = only_slot(&st, p).unwrap_or(0);
+            let filaments = st.extra_slots.len() + 1;
+            let applied = applied_changes(&info, &st.layer_z, filaments, object_filaments(&st, &st.printed_on(p)));
+            match layer_of(&item, &st.layer_z) {
+                Some(layer) if layer > 0 => slot_at(&applied, layer - 1, base),
+                _ => base,
+            }
+        };
+        self.code_put(Some(k), item.as_pause(printing + 1));
     }
 
     /// The menu's "Make it an AMS filament change": the pause on the
@@ -541,7 +561,7 @@ impl App {
             let st = self.st.borrow();
             only_slot(&st, st.plates.active).unwrap_or(0) + 1
         };
-        self.code_put(here, Item { print_z: z, kind: Kind::Custom, extruder, color: String::new(), extra: text });
+        self.code_put(here, Item { print_z: z, kind: Kind::Custom, extruder, extra: text, ..Item::default() });
     }
 }
 

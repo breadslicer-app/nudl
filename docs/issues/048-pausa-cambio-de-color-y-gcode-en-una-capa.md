@@ -125,12 +125,17 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   pulsación larga, ahora también sobre la marca misma): "Convertir en pausa (cambio de filamento a mano, sin AMS)" y,
   en una pausa con 2+ filamentos, "Convertir en cambio AMS al filamento n" (el que recuerda) o un submenú de
   filamentos. La marca queda en su capa (si su altura no era el tope de una capa pasa al tope de la capa en que se
-  mostraba: un cambio y una pausa entre dos topes caen en capas distintas). La pausa guarda el filamento y el color
-  del cambio en `extruder`/`color` (`Item::as_pause`, `remembered_filament`): 3MF y `.bread` ya los escriben para
-  toda marca, así que vuelve igual (tests `a_change_turned_into_a_pause_and_back`,
-  `a_change_turned_into_a_pause_comes_back`). Las pausas de Bambu dejan `color` vacío y no leen ninguno de los dos;
-  si Bambu Studio vuelve a guardar el proyecto, no está probado que los conserve. Es una edición de marca más: un
-  paso de deshacer y solo se reexporta (`codes shot: timing … slice 0 ms`). Con el modelo del usuario
+  mostraba: un cambio y una pausa entre dos topes caen en capas distintas). La pausa es la de Bambu: `extruder` es el
+  filamento que imprime ahí (el de la placa o el de un cambio anterior; Bambu da a una pausa el de la placa,
+  `IMSlider::add_code_as_tick`, y su leyenda lee `last_color[extruder - 1]`, `BaseRenderer.cpp`: un filamento que ya
+  no existe lo leería fuera de la lista) y `color` vacío. El filamento del cambio va aparte, `Item::target`: atributo
+  `nudl_target` en el 3MF (el lector de Bambu, `_extract_custom_gcode_per_print_z_from_archive`, toma solo los
+  atributos que nombra; su escritor no lo vuelve a escribir, así que tras guardar en Bambu queda una pausa común) y
+  `target` en `.bread` (tests `a_change_turned_into_a_pause_and_back`, `a_change_turned_into_a_pause_comes_back`,
+  `marks_come_back_with_the_places`). Es una edición de marca más, un paso de deshacer, sin volver a laminar los
+  objetos: como un cambio por altura entra en `changes_key`, se reusa el corte de los objetos y se rehace el plan de
+  filamentos (`psWipeTower` de Bambu) y el G-code; si ese plan ya estaba guardado, solo el G-code
+  (`codes shot: timing … slice 0 ms`). Con el modelo del usuario
   (`--filaments "#FFFFFF,#000000"`): el cambio escribe `M620 S1A` … `T1` … `M621 S1A` al empezar la capa de Z 2.2
   (la 11/15, con la de Z 2.0 terminada); convertido en pausa, en el mismo lugar `; PAUSE_PRINTING` + `M400 U1`
   (el `machine_pause_gcode` del A1), sin `M620 S1A`, y el paquete queda de un filamento.
@@ -162,6 +167,10 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   `paint_color`, solo para las marcas (`plates.rs`): debería leer solo `custom_gcode_per_layer.xml`.
 - "Pausa antes de la capa 0 … antes de imprimir nada" no es del todo cierto: la línea de purga ya está hecha.
 - Un `ToolChange` con `extruder="0"` pasa a ser el filamento 1; en Bambu 0 es "sin cambio".
+- El filamento que recuerda una pausa hecha de un cambio (`nudl_target`) no se renumera al quitar o reordenar
+  filamentos (Bambu renumera solo los `ToolChange`, `Plater.cpp:22084`), y un cambio a un filamento que la impresión no
+  tiene (que imprime con el 1) pasa a decir "cargá el filamento 4". (Las pausas viejas de PrusaSlicer con el mensaje en
+  `color` ya no se toman por convertidas: el filamento recordado tiene su propio atributo.)
 - Enviar a una impresora sin AMS una placa con cambios AMS no avisa. Bambu no convierte marcas: su diálogo de envío
   (`SelectMachine.cpp`) muestra "Multi-color with external" ("Manually change external spool during printing for
   multi-color printing", `m_ext_change_assist`) cuando el firmware lo anuncia (`is_support_ext_change_assist`, bit 48

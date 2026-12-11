@@ -1926,8 +1926,8 @@ msgid "The printer's screen shows layer {}/{} while it waits."
 msgstr "La pantalla de la impresora muestra la capa {}/{} mientras espera."
 
 #: apps/gui/src/app/layer_codes.rs
-msgid "Made from an AMS filament change: load filament {} by hand, then resume."
-msgstr "Viene de un cambio AMS: cargá el filamento {} a mano y reanudá."
+msgid "Made from an AMS filament change: load filament {} by hand, then resume (filament {}'s temperature and flow stay)."
+msgstr "Viene de un cambio AMS: cargá el filamento {} a mano y reanudá (siguen la temperatura y el flujo del filamento {})."
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."

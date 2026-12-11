@@ -325,7 +325,7 @@ export component CodeRuler inherits Rectangle {
                 root.press-y = self.mouse-y;
                 long-press.running = root.touch;
             }
-            if event.kind == PointerEventKind.up {
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 long-press.running = false;
             }
             // Bambu opens its menu with a right click on the handle; here
@@ -360,6 +360,11 @@ export component CodeRuler inherits Rectangle {
             accept
         }
     }
+    // The marks rebuilt (a slice came in) while a press waits: the mark
+    // pressed may be gone with its release, so no menu opens by itself.
+    changed marks => {
+        long-press.running = false;
+    }
     long-press := Timer {
         interval: 550ms;
         running: false;
@@ -380,6 +385,8 @@ export component CodeRuler inherits Rectangle {
         mouse-cursor: pointer;
         changed has-hover => {
             if self.has-hover { root.hovered = i; } else if root.hovered == i { root.hovered = -1; }
+            // The pointer left the mark: no long press from it.
+            if !self.has-hover { long-press.running = false; }
         }
         clicked => {
             root.value = m.layer;
@@ -398,7 +405,7 @@ export component CodeRuler inherits Rectangle {
                 root.press-y = self.y + self.mouse-y;
                 long-press.running = true;
             }
-            if event.kind == PointerEventKind.up {
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 long-press.running = false;
             }
         }
