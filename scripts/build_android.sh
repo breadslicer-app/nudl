@@ -14,7 +14,7 @@
 # %APPDATA%/nudl/release/nudl-release.jks, outside the repo; never commit it), its password in
 # NUDL_RELEASE_KEYSTORE_PASS or in the .pass file beside it, alias NUDL_RELEASE_KEY_ALIAS (default nudl).
 #
-# Needs the Android SDK (ANDROID_HOME, default F:/android/sdk) with an NDK, build-tools and a platform, a JDK 17+
+# Needs the Android SDK (ANDROID_HOME, default H:/android/sdk) with an NDK, build-tools and a platform, a JDK 17+
 # (JAVA_HOME, else jdk* beside the SDK, else ~/.jdks/jdk-17*) and the Rust targets aarch64-linux-android and
 # x86_64-linux-android. Cargo's target dir: scripts/target_dir.sh (CARGO_TARGET_DIR, else cargo's). The APK lands in
 # <target dir>/apk/nudl-<abi>.apk unless --out says otherwise.
@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-sdk=${ANDROID_HOME:-F:/android/sdk}
+sdk=${ANDROID_HOME:-H:/android/sdk}
 [ -d "$sdk" ] || { echo "no Android SDK at $sdk (set ANDROID_HOME)" >&2; exit 1; }
 newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1 || true; }
 ndk=${ANDROID_NDK_HOME:-$(newest "$sdk"/ndk/*)}
