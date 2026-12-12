@@ -21,6 +21,10 @@
 # filaments with the prime tower off: each change is Bambu's
 # `GCode::set_extruder` (#48).
 #
+# Fuzzy skin (#58): benchy-fuzzy-* per noise type and Arachne mode. Classic
+# noise is random in both slicers, so only totals match; the per-layer outer
+# wall check is scripts/fuzzy_compare.py.
+#
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -68,6 +72,16 @@ vol-enforcer|vol-enforcer.3mf|enable_support=1 support_type=tree(manual)
 vol-enforcer-normal|vol-enforcer.3mf|enable_support=1 support_type=normal(manual)
 vol-blocker|vol-blocker.3mf|enable_support=1
 multi-notower|two-cubes.3mf|enable_prime_tower=0|#FFFFFF,#E02020
+benchy-fuzzy-classic|3DBenchy.stl|fuzzy_skin=external
+benchy-fuzzy-perlin|3DBenchy.stl|fuzzy_skin=external fuzzy_skin_noise_type=perlin
+benchy-fuzzy-billow|3DBenchy.stl|fuzzy_skin=external fuzzy_skin_noise_type=billow
+benchy-fuzzy-ridgedmulti|3DBenchy.stl|fuzzy_skin=external fuzzy_skin_noise_type=ridgedmulti
+benchy-fuzzy-voronoi|3DBenchy.stl|fuzzy_skin=external fuzzy_skin_noise_type=voronoi
+benchy-fuzzy-arachne|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external
+benchy-fuzzy-classic-arachne-extrusion|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_mode=extrusion
+benchy-fuzzy-perlin-arachne-displacement|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin
+benchy-fuzzy-perlin-arachne-extrusion|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin fuzzy_skin_mode=extrusion
+benchy-fuzzy-perlin-arachne-combined|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin fuzzy_skin_mode=combined
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null

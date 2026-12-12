@@ -409,13 +409,26 @@ pub(crate) struct RegionWalls {
     pub(crate) island_region: Vec<usize>,
     /// The infill area of each region, as non-zero paths.
     pub(crate) fills: Vec<Paths>,
+    /// Bambu's `fuzzy_skin_allows_overhang_slowdown` for the layer's walls.
+    pub(crate) overhang_degrees: bool,
 }
 
-/// Bambu's `Layer::make_perimeters` for layer `i`: `slices[r]` is region
-/// `r`'s part of the layer, `widths[r]` its line widths.
+/// Which layer [`make_walls`] works on, for the fuzzy skin: its index,
+/// slicing height (mm) and each island's object centre.
+#[derive(Clone, Copy)]
+pub(crate) struct WallsAt<'a> {
+    pub(crate) layer: usize,
+    pub(crate) slice_z: f64,
+    pub(crate) origin_of: &'a (dyn Fn(&IslandWalls) -> nudl_geom::Point + Sync),
+}
+
+/// Bambu's `Layer::make_perimeters` for layer `at.layer`: `slices[r]` is
+/// region `r`'s part of the layer, `widths[r]` its line widths. Regions
+/// whose walls are made together but whose fuzzy skin differs are Bambu's
+/// `PerimeterRegions`: the walls are fuzzed piece by piece.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn make_walls(
-    i: usize,
+    at: WallsAt<'_>,
     slices: &[ExPolygons],
     height: f64,
     widths: &[LayerWidths],
@@ -427,6 +440,7 @@ pub(crate) fn make_walls(
         islands: Vec::new(),
         island_region: Vec::new(),
         fills: vec![Paths::new(); n],
+        overhang_degrees: true,
     };
     let mut done = vec![false; n];
     for r in 0..n {
@@ -450,9 +464,19 @@ pub(crate) fn make_walls(
             nudl_geom::offset_ex(&all, 10.0, Join::Miter)
         };
         let mut islands = crate::perimeters::make_walls(&merged, height, &widths[r], cfg, nb);
-        if cfg.fuzzy_skin.kind != "none" {
-            crate::fuzzy::apply(&mut islands, i, &cfg.fuzzy_skin);
-        }
+        let perimeter_regions = crate::fuzzy::merge_compatible(
+            group[1..]
+                .iter()
+                .filter(|&&g| configs[g].fuzzy_skin != cfg.fuzzy_skin)
+                .map(|&g| crate::fuzzy::PerimeterRegion {
+                    expolygons: slices[g].clone(),
+                    cfg: configs[g].fuzzy_skin.clone(),
+                })
+                .collect(),
+        );
+        crate::fuzzy::apply(&mut islands, at.layer, at.slice_z, &cfg.fuzzy_skin, &perimeter_regions, at.origin_of);
+        // Bambu decides it per group; nudl's overhang split is per layer.
+        out.overhang_degrees &= crate::fuzzy::allows_overhang_slowdown(&cfg.fuzzy_skin, &perimeter_regions);
         let fill: Paths = islands.iter().flat_map(|isl| nudl_geom::to_paths(&isl.fill_base)).collect();
         if group.len() == 1 {
             out.fills[r] = fill;

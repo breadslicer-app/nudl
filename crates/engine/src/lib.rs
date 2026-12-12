@@ -435,6 +435,10 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
         cfg
     };
     let regions = volumes::Regions::generate(mesh, volumes, cfg);
+    // The fill patterns' and the fuzzy skin noise's origin: each object's
+    // bounding box centre (Bambu's object coordinates).
+    let fill_objects = fill_origins(mesh, objects);
+    let origin_of = |isl: &perimeters::IslandWalls| island_origin(isl, &fill_objects);
     // Seam visibility only needs the mesh: it runs beside slicing and the
     // walls.
     let seam_setup = seam::SeamPosition::parse(&cfg.seam_position);
@@ -490,15 +494,17 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                 }
                 Some(r) => {
                     // Per layer: its islands, and each island's region with each region's infill area.
-                    type LayerRegionWalls = (Vec<perimeters::IslandWalls>, (Vec<usize>, Vec<Paths>));
+                    // ...and whether its walls may slow down by overhang degree.
+                    type LayerRegionWalls = (Vec<perimeters::IslandWalls>, ((Vec<usize>, Vec<Paths>), bool));
                     let rw: Vec<LayerRegionWalls> = (0..slices.len())
                         .into_par_iter()
                         .map(|i| {
                             if cancel.asked() {
-                                return (Vec::new(), (Vec::new(), Vec::new()));
+                                return (Vec::new(), ((Vec::new(), Vec::new()), true));
                             }
                             let w: Vec<LayerWidths> = r.configs.iter().map(|c| LayerWidths::for_layer(c, i == 0)).collect();
-                            let mut out = volumes::make_walls(i, &split[i], specs[i].height(), &w, &r.configs, nb(i));
+                            let at = volumes::WallsAt { layer: i, slice_z: specs[i].slice_z, origin_of: &origin_of };
+                            let mut out = volumes::make_walls(at, &split[i], specs[i].height(), &w, &r.configs, nb(i));
                             // Gap fill of a slower region.
                             for (isl, &reg) in out.islands.iter_mut().zip(&out.island_region) {
                                 let cap = volumes::speed_cap(cfg, &r.configs[reg], Role::GapFill, i == 0);
@@ -508,11 +514,12 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                                     }
                                 }
                             }
-                            (out.islands, (out.island_region, out.fills))
+                            (out.islands, ((out.island_region, out.fills), out.overhang_degrees))
                         })
                         .collect();
                     let (walls, info): (Vec<_>, Vec<_>) = rw.into_iter().unzip();
-                    (walls, Some(info))
+                    let (info, degrees): (Vec<_>, Vec<_>) = info.into_iter().unzip();
+                    (walls, Some((info, degrees)))
                 }
             };
             Ok((slices, first_uncompensated, specs, widths, outlines, walls, region_walls, split, t_slice, t.elapsed() - t_slice))
@@ -523,9 +530,20 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     // Fuzzy skin moves the wall loops before anything follows them (Bambu
     // fuzzes the loop polygons in the perimeter generator; per region, in
     // `volumes::make_walls`).
-    if cfg.fuzzy_skin.kind != "none" && region_walls.is_none() {
-        walls.par_iter_mut().enumerate().for_each(|(i, islands)| fuzzy::apply(islands, i, &cfg.fuzzy_skin));
-    }
+    let (region_walls, overhang_degrees) =
+        if let Some((info, degrees)) = region_walls {
+            (Some(info), degrees)
+        } else {
+            let degrees: Vec<bool> = walls
+                .par_iter_mut()
+                .enumerate()
+                .map(|(i, islands)| {
+                    fuzzy::apply(islands, i, specs[i].slice_z, &cfg.fuzzy_skin, &[], &origin_of);
+                    fuzzy::allows_overhang_slowdown(&cfg.fuzzy_skin, &[])
+                })
+                .collect();
+            (None, degrees)
+        };
     lap("front", &mut timings)?;
     let total = timings.pop().map_or(Duration::ZERO, |t| t.1);
     timings.push(("slice", t_slice));
@@ -553,8 +571,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     lap("seams", &mut timings)?;
 
     // The fill patterns' origin: each object's bounding box centre (Bambu's
-    // `Fill::_infill_direction`).
-    let fill_objects = fill_origins(mesh, objects);
+    // `Fill::_infill_direction`), `fill_objects` above.
     let fills: Vec<Paths> = walls
         .par_iter()
         .map(|islands| islands.iter().flat_map(|i| nudl_geom::to_paths(&i.fill_base)).collect())
@@ -770,7 +787,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
             let (mut paths, mut speed_caps, mut overhang_degrees) = if i == 0 {
                 (ordered, Vec::new(), Vec::new())
             } else {
-                overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg)
+                overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg, overhang_degrees[i])
             };
             // Paths with their own limit (the zonal pre-roof).
             if paths.iter().any(|p| p.speed_cap > 0.0) {
@@ -1366,6 +1383,22 @@ fn fill_origins(mesh: &IndexedMesh, objects: &[PlateObject]) -> Vec<(Point, i64)
     let mut out = vec![origin(lo, hi)];
     out.extend(objects.iter().map(|o| origin((o.bounds.0[0], o.bounds.0[1]), (o.bounds.1[0], o.bounds.1[1]))));
     out
+}
+
+/// The centre of the object an island belongs to (`origins` as
+/// [`fill_origins`] gives them): the first whose box holds the island's
+/// first outline point, else the whole plate's. Bambu's object coordinates
+/// have their origin there.
+fn island_origin(isl: &perimeters::IslandWalls, origins: &[(Point, i64)]) -> Point {
+    let Some(&at) = isl.outline.contour.first() else {
+        return origins[0].0;
+    };
+    origins
+        .iter()
+        .skip(1)
+        .find(|(c, h)| (at.x - c.x).abs() <= *h && (at.y - c.y).abs() <= *h)
+        .unwrap_or(&origins[0])
+        .0
 }
 
 /// Slic3r's extruded volume per millimetre of a line of `width` x `height`

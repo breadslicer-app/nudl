@@ -161,14 +161,6 @@ pub const UNSUPPORTED: &[Unsupported] = &[
         ..row("support_interface_filament", ON, "0", "0", 57)
     },
     Unsupported {
-        only_if: &[("fuzzy_skin", "none", When::Not("none"))],
-        ..row("fuzzy_skin_noise_type", When::Not("classic"), "classic", "classic", 58)
-    },
-    Unsupported {
-        only_if: &[("fuzzy_skin", "none", When::Not("none"))],
-        ..row("fuzzy_skin_mode", When::Not("displacement"), "displacement", "displacement", 58)
-    },
-    Unsupported {
         needs: Needs::SeveralFilaments,
         only_if: &[TOWER_ON],
         ..row("prime_tower_rib_wall", ON, "0", "1", 61)

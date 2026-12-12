@@ -77,9 +77,11 @@ pub(crate) fn island_walls(
     let ext_spacing2 = scaled(0.5 * (spacing(widths.outer, height) + spacing(widths.inner, height)));
     let solid_infill_spacing = scaled(spacing(widths.solid, height));
     let loop_number = cfg.wall_loops as i64 - 1;
-    // Bambu simplifies less with arc fitting on, so arcs still fit.
+    // Bambu simplifies less with arc fitting on, so arcs still fit, but not
+    // with fuzzy skin set to anything but `none` (`disabled_fuzzy` too).
     let resolution = scaled(cfg.resolution) as f64;
-    let simplify_resolution = if cfg.arachne.arc_fitting { 0.2 * resolution } else { resolution };
+    let fine = cfg.arachne.arc_fitting && cfg.fuzzy_skin.kind == "none";
+    let simplify_resolution = if fine { 0.2 * resolution } else { resolution };
 
     let simplified = simplify_ex(std::slice::from_ref(island), simplify_resolution);
     let last = nudl_geom::offset_ex(

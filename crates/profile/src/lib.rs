@@ -1010,11 +1010,12 @@ pub struct IroningConfig {
     pub angle_deg: f64,
 }
 
-/// Fuzzy skin options (Bambu's names and defaults; classic uniform noise).
+/// Fuzzy skin options (Bambu's names and defaults).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FuzzySkinConfig {
-    /// `fuzzy_skin`: `none`, `external`, `all` (outer walls and holes) or
-    /// `allwalls` (every wall).
+    /// `fuzzy_skin`: `none` (none, but painted zones get it), `external`,
+    /// `all` (outer walls and holes), `allwalls` (every wall) or
+    /// `disabled_fuzzy` (none, painting ignored).
     pub kind: String,
     /// `fuzzy_skin_thickness`: how far points move sideways, mm.
     pub thickness: f64,
@@ -1022,6 +1023,47 @@ pub struct FuzzySkinConfig {
     pub point_distance: f64,
     /// `fuzzy_skin_first_layer`.
     pub first_layer: bool,
+    /// `fuzzy_skin_noise_type`: `classic`, `perlin`, `billow`,
+    /// `ridgedmulti` or `voronoi`.
+    pub noise_type: String,
+    /// `fuzzy_skin_scale`: the noise's feature size, mm.
+    pub scale: f64,
+    /// `fuzzy_skin_octaves`.
+    pub octaves: i32,
+    /// `fuzzy_skin_persistence`.
+    pub persistence: f64,
+    /// `fuzzy_skin_mode`: `displacement`, `extrusion` or `combined`.
+    pub mode: String,
+}
+
+impl FuzzySkinConfig {
+    /// Bambu's `PrintObject::region_config_from_model_volume` rule: a point
+    /// distance under 0.01 mm or a thickness under 0.001 mm (which would
+    /// loop for ever or do nothing) turn fuzzy skin off, painting too.
+    fn from_raw(raw: &RawConfig) -> Self {
+        let mut c = Self {
+            kind: raw.str("fuzzy_skin").unwrap_or("none").to_owned(),
+            thickness: raw.f64_or("fuzzy_skin_thickness", 0.3),
+            point_distance: raw.f64_or("fuzzy_skin_point_distance", 0.8),
+            first_layer: raw.bool_or("fuzzy_skin_first_layer", false),
+            noise_type: raw.str("fuzzy_skin_noise_type").unwrap_or("classic").to_owned(),
+            scale: raw.f64_or("fuzzy_skin_scale", 1.0),
+            #[allow(clippy::cast_possible_truncation)]
+            octaves: raw.f64_or("fuzzy_skin_octaves", 4.0).round() as i32,
+            persistence: raw.f64_or("fuzzy_skin_persistence", 0.5),
+            mode: raw.str("fuzzy_skin_mode").unwrap_or("displacement").to_owned(),
+        };
+        if c.kind != "disabled_fuzzy" && (c.point_distance < 0.01 || c.thickness < 0.001) {
+            "disabled_fuzzy".clone_into(&mut c.kind);
+        }
+        c
+    }
+
+    /// Whether walls are fuzzy anywhere without painting.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        !matches!(self.kind.as_str(), "none" | "disabled_fuzzy" | "")
+    }
 }
 
 /// Arachne options (`wall_generator` and its `min_bead_width` family; Bambu's
@@ -1343,12 +1385,7 @@ impl PrintConfig {
                 speed: raw.f64_or("ironing_speed", 20.0),
                 angle_deg: (raw.f64_or("ironing_direction", 45.0) + raw.f64_or("infill_direction", 45.0)).rem_euclid(180.0),
             },
-            fuzzy_skin: FuzzySkinConfig {
-                kind: raw.str("fuzzy_skin").unwrap_or("none").to_owned(),
-                thickness: raw.f64_or("fuzzy_skin_thickness", 0.3),
-                point_distance: raw.f64_or("fuzzy_skin_point_distance", 0.8).max(0.01),
-                first_layer: raw.bool_or("fuzzy_skin_first_layer", false),
-            },
+            fuzzy_skin: FuzzySkinConfig::from_raw(raw),
             arachne: ArachneConfig::from_raw(raw),
             patterns: FillPatterns::from_raw(raw),
         })
