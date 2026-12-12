@@ -77,6 +77,8 @@ pub enum SaveNote {
     /// Copies sharing one leaf of the file: the first one's paint, volumes
     /// and settings are written for all of them.
     SharedCopy(String),
+    /// Fuzzy skin paint: `.bread` has no place for it yet (#58).
+    FuzzyPaintNotSaved(String),
 }
 
 /// A `.bread` written: its bytes, what of nudl's it left out, and where
@@ -715,10 +717,16 @@ impl<'a> Edit<'a> {
                 e.program = Some(if breadslicer { bread_format::BREADSLICER } else { PROGRAM }.to_owned());
             }
         }
+        for w in written {
+            if !w.object.fuzzy_paint.is_empty() {
+                self.notes.push(SaveNote::FuzzyPaintNotSaved(w.object.name.clone()));
+            }
+        }
         let mut done: HashSet<usize> = HashSet::new();
         for w in written {
             if w.leaf == usize::MAX || !done.insert(w.leaf) {
-                if w.leaf != usize::MAX && (!w.object.support_paint.is_empty() || !w.object.volumes.is_empty()) {
+                let painted = !w.object.support_paint.is_empty() || !w.object.fuzzy_paint.is_empty();
+                if w.leaf != usize::MAX && (painted || !w.object.volumes.is_empty()) {
                     self.notes.push(SaveNote::SharedCopy(w.object.name.clone()));
                 }
                 continue;

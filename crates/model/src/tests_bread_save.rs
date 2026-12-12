@@ -625,6 +625,13 @@ fn what_cannot_be_written_is_refused_or_told() {
     let saved = save_with(&l.objects, &[PlateInfo::default()]).unwrap();
     assert_eq!(saved.notes, vec![SaveNote::PaintOnHollow("B".into())]);
     assert_eq!(raw(&saved.bytes, b"SURF"), raw(&original, b"SURF"));
+
+    // Fuzzy skin paint has no place in the file yet: told, not written.
+    let mut l = load(original.clone());
+    by_name(&mut l.objects, "B").fuzzy_paint = Arc::new(PaintData::from_strings([(0, "4")]));
+    let saved = save_with(&l.objects, &[PlateInfo::default()]).unwrap();
+    assert!(saved.notes.contains(&SaveNote::FuzzyPaintNotSaved("B".into())), "{:?}", saved.notes);
+    assert_eq!(raw(&saved.bytes, b"SURF"), raw(&original, b"SURF"));
 }
 
 #[test]

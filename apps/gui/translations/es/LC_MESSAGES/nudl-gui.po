@@ -1966,6 +1966,14 @@ msgid "The support paint or filaments of {} models were not saved: their meshes 
 msgstr "No se guardaron la pintura de soportes ni los filamentos de {} modelos: sus mallas se reconstruyeron al abrirlos"
 
 #: apps/gui/src/app/bread_save.rs
+msgid "The fuzzy skin paint of 1 model was not saved: .bread has no place for it yet (save as a 3MF to keep it)"
+msgstr "No se guardó la pintura de fuzzy skin de 1 modelo: .bread todavía no tiene lugar para ella (guardá como 3MF para conservarla)"
+
+#: apps/gui/src/app/bread_save.rs
+msgid "The fuzzy skin paint of {} models was not saved: .bread has no place for it yet (save as a 3MF to keep it)"
+msgstr "No se guardó la pintura de fuzzy skin de {} modelos: .bread todavía no tiene lugar para ella (guardá como 3MF para conservarla)"
+
+#: apps/gui/src/app/bread_save.rs
 msgid "1 copy shares a part of the file: it keeps the first copy's paint, volumes and settings"
 msgstr "1 copia comparte una pieza del archivo: se queda con la pintura, los volúmenes y los ajustes de la primera copia"
 

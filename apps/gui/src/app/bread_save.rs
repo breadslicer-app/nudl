@@ -230,6 +230,12 @@ fn save_note_text(note: &SaveNote) -> (&'static str, &'static str, &'static str,
             tr("The support paint or filaments of {} models were not saved: their meshes were rebuilt when they opened"),
             n,
         ),
+        SaveNote::FuzzyPaintNotSaved(n) => (
+            "bread-fuzzy-paint",
+            tr("The fuzzy skin paint of 1 model was not saved: .bread has no place for it yet (save as a 3MF to keep it)"),
+            tr("The fuzzy skin paint of {} models was not saved: .bread has no place for it yet (save as a 3MF to keep it)"),
+            n,
+        ),
         SaveNote::SharedCopy(n) => (
             "bread-shared-copy",
             tr("1 copy shares a part of the file: it keeps the first copy's paint, volumes and settings"),
