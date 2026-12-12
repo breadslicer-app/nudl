@@ -348,11 +348,12 @@ fn format_triangles(chunk: &[TriangleRef]) -> Vec<u8> {
     out
 }
 
-/// The triangles with Bambu Studio's `paint_supports` attribute on the painted
-/// ones (nudl).
+/// The triangles with Bambu Studio's `paint_supports` and `paint_fuzzy_skin`
+/// attributes on the painted ones, in Bambu's order (nudl).
 fn format_painted_triangles(mesh: &MeshData) -> Vec<u8> {
     let mut out = Vec::with_capacity(mesh.triangles.len() * 40);
-    let mut paint = mesh.support_paint.iter().peekable();
+    let mut supports = mesh.support_paint.iter().peekable();
+    let mut fuzzy = mesh.fuzzy_paint.iter().peekable();
     let mut buf = itoa::Buffer::new();
     for (i, triangle) in mesh.triangles.iter().enumerate() {
         out.extend_from_slice(b"<triangle v1=\"");
@@ -361,14 +362,16 @@ fn format_painted_triangles(mesh: &MeshData) -> Vec<u8> {
         out.extend_from_slice(buf.format(triangle.v2.get()).as_bytes());
         out.extend_from_slice(b"\" v3=\"");
         out.extend_from_slice(buf.format(triangle.v3.get()).as_bytes());
-        while paint.peek().is_some_and(|p| (p.0 as usize) < i) {
-            paint.next();
-        }
-        if let Some((_, code)) = paint.next_if(|p| p.0 as usize == i)
-            && code.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            out.extend_from_slice(b"\" paint_supports=\"");
-            out.extend_from_slice(code.as_bytes());
+        for (paint, key) in [(&mut supports, &b"\" paint_supports=\""[..]), (&mut fuzzy, &b"\" paint_fuzzy_skin=\""[..])] {
+            while paint.peek().is_some_and(|p| (p.0 as usize) < i) {
+                paint.next();
+            }
+            if let Some((_, code)) = paint.next_if(|p| p.0 as usize == i)
+                && code.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                out.extend_from_slice(key);
+                out.extend_from_slice(code.as_bytes());
+            }
         }
         out.extend_from_slice(b"\"/>");
     }
@@ -522,7 +525,7 @@ fn write_mesh<W: Write>(writer: &mut Writer<W>, mesh: &MeshData) -> Result<(), M
     writer.write_event(Event::End(BytesEnd::new("vertices")))?;
 
     writer.write_event(Event::Start(BytesStart::new("triangles")))?;
-    if mesh.support_paint.is_empty() {
+    if mesh.support_paint.is_empty() && mesh.fuzzy_paint.is_empty() {
         write_parts(writer.get_mut(), &mesh.triangles, format_triangles)?;
     } else {
         writer.get_mut().write_all(&format_painted_triangles(mesh))?;

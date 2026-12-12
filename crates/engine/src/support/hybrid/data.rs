@@ -41,7 +41,7 @@ pub(super) fn simplify_ex(e: &ExPolygon, tol: f64) -> ExPolygons {
 }
 
 /// `expolygons_simplify`.
-pub(super) fn simplify_all(es: &[ExPolygon], tol: f64) -> ExPolygons {
+pub(crate) fn simplify_all(es: &[ExPolygon], tol: f64) -> ExPolygons {
     es.iter().flat_map(|e| simplify_ex(e, tol)).collect()
 }
 

@@ -37,6 +37,7 @@
 
 mod contact;
 mod data;
+pub(crate) use data::simplify_all as expolygons_simplify;
 mod draw;
 mod drop;
 mod geo;

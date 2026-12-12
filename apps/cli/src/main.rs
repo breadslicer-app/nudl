@@ -390,7 +390,7 @@ fn slice_cmd(args: &[String], bench: bool) -> Result<()> {
         return plates::slice_plates(&a, &set, t_total);
     }
     let (mesh, parts) = (model.mesh, model.parts);
-    let paint = nudl_model::mesh_support_facets(&mesh, &model.paint);
+    let paint = nudl_model::mesh_paint_facets(&mesh, &model.paint, &model.fuzzy_paint);
     let volumes = volumes::engine_volumes(model.volumes.iter(), &raw, a.bed, true);
     let t_load = t.elapsed();
     for note in &model.notes {

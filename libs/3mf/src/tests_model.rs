@@ -999,6 +999,7 @@ mod numeric_round_trip_tests {
                     vertices: vertices.clone(),
                     triangles: triangles.clone(),
                     support_paint: Vec::new(),
+                    fuzzy_paint: Vec::new(),
                 }),
             }],
             build: vec![BuildItem {
@@ -1063,6 +1064,7 @@ mod numeric_round_trip_tests {
                     vertices: vertices.clone(),
                     triangles: triangles.clone(),
                     support_paint: Vec::new(),
+                    fuzzy_paint: Vec::new(),
                 }),
             }],
             build: vec![BuildItem {
@@ -1137,5 +1139,36 @@ mod support_paint_tests {
         );
         let doc = parse(&xml).expect("parses");
         assert_eq!(painted(&doc), vec![(1, "8".to_owned())]);
+    }
+
+    fn fuzzy(doc: &ModelDocument) -> Vec<(u32, String)> {
+        match &doc.objects[0].payload {
+            ObjectPayload::Mesh(mesh) => mesh.fuzzy_paint.clone(),
+            ObjectPayload::Components(_) => panic!("a mesh"),
+        }
+    }
+
+    #[test]
+    fn bambu_fuzzy_paint_is_read_and_written_back_in_bambus_order() {
+        // The prefixed attribute ends the fast run: the triangle after it is
+        // read on the event path.
+        let tris = concat!(
+            r#"<triangle v1="0" v2="1" v3="2" paint_supports="4" paint_fuzzy_skin="8"/>"#,
+            r#"<triangle v1="0" v2="2" v3="1" slic3rpe:custom_supports="8" paint_fuzzy_skin=" 1C "/>"#,
+            r#"<triangle v1="1" v2="2" v3="0" paint_fuzzy_skin=""/>"#,
+        );
+        let xml = minimal_model(&mesh_body(THREE_VERTICES, tris)).replace(
+            "<model ",
+            r#"<model xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06" "#,
+        );
+        let doc = parse(&xml).expect("parses");
+        let want = vec![(0, "8".to_owned()), (1, "1C".to_owned())];
+        assert_eq!(fuzzy(&doc), want);
+        assert_eq!(painted(&doc), vec![(0, "4".to_owned()), (1, "8".to_owned())]);
+        let mut bytes = Vec::new();
+        write_model(&doc, &mut bytes).expect("writes");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(r#"v3="2" paint_supports="4" paint_fuzzy_skin="8"/>"#), "{text}");
+        assert_eq!(fuzzy(&parse_model(&bytes).expect("reparses")), want);
     }
 }

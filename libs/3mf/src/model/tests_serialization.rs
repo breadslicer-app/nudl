@@ -61,6 +61,7 @@ fn mesh_document(count: u32) -> ModelDocument {
         vertices,
         triangles,
         support_paint: Vec::new(),
+        fuzzy_paint: Vec::new(),
     };
     ModelDocument {
         objects: vec![object(id(1), ObjectPayload::Mesh(mesh))],

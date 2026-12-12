@@ -167,6 +167,7 @@ pub fn find_supports(mesh: &IndexedMesh) -> Option<Presupported> {
         header_comment: None,
         declared_facet_normals: None,
         support_paint: Vec::new(),
+        fuzzy_paint: Vec::new(),
     };
     Some(Presupported {
         // Face indices change: painting does not carry over.
@@ -175,6 +176,7 @@ pub fn find_supports(mesh: &IndexedMesh) -> Option<Presupported> {
             &model_faces,
             mesh.meta().clone().map(|m| MeshMetadata {
                 support_paint: Vec::new(),
+                fuzzy_paint: Vec::new(),
                 ..m
             }),
         ),

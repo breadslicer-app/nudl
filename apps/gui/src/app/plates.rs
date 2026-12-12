@@ -338,6 +338,7 @@ pub(super) fn plate_key(objects: &[&Object], offset: [f64; 2], settings: u64, id
     for o in objects {
         ids.of(&o.mesh).hash(&mut h);
         ids.of(&o.support_paint).hash(&mut h);
+        ids.of(&o.fuzzy_paint).hash(&mut h);
         ids.of(&o.volumes).hash(&mut h);
         ids.of(&o.settings).hash(&mut h);
         ids.of(&o.layer_ranges).hash(&mut h);

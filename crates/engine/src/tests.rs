@@ -564,8 +564,8 @@ fn sliced_painted(sets: &[(&str, &str)], paint: &crate::SupportFacets) -> Sliced
 
 #[test]
 fn painted_supports_follow_bambus_rules() {
-    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new() };
-    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside() };
+    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new(), fuzzy: Vec::new() };
+    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside(), fuzzy: Vec::new() };
     // Manual supports: nothing unpainted, only the enforced side painted.
     for kind in ["tree(manual)", "normal(manual)"] {
         let sets = [("enable_support", "1"), ("support_type", kind)];
@@ -633,8 +633,8 @@ fn bambus_own_trees_print_on_their_own_layers() {
 
 #[test]
 fn hybrid_trees_follow_the_paint() {
-    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new() };
-    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside() };
+    let enforce = crate::SupportFacets { enforcers: left_underside(), blockers: Vec::new(), fuzzy: Vec::new() };
+    let block = crate::SupportFacets { enforcers: Vec::new(), blockers: left_underside(), fuzzy: Vec::new() };
     let manual = [("enable_support", "1"), ("support_type", "tree(manual)"), ("support_style", "tree_hybrid")];
     assert!(support_x(&sliced_painted(&manual, &crate::SupportFacets::default())).is_none());
     // Above the first layer (whose pad Bambu widens by up to 10 mm).

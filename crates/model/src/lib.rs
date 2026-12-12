@@ -200,6 +200,8 @@ pub struct BedModel {
     pub parts: Vec<Footprint>,
     /// The painted supports on `mesh`'s faces.
     pub paint: PaintData,
+    /// The painted fuzzy skin on `mesh`'s faces.
+    pub fuzzy_paint: PaintData,
     /// The non-printing volumes and settings regions (Bambu's modifiers,
     /// negative volumes, support volumes, objects' settings and layer
     /// ranges), on the bed, in Bambu's order.
@@ -254,15 +256,16 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         }
     }
     let mut paint = leaves_support_paint(&loaded.graph, &leaves);
+    let mut fuzzy_paint = leaves_fuzzy_paint(&loaded.graph, &leaves);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
     // Each part's range of vertices.
     let mut ranges = Vec::new();
     // What the repair on opening changed, per object.
     let mut repaired: Vec<Option<Repaired>> = vec![None; groups.len()];
-    // Painted supports hang on the faces: a repair that changes them is
-    // never quiet.
-    let keyed = !paint.is_empty();
+    // Painted supports and fuzzy skin hang on the faces: a repair that
+    // changes them is never quiet.
+    let keyed = !paint.is_empty() || !fuzzy_paint.is_empty();
     let mut repair = |object: usize, m: &mut IndexedMesh| {
         if let Some(r) = repair_for_slicing_keyed(m, keyed) {
             match &mut repaired[object] {
@@ -341,6 +344,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
     // Paint is per face: a repair that changed the faces drops it.
     if repaired.iter().flatten().any(|r| r.rebuilt) {
         paint = PaintData::default();
+        fuzzy_paint = PaintData::default();
     }
     let notes = names.iter().zip(&repaired).filter_map(|(n, r)| r.as_ref().filter(|r| !r.quiet).map(|r| repair_note(n, r))).collect();
     let ears = if is_project_file(path) { brim_ear_objects(path) } else { Vec::new() };
@@ -372,6 +376,7 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
         mesh,
         parts,
         paint,
+        fuzzy_paint,
         volumes: bed_volumes,
         object_only,
         own_settings: settings.as_ref().is_some_and(|all| all.iter().any(|s| volumes::has_object_settings(&s.settings, &s.layer_ranges, &s.layer_height_profile))),
@@ -385,15 +390,18 @@ pub fn load_on_bed_volumes(path: &Path, center: (f64, f64)) -> Result<BedModel, 
 fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
     let worlds: Vec<WorldMesh> = objects.iter().map(Object::world_mesh).collect();
     let mut paint = PaintData::default();
+    let mut fuzzy_paint = PaintData::default();
     let mut offset = 0u32;
     for (o, w) in objects.iter().zip(&worlds) {
         paint.append(&o.support_paint, offset);
+        fuzzy_paint.append(&o.fuzzy_paint, offset);
         offset = offset.saturating_add(u32::try_from(w.mesh.faces().len()).unwrap_or(u32::MAX));
     }
     BedModel {
         mesh: merge(worlds.iter().map(|w| &w.mesh)),
         parts: worlds.iter().map(|w| footprint_of(&w.mesh)).collect(),
         paint,
+        fuzzy_paint,
         volumes: Vec::new(),
         object_only: Vec::new(),
         own_settings: objects.iter().any(|o| volumes::has_object_settings(&o.settings, &o.layer_ranges, &o.layer_height_profile)),
@@ -408,16 +416,30 @@ fn objects_on_bed(objects: &[Object], notes: Vec<String>) -> BedModel {
 /// painting is rewritten for that order.
 #[must_use]
 pub fn leaves_support_paint(graph: &sc_scene::Scene, leaves: &[sc_scene::NodeId]) -> PaintData {
+    leaves_paint(graph, leaves, |m| &m.support_paint)
+}
+
+/// [`leaves_support_paint`] for the painted fuzzy skin.
+#[must_use]
+pub fn leaves_fuzzy_paint(graph: &sc_scene::Scene, leaves: &[sc_scene::NodeId]) -> PaintData {
+    leaves_paint(graph, leaves, |m| &m.fuzzy_paint)
+}
+
+fn leaves_paint(
+    graph: &sc_scene::Scene,
+    leaves: &[sc_scene::NodeId],
+    strings: impl Fn(&sc_mesh_core::MeshMetadata) -> &Vec<(u32, String)>,
+) -> PaintData {
     let mut out = PaintData::default();
     let mut offset = 0u32;
     for &leaf in leaves {
         let Ok(mesh) = graph.mesh_at_leaf(leaf) else { continue };
         let faces = u32::try_from(mesh.faces().len()).unwrap_or(u32::MAX);
         if let Some(meta) = mesh.meta().as_ref()
-            && !meta.support_paint.is_empty()
+            && !strings(meta).is_empty()
         {
             let mut data = PaintData::from_strings(
-                meta.support_paint.iter().filter(|(t, _)| *t < faces).map(|(t, s)| (*t, s.as_str())),
+                strings(meta).iter().filter(|(t, _)| *t < faces).map(|(t, s)| (*t, s.as_str())),
             );
             if graph.world_transform_of(leaf).is_ok_and(|t| t.determinant() < 0.0) {
                 data = data.with_reversed_winding();
@@ -433,7 +455,13 @@ pub fn leaves_support_paint(graph: &sc_scene::Scene, leaves: &[sc_scene::NodeId]
 /// when `mesh` is in bed space.
 #[must_use]
 pub fn mesh_support_facets(mesh: &IndexedMesh, data: &PaintData) -> SupportFacets {
-    if data.is_empty() {
+    mesh_paint_facets(mesh, data, &PaintData::default())
+}
+
+/// [`mesh_support_facets`] with the painted fuzzy skin `fuzzy` too.
+#[must_use]
+pub fn mesh_paint_facets(mesh: &IndexedMesh, support: &PaintData, fuzzy: &PaintData) -> SupportFacets {
+    if support.is_empty() && fuzzy.is_empty() {
         return SupportFacets::default();
     }
     let vertices: Vec<[f32; 3]> = mesh.vertices().iter().map(|v| [v[0], v[1], v[2]]).collect();
@@ -442,19 +470,22 @@ pub fn mesh_support_facets(mesh: &IndexedMesh, data: &PaintData) -> SupportFacet
         .iter()
         .map(|t| t.vertices.map(|v| u32::try_from(usize::from(v)).unwrap_or(0)))
         .collect();
-    SupportFacets::from_paint(&vertices, &faces, data)
+    let mut out = SupportFacets::from_paint(&vertices, &faces, support);
+    out.fuzzy = SupportFacets::fuzzy_from_paint(&vertices, &faces, fuzzy);
+    out
 }
 
-/// Painted supports in bed space per filament slot (ascending, only the
-/// slots that have some), from each object's bed-space mesh, painting and
-/// `(first face, slot)` runs (an [`Object`]'s `filaments`).
+/// Painted supports and fuzzy skin in bed space per filament slot
+/// (ascending, only the slots that have some), from each object's bed-space
+/// mesh, support and fuzzy skin painting and `(first face, slot)` runs (an
+/// [`Object`]'s `filaments`).
 #[must_use]
 pub fn support_facets_by_slot<'a>(
-    items: impl IntoIterator<Item = (&'a IndexedMesh, &'a PaintData, &'a [(usize, usize)])>,
+    items: impl IntoIterator<Item = (&'a IndexedMesh, &'a PaintData, &'a PaintData, &'a [(usize, usize)])>,
 ) -> Vec<(usize, SupportFacets)> {
     let mut out: Vec<(usize, SupportFacets)> = Vec::new();
-    for (world, paint, runs) in items {
-        if paint.is_empty() {
+    for (world, paint, fuzzy, runs) in items {
+        if paint.is_empty() && fuzzy.is_empty() {
             continue;
         }
         let mut slots: Vec<usize> = runs.iter().map(|r| r.1).collect();
@@ -465,13 +496,13 @@ pub fn support_facets_by_slot<'a>(
         }
         for slot in slots {
             let facets = if runs.len() <= 1 {
-                mesh_support_facets(world, paint)
+                mesh_paint_facets(world, paint, fuzzy)
             } else {
-                let data = paint.filter(|f| {
+                let in_slot = |f: u32| {
                     let k = runs.partition_point(|r| r.0 <= f as usize);
                     k > 0 && runs[k - 1].1 == slot
-                });
-                mesh_support_facets(world, &data)
+                };
+                mesh_paint_facets(world, &paint.filter(in_slot), &fuzzy.filter(in_slot))
             };
             if facets.is_empty() {
                 continue;
@@ -492,10 +523,12 @@ pub fn support_facets_by_slot<'a>(
 pub fn plate_support_facets(objects: &[Object]) -> Vec<(usize, SupportFacets)> {
     let painted: Vec<(&Object, WorldMesh)> = objects
         .iter()
-        .filter(|o| o.has_support_paint())
+        .filter(|o| o.has_support_paint() || o.has_fuzzy_paint())
         .map(|o| (o, o.world_mesh()))
         .collect();
-    support_facets_by_slot(painted.iter().map(|(o, w)| (&w.mesh, &*o.support_paint, o.filaments.as_slice())))
+    support_facets_by_slot(
+        painted.iter().map(|(o, w)| (&w.mesh, &*o.support_paint, &*o.fuzzy_paint, o.filaments.as_slice())),
+    )
 }
 
 /// Moves `mesh` so its footprint is centred on `center` and it rests on Z = 0;

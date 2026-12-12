@@ -169,6 +169,7 @@ fn to_mesh_data(mesh: &IndexedMesh) -> MeshData {
             })
             .collect(),
         support_paint: Vec::new(),
+        fuzzy_paint: Vec::new(),
     }
 }
 

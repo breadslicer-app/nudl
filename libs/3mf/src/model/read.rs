@@ -1094,10 +1094,13 @@ fn parse_triangles(
             let input = reader.get_ref();
             let run = element_run::painted_triangle_run(input, name, vertex_count);
             if run.consumed > 0 {
-                for (triangle, paint) in run.items {
-                    if let Some(paint) = paint {
-                        let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
+                for (triangle, supports, fuzzy) in run.items {
+                    let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
+                    if let Some(paint) = supports {
                         mesh.support_paint.push((index, paint));
+                    }
+                    if let Some(paint) = fuzzy {
+                        mesh.fuzzy_paint.push((index, paint));
                     }
                     mesh.triangles.push(triangle);
                 }
@@ -1154,9 +1157,13 @@ fn parse_triangle_attributes(
         .or(attributes.custom_supports.as_deref())
         .map(str::trim)
         .filter(|p| !p.is_empty());
+    let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
     if let Some(paint) = paint {
-        let index = u32::try_from(mesh.triangles.len()).unwrap_or(u32::MAX);
         mesh.support_paint.push((index, paint.to_owned()));
+    }
+    // Bambu Studio's painted fuzzy skin.
+    if let Some(paint) = attributes.get("paint_fuzzy_skin").map(str::trim).filter(|p| !p.is_empty()) {
+        mesh.fuzzy_paint.push((index, paint.to_owned()));
     }
     mesh.triangles.push(triangle);
     Ok(())

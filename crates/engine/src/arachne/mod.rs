@@ -17,10 +17,10 @@
 //! walls (`None` from [`island_walls`]).
 
 mod beading;
-mod geom;
+pub(crate) mod geom;
 mod lines;
 mod skeletal;
-mod voronoi;
+pub(crate) mod voronoi;
 mod wall_toolpaths;
 
 #[cfg(test)]

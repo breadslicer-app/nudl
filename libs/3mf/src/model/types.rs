@@ -166,6 +166,9 @@ pub struct MeshData {
     /// PrusaSlicer's `slic3rpe:custom_supports`), in triangle order. The
     /// string is `TriangleSelector`'s hex encoding, read by `nudl-paint`.
     pub support_paint: Vec<(u32, String)>,
+    /// Painted fuzzy skin per triangle (nudl), as [`Self::support_paint`]:
+    /// Bambu Studio's `paint_fuzzy_skin` attribute.
+    pub fuzzy_paint: Vec<(u32, String)>,
 }
 
 /// A `<component>` reference inside a components object.

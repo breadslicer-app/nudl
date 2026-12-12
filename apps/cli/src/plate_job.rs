@@ -292,7 +292,7 @@ pub(crate) fn slice_objects(input: &PlateInput<'_>) -> Result<Objects, Stop> {
     const ONE_SLOT: &[(usize, usize)] = &[(0, 0)];
     let paint = nudl_model::support_facets_by_slot(input.meshes.iter().zip(input.objects).enumerate().map(|(i, (w, o))| {
         let runs = input.multi.and_then(|m| m.runs.get(i)).map_or(ONE_SLOT, Vec::as_slice);
-        (&w.mesh, &*o.support_paint, runs)
+        (&w.mesh, &*o.support_paint, &*o.fuzzy_paint, runs)
     }));
     let paint_supports_off = paint.iter().any(|(_, f)| nudl_engine::support_paint_note(&cfg, f).is_some());
     // Modifiers, negative and support volumes, as `nudl slice` takes them:
@@ -507,7 +507,7 @@ fn slice_grouped(
                         return None;
                     }
                     let mesh = nudl_model::merge(meshes.iter());
-                    let paint = nudl_model::support_facets_by_slot(g.members.iter().map(|&i| (&input.meshes[i].mesh, &*input.objects[i].support_paint, runs(i))))
+                    let paint = nudl_model::support_facets_by_slot(g.members.iter().map(|&i| (&input.meshes[i].mesh, &*input.objects[i].support_paint, &*input.objects[i].fuzzy_paint, runs(i))))
                         .into_iter()
                         .find(|(s, _)| *s == slot)
                         .map(|(_, f)| f)

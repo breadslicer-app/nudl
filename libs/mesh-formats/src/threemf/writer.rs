@@ -336,6 +336,7 @@ pub fn mesh_to_model_data(mesh: &IndexedMesh) -> MeshData {
             })
             .collect(),
         support_paint: mesh.meta().as_ref().map(|m| m.support_paint.clone()).unwrap_or_default(),
+        fuzzy_paint: mesh.meta().as_ref().map(|m| m.fuzzy_paint.clone()).unwrap_or_default(),
     }
 }
 

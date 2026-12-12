@@ -463,6 +463,92 @@ pub(crate) fn apply(
     }
 }
 
+/// The settings of a region's painted fuzzy skin (Bambu's
+/// `FuzzySkinPaintedRegion`): the region's own with `fuzzy_skin = all`,
+/// unless the region has `disabled_fuzzy`.
+pub(crate) fn painted_cfg(cfg: &FuzzySkinConfig) -> FuzzySkinConfig {
+    let mut out = cfg.clone();
+    if out.kind != "disabled_fuzzy" {
+        "all".clone_into(&mut out.kind);
+    }
+    out
+}
+
+/// The painted fuzzy skin band of each layer (Bambu's
+/// `fuzzy_skin_segmentation_by_painting`), from the layers' outlines
+/// `slices`, their slicing heights and the painted triangles. Empty when
+/// nothing is painted or no region's painted settings differ from its own
+/// (`configs`), as Bambu then has no painted region.
+pub(crate) fn painted_bands(
+    slices: &[ExPolygons],
+    slice_z: &[f64],
+    facets: &[[nudl_paint::Vec3; 3]],
+    configs: &[&nudl_profile::PrintConfig],
+) -> Vec<ExPolygons> {
+    if facets.is_empty() || configs.iter().all(|c| painted_cfg(&c.fuzzy_skin) == c.fuzzy_skin) {
+        return Vec::new();
+    }
+    // The widest outer wall of the object's regions (not the first layer's).
+    let max_width = configs
+        .iter()
+        .map(|c| crate::perimeters::LayerWidths::for_layer(c, false).outer)
+        .fold(0.0f64, f64::max);
+    crate::mmu_segmentation::fuzzy_skin_segmentation(slices, slice_z, facets, max_width)
+}
+
+/// Bambu's `apply_fuzzy_skin_segmentation` on one layer's group of regions
+/// whose walls are made together, and the base region `Layer::make_perimeters`
+/// then picks: `members` are the regions' slices and fuzzy skin settings in
+/// region order, `band` the layer's painted fuzzy skin. Each region gives
+/// its slices inside the band to its painted region (which comes after
+/// every region) and keeps the rest, opened by 5 µm. The first region left
+/// with slices sets the walls' own settings (returned); the others whose
+/// settings differ are the `PerimeterRegions`.
+pub(crate) fn painted_regions(
+    members: &[(&ExPolygons, &FuzzySkinConfig)],
+    band: &ExPolygons,
+) -> (FuzzySkinConfig, Vec<PerimeterRegion>) {
+    let (blo, bhi) = nudl_geom::bounds_of(&nudl_geom::to_paths(band));
+    let band_paths = nudl_geom::to_paths(band);
+    let mut parents: Vec<(ExPolygons, FuzzySkinConfig)> = Vec::new();
+    let mut children: Vec<(ExPolygons, FuzzySkinConfig)> = Vec::new();
+    for &(slices, cfg) in members {
+        let painted = painted_cfg(cfg);
+        let own = nudl_geom::to_paths(slices);
+        let (lo, hi) = nudl_geom::bounds_of(&own);
+        let overlap = hi.x >= blo.x && lo.x <= bhi.x && hi.y >= blo.y && lo.y <= bhi.y;
+        // Not trimmed by itself: a region already painted-like keeps all.
+        if !overlap || painted == *cfg {
+            parents.push((slices.clone(), cfg.clone()));
+            continue;
+        }
+        let stolen = nudl_geom::intersection_ex(&own, &band_paths);
+        if !stolen.is_empty() {
+            match children.iter_mut().find(|(_, c)| *c == painted) {
+                Some((e, _)) => *e = nudl_geom::union_ex(&nudl_geom::to_paths(&[std::mem::take(e), stolen].concat())),
+                None => children.push((stolen, painted)),
+            }
+        }
+        let mut rest = nudl_geom::difference_ex(&own, &band_paths);
+        if !rest.is_empty() {
+            let d = scaled(5.0 * 1e-4) as f64;
+            rest = nudl_geom::offset2_ex(&rest, -d, d, nudl_geom::Join::Miter);
+        }
+        if !rest.is_empty() {
+            parents.push((rest, cfg.clone()));
+        }
+    }
+    let mut all = parents.into_iter().chain(children);
+    let Some((_, base)) = all.next() else {
+        return (members[0].1.clone(), Vec::new());
+    };
+    let regions = all
+        .filter(|(_, c)| *c != base)
+        .map(|(expolygons, cfg)| PerimeterRegion { expolygons, cfg })
+        .collect();
+    (base, merge_compatible(regions))
+}
+
 /// Bambu's `fuzzy_skin_allows_overhang_slowdown`: overhang speeds only
 /// when fuzzy skin is off for the walls and nothing on the layer differs.
 pub(crate) fn allows_overhang_slowdown(base: &FuzzySkinConfig, regions: &[PerimeterRegion]) -> bool {
@@ -592,5 +678,40 @@ mod tests {
         assert!(should_fuzzify(&cfg("all"), 3, 0, false));
         assert!(should_fuzzify(&cfg("allwalls"), 3, 2, false));
         assert!(!should_fuzzify(&cfg("none"), 3, 0, true));
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygons {
+        vec![ExPolygon {
+            contour: vec![point_mm(x0, y0), point_mm(x1, y0), point_mm(x1, y1), point_mm(x0, y1)],
+            holes: Vec::new(),
+        }]
+    }
+
+    #[test]
+    fn a_painted_band_is_a_region_of_its_own_with_fuzzy_skin_all() {
+        let slices = rect(0.0, 0.0, 10.0, 10.0);
+        let band = rect(9.5, 0.0, 10.0, 10.0);
+        let none = cfg("none");
+        let (base, regions) = painted_regions(&[(&slices, &none)], &band);
+        assert_eq!(base.kind, "none");
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].cfg.kind, "all");
+        let area = nudl_geom::total_area(&regions[0].expolygons) / 1e12;
+        assert!((area - 5.0).abs() < 1e-6, "{area}");
+        // Painted all round: the painted settings are the walls' own.
+        let (base, regions) = painted_regions(&[(&slices, &none)], &rect(-1.0, -1.0, 11.0, 11.0));
+        assert_eq!((base.kind.as_str(), regions.len()), ("all", 0));
+        // `disabled_fuzzy` ignores painting, `all` has nothing to add.
+        for kind in ["disabled_fuzzy", "all"] {
+            let own = cfg(kind);
+            let (base, regions) = painted_regions(&[(&slices, &own)], &band);
+            assert_eq!((base.kind.as_str(), regions.len()), (kind, 0));
+        }
+        // `external` paints as `all`, keeping its other settings.
+        let mut ext = cfg("external");
+        ext.noise_type = "perlin".into();
+        let (base, regions) = painted_regions(&[(&slices, &ext)], &band);
+        assert_eq!(base.kind, "external");
+        assert_eq!((regions[0].cfg.kind.as_str(), regions[0].cfg.noise_type.as_str()), ("all", "perlin"));
     }
 }

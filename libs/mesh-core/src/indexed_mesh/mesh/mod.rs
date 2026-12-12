@@ -22,6 +22,9 @@ pub struct MeshMetadata {
     /// TriangleSelector string)`, ascending, as a 3MF's `paint_supports`
     /// gives them. Empty when nothing is painted.
     pub support_paint: Vec<(u32, String)>,
+    /// Painted fuzzy skin per face (nudl), as [`Self::support_paint`]: a
+    /// 3MF's `paint_fuzzy_skin`.
+    pub fuzzy_paint: Vec<(u32, String)>,
 }
 
 /// Indexed triangle mesh. Pure data: no derived state, no caches.

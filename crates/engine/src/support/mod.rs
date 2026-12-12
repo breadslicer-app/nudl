@@ -40,7 +40,8 @@ mod paths;
 mod tree;
 mod volumes;
 
-pub(crate) use hybrid::{PrintLayer, TreeStyle};
+pub(crate) use hybrid::{PrintLayer, TreeStyle, expolygons_simplify};
+pub(crate) use mutable_polygon::remove_duplicates_ex;
 pub(crate) use paint::PaintLayers;
 
 use nudl_geom::{ExPolygons, Join, Paths, Point, scaled};

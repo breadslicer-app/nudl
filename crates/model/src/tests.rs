@@ -250,8 +250,8 @@ fn a_bed_slinger_arrange_lays_long_parts_along_y() {
     assert!(!block.align_to_y_axis());
 }
 
-/// A one-box 3MF whose bottom faces carry `paint_supports`, placed by the
-/// build item's `transform`.
+/// A one-box 3MF whose bottom faces carry `paint_supports` and whose +X side
+/// `paint_fuzzy_skin`, placed by the build item's `transform`.
 fn painted_box_3mf(name: &str, transform: &str) -> std::path::PathBuf {
     use std::io::Write as _;
     let v = [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0], [0, 0, 5], [20, 0, 5], [20, 10, 5], [0, 10, 5]];
@@ -259,6 +259,7 @@ fn painted_box_3mf(name: &str, transform: &str) -> std::path::PathBuf {
     let paint = |i: usize| match i {
         0 => r#" paint_supports="40083""#,
         1 => r#" paint_supports="4""#,
+        6 | 7 => r#" paint_fuzzy_skin="4""#,
         _ => "",
     };
     let vs: String = v.iter().map(|p| format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, p[0], p[1], p[2])).collect();
@@ -328,6 +329,39 @@ fn painted_supports_load_with_the_objects_even_mirrored() {
     assert!((facets_area(&by_slot[0].1.enforcers) - facets_area(&a.enforcers)).abs() < 1e-3);
     let by_slot = plate_support_facets(&mirrored_objects);
     assert!((facets_area(&by_slot[0].1.blockers) - 25.0).abs() < 1e-3);
+}
+
+#[test]
+fn painted_fuzzy_skin_loads_with_the_objects_even_mirrored_and_saves_back() {
+    let plain = painted_box_3mf("fuzzy", "1 0 0 0 1 0 0 0 1 0 0 0");
+    let mirrored = painted_box_3mf("fuzzy-mirror", "-1 0 0 0 1 0 0 0 1 0 0 0");
+    let bed = load_on_bed_volumes(&plain, (128.0, 128.0)).expect("load");
+    let objects = load_objects(&plain, [128.0, 128.0]).expect("objects");
+    let mirrored_objects = load_objects(&mirrored, [128.0, 128.0]).expect("objects");
+    let _ = std::fs::remove_file(&plain);
+    let _ = std::fs::remove_file(&mirrored);
+    // The +X side's two triangles, apart from the painted supports.
+    let facets = mesh_paint_facets(&bed.mesh, &bed.paint, &bed.fuzzy_paint);
+    assert_eq!(facets.fuzzy.len(), 2);
+    assert!((facets_area(&facets.enforcers) - 125.0).abs() < 1e-3);
+    let (lo, hi) = x_range(&facets.fuzzy);
+    assert!((lo - 138.0).abs() < 1e-3 && (hi - 138.0).abs() < 1e-3, "{lo} {hi}");
+    assert!(objects[0].has_fuzzy_paint() && mirrored_objects[0].has_fuzzy_paint());
+    let a = &plate_support_facets(&objects)[0].1;
+    assert_eq!(a.fuzzy.len(), 2);
+    let (lo, _) = x_range(&a.fuzzy);
+    assert!((lo - 138.0).abs() < 1e-3, "{lo}");
+    // Mirrored: the painted side is now at -X.
+    let b = &plate_support_facets(&mirrored_objects)[0].1;
+    let (lo, hi) = x_range(&b.fuzzy);
+    assert!((lo - 118.0).abs() < 1e-3 && (hi - 118.0).abs() < 1e-3, "{lo} {hi}");
+    // Saved into a project and back.
+    let path = std::env::temp_dir().join(format!("nudl-save-fuzzy-{}.3mf", std::process::id()));
+    save_project(&objects, &path).expect("save");
+    let back = load_objects(&path, [128.0, 128.0]).expect("reload");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(back[0].fuzzy_paint.strings(), objects[0].fuzzy_paint.strings());
+    assert_eq!(back[0].support_paint.strings(), objects[0].support_paint.strings());
 }
 
 #[test]

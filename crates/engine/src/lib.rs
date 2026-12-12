@@ -34,6 +34,7 @@ mod internal_bridges;
 pub mod layer_profile;
 mod layers;
 mod medial_axis;
+mod mmu_segmentation;
 mod ordering;
 mod overhang;
 mod perimeters;
@@ -475,6 +476,17 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                 }
                 None => Vec::new(),
             };
+            // The painted fuzzy skin of each layer (Bambu segments it right
+            // after slicing, before the walls).
+            let fuzzy_bands = {
+                let configs: Vec<&PrintConfig> = match &regions {
+                    Some(r) => r.configs.iter().collect(),
+                    None => vec![cfg],
+                };
+                let slice_z: Vec<f64> = specs.iter().map(|s| s.slice_z).collect();
+                fuzzy::painted_bands(&slices, &slice_z, &paint.fuzzy, &configs)
+            };
+            let band = |i: usize| fuzzy_bands.get(i).filter(|b| !b.is_empty());
             let t_slice = t.elapsed();
             let widths: Vec<LayerWidths> = (0..specs.len())
                 .map(|i| LayerWidths::for_layer(cfg, i == 0))
@@ -504,7 +516,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                             }
                             let w: Vec<LayerWidths> = r.configs.iter().map(|c| LayerWidths::for_layer(c, i == 0)).collect();
                             let at = volumes::WallsAt { layer: i, slice_z: specs[i].slice_z, origin_of: &origin_of };
-                            let mut out = volumes::make_walls(at, &split[i], specs[i].height(), &w, &r.configs, nb(i));
+                            let mut out = volumes::make_walls(at, &split[i], specs[i].height(), &w, &r.configs, nb(i), band(i));
                             // Gap fill of a slower region.
                             for (isl, &reg) in out.islands.iter_mut().zip(&out.island_region) {
                                 let cap = volumes::speed_cap(cfg, &r.configs[reg], Role::GapFill, i == 0);
@@ -522,10 +534,12 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                     (walls, Some((info, degrees)))
                 }
             };
-            Ok((slices, first_uncompensated, specs, widths, outlines, walls, region_walls, split, t_slice, t.elapsed() - t_slice))
+            let t_walls = t.elapsed() - t_slice;
+            Ok((slices, first_uncompensated, specs, widths, outlines, walls, region_walls, split, fuzzy_bands, (t_slice, t_walls)))
         },
     );
-    let (slices, first_uncompensated, specs, widths, outlines, mut walls, region_walls, split, t_slice, t_walls) = front?;
+    let (slices, first_uncompensated, specs, widths, outlines, mut walls, region_walls, split, fuzzy_bands, (t_slice, t_walls)) =
+        front?;
     cancel.check()?;
     // Fuzzy skin moves the wall loops before anything follows them (Bambu
     // fuzzes the loop polygons in the perimeter generator; per region, in
@@ -538,8 +552,14 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                 .par_iter_mut()
                 .enumerate()
                 .map(|(i, islands)| {
-                    fuzzy::apply(islands, i, specs[i].slice_z, &cfg.fuzzy_skin, &[], &origin_of);
-                    fuzzy::allows_overhang_slowdown(&cfg.fuzzy_skin, &[])
+                    // Painted fuzzy skin: the painted region's area, or all
+                    // of it when the layer is painted all round.
+                    let (base, regions) = match fuzzy_bands.get(i).filter(|b| !b.is_empty()) {
+                        Some(band) => fuzzy::painted_regions(&[(&slices[i], &cfg.fuzzy_skin)], band),
+                        None => (cfg.fuzzy_skin.clone(), Vec::new()),
+                    };
+                    fuzzy::apply(islands, i, specs[i].slice_z, &base, &regions, &origin_of);
+                    fuzzy::allows_overhang_slowdown(&base, &regions)
                 })
                 .collect();
             (None, degrees)
@@ -636,7 +656,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
         );
         painted.add_volumes(enforcers?, blockers?);
     }
-    if !paint.is_empty() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
+    if paint.has_supports() || !volumes.enforcers.is_empty() || !volumes.blockers.is_empty() {
         lap("support paint", &mut timings)?;
     }
     // Bambu's own trees (slim, strong, hybrid) print on layers of their own.

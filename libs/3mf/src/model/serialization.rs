@@ -251,6 +251,7 @@ mod capped_write_tests {
                     vertices: vec![vertex; vertices],
                     triangles: Vec::new(),
                     support_paint: Vec::new(),
+                    fuzzy_paint: Vec::new(),
                 }),
             }],
             ..ModelDocument::default()

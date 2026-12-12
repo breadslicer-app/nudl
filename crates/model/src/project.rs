@@ -81,6 +81,7 @@ pub fn project_scene(objects: &[Object]) -> Result<Scene, SaveError> {
         meta.name = Some(o.name.clone());
         meta.declared_facet_normals = None;
         meta.support_paint = o.support_paint.strings();
+        meta.fuzzy_paint = o.fuzzy_paint.strings();
         mesh.set_meta(Some(MeshMetadata { ..meta }));
         let a = o.world_affine();
         let linear = [0, 1, 2].map(|r| [a[r][0], a[r][1], a[r][2]]);

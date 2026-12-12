@@ -4,7 +4,7 @@
 //! fills concave corners outward by up to a given distance. A line-by-line
 //! port: indices, removal and insertion order are Bambu's.
 
-use nudl_geom::{Path, Paths, Point};
+use nudl_geom::{ExPolygons, Path, Paths, Point};
 
 /// libslic3r's `SCALED_EPSILON`, units.
 const SCALED_EPSILON: i64 = 100;
@@ -180,6 +180,53 @@ fn sub(a: Point, b: Point) -> (i64, i64) {
 
 fn n2(v: (i64, i64)) -> i64 {
     v.0 * v.0 + v.1 * v.1
+}
+
+/// `remove_duplicates(MutablePolygon&, coord_t scaled_eps, double
+/// max_angle)`: drops a point closer than `scaled_eps` to the previous one
+/// when it lies within `max_angle` of the line from the previous to the
+/// next point. Fewer than three points left empties the polygon.
+fn remove_duplicates_angle(p: &mut MutablePolygon, scaled_eps: i64, max_angle: f64) {
+    if p.size >= 3 {
+        let cos_max_angle_2 = max_angle.cos() * max_angle.cos();
+        let scaled_eps_sqr = scaled_eps * scaled_eps;
+        let begin = p.head;
+        let mut it = p.next(begin);
+        while it != begin {
+            let (prev, next) = (p.prev(it), p.next(it));
+            let v1 = sub(p.pt(it), p.pt(prev));
+            let v1_sqr_norm = n2(v1);
+            if v1_sqr_norm < scaled_eps_sqr {
+                let v2 = sub(p.pt(next), p.pt(prev));
+                let dot = (v1.0 * v2.0 + v1.1 * v2.1) as f64;
+                if dot * dot > cos_max_angle_2 * v1_sqr_norm as f64 * n2(v2) as f64 {
+                    it = p.remove(it);
+                    continue;
+                }
+            }
+            it = next;
+        }
+    }
+    if p.size < 3 {
+        p.clear();
+    }
+}
+
+/// `remove_duplicates(ExPolygons, coord_t scaled_eps, double max_angle)`.
+pub(crate) fn remove_duplicates_ex(mut expolygons: ExPolygons, scaled_eps: i64, max_angle: f64) -> ExPolygons {
+    for e in &mut expolygons {
+        let mut mp = MutablePolygon::new(&e.contour);
+        remove_duplicates_angle(&mut mp, scaled_eps, max_angle);
+        e.contour = mp.polygon();
+        for h in &mut e.holes {
+            let mut mp = MutablePolygon::new(h);
+            remove_duplicates_angle(&mut mp, scaled_eps, max_angle);
+            *h = mp.polygon();
+        }
+        e.holes.retain(|h| !h.is_empty());
+    }
+    expolygons.retain(|e| !e.contour.is_empty());
+    expolygons
 }
 
 /// `remove_duplicates(MutablePolygon&, double eps)`.

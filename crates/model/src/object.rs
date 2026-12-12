@@ -71,6 +71,9 @@ pub struct Object {
     /// `paint_supports`, edited with a `nudl_paint::TriangleSelector` on
     /// `mesh`). Empty when nothing is painted.
     pub support_paint: Arc<PaintData>,
+    /// Painted fuzzy skin on the mesh's faces (Bambu's `paint_fuzzy_skin`,
+    /// state 1 painted). Empty when nothing is painted.
+    pub fuzzy_paint: Arc<PaintData>,
     /// Its parts that do not print (Bambu's modifiers, negative volumes,
     /// support enforcers and blockers), in file order and in the same frame
     /// as `mesh`.
@@ -122,6 +125,7 @@ impl Object {
             },
             filaments: vec![(0, 0)],
             support_paint: Arc::default(),
+            fuzzy_paint: Arc::default(),
             volumes: Arc::default(),
             settings: Arc::default(),
             layer_ranges: Arc::default(),
@@ -176,6 +180,12 @@ impl Object {
     #[must_use]
     pub fn has_support_paint(&self) -> bool {
         !self.support_paint.is_empty()
+    }
+
+    /// Whether the object has painted fuzzy skin.
+    #[must_use]
+    pub fn has_fuzzy_paint(&self) -> bool {
+        !self.fuzzy_paint.is_empty()
     }
 
 
@@ -482,6 +492,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         let printed: Vec<sc_scene::NodeId> =
             ids.iter().zip(&kinds).filter(|(_, k)| **k == VolumeKind::Part).map(|(&id, _)| id).collect();
         let mut paint = crate::leaves_support_paint(graph, &printed);
+        let mut fuzzy = crate::leaves_fuzzy_paint(graph, &printed);
         let mut parts = Vec::new();
         let mut volumes = Vec::new();
         let mut repaired: Option<crate::Repaired> = None;
@@ -513,6 +524,7 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
             // hang on the faces: a repair that changes them is never quiet.
             // A Bambu 3MF lists every object's filament: that alone is not.
             let keyed = !paint.is_empty()
+                || !fuzzy.is_empty()
                 || file_filaments.as_ref().and_then(|f| f.get(i)).is_some_and(|f| f.parts.iter().any(|p| p.triangles.is_some()));
             if let Some(r) = crate::repair_for_slicing_keyed(&mut mesh, keyed) {
                 match &mut repaired {
@@ -573,8 +585,10 @@ pub(crate) fn load_mesh_objects(path: &Path, center: Option<[f64; 2]>) -> Result
         // Paint is per face: a repair that changed the faces drops it.
         if repaired.as_ref().is_some_and(|r| r.rebuilt) {
             paint = PaintData::default();
+            fuzzy = PaintData::default();
         }
         object.support_paint = Arc::new(paint);
+        object.fuzzy_paint = Arc::new(fuzzy);
         object.volumes = Arc::new(volumes);
         object.repaired = repaired;
         object.brim_ears = ear_objects.contains(&i);

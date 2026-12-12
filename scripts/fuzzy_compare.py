@@ -1,12 +1,14 @@
 """Fuzzy skin vs Bambu, layer by layer (#58).
 
-Usage: python -I scripts/fuzzy_compare.py <bambu.gcode.3mf|.gcode> <nudl.gcode.3mf|.gcode> [--table]
+Usage: python -I scripts/fuzzy_compare.py <bambu.gcode.3mf|.gcode> <nudl.gcode.3mf|.gcode> [--table] [--sides]
 
 Per layer, for the outer wall (with its overhang pieces): the filament it extrudes (E, mm) and the area
 its loops enclose (mm²; Bambu's G2/G3 arcs sampled). Prints the median ratio
 nudl/Bambu of each, the share of layers within ±3 % and ±10 %, the total
 outer-wall E, the points per mm of outer wall (how dense the fuzz is) and the
-filament grams of both files. With --table, every layer.
+filament grams of both files. With --table, every layer. With --sides, where
+the fuzz is (painted fuzzy skin): the outer wall's G-code points by the side
+of the layer's box they lie on (+X, -X, +Y, -Y), summed over the layers.
 """
 
 import math
@@ -35,7 +37,7 @@ ARG = re.compile(r"([XYZEIJF])(-?[\d.]+)")
 
 
 def layers(text):
-    """{layer index: (outer E, enclosed area, outer length, outer points)}."""
+    """{layer index: [outer E, enclosed area, outer length, outer points, [(x, y) G-code points]]}."""
     out = {}
     layer = -1
     feature = ""
@@ -56,7 +58,7 @@ def layers(text):
         if line.startswith("; CHANGE_LAYER"):
             close_run()
             layer += 1
-            stats = out.setdefault(layer, [0.0, 0.0, 0.0, 0])
+            stats = out.setdefault(layer, [0.0, 0.0, 0.0, 0, []])
             continue
         if line.startswith("; FEATURE:"):
             feature = line.split(":", 1)[1].strip()
@@ -94,6 +96,7 @@ def layers(text):
             else:
                 stats[2] += math.hypot(nx - x, ny - y)
             run.extend(pts)
+            stats[4].append((nx, ny))
             stats[0] += e
             stats[3] += len(pts)
         elif e <= 0 and (nx, ny) != (x, y):
@@ -101,6 +104,21 @@ def layers(text):
         x, y = nx, ny
     close_run()
     return out
+
+
+def sides(lay):
+    """Outer wall G-code points per side of each layer's box, summed."""
+    count = [0, 0, 0, 0]
+    for v in lay.values():
+        pts = v[4]
+        if not pts:
+            continue
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        for x, y in pts:
+            d = [x1 - x, x - x0, y1 - y, y - y0]
+            count[d.index(min(d))] += 1
+    return count
 
 
 def main():
@@ -129,6 +147,8 @@ def main():
     print(f"outer E total: bambu {ea:.1f} nudl {eb:.1f} ({100 * (eb / ea - 1):+.2f}%)")
     print(f"outer points per mm: bambu {pa:.2f} nudl {pb:.2f}")
     print(f"grams: bambu {ga:.2f} nudl {gb:.2f} ({100 * (gb / ga - 1):+.2f}%)")
+    if "--sides" in sys.argv:
+        print("outer points by side (+X -X +Y -Y): bambu", sides(la), "nudl", sides(lb))
     if table:
         for k in common:
             print(f"{k:4d} E {la[k][0]:8.3f} {lb[k][0]:8.3f}  area {la[k][1]:9.2f} {lb[k][1]:9.2f}")

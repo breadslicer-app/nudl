@@ -555,9 +555,11 @@ fn convert_mesh(
         let indices = [triangle.v1.get(), triangle.v2.get(), triangle.v3.get()];
         faces.push(IndexedTriangle::from_raw_indices(indices));
     }
-    let meta = (object.name.is_some() || !data.support_paint.is_empty()).then(|| MeshMetadata {
+    let painted = !data.support_paint.is_empty() || !data.fuzzy_paint.is_empty();
+    let meta = (object.name.is_some() || painted).then(|| MeshMetadata {
         name: object.name.clone(),
         support_paint: data.support_paint.clone(),
+        fuzzy_paint: data.fuzzy_paint.clone(),
         ..Default::default()
     });
     Ok(IndexedMesh::new(meta, vertices, faces))

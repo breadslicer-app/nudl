@@ -12,6 +12,11 @@ painted-support oracles in scripts/oracle_suite.sh.
 - paint-shelf-split.3mf: the same T, its left underside painted by split
   triangles (TriangleSelector sub-triangles): one corner of each of the
   two underside triangles, two levels deep.
+- fuzzy-side.3mf: a 20 x 40 x 20 mm block whose +X side is painted with
+  fuzzy skin (Bambu's `paint_fuzzy_skin`), for the painted fuzzy skin
+  oracles (fuzzy_skin=none: only that side is fuzzy).
+- fuzzy-split.3mf: the same block, its +X side painted by split triangles
+  (one corner of each side triangle, two levels deep).
 
 Each model is one welded mesh in one object, laid along Y (Bambu's CLI
 arrange turns long parts to Y on the A1). Strings: "4" is a whole enforcer
@@ -81,10 +86,10 @@ def extrude_xz(profile, y0, y1):
     return p, v, t, sides
 
 
-def model_xml(v, t, paint):
+def model_xml(v, t, paint, attr="paint_supports"):
     vs = "".join(f'<vertex x="{x:g}" y="{y:g}" z="{z:g}"/>' for x, y, z in v)
     ts = "".join(
-        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_supports="{paint[k]}"' if k in paint else "") + "/>"
+        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' {attr}="{paint[k]}"' if k in paint else "") + "/>"
         for k, (a, b, c) in enumerate(t)
     )
     return (
@@ -97,7 +102,7 @@ def model_xml(v, t, paint):
     )
 
 
-def write_3mf(path, v, t, paint):
+def write_3mf(path, v, t, paint, attr="paint_supports"):
     settings = (
         '<?xml version="1.0" encoding="UTF-8"?><config><object id="1">'
         '<metadata key="name" value="painted"/><metadata key="extruder" value="1"/>'
@@ -120,7 +125,7 @@ def write_3mf(path, v, t, paint):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", ctypes)
         z.writestr("_rels/.rels", rels)
-        z.writestr("3D/3dmodel.model", model_xml(v, t, paint))
+        z.writestr("3D/3dmodel.model", model_xml(v, t, paint, attr))
         z.writestr("Metadata/model_settings.config", settings)
 
 
@@ -152,6 +157,14 @@ def main():
     write_3mf(os.path.join(out, "paint-shelf-blocker.3mf"), v, t, {k: BLOCKER for k in left})
     write_3mf(os.path.join(out, "paint-shelf-enforcer.3mf"), v, t, {k: ENFORCER for k in left})
     write_3mf(os.path.join(out, "paint-shelf-split.3mf"), v, t, {k: SPLIT_CORNER for k in left})
+
+    # A block with its +X side painted with fuzzy skin.
+    block = [(-10, 0), (10, 0), (10, 20), (-10, 20)]
+    block = [(x + C, z) for x, z in block]
+    p, v, t, sides = extrude_xz(block, C - 20, C + 20)
+    side = sides[edge_of(p, (10 + C, 0), (10 + C, 20))]
+    write_3mf(os.path.join(out, "fuzzy-side.3mf"), v, t, {k: ENFORCER for k in side}, "paint_fuzzy_skin")
+    write_3mf(os.path.join(out, "fuzzy-split.3mf"), v, t, {k: SPLIT_CORNER for k in side}, "paint_fuzzy_skin")
 
 
 if __name__ == "__main__":

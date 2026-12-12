@@ -96,18 +96,28 @@ impl State {
 }
 
 /// Painted supports as triangles in the slicer's frame (bed space, mm): what
-/// the engine projects into per-layer enforcer and blocker areas.
+/// the engine projects into per-layer enforcer and blocker areas. Also the
+/// painted fuzzy skin, which the engine projects the same way.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SupportFacets {
     pub enforcers: Vec<[Vec3; 3]>,
     pub blockers: Vec<[Vec3; 3]>,
+    /// Painted fuzzy skin (Bambu's `paint_fuzzy_skin`, `get_facets` of
+    /// state 1).
+    pub fuzzy: Vec<[Vec3; 3]>,
 }
 
 impl SupportFacets {
     /// Nothing painted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.enforcers.is_empty() && self.blockers.is_empty()
+        !self.has_supports() && self.fuzzy.is_empty()
+    }
+
+    /// Some support enforcer or blocker is painted.
+    #[must_use]
+    pub fn has_supports(&self) -> bool {
+        !self.enforcers.is_empty() || !self.blockers.is_empty()
     }
 
     /// The enforcer and blocker leaves of `data` painted on the mesh
@@ -126,12 +136,28 @@ impl SupportFacets {
         Self {
             enforcers: tris(sel.get_facets_strict(State::ENFORCER)),
             blockers: tris(sel.get_facets_strict(State::BLOCKER)),
+            fuzzy: Vec::new(),
         }
+    }
+
+    /// The fuzzy skin painted in `data` on the mesh (`vertices`, `faces`),
+    /// as Bambu's slicing takes it (`FacetsAnnotation::get_facets`, state
+    /// 1). Empty when `data` is.
+    #[must_use]
+    pub fn fuzzy_from_paint(vertices: &[Vec3], faces: &[[u32; 3]], data: &PaintData) -> Vec<[Vec3; 3]> {
+        if data.is_empty() {
+            return Vec::new();
+        }
+        let mut sel = TriangleSelector::new(vertices, faces);
+        sel.deserialize(data);
+        let f = sel.get_facets(State::ENFORCER);
+        f.indices.iter().map(|t| t.map(|i| f.vertices[i as usize])).collect()
     }
 
     /// Adds `other`'s triangles.
     pub fn extend(&mut self, other: Self) {
         self.enforcers.extend(other.enforcers);
         self.blockers.extend(other.blockers);
+        self.fuzzy.extend(other.fuzzy);
     }
 }

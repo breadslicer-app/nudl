@@ -23,7 +23,9 @@
 #
 # Fuzzy skin (#58): benchy-fuzzy-* per noise type and Arachne mode. Classic
 # noise is random in both slicers, so only totals match; the per-layer outer
-# wall check is scripts/fuzzy_compare.py.
+# wall check is scripts/fuzzy_compare.py. fuzzy-* are blocks with one side
+# painted with fuzzy skin (scripts/make_paint_models.py); `fuzzy_compare.py
+# --sides` shows where the fuzz is.
 #
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
@@ -82,10 +84,14 @@ benchy-fuzzy-classic-arachne-extrusion|3DBenchy.stl|wall_generator=arachne fuzzy
 benchy-fuzzy-perlin-arachne-displacement|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin
 benchy-fuzzy-perlin-arachne-extrusion|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin fuzzy_skin_mode=extrusion
 benchy-fuzzy-perlin-arachne-combined|3DBenchy.stl|wall_generator=arachne fuzzy_skin=external fuzzy_skin_noise_type=perlin fuzzy_skin_mode=combined
+fuzzy-side-perlin|fuzzy-side.3mf|fuzzy_skin_noise_type=perlin
+fuzzy-side-classic|fuzzy-side.3mf|
+fuzzy-split-perlin|fuzzy-split.3mf|fuzzy_skin_noise_type=perlin
+fuzzy-side-external-perlin|fuzzy-side.3mf|fuzzy_skin=external fuzzy_skin_noise_type=perlin
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
-[ -f "$M/paint-shelf-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
+[ -f "$M/fuzzy-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
 [ -f "$M/vol-blocker.3mf" ] || python -I "$here/scripts/make_volume_models.py" "$M" >/dev/null
 echo "$suite" | while IFS='|' read -r name model sets colours; do
   [ -n "$name" ] || continue

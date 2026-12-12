@@ -449,6 +449,7 @@ impl Bodies {
             header_comment: m.header_comment.clone(),
             declared_facet_normals: None,
             support_paint: Vec::new(),
+            fuzzy_paint: Vec::new(),
         });
         let normals: Vec<Option<Vec<[u32; 3]>>> = match normals {
             Some(lists) => lists.into_iter().map(Some).collect(),

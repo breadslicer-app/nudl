@@ -55,6 +55,9 @@ pub(super) fn mirror(o: &mut Object, w: usize) {
     r[w] = r[w].map(|v| -v);
     o.placement.rotation = r;
     o.mesh = Arc::new(flipped(&o.mesh, k));
+    if !o.fuzzy_paint.is_empty() {
+        o.fuzzy_paint = Arc::new(o.fuzzy_paint.with_reversed_winding());
+    }
     if !o.support_paint.is_empty() {
         o.support_paint = Arc::new(o.support_paint.with_reversed_winding());
     }

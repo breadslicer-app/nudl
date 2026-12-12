@@ -68,7 +68,7 @@ fn tetra_mesh() -> MeshData {
                 v2: index(2),
                 v3: index(3),
             },
-        ], support_paint: Vec::new(),
+        ], support_paint: Vec::new(), fuzzy_paint: Vec::new(),
     }
 }
 

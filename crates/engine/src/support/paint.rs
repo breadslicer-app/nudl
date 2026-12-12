@@ -279,7 +279,7 @@ mod tests {
             [[0.0, 0.0, z], [10.0, 10.0, z], [10.0, 0.0, z]],
         ];
         let zs: Vec<f64> = (0..50).map(|i| 0.1 + 0.2 * i as f64).collect();
-        let p = project(&SupportFacets { enforcers: tris, blockers: Vec::new() }, &zs);
+        let p = project(&SupportFacets { enforcers: tris, blockers: Vec::new(), fuzzy: Vec::new() }, &zs);
         assert!(p.blockers.is_empty());
         // 5.0 lies between planes 4.9 (24) and 5.1 (25).
         for (k, layer) in p.enforcers.iter().enumerate() {
@@ -299,7 +299,7 @@ mod tests {
         let down = [[0.0f32, 0.0, 1.0], [0.0, 10.0, 2.0], [10.0, 0.0, 1.0]];
         let up = [down[0], down[2], down[1]];
         let zs: Vec<f64> = (0..20).map(|i| 0.1 + 0.2 * i as f64).collect();
-        let p = project(&SupportFacets { enforcers: vec![down, up], blockers: Vec::new() }, &zs);
+        let p = project(&SupportFacets { enforcers: vec![down, up], blockers: Vec::new(), fuzzy: Vec::new() }, &zs);
         let total: f64 = p.enforcers.iter().map(area).sum();
         assert!((total - 50.0).abs() < 1e-3, "{total}");
         // Planes 1.1 .. 1.9 cut it: layers 5..=10 hold pieces.
@@ -312,7 +312,7 @@ mod tests {
     fn vertical_enforcers_become_points() {
         let wall = [[0.0f32, 0.0, 1.0], [10.0, 0.0, 1.0], [0.0, 0.0, 4.0]];
         let zs: Vec<f64> = (0..20).map(|i| 0.1 + 0.2 * i as f64).collect();
-        let p = project(&SupportFacets { enforcers: vec![wall], blockers: Vec::new() }, &zs);
+        let p = project(&SupportFacets { enforcers: vec![wall], blockers: Vec::new(), fuzzy: Vec::new() }, &zs);
         assert!(p.enforcers.is_empty());
         assert_eq!(p.vertical_enforcers.len(), 1);
     }

@@ -13,11 +13,11 @@ use boostvoronoi::prelude::{Builder, Line as BvLine, SourceCategory};
 
 use super::geom::P;
 
-pub(super) const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// What a cell was made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Category {
+pub(crate) enum Category {
     SegmentStart,
     SegmentEnd,
     Segment,
@@ -25,49 +25,51 @@ pub(super) enum Category {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Cell {
-    pub(super) source: usize,
-    pub(super) category: Category,
-    pub(super) incident: u32,
+pub(crate) struct Cell {
+    pub(crate) source: usize,
+    pub(crate) category: Category,
+    pub(crate) incident: u32,
 }
 
 impl Cell {
-    pub(super) fn contains_point(&self) -> bool {
+    pub(crate) fn contains_point(&self) -> bool {
         self.category != Category::Segment
     }
-    pub(super) fn contains_segment(&self) -> bool {
+    pub(crate) fn contains_segment(&self) -> bool {
         self.category == Category::Segment
     }
-    pub(super) fn is_degenerate(&self) -> bool {
+    pub(crate) fn is_degenerate(&self) -> bool {
         self.incident == NONE
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Edge {
-    pub(super) cell: u32,
-    pub(super) v0: u32,
-    pub(super) twin: u32,
-    pub(super) next: u32,
-    pub(super) primary: bool,
+pub(crate) struct Edge {
+    pub(crate) cell: u32,
+    pub(crate) v0: u32,
+    pub(crate) twin: u32,
+    pub(crate) next: u32,
+    pub(crate) primary: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Vertex {
-    pub(super) x: f64,
-    pub(super) y: f64,
+pub(crate) struct Vertex {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    /// An edge starting at the vertex (Boost's `incident_edge`).
+    pub(crate) incident: u32,
     color: u64,
 }
 
 /// The input: closed polygons, each point starting the segment to the next.
-pub(super) struct Segments<'a> {
-    pub(super) polys: &'a [Vec<P>],
+pub(crate) struct Segments<'a> {
+    pub(crate) polys: &'a [Vec<P>],
     /// (polygon, point) of each segment, in diagram source order.
-    pub(super) index: Vec<(usize, usize)>,
+    pub(crate) index: Vec<(usize, usize)>,
 }
 
 impl<'a> Segments<'a> {
-    pub(super) fn new(polys: &'a [Vec<P>]) -> Self {
+    pub(crate) fn new(polys: &'a [Vec<P>]) -> Self {
         let mut index = Vec::new();
         for (pi, poly) in polys.iter().enumerate() {
             for i in 0..poly.len() {
@@ -76,28 +78,28 @@ impl<'a> Segments<'a> {
         }
         Self { polys, index }
     }
-    pub(super) fn from(&self, s: usize) -> P {
+    pub(crate) fn from(&self, s: usize) -> P {
         let (pi, i) = self.index[s];
         self.polys[pi][i]
     }
-    pub(super) fn to(&self, s: usize) -> P {
+    pub(crate) fn to(&self, s: usize) -> P {
         let (pi, i) = self.index[s];
         let poly = &self.polys[pi];
         poly[(i + 1) % poly.len()]
     }
     /// (polygon, point) of the point a point cell stands for.
-    pub(super) fn point_index(&self, cell: &Cell) -> (usize, usize) {
+    pub(crate) fn point_index(&self, cell: &Cell) -> (usize, usize) {
         let (pi, i) = self.index[cell.source];
         match cell.category {
             Category::SegmentEnd => (pi, (i + 1) % self.polys[pi].len()),
             _ => (pi, i),
         }
     }
-    pub(super) fn point(&self, cell: &Cell) -> P {
+    pub(crate) fn point(&self, cell: &Cell) -> P {
         let (pi, i) = self.point_index(cell);
         self.polys[pi][i]
     }
-    pub(super) fn poly_point(&self, pi: usize, i: isize) -> P {
+    pub(crate) fn poly_point(&self, pi: usize, i: isize) -> P {
         let poly = &self.polys[pi];
         let n = poly.len() as isize;
         poly[i.rem_euclid(n) as usize]
@@ -105,37 +107,37 @@ impl<'a> Segments<'a> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Diagram {
-    pub(super) cells: Vec<Cell>,
-    pub(super) edges: Vec<Edge>,
-    pub(super) vertices: Vec<Vertex>,
+pub(crate) struct Diagram {
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) edges: Vec<Edge>,
+    pub(crate) vertices: Vec<Vertex>,
 }
 
 /// The range of edges of a segment cell that lies along its segment's
 /// interior side (Bambu's `SegmentCellRange`): from `begin` (starting at the
 /// segment's end point) to `end` (ending at its start point).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SegmentCellRange {
-    pub(super) start_point: P,
-    pub(super) end_point: P,
-    pub(super) begin: u32,
-    pub(super) end: u32,
+pub(crate) struct SegmentCellRange {
+    pub(crate) start_point: P,
+    pub(crate) end_point: P,
+    pub(crate) begin: u32,
+    pub(crate) end: u32,
 }
 
 impl SegmentCellRange {
-    pub(super) fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.begin != NONE && self.end != NONE
     }
 }
 
 impl Diagram {
-    pub(super) fn v1(&self, e: u32) -> u32 {
+    pub(crate) fn v1(&self, e: u32) -> u32 {
         self.edges[self.edges[e as usize].twin as usize].v0
     }
-    pub(super) fn is_finite(&self, e: u32) -> bool {
+    pub(crate) fn is_finite(&self, e: u32) -> bool {
         self.edges[e as usize].v0 != NONE && self.v1(e) != NONE
     }
-    pub(super) fn vertex_point(&self, v: u32) -> P {
+    pub(crate) fn vertex_point(&self, v: u32) -> P {
         let vx = &self.vertices[v as usize];
         P::new(vx.x.round() as i64, vx.y.round() as i64)
     }
@@ -145,7 +147,7 @@ impl Diagram {
     }
 
     /// Bambu's `VoronoiUtils::compute_segment_cell_range`.
-    pub(super) fn segment_cell_range(&self, cell: &Cell, segs: &[(P, P)]) -> SegmentCellRange {
+    pub(crate) fn segment_cell_range(&self, cell: &Cell, segs: &[(P, P)]) -> SegmentCellRange {
         let (from, to) = segs[cell.source];
         let mut range = SegmentCellRange {
             start_point: to,
@@ -257,6 +259,7 @@ fn build_raw(segs: &[(P, P)]) -> Option<Diagram> {
         .map(|v| Vertex {
             x: v.x(),
             y: v.y(),
+            incident: v.get_incident_edge().map_or(NONE, |e| e.usize() as u32),
             color: 0,
         })
         .collect();
@@ -274,7 +277,7 @@ fn rotate(p: P, c: f64, s: f64) -> P {
 
 /// The diagram of `segs` (Bambu's `construct_voronoi` with
 /// `try_to_repair_if_needed`). `None` when Boost fails outright.
-pub(super) fn construct(segs: &[(P, P)]) -> Option<Diagram> {
+pub(crate) fn construct(segs: &[(P, P)]) -> Option<Diagram> {
     let vd = build_raw(segs)?;
     if !vd.has_known_issue(segs) {
         return Some(vd);

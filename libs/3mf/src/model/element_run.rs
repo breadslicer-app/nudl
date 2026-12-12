@@ -109,12 +109,13 @@ pub(super) fn triangle_run(
 }
 
 /// [`triangle_run`] that also reads Bambu's painting attributes, giving each
-/// triangle's `paint_supports` (trimmed, when not empty) (nudl).
+/// triangle's `paint_supports` and `paint_fuzzy_skin` (trimmed, when not
+/// empty) (nudl).
 pub(super) fn painted_triangle_run(
     input: &[u8],
     name: &[u8],
     vertex_count: usize,
-) -> ElementRun<(TriangleRef, Option<String>)> {
+) -> ElementRun<(TriangleRef, Option<String>, Option<String>)> {
     read_run(input, |bytes| {
         let (attributes, length) = read_element(bytes, name, PAINTED_TRIANGLE_KEYS)?;
         let triangle = TriangleRef {
@@ -127,12 +128,8 @@ pub(super) fn painted_triangle_run(
                 return None;
             }
         }
-        let paint = attributes
-            .get(b"paint_supports")
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned);
-        Some(((triangle, paint), length))
+        let paint = |key: &[u8]| attributes.get(key).map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+        Some(((triangle, paint(b"paint_supports"), paint(b"paint_fuzzy_skin")), length))
     })
 }
 

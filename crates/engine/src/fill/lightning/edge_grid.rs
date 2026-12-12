@@ -42,6 +42,11 @@ impl Grid {
         self.bbox = bbox;
     }
 
+    /// The closed contours the grid was made from.
+    pub(crate) fn contours(&self) -> &[Path] {
+        &self.contours
+    }
+
     pub(crate) fn resolution(&self) -> i64 {
         self.resolution
     }
@@ -130,9 +135,61 @@ impl Grid {
         let r = self.resolution;
         let p1 = Point::new(p1.x - self.bbox.min.x, p1.y - self.bbox.min.y);
         let p2 = Point::new(p2.x - self.bbox.min.x, p2.y - self.bbox.min.y);
-        let (mut ix, mut iy) = (p1.x / r, p1.y / r);
-        let (ixb, iyb) = (p2.x / r, p2.y / r);
-        // `visit_intersect_line_impl`. Bambu asserts that both ends are in
+        self.visit_impl((p1.x / r, p1.y / r, p1), (p2.x / r, p2.y / r, p2), &mut visitor);
+    }
+
+    /// [`Self::visit_cells_intersecting_line`] with `need_consider_eps`: an
+    /// end within `10 * EPSILON` of a cell border also starts (or ends) a
+    /// walk from the cell on the other side, so a line along a border sees
+    /// both rows. Cells can be visited more than once.
+    pub(crate) fn visit_cells_intersecting_line_eps(
+        &self,
+        p1: Point,
+        p2: Point,
+        mut visitor: impl FnMut(i64, i64) -> bool,
+    ) {
+        let r = self.resolution;
+        let p1 = Point::new(p1.x - self.bbox.min.x, p1.y - self.bbox.min.y);
+        let p2 = Point::new(p2.x - self.bbox.min.x, p2.y - self.bbox.min.y);
+        // `scale_(10 * EPSILON)`; `coord_t((value + eps) / m_resolution)`.
+        let eps = 1000.0;
+        let upper = |v: i64| ((v as f64 + eps) / r as f64) as i64;
+        let lower = |v: i64| ((v as f64 - eps) / r as f64) as i64;
+        let ends = |p: Point| {
+            let (ix, iy) = (p.x / r, p.y / r);
+            let mut out = vec![(ix, iy, p)];
+            if upper(p.x) != ix {
+                out.push((upper(p.x), iy, Point::new((p.x as f64 + eps) as i64, p.y)));
+            }
+            if lower(p.x) != ix {
+                out.push((lower(p.x), iy, Point::new((p.x as f64 - eps) as i64, p.y)));
+            }
+            if upper(p.y) != iy {
+                out.push((ix, upper(p.y), Point::new(p.x, (p.y as f64 + eps) as i64)));
+            }
+            if lower(p.y) != iy {
+                out.push((ix, lower(p.y), Point::new(p.x, (p.y as f64 - eps) as i64)));
+            }
+            out
+        };
+        let (starts, finishes) = (ends(p1), ends(p2));
+        for &start in &starts {
+            for &end in &finishes {
+                self.visit_impl(start, end, &mut visitor);
+            }
+        }
+    }
+
+    /// `visit_intersect_line_impl`: the walk from cell `(ix, iy)` holding
+    /// `p1` to cell `(ixb, iyb)` holding `p2` (grid coordinates).
+    fn visit_impl(
+        &self,
+        (mut ix, mut iy, p1): (i64, i64, Point),
+        (ixb, iyb, p2): (i64, i64, Point),
+        visitor: &mut impl FnMut(i64, i64) -> bool,
+    ) {
+        let r = self.resolution;
+        // Bambu asserts that both ends are in
         // the grid; a walk that would miss its end cell stops after as many
         // steps as cells lie between them.
         if !visitor(iy, ix) || (ix == ixb && iy == iyb) {
