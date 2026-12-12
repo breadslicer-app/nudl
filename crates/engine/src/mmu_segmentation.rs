@@ -184,6 +184,20 @@ pub(crate) fn fuzzy_skin_segmentation(
     facets: &[[Vec3; 3]],
     max_width: f64,
 ) -> Vec<ExPolygons> {
+    segmentation_with(slices, slice_z, facets, max_width, voronoi::construct)
+}
+
+/// Builds a Voronoi diagram of segments (`voronoi::construct`; tests pass
+/// one that fails).
+type Construct = fn(&[(P, P)]) -> Option<Diagram>;
+
+fn segmentation_with(
+    slices: &[ExPolygons],
+    slice_z: &[f64],
+    facets: &[[Vec3; 3]],
+    max_width: f64,
+    construct: Construct,
+) -> Vec<ExPolygons> {
     let n = slices.len();
     if n == 0 || facets.is_empty() {
         return vec![ExPolygons::new(); n];
@@ -241,7 +255,12 @@ pub(crate) fn fuzzy_skin_segmentation(
             let painted = if has_layer_only_one_color(&color_poly) {
                 if color_poly[0][0].color == 1 { input[i].clone() } else { ExPolygons::new() }
             } else {
-                let mut graph = build_graph(&color_poly);
+                // Boost's diagram never fails in Bambu; nudl's can: the layer
+                // is left unpainted (a deviation, #58).
+                let Some(mut graph) = build_graph(&color_poly, construct) else {
+                    eprintln!("[nudl] fuzzy skin painting: no Voronoi diagram on layer {i}, left unpainted");
+                    return ExPolygons::new();
+                };
                 remove_multiple_edges_in_vertices(&mut graph, &color_poly);
                 graph.remove_nodes_with_one_arc();
                 extract_colored_segments(&graph, 1).swap_remove(1)
@@ -1042,17 +1061,15 @@ fn is_point_closer_to_beginning_of_line(line: &Line, p: Point) -> bool {
     sub(p, line.a).sq() < sub(p, line.b).sq()
 }
 
-/// `build_graph`.
-fn build_graph(color_poly: &[ColoredLines]) -> Graph {
+/// `build_graph`; `None` when the Voronoi diagram fails.
+fn build_graph(color_poly: &[ColoredLines], construct: Construct) -> Option<Graph> {
     let polys: Vec<Path> = color_poly.iter().map(|lines| lines.iter().map(|l| l.line.a).collect()).collect();
     let mut force_edge_adding: Vec<bool> = color_poly.iter().map(|p| p.iter().all(|l| l.color == p[0].color)).collect();
     let lines_colored: ColoredLines = color_poly.iter().flatten().copied().collect();
     let segs: Vec<(P, P)> =
         lines_colored.iter().map(|l| (P::new(l.line.a.x, l.line.a.y), P::new(l.line.b.x, l.line.b.y))).collect();
     let mut graph = Graph::default();
-    let Some(vd) = voronoi::construct(&segs) else {
-        return graph;
-    };
+    let vd = construct(&segs)?;
     graph.nodes = polys.iter().flatten().map(|&p| Node { point: V2::of(p), arc_idxs: Vec::new() }).collect();
     graph.add_contours(color_poly);
     let (lo, hi) = nudl_geom::bounds_of(&polys);
@@ -1231,7 +1248,7 @@ fn build_graph(color_poly: &[ColoredLines]) -> Graph {
         mark(&mut processed, e);
     }
     graph.remove_nodes_with_one_arc();
-    graph
+    Some(graph)
 }
 
 /// The global index of line `local` of coloured polygon `poly`.
@@ -1313,6 +1330,9 @@ fn compute_edge_length(graph: &Graph, start_idx: usize, start_arc_idx: usize) ->
 /// `remove_multiple_edges_in_vertices`: where a colour run starts at a node
 /// with several inner arcs, keep the longest.
 fn remove_multiple_edges_in_vertices(graph: &mut Graph, color_poly: &[ColoredLines]) {
+    if graph.nodes.is_empty() {
+        return;
+    }
     for (poly_idx, poly) in color_poly.iter().enumerate() {
         for (first, last) in get_segments(poly) {
             let first_idx = graph.get_global_index(poly_idx, first);
@@ -1384,6 +1404,9 @@ fn is_profile_self_interaction(poly: &Path) -> bool {
 fn extract_colored_segments(graph: &Graph, num_extruders: usize) -> Vec<ExPolygons> {
     let mut used = vec![false; graph.arcs.len()];
     let mut out: Vec<ExPolygons> = vec![ExPolygons::new(); num_extruders + 1];
+    if graph.nodes.is_empty() {
+        return out;
+    }
     let to_polygon =
         |lines: &[(Option<usize>, (V2, V2))]| -> Path { lines.iter().map(|(_, l)| round_point(l.0)).collect() };
     let valid_ccw = |p: &Path| p.len() >= 3 && nudl_geom::area(p) >= 0.0;
@@ -1473,6 +1496,20 @@ mod tests {
             let area = nudl_geom::total_area(layer) / 1e12;
             assert!((area - 10.0 * 0.42).abs() < 1.0, "layer {i}: {area}");
         }
+    }
+
+    #[test]
+    fn a_layer_whose_diagram_fails_is_left_unpainted() {
+        let slices = vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 3];
+        let painted = segmentation_with(&slices, &[1.0, 3.0, 5.0], &right_face(), 0.42, |_| None);
+        assert!(painted.iter().all(Vec::is_empty));
+        // An empty graph goes through the steps after it unharmed.
+        let mut graph = Graph::default();
+        let line = |a: Point, b: Point| ColoredLine { line: Line { a, b }, color: 1, poly_idx: 0, local_line_idx: 0 };
+        let poly = vec![line(point_mm(0.0, 0.0), point_mm(1.0, 0.0)), line(point_mm(1.0, 0.0), point_mm(0.0, 0.0))];
+        remove_multiple_edges_in_vertices(&mut graph, &[poly]);
+        graph.remove_nodes_with_one_arc();
+        assert!(extract_colored_segments(&graph, 1).iter().all(Vec::is_empty));
     }
 
     #[test]
