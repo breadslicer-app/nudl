@@ -21,7 +21,8 @@ const SUPPORT_TYPES: [&str; 4] = ["normal(auto)", "tree(auto)", "normal(manual)"
 
 /// The settings the card offers to add, in Bambu's per-object panel order
 /// (quality, strength, support, others).
-const OFFERED: [&str; 7] = ["layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "brim_type", "brim_width"];
+const OFFERED: [&str; 8] =
+    ["layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "brim_type", "brim_width", "fuzzy_skin"];
 
 /// A setting's label, in the interface's language (the key itself for one
 /// nudl has no name for).
@@ -41,6 +42,7 @@ fn label(key: &str) -> String {
         "bottom_shell_layers" => tr("Bottom layers"),
         "support_threshold_angle" => tr("Support angle (°)"),
         "support_on_build_plate_only" => tr("Supports on the plate only"),
+        "fuzzy_skin" => tr("Fuzzy skin"),
         _ => return key.to_owned(),
     }
     .to_owned()
@@ -63,6 +65,16 @@ fn choices(key: &str) -> Option<(Vec<String>, &'static [&'static str])> {
                 tr("Outer and inner brim").to_string(),
             ],
             &BRIMS,
+        )),
+        "fuzzy_skin" => Some((
+            vec![
+                tr("None (allow paint)").to_string(),
+                tr("Contour").to_string(),
+                tr("Contour and hole").to_string(),
+                tr("All walls").to_string(),
+                tr("Disabled").to_string(),
+            ],
+            crate::settings::FUZZY_SKIN_TYPES,
         )),
         _ => None,
     }

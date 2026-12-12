@@ -1,12 +1,13 @@
-//! Support painting in the window (Bambu Studio's "Support painting" gizmo,
+//! Support and fuzzy skin painting in the window (Bambu Studio's "Support
+//! painting" and "Fuzzy skin painting" gizmos,
 //! `GLGizmoPainterBase::gizmo_event`): entering and leaving, the mouse and
 //! the wheel, the panel's settings, undo, saving the plate as a project, and
 //! the overlay's upload. The painting itself is `crate::paint`.
 //!
 //! A stroke paints the object's `TriangleSelector` on every mouse event and
 //! re-uploads only the overlay chunks it touched; the object's
-//! `support_paint` (what the slicer reads) is written once, when the button
-//! comes up, and that is what slices again.
+//! `support_paint` or `fuzzy_paint` (what the slicer reads) is written once,
+//! when the button comes up, and that is what slices again.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use sc_mesh_core::IndexedMesh;
 use slint::ComponentHandle as _;
 
 use super::{App, plate_name, with_app};
-use crate::paint::{self, Geometry, MeshHit, ObjectPaint, Tool};
+use crate::paint::{self, Geometry, History, MeshHit, ObjectPaint, PaintTarget, Tool};
 use crate::render::CursorRing;
 
 /// Breadslicer's brush ring (`surface_brush.rs`): white to paint, red to
@@ -85,17 +86,35 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
+/// The undo history of `target`'s painting.
+fn history(st: &mut super::State, target: PaintTarget) -> &mut History {
+    match target {
+        PaintTarget::Supports => &mut st.paint_history,
+        PaintTarget::FuzzySkin => &mut st.fuzzy_history,
+    }
+}
+
 impl App {
     pub(super) fn painting(&self) -> bool {
         self.st.borrow().paint.is_some()
     }
 
     pub(super) fn paint_toggle(self: &Rc<Self>) {
+        self.paint_toggle_target(PaintTarget::Supports);
+    }
+
+    /// Starts painting `target`, or stops when it is being painted (painting
+    /// the other one switches to it).
+    pub(super) fn paint_toggle_target(self: &Rc<Self>, target: PaintTarget) {
+        let same = self.st.borrow().paint_target == target;
         if self.painting() {
             self.paint_leave();
-        } else {
-            self.paint_enter();
+            if same {
+                return;
+            }
         }
+        self.st.borrow_mut().paint_target = target;
+        self.paint_enter();
     }
 
     /// Starts painting the selected object, or every object when none is.
@@ -123,7 +142,12 @@ impl App {
                 }
             }
             drop(st);
-            (which, missing, self.effective().f64_or("support_threshold_angle", 30.0))
+            // Bambu's fuzzy skin gizmo shows no overhangs (`use_slope(false)`).
+            let threshold = match self.st.borrow().paint_target {
+                PaintTarget::Supports => self.effective().f64_or("support_threshold_angle", 30.0),
+                PaintTarget::FuzzySkin => 0.0,
+            };
+            (which, missing, threshold)
         };
         let built: Vec<(Arc<IndexedMesh>, Arc<Geometry>)> = missing
             .into_par_iter()
@@ -137,6 +161,7 @@ impl App {
         let inputs: Vec<PaintInput> = {
             let mut st = self.st.borrow_mut();
             st.geometry_cache.extend(built);
+            let target = st.paint_target;
             which
                 .iter()
                 .map(|&i| {
@@ -147,7 +172,7 @@ impl App {
                         .find(|(c, _)| Arc::ptr_eq(c, &o.mesh))
                         .map(|(_, g)| g.clone())
                         .unwrap_or_else(|| Arc::new(Geometry::new(&o.mesh)));
-                    (i, o.mesh.clone(), g, o.support_paint.clone(), o.world_affine())
+                    (i, o.mesh.clone(), g, target.of(o).clone(), o.world_affine())
                 })
                 .collect()
         };
@@ -180,6 +205,7 @@ impl App {
         }
         self.ui.set_lay_mode(false);
         self.ui.set_show_paths(false);
+        self.ui.set_paint_fuzzy(self.st.borrow().paint_target == PaintTarget::FuzzySkin);
         self.ui.set_paint_mode(true);
         self.refresh_brush();
         self.upload_model();
@@ -205,8 +231,11 @@ impl App {
     /// The panel and the overhang highlight from the brush's settings.
     pub(super) fn refresh_brush(&self) {
         let (b, undo, redo) = {
-            let st = self.st.borrow();
-            (st.brush, st.paint_history.can_undo(), st.paint_history.can_redo())
+            let mut st = self.st.borrow_mut();
+            let target = st.paint_target;
+            let h = history(&mut st, target);
+            let (undo, redo) = (h.can_undo(), h.can_redo());
+            (st.brush, undo, redo)
         };
         self.ui.set_paint_tool(b.tool.index());
         self.ui.set_paint_radius(b.radius);
@@ -326,9 +355,10 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             let brush = st.brush;
+            let target = st.paint_target;
             let Some(pm) = st.paint.as_mut() else { return false };
             let Some((k, hit)) = paint::pick(&pm.objects, ray) else { return false };
-            let state = brush.state_for(button, shift);
+            let state = target.state_for(&brush, button, shift);
             let o = &mut pm.objects[k];
             match brush.tool.cursor() {
                 Some(kind) => o.brush(kind, &[hit], eye, &brush, state),
@@ -483,18 +513,23 @@ impl App {
         let (changed, stroke) = {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
+            let target = st.paint_target;
             let Some(pm) = st.paint.as_mut() else { return false };
             let Some(stroke) = pm.stroke.take() else { return false };
             let mut changed = false;
+            let mut undo = Vec::new();
             for &k in &stroke.touched {
                 let o = &pm.objects[k];
                 let data = Arc::new(o.selector.serialize());
                 let Some(obj) = st.objects.get_mut(o.object) else { continue };
-                if *data != *obj.support_paint {
-                    st.paint_history.push(o.object, obj.support_paint.clone());
-                    obj.support_paint = data;
+                let painted = target.of_mut(obj);
+                if *data != **painted {
+                    undo.push((o.object, std::mem::replace(painted, data)));
                     changed = true;
                 }
+            }
+            for (i, before) in undo {
+                history(st, target).push(i, before);
             }
             (changed, stroke)
         };
@@ -534,12 +569,17 @@ impl App {
         {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
+            let target = st.paint_target;
             let objects = &st.objects;
-            let current = |i: usize| objects.get(i).map(|o| o.support_paint.clone()).unwrap_or_default();
-            let step = if redo { st.paint_history.redo(current) } else { st.paint_history.undo(current) };
+            let current = |i: usize| objects.get(i).map(|o| target.of(o).clone()).unwrap_or_default();
+            let h = match target {
+                PaintTarget::Supports => &mut st.paint_history,
+                PaintTarget::FuzzySkin => &mut st.fuzzy_history,
+            };
+            let step = if redo { h.redo(current) } else { h.undo(current) };
             let Some((i, data)) = step else { return };
             let Some(obj) = st.objects.get_mut(i) else { return };
-            obj.support_paint = data.clone();
+            *target.of_mut(obj) = data.clone();
             if let Some(pm) = st.paint.as_mut()
                 && let Some(o) = pm.objects.iter_mut().find(|o| o.object == i)
             {
@@ -560,16 +600,21 @@ impl App {
         let changed = {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
+            let target = st.paint_target;
             let Some(pm) = st.paint.as_mut() else { return };
             let mut changed = false;
+            let mut undo = Vec::new();
             for o in &mut pm.objects {
                 let Some(obj) = st.objects.get_mut(o.object) else { continue };
-                if !obj.support_paint.is_empty() {
-                    st.paint_history.push(o.object, obj.support_paint.clone());
-                    obj.support_paint = Arc::default();
+                let painted = target.of_mut(obj);
+                if !painted.is_empty() {
+                    undo.push((o.object, std::mem::take(painted)));
                     changed = true;
                 }
                 o.clear();
+            }
+            for (i, before) in undo {
+                history(st, target).push(i, before);
             }
             if changed {
                 st.paint_changed_at = Some(Instant::now());
@@ -621,7 +666,10 @@ impl App {
 
     /// Objects came or went: undo steps refer to objects by position.
     pub(super) fn paint_forget_history(&self) {
-        self.st.borrow_mut().paint_history.clear();
+        let mut st = self.st.borrow_mut();
+        st.paint_history.clear();
+        st.fuzzy_history.clear();
+        drop(st);
         self.ui.set_can_undo(false);
         self.ui.set_can_redo(false);
     }
@@ -716,6 +764,7 @@ impl App {
                         && back.iter().zip(&objects).all(|(b, o)| {
                             b.mesh.faces().len() == o.mesh.faces().len()
                                 && b.support_paint.strings() == o.support_paint.strings()
+                                && b.fuzzy_paint.strings() == o.fuzzy_paint.strings()
                                 && b.volumes.len() == o.volumes.len()
                                 && b.volumes.iter().zip(o.volumes.iter()).all(|(x, y)| x.kind == y.kind && x.settings == y.settings)
                         })
@@ -790,57 +839,71 @@ impl App {
     /// short erase (Shift) through the first one, then leaves the ring on
     /// the model.
     pub(super) fn paint_script(self: &Rc<Self>) {
-        // The middle object (the only one on a plate of one).
-        let Some(i) = self.st.borrow().paint.as_ref().and_then(|pm| {
-            let k = usize::from(pm.objects.len() > 1);
-            pm.objects.get(k).map(|o| o.object)
-        }) else {
-            return;
-        };
-        let (lo, hi) = {
-            let st = self.st.borrow();
-            (st.world[i].min, st.world[i].max)
-        };
-        let at = |fx: f64, fz: f64| {
-            glam::Vec3::new(
-                (lo[0] + (hi[0] - lo[0]) * fx) as f32,
-                ((lo[1] + hi[1]) * 0.5) as f32,
-                (lo[2] + (hi[2] - lo[2]) * fz) as f32,
-            )
-        };
-        // The part of the line a to b on the model, in steps of 3 px.
-        let on_model = |a: glam::Vec3, b: glam::Vec3| -> Vec<(f32, f32)> {
-            let (Some(pa), Some(pb)) = (self.screen_of(a), self.screen_of(b)) else { return Vec::new() };
-            let n = (((pb.0 - pa.0).hypot(pb.1 - pa.1)) / 3.0).ceil().max(1.0) as usize;
-            let pts: Vec<(f32, f32)> = (0..=n)
-                .map(|k| (pa.0 + (pb.0 - pa.0) * k as f32 / n as f32, pa.1 + (pb.1 - pa.1) * k as f32 / n as f32))
-                .collect();
-            let hits = |p: &(f32, f32)| {
-                let st = self.st.borrow();
-                st.paint.as_ref().is_some_and(|pm| paint::pick(&pm.objects, self.view_ray(p.0, p.1)).is_some())
-            };
-            let (Some(first), Some(last)) = (pts.iter().position(hits), pts.iter().rposition(hits)) else { return Vec::new() };
-            pts[first..=last].to_vec()
-        };
-        let stroke = |button: i32, shift: bool, pts: &[(f32, f32)]| {
-            let shift = super::gizmo_input::Keys { shift, ctrl: false };
-            let Some(&(x0, y0)) = pts.first() else { return };
-            self.pointer(0, button, x0, y0, shift);
-            for &(x, y) in &pts[1..] {
-                self.pointer(2, button, x, y, shift);
-                self.render_now();
-            }
-            let &(x1, y1) = pts.last().unwrap_or(&(x0, y0));
-            self.pointer(1, button, x1, y1, shift);
-        };
-        let enforce = on_model(at(0.05, 0.55), at(0.95, 0.55));
-        stroke(0, false, &enforce);
-        stroke(2, false, &on_model(at(0.05, 0.3), at(0.95, 0.3)));
+        let Some(i) = self.script_object() else { return };
+        let enforce = self.script_line(i, 0.55);
+        self.script_stroke(0, false, &enforce);
+        self.script_stroke(2, false, &self.script_line(i, 0.3));
         let mid = enforce.len() / 2;
         if enforce.len() > 8 {
-            stroke(0, true, &enforce[mid - 2..mid + 2]);
+            self.script_stroke(0, true, &enforce[mid - 2..mid + 2]);
         }
-        if let Some(p) = self.screen_of(at(0.5, 0.75)) {
+        self.script_hover(i, 0.75);
+    }
+
+    /// The object a painting script paints: the middle one (the only one on
+    /// a plate of one).
+    pub(super) fn script_object(&self) -> Option<usize> {
+        self.st.borrow().paint.as_ref().and_then(|pm| {
+            let k = usize::from(pm.objects.len() > 1);
+            pm.objects.get(k).map(|o| o.object)
+        })
+    }
+
+    /// Object `i`'s point at `fx` of its width, `fz` of its height, in the
+    /// middle of its depth.
+    fn script_at(&self, i: usize, fx: f64, fz: f64) -> glam::Vec3 {
+        let st = self.st.borrow();
+        let (lo, hi) = (st.world[i].min, st.world[i].max);
+        glam::Vec3::new(
+            (lo[0] + (hi[0] - lo[0]) * fx) as f32,
+            ((lo[1] + hi[1]) * 0.5) as f32,
+            (lo[2] + (hi[2] - lo[2]) * fz) as f32,
+        )
+    }
+
+    /// The part on the model of a line across object `i` at `fz` of its
+    /// height, in steps of 3 px.
+    pub(super) fn script_line(&self, i: usize, fz: f64) -> Vec<(f32, f32)> {
+        let (a, b) = (self.script_at(i, 0.05, fz), self.script_at(i, 0.95, fz));
+        let (Some(pa), Some(pb)) = (self.screen_of(a), self.screen_of(b)) else { return Vec::new() };
+        let n = (((pb.0 - pa.0).hypot(pb.1 - pa.1)) / 3.0).ceil().max(1.0) as usize;
+        let pts: Vec<(f32, f32)> = (0..=n)
+            .map(|k| (pa.0 + (pb.0 - pa.0) * k as f32 / n as f32, pa.1 + (pb.1 - pa.1) * k as f32 / n as f32))
+            .collect();
+        let hits = |p: &(f32, f32)| {
+            let st = self.st.borrow();
+            st.paint.as_ref().is_some_and(|pm| paint::pick(&pm.objects, self.view_ray(p.0, p.1)).is_some())
+        };
+        let (Some(first), Some(last)) = (pts.iter().position(hits), pts.iter().rposition(hits)) else { return Vec::new() };
+        pts[first..=last].to_vec()
+    }
+
+    /// A drag along `pts` with `button` (0 left, 2 right), Shift held or not.
+    pub(super) fn script_stroke(self: &Rc<Self>, button: i32, shift: bool, pts: &[(f32, f32)]) {
+        let shift = super::gizmo_input::Keys { shift, ctrl: false };
+        let Some(&(x0, y0)) = pts.first() else { return };
+        self.pointer(0, button, x0, y0, shift);
+        for &(x, y) in &pts[1..] {
+            self.pointer(2, button, x, y, shift);
+            self.render_now();
+        }
+        let &(x1, y1) = pts.last().unwrap_or(&(x0, y0));
+        self.pointer(1, button, x1, y1, shift);
+    }
+
+    /// The mouse over object `i` at `fz` of its height (the brush's ring).
+    pub(super) fn script_hover(self: &Rc<Self>, i: usize, fz: f64) {
+        if let Some(p) = self.screen_of(self.script_at(i, 0.5, fz)) {
             self.pointer(3, 0, p.0, p.1, super::gizmo_input::Keys::default());
         }
     }

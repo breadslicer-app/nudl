@@ -522,6 +522,22 @@ msgid "Erase all"
 msgstr "Borrar todo"
 
 #: apps/gui/ui/strings.slint
+msgid "Fuzzy skin painting"
+msgstr "Pintar fuzzy skin"
+
+#: apps/gui/ui/strings.slint
+msgid "FUZZY SKIN PAINTING"
+msgstr "PINTAR FUZZY SKIN"
+
+#: apps/gui/ui/strings.slint
+msgid "Left: add fuzzy skin · Right or Shift + drag: remove it · Alt + wheel: size · C, S, F: circle, sphere, fill. Painted areas get fuzzy skin even with Fuzzy skin set to None; Disabled ignores the painting."
+msgstr "Izquierdo: añadir fuzzy skin · Derecho o Shift + arrastrar: quitarla · Alt + rueda: tamaño · C, S, F: círculo, esfera, relleno. Las zonas pintadas llevan fuzzy skin aunque Piel difusa esté en Ninguno; Deshabilitado ignora la pintura."
+
+#: apps/gui/ui/strings.slint
+msgid "Fuzzy skin painting · Left: add · Right: remove · Alt+wheel: size · Ctrl+Z / Ctrl+Y · Esc: exit"
+msgstr "Pintar fuzzy skin · Izquierdo: añadir · Derecho: quitar · Alt+rueda: tamaño · Ctrl+Z / Ctrl+Y · Esc: salir"
+
+#: apps/gui/ui/strings.slint
 msgid "Undo (Ctrl+Z)"
 msgstr "Deshacer (Ctrl+Z)"
 
@@ -764,6 +780,58 @@ msgstr "Concéntrico"
 #: apps/gui/ui/strings.slint
 msgid "Zonal (nudl)"
 msgstr "Zonal (nudl)"
+
+#: apps/gui/ui/strings.slint
+msgid "None (allow paint)"
+msgstr "Ninguno (permitir pintura)"
+
+#: apps/gui/ui/strings.slint
+msgid "Contour"
+msgstr "Contorno"
+
+#: apps/gui/ui/strings.slint
+msgid "Contour and hole"
+msgstr "Contorno y agujero"
+
+#: apps/gui/ui/strings.slint
+msgid "All walls"
+msgstr "Todas las paredes"
+
+#: apps/gui/ui/strings.slint
+msgid "Disabled"
+msgstr "Deshabilitado"
+
+#: apps/gui/ui/strings.slint
+msgid "Classic"
+msgstr "Clásico"
+
+#: apps/gui/ui/strings.slint
+msgid "Perlin"
+msgstr "Perlin"
+
+#: apps/gui/ui/strings.slint
+msgid "Billow"
+msgstr "Billow"
+
+#: apps/gui/ui/strings.slint
+msgid "Ridged Multifractal"
+msgstr "Ridged Multifractal"
+
+#: apps/gui/ui/strings.slint
+msgid "Voronoi"
+msgstr "Voronoi"
+
+#: apps/gui/ui/strings.slint
+msgid "Displacement"
+msgstr "Desplazamiento"
+
+#: apps/gui/ui/strings.slint
+msgid "Extrusion"
+msgstr "Extrusión"
+
+#: apps/gui/ui/strings.slint
+msgid "Combined"
+msgstr "Conjunto"
 
 #: apps/gui/ui/strings.slint
 msgid "Infill"
@@ -2252,6 +2320,10 @@ msgstr "Ángulo de soporte (°)"
 #: apps/gui/src/app/object_settings.rs
 msgid "Supports on the plate only"
 msgstr "Soportes solo desde la placa"
+
+#: apps/gui/src/app/object_settings.rs
+msgid "Fuzzy skin"
+msgstr "Piel difusa"
 
 #: apps/gui/src/app/object_settings.rs
 msgid "On"

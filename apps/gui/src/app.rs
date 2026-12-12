@@ -10,6 +10,7 @@ mod box_select;
 mod codes_shots;
 mod bread_save;
 mod gizmo_input;
+mod fuzzy_shots;
 mod highlight_shots;
 mod lay_face;
 mod history;
@@ -54,7 +55,7 @@ use crate::catalog::{Catalog, KINDS};
 use crate::geometry::{FLAG_OTHER_PLATE, FLAG_OUTSIDE, FLAG_SELECTED};
 use crate::i18n::{fill, tr};
 use crate::notices::Level;
-use crate::paint::{Brush, Geometry, History};
+use crate::paint::{Brush, Geometry, History, PaintTarget};
 use crate::printer::{self, SavedPrinter};
 use crate::render::{Renderer, View};
 use crate::settings::{self, Overrides};
@@ -332,8 +333,12 @@ struct State {
     /// Support painting, while on (`app/paint_mode.rs`).
     paint: Option<paint_mode::PaintMode>,
     brush: Brush,
-    /// Undo and redo of the painting.
+    /// What painting paints (supports or fuzzy skin), the last one chosen.
+    paint_target: PaintTarget,
+    /// Undo and redo of the support painting.
     paint_history: History,
+    /// Undo and redo of the fuzzy skin painting.
+    fuzzy_history: History,
     /// Each painted mesh's welded copy and BVH, built once per mesh.
     geometry_cache: Vec<(Arc<sc_mesh_core::IndexedMesh>, Arc<Geometry>)>,
     /// When the painting changed, until the slice it schedules (for the
@@ -412,6 +417,9 @@ struct Shots {
     only_titlebar: bool,
     /// `--only highlight`: the selection's outline (`highlight_shots.rs`).
     only_highlight: bool,
+    /// `--only fuzzy`: fuzzy skin painting and its toolpaths
+    /// (`fuzzy_shots.rs`).
+    only_fuzzy: bool,
     /// Its Lay on face step: the face hovered and where.
     lay_face: Option<(usize, f32, f32)>,
     /// The next step waits for the active plate's preview.
@@ -471,6 +479,8 @@ const TITLEBAR_SHOTS: u32 = 1400;
 const HIGHLIGHT_SHOTS: u32 = 1500;
 /// The first step of `--only codes`.
 const CODE_SHOTS: u32 = 1600;
+/// The first step of `--only fuzzy`.
+const FUZZY_SHOTS: u32 = 1700;
 
 pub(crate) struct App {
     ui: MainWindow,
@@ -614,7 +624,9 @@ impl App {
                 tower: None,
                 paint: None,
                 brush: Brush::default(),
+                paint_target: PaintTarget::default(),
                 paint_history: History::default(),
+                fuzzy_history: History::default(),
                 geometry_cache: Vec::new(),
                 paint_changed_at: None,
                 twist: None,
@@ -671,6 +683,7 @@ impl App {
                 only_start: only == 14,
                 only_titlebar: only == 15,
                 only_highlight: only == 16,
+                only_fuzzy: only == 18,
                 lay_face: None,
                 wait_preview: false,
                 last_preview_ms: None,
@@ -902,6 +915,7 @@ impl App {
         });
         cb!(on_paint_toggle, |app| app.paint_toggle());
         cb!(on_paint_changed, |app| app.paint_settings_changed());
+        cb!(on_fuzzy_paint_toggle, |app| app.paint_toggle_target(PaintTarget::FuzzySkin));
         cb!(on_paint_clear, |app| app.paint_clear());
         cb!(on_undo, |app| app.undo_redo(false));
         cb!(on_redo, |app| app.undo_redo(true));
@@ -2681,6 +2695,7 @@ impl App {
             let rows: Vec<OptionRow> = settings::process_keys(&st.profiles[1])
                 .into_iter()
                 .filter(|k| q.is_empty() || k.to_lowercase().contains(&q) || settings::label(k).contains(&q))
+                .filter(|k| settings::shown(k, &raw))
                 .map(|k| {
                     let value = raw.get(&k).map(settings::display).unwrap_or_default();
                     OptionRow {
@@ -4103,6 +4118,9 @@ impl App {
                 if s.only_codes {
                     s.step = CODE_SHOTS;
                 }
+                if s.only_fuzzy {
+                    s.step = FUZZY_SHOTS;
+                }
             }
             self.next_shot(Duration::from_millis(600));
         }
@@ -4325,6 +4343,10 @@ impl App {
         };
         let save = |name: &str| self.save_shot(&dir, name);
         let mut wait = Duration::from_millis(500);
+        if step >= FUZZY_SHOTS {
+            self.fuzzy_shot(step - FUZZY_SHOTS, &save);
+            return;
+        }
         if step >= CODE_SHOTS {
             self.codes_shot(step - CODE_SHOTS, &save);
             return;

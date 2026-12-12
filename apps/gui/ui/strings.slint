@@ -135,6 +135,11 @@ export global Strings {
     out property <string> paint-overhang: @tr("Highlight overhang areas");
     out property <string> paint-overhangs-only: @tr("On overhangs only");
     out property <string> paint-clear: @tr("Erase all");
+    // Fuzzy skin painting (Bambu Studio's "Fuzzy skin Painting").
+    out property <string> paint-fuzzy: @tr("Fuzzy skin painting");
+    out property <string> fuzzy-paint-section: @tr("FUZZY SKIN PAINTING");
+    out property <string> fuzzy-paint-help: @tr("Left: add fuzzy skin · Right or Shift + drag: remove it · Alt + wheel: size · C, S, F: circle, sphere, fill. Painted areas get fuzzy skin even with Fuzzy skin set to None; Disabled ignores the painting.");
+    out property <string> fuzzy-paint-hint: @tr("Fuzzy skin painting · Left: add · Right: remove · Alt+wheel: size · Ctrl+Z / Ctrl+Y · Esc: exit");
     out property <string> undo: @tr("Undo (Ctrl+Z)");
     out property <string> redo: @tr("Redo (Ctrl+Y)");
     // Scene undo and redo (the toolbar, the phone's buttons).
@@ -189,6 +194,10 @@ export global Strings {
         @tr("Grid"), @tr("Rectilinear"), @tr("Zig Zag"), @tr("Aligned Rectilinear"), @tr("Line"), @tr("Triangles"),
         @tr("Tri-hexagon"), @tr("Cubic"), @tr("2D Lattice"), @tr("Gyroid"), @tr("Honeycomb"), @tr("Concentric"), @tr("Zonal (nudl)")
     ];
+    // Bambu's fuzzy skin options, in the order of `settings::FUZZY_*`.
+    out property <[string]> fuzzy-skin-types: [@tr("None (allow paint)"), @tr("Contour"), @tr("Contour and hole"), @tr("All walls"), @tr("Disabled")];
+    out property <[string]> fuzzy-noise-types: [@tr("Classic"), @tr("Perlin"), @tr("Billow"), @tr("Ridged Multifractal"), @tr("Voronoi")];
+    out property <[string]> fuzzy-modes: [@tr("Displacement"), @tr("Extrusion"), @tr("Combined")];
     out property <string> infill: @tr("Infill");
     out property <string> walls: @tr("Wall loops");
     out property <string> top-layers: @tr("Top shell layers");

@@ -88,6 +88,44 @@ impl Tool {
     }
 }
 
+/// What the brush paints: Bambu's support painting gizmo or its fuzzy skin
+/// one (`GLGizmoFuzzySkin`), each on its own painting of the object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PaintTarget {
+    #[default]
+    Supports,
+    FuzzySkin,
+}
+
+impl PaintTarget {
+    /// The object's painting this target edits.
+    pub(crate) fn of(self, o: &nudl_model::Object) -> &Arc<PaintData> {
+        match self {
+            Self::Supports => &o.support_paint,
+            Self::FuzzySkin => &o.fuzzy_paint,
+        }
+    }
+
+    pub(crate) fn of_mut(self, o: &mut nudl_model::Object) -> &mut Arc<PaintData> {
+        match self {
+            Self::Supports => &mut o.support_paint,
+            Self::FuzzySkin => &mut o.fuzzy_paint,
+        }
+    }
+
+    /// The state a press paints: support painting as the brush says
+    /// ([`Brush::state_for`]); fuzzy skin is added with the left button and
+    /// removed with the right one (`get_right_button_state_type`: none) or
+    /// Shift.
+    pub(crate) fn state_for(self, brush: &Brush, button: i32, erase: bool) -> State {
+        match self {
+            Self::Supports => brush.state_for(button, erase),
+            Self::FuzzySkin if erase || button != 0 => State::NONE,
+            Self::FuzzySkin => State::ENFORCER,
+        }
+    }
+}
+
 /// The brush's settings, kept while the app runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Brush {

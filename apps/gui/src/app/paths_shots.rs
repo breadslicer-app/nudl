@@ -73,7 +73,7 @@ impl App {
     /// The camera close to the first object's side: where the ray from the
     /// framed view's eye to the object's centre meets its mesh, 60% of the
     /// way up, seen `across` mm wide.
-    fn paths_close_up(&self, across: f32) {
+    pub(super) fn paths_close_up(&self, across: f32) {
         let st = self.st.borrow();
         let Some(w) = st.world.first() else { return };
         let lo = glam::Vec3::new(w.min[0] as f32, w.min[1] as f32, w.min[2] as f32);

@@ -574,6 +574,8 @@ export component MainWindow inherits Window {
     // brush's radius (mm), the fill's angle and the overhang highlight
     // (degrees), painting only overhangs, and whether the left button blocks.
     in-out property <bool> paint-mode;
+    // What is painted: fuzzy skin (else supports).
+    in-out property <bool> paint-fuzzy;
     in-out property <int> paint-tool;
     in-out property <float> paint-radius: 1;
     in-out property <float> paint-fill-angle: 30;
@@ -761,6 +763,7 @@ export component MainWindow inherits Window {
     // The wheel; true with Alt or Ctrl (the brush's size while painting).
     callback scroll(length, bool);
     callback paint-toggle();
+    callback fuzzy-paint-toggle();
     callback paint-changed();
     callback paint-clear();
     callback undo();
@@ -1491,6 +1494,11 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
+                // Bambu's fuzzy skin painting: Ctrl+H.
+                if (event.text == "h" || event.text == "H") {
+                    if (root.has-model) { root.fuzzy-paint-toggle(); }
+                    return accept;
+                }
                 if (event.text == "y" || event.text == "Y") {
                     root.redo();
                     return accept;
@@ -1817,10 +1825,21 @@ export component MainWindow inherits Window {
                             icon: Icons.brush;
                             label: Strings.paint-supports;
                             shortcut: "L";
-                            active: root.paint-mode;
+                            active: root.paint-mode && !root.paint-fuzzy;
                             enabled: root.has-model;
                             clicked => {
                                 root.paint-toggle();
+                                keys.focus();
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.fuzzy;
+                            label: Strings.paint-fuzzy;
+                            shortcut: "Ctrl+H";
+                            active: root.paint-mode && root.paint-fuzzy;
+                            enabled: root.has-model;
+                            clicked => {
+                                root.fuzzy-paint-toggle();
                                 keys.focus();
                             }
                         }
@@ -2599,13 +2618,13 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 4px;
                                 Icon {
-                                    commands: Icons.brush;
+                                    commands: root.paint-fuzzy ? Icons.fuzzy : Icons.brush;
                                     size: 14px;
                                     y: (parent.height - self.height) / 2;
                                     color: Theme.brand;
                                 }
                                 Text {
-                                    text: Strings.paint-section;
+                                    text: root.paint-fuzzy ? Strings.fuzzy-paint-section : Strings.paint-section;
                                     font-size: Theme.font-xs;
                                     font-weight: 600;
                                     letter-spacing: 0.5px;
@@ -2629,12 +2648,16 @@ export component MainWindow inherits Window {
                                     icon: Icons.close;
                                     label: Strings.paint-close;
                                     clicked => {
-                                        root.paint-toggle();
+                                        if root.paint-fuzzy {
+                                            root.fuzzy-paint-toggle();
+                                        } else {
+                                            root.paint-toggle();
+                                        }
                                         keys.focus();
                                     }
                                 }
                             }
-                            Segmented {
+                            if !root.paint-fuzzy: Segmented {
                                 options: Strings.paint-modes;
                                 current: root.paint-left-blocks ? 1 : 0;
                                 picked(i) => {
@@ -2672,7 +2695,8 @@ export component MainWindow inherits Window {
                                 value <=> root.paint-fill-angle;
                                 edited => { root.paint-changed(); }
                             }
-                            PaintSlider {
+                            // Bambu's fuzzy skin painting shows no overhangs.
+                            if !root.paint-fuzzy: PaintSlider {
                                 label: Strings.paint-overhang;
                                 unit: "°";
                                 precision: 1;
@@ -2681,7 +2705,7 @@ export component MainWindow inherits Window {
                                 value <=> root.paint-overhang;
                                 edited => { root.paint-changed(); }
                             }
-                            ScCheckBox {
+                            if !root.paint-fuzzy: ScCheckBox {
                                 text: Strings.paint-overhangs-only;
                                 checked <=> root.paint-overhangs-only;
                                 toggled => {
@@ -2699,7 +2723,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: Strings.paint-help;
+                                text: root.paint-fuzzy ? Strings.fuzzy-paint-help : Strings.paint-help;
                                 font-size: Theme.font-xs;
                                 color: Theme.text-faint;
                                 wrap: word-wrap;
@@ -3083,7 +3107,10 @@ export component MainWindow inherits Window {
                                             width: 150px;
                                             horizontal-stretch: 0;
                                             y: (parent.height - self.height) / 2;
-                                            model: Strings.infill-patterns;
+                                            model: row.key == "fuzzy_skin" ? Strings.fuzzy-skin-types
+                                                : row.key == "fuzzy_skin_noise_type" ? Strings.fuzzy-noise-types
+                                                : row.key == "fuzzy_skin_mode" ? Strings.fuzzy-modes
+                                                : Strings.infill-patterns;
                                             current-index: row.choice;
                                             selected(v) => { root.option-picked(row.key, self.current-index); }
                                         }
@@ -3254,7 +3281,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: root.hint != "" ? root.hint
                             : !root.has-model ? Strings.status-empty
-                            : root.paint-mode && !root.show-paths ? Strings.paint-hint
+                            : root.paint-mode && !root.show-paths ? (root.paint-fuzzy ? Strings.fuzzy-paint-hint : Strings.paint-hint)
                             : root.show-paths ? Strings.paths-hint : Strings.hint;
                         font-size: Theme.font-xs;
                         color: Theme.text-muted;

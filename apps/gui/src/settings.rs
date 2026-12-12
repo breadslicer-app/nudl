@@ -38,20 +38,52 @@ pub(crate) const INFILL_PATTERNS: &[&str] = &[
     "zonal",
 ];
 
-/// The index of `value` in the list of values of option `key`, when the
-/// Avanzado list shows it as a combo.
-pub(crate) fn choice(key: &str, value: &str) -> Option<usize> {
+/// Bambu's `fuzzy_skin` values, in the order of `Strings.fuzzy-skin-types`.
+pub(crate) const FUZZY_SKIN_TYPES: &[&str] = &["none", "external", "all", "allwalls", "disabled_fuzzy"];
+
+/// Bambu's `fuzzy_skin_noise_type` values, in the order of
+/// `Strings.fuzzy-noise-types`.
+pub(crate) const FUZZY_NOISE_TYPES: &[&str] = &["classic", "perlin", "billow", "ridgedmulti", "voronoi"];
+
+/// Bambu's `fuzzy_skin_mode` values, in the order of `Strings.fuzzy-modes`.
+pub(crate) const FUZZY_MODES: &[&str] = &["displacement", "extrusion", "combined"];
+
+/// The values the Avanzado list offers for option `key` as a combo.
+fn values(key: &str) -> Option<&'static [&'static str]> {
     match key {
-        "sparse_infill_pattern" => INFILL_PATTERNS.iter().position(|p| *p == value),
+        "sparse_infill_pattern" => Some(INFILL_PATTERNS),
+        "fuzzy_skin" => Some(FUZZY_SKIN_TYPES),
+        "fuzzy_skin_noise_type" => Some(FUZZY_NOISE_TYPES),
+        "fuzzy_skin_mode" => Some(FUZZY_MODES),
         _ => None,
     }
 }
 
+/// The index of `value` in the list of values of option `key`, when the
+/// Avanzado list shows it as a combo.
+pub(crate) fn choice(key: &str, value: &str) -> Option<usize> {
+    values(key)?.iter().position(|p| *p == value)
+}
+
 /// The value at `index` of option `key`'s list.
 pub(crate) fn choice_value(key: &str, index: usize) -> Option<&'static str> {
+    values(key)?.get(index).copied()
+}
+
+/// Whether the Avanzado list shows option `key` with the settings `raw`:
+/// Bambu's `ConfigManipulation::toggle_print_fff_options` lines for fuzzy
+/// skin (its options hidden when it is Disabled, the coherent noise ones by
+/// noise type).
+pub(crate) fn shown(key: &str, raw: &RawConfig) -> bool {
+    let on = raw.str("fuzzy_skin").unwrap_or("none") != "disabled_fuzzy";
+    let noise = raw.str("fuzzy_skin_noise_type").unwrap_or("classic");
     match key {
-        "sparse_infill_pattern" => INFILL_PATTERNS.get(index).copied(),
-        _ => None,
+        "fuzzy_skin_thickness" | "fuzzy_skin_point_distance" | "fuzzy_skin_first_layer" | "fuzzy_skin_noise_type"
+        | "fuzzy_skin_mode" => on,
+        "fuzzy_skin_scale" => on && noise != "classic",
+        "fuzzy_skin_octaves" => on && noise != "classic" && noise != "voronoi",
+        "fuzzy_skin_persistence" => on && (noise == "perlin" || noise == "billow"),
+        _ => true,
     }
 }
 
@@ -145,8 +177,30 @@ mod tests {
     #[test]
     fn the_combo_labels_match_the_values() {
         let src = include_str!("../ui/strings.slint");
-        let start = src.find("infill-patterns: [").expect("infill-patterns");
-        let end = start + src[start..].find("];").expect("end of the list");
-        assert_eq!(src[start..end].matches('"').count() / 2, INFILL_PATTERNS.len());
+        for (name, values) in [
+            ("infill-patterns", INFILL_PATTERNS),
+            ("fuzzy-skin-types", FUZZY_SKIN_TYPES),
+            ("fuzzy-noise-types", FUZZY_NOISE_TYPES),
+            ("fuzzy-modes", FUZZY_MODES),
+        ] {
+            let start = src.find(&format!("{name}: [")).expect(name);
+            let end = start + src[start..].find("];").expect("end of the list");
+            assert_eq!(src[start..end].matches("@tr(").count(), values.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn fuzzy_skin_options_show_as_bambu_toggles_them() {
+        let mut raw = RawConfig::default();
+        raw.set_text("fuzzy_skin", "none");
+        raw.set_text("fuzzy_skin_noise_type", "classic");
+        assert!(shown("fuzzy_skin_thickness", &raw) && !shown("fuzzy_skin_scale", &raw));
+        raw.set_text("fuzzy_skin_noise_type", "voronoi");
+        assert!(shown("fuzzy_skin_scale", &raw) && !shown("fuzzy_skin_octaves", &raw) && !shown("fuzzy_skin_persistence", &raw));
+        raw.set_text("fuzzy_skin_noise_type", "perlin");
+        assert!(shown("fuzzy_skin_octaves", &raw) && shown("fuzzy_skin_persistence", &raw));
+        raw.set_text("fuzzy_skin", "disabled_fuzzy");
+        assert!(shown("fuzzy_skin", &raw) && !shown("fuzzy_skin_mode", &raw) && !shown("fuzzy_skin_octaves", &raw));
+        assert_eq!(choice_value("fuzzy_skin_mode", choice("fuzzy_skin_mode", "combined").expect("listed")), Some("combined"));
     }
 }
