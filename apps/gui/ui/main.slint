@@ -2466,10 +2466,12 @@ export component MainWindow inherits Window {
 
                     // The top layer shown: Breadslicer's layer ruler, with
                     // the marks of G-code by layer (Bambu's slider ticks).
+                    // Wider than the slider (92 px, `CodeRuler`'s
+                    // `hit-width`): the handle's row reaches left of it.
                     if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                         x: parent.width - self.width - 8px;
                         y: 48px;
-                        width: 92px;
+                        width: 190px;
                         height: parent.height - 96px;
                         CodeRuler {
                             width: parent.width;
@@ -3583,7 +3585,7 @@ export component MainWindow inherits Window {
                 if root.show-paths && root.layer-count > 0 && !root.all-paths: Rectangle {
                     x: parent.width - self.width - 4px;
                     y: 54px;
-                    width: 104px;
+                    width: 200px;
                     height: parent.height - 96px;
                     CodeRuler {
                         width: parent.width;

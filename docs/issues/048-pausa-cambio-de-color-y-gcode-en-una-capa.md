@@ -58,10 +58,9 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   (editor), plantilla (si la máquina tiene), cambio de filamento (con 2+ filamentos y la placa en uno); editar/quitar
   la marca de la capa. Cada cambio es un paso de deshacer, cambia la clave de la placa (se vuelve a laminar) y Ctrl+S
   lo guarda; al abrir un 3MF vuelven las marcas de cada placa.
-- Lo claro (`.po` en/es): tooltip de la marca y aviso al agregar, por ejemplo "Pausa antes de la capa 24 (Z 5.00 mm).
-  La capa 23 queda terminada; al reanudar imprime la 24. La pantalla de la impresora muestra la capa 25/100 mientras
-  espera." Con la manija en una pausa o G-code la vista dibuja hasta la capa anterior y un recuadro dice "Se ve: capas
-  0–23, lo impreso cuando se ejecuta." Un cambio de filamento dice qué filamento queda en la capa de abajo y cuál
+- Lo claro (`.po` en/es): tooltip de la marca y recuadro sobre la vista (ver más abajo el formato de ahora). Con la
+  manija en una pausa o G-code la vista dibuja hasta la capa anterior y el recuadro dice "Vista: capas 0–23, lo impreso
+  cuando se ejecuta". Un cambio de filamento dice qué filamento queda en la capa de abajo y cuál
   imprime desde la marcada (el que de verdad imprime: uno que no existe es el 1, como Bambu); la vista pasa a "por
   filamento" y las capas desde el cambio salen en su color. Un cambio que no se aplica (un filamento, objetos en
   varios, marcas hechas para varios) queda gris y dice por qué; al abrir el archivo un aviso lo dice, y la CLI avisa
@@ -117,6 +116,16 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   Ida y vuelta exacta al bit (test `marks_come_back_with_the_places`, con `float_roundtrip` de serde_json activado
   en el workspace: sin él algunas alturas volvían 1-2 ULP distintas; las salidas no cambian, md5 idénticos).
 - Capturas: `--only codes --open <3mf>` (también `--phone`, `--lang es`), líneas `codes shot:` ok/WRONG.
+- Lo que dice una marca, una sola vez (pedido de Damian): el texto de la marca en la que está la manija va solo en el
+  recuadro sobre la vista (sigue a la manija y suma qué se ve); ya no sale además como aviso arriba al agregar o
+  convertir, ni como tooltip al pasar sobre esa marca (el tooltip queda para las demás). Todos los textos son una
+  primera línea con qué pasa y 1-3 puntos cortos ("Pausa en la capa 10 (Z 2.20 mm)" / "• Para después de la capa 9; la
+  pantalla muestra 11/15" / "• Cargá el filamento 2 a mano y tocá reanudar"); el G-code propio va al final, sangrado.
+- La fila de la manija es "… PAUSA 10": el botón del menú primero, la marca de esa capa y la capa. La marca y la capa
+  arrastran la manija como el deslizador, después de 6 px (una pulsación larga en el celular abre el menú y no
+  arrastra; un arrastre no abre el menú); clic derecho en la fila abre el menú. El `CodeRuler` es más ancho que el
+  deslizador para que la fila entre (190 px escritorio, 200 celular); solo la franja del deslizador (`hit-width`, 92 y
+  104 px) y la fila toman el puntero, el resto pasa a la vista. Líneas `codes shot:` del menú en la fila y del arrastre.
 - Cambio AMS ↔ pausa (pedido de Damian: un proyecto de MakerWorld con un cambio de filamento por altura, impreso en un
   A1 sin AMS lite, salió de un color: el `M620 S1A` del cambio es "solo si hay AMS" y la impresora lo saltea). **Propio
   de nudl:** el menú de Bambu (`IMSlider::render_edit_menu`) no cambia el tipo de una marca; solo cambia el filamento
@@ -171,6 +180,8 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   filamentos (Bambu renumera solo los `ToolChange`, `Plater.cpp:22084`), y un cambio a un filamento que la impresión no
   tiene (que imprime con el 1) pasa a decir "cargá el filamento 4". (Las pausas viejas de PrusaSlicer con el mensaje en
   `color` ya no se toman por convertidas: el filamento recordado tiene su propio atributo.)
+- Arrastrar una marca no la cambia de altura: la fila arrastra la manija (como Bambu, cuyas marcas no se arrastran).
+  Mover una marca a otra capa sería una función nueva.
 - Enviar a una impresora sin AMS una placa con cambios AMS no avisa. Bambu no convierte marcas: su diálogo de envío
   (`SelectMachine.cpp`) muestra "Multi-color with external" ("Manually change external spool during printing for
   multi-color printing", `m_ext_change_assist`) cuando el firmware lo anuncia (`is_support_ext_change_assist`, bit 48

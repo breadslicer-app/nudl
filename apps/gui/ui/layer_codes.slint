@@ -122,8 +122,11 @@ component CodeMenuArea inherits ContextMenuArea {
 
 // The layer slider with its marks: the kit's LayerRuler (#507) as it is,
 // plus Bambu's ticks (a line across the track, the label block on its left,
-// the band of a filament change in the new filament's colour), the "+"
-// beside the handle's tag and the menu.
+// the band of a filament change in the new filament's colour), the handle's
+// row ("… PAUSE 10": the menu button, the mark there, the layer) and the
+// menu. The component is wider than the slider so the row fits; only the
+// slider's own strip on the right (`hit-width`) and the row take the
+// pointer, the rest lets it through to the view.
 export component CodeRuler inherits Rectangle {
     in property <int> count;
     in-out property <float> value;
@@ -152,9 +155,16 @@ export component CodeRuler inherits Rectangle {
     property <length> label-gap: 18px;
     property <int> hovered: -1;
     property <length> plus-size: root.touch ? 30px : 20px;
+    // The slider's strip that takes presses, on the right.
+    property <length> hit-width: root.touch ? 104px : 92px;
+    property <length> hit-x: root.width - root.hit-width;
     // Where a press began (the long press opens the menu there).
     property <length> press-x;
     property <length> press-y;
+    // The long press opened the menu: the press drags nothing after it.
+    property <bool> menu-by-press;
+    // The handle is on a mark (its chip sits in the handle's row).
+    property <bool> on-mark: root.menu.here >= 0 && root.menu.here < root.marks.length;
 
     function y-of(layer: float) -> length {
         return root.last > 0 ? root.inset + (1 - layer / root.last) * root.travel : root.inset + root.travel;
@@ -263,9 +273,9 @@ export component CodeRuler inherits Rectangle {
             background: Theme.accent;
         }
         Rectangle {
-            // The handle's mark: left of its tag and "+", so both show.
-            x: m.layer == Math.round(root.value) && root.editable
-                ? plus.x - self.width - 4px : root.track-x - 11px - self.width;
+            // The handle's mark is drawn in the handle's row instead.
+            visible: !(root.on-mark && m.layer == Math.round(root.value));
+            x: root.track-x - 11px - self.width;
             y: parent.at - self.height / 2;
             width: block.preferred-width + 8px;
             height: 15px;
@@ -312,7 +322,30 @@ export component CodeRuler inherits Rectangle {
         }
     }
 
+    // The mark on the handle's layer, between the menu button and the
+    // layer.
+    here-chip := Rectangle {
+        visible: root.on-mark;
+        x: tag-box.x - self.width - 4px;
+        y: root.y-of(root.value) - self.height / 2;
+        width: here-block.preferred-width + 8px;
+        height: 15px;
+        border-radius: 2px;
+        property <CodeMark> mark: root.on-mark ? root.marks[root.menu.here] : { };
+        background: self.mark.muted ? Theme.border-strong : row-touch.has-hover || row-touch.pressed ? Theme.accent-hover : Theme.accent;
+        here-block := Text {
+            text: here-chip.mark.label;
+            font-size: 10px;
+            font-weight: 600;
+            color: here-chip.mark.muted ? Theme.text-soft : Theme.on-accent;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     touch-area := TouchArea {
+        x: root.hit-x;
+        width: root.hit-width;
         enabled: root.enabled && root.count > 0;
         mouse-cursor: pointer;
         property <length> down-y;
@@ -321,8 +354,9 @@ export component CodeRuler inherits Rectangle {
                 root.value = root.layer-at(self.mouse-y);
                 root.changed(root.value);
                 self.down-y = self.mouse-y;
-                root.press-x = self.mouse-x;
+                root.press-x = self.x + self.mouse-x;
                 root.press-y = self.mouse-y;
+                root.menu-by-press = false;
                 long-press.running = root.touch;
             }
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
@@ -336,7 +370,7 @@ export component CodeRuler inherits Rectangle {
                     root.value = at;
                     root.changed(at);
                 }
-                root.open-menu(self.mouse-x, self.mouse-y);
+                root.open-menu(self.x + self.mouse-x, self.mouse-y);
             }
         }
         moved => {
@@ -370,6 +404,7 @@ export component CodeRuler inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
+            root.menu-by-press = true;
             root.open-menu(root.press-x, root.press-y);
         }
     }
@@ -403,6 +438,7 @@ export component CodeRuler inherits Rectangle {
                 root.changed(m.layer);
                 root.press-x = self.x + self.mouse-x;
                 root.press-y = self.y + self.mouse-y;
+                root.menu-by-press = false;
                 long-press.running = true;
             }
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
@@ -416,11 +452,69 @@ export component CodeRuler inherits Rectangle {
         }
     }
 
-    // "+": the menu at the handle's layer (Bambu's add, or edit when a mark
-    // is there).
+    // The handle's row (its mark's chip and the layer) drags the handle, as
+    // the slider does, once the pointer moved 6 px (so a long press opens
+    // the menu and drags nothing, and a drag opens no menu); a right click
+    // or (phone) a long press on it opens the menu.
+    row-touch := TouchArea {
+        enabled: root.enabled && root.count > 0;
+        x: root.on-mark ? here-chip.x : tag-box.x;
+        y: root.y-of(root.value) - 11px;
+        width: tag-box.x + tag-box.width - self.x;
+        height: 22px;
+        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+        property <bool> dragging;
+        property <length> down-y;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.dragging = false;
+                self.down-y = self.y + self.mouse-y;
+                root.press-x = self.x + self.mouse-x;
+                root.press-y = self.y + self.mouse-y;
+                root.menu-by-press = false;
+                long-press.running = root.touch;
+            }
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                long-press.running = false;
+                self.dragging = false;
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.open-menu(self.x + self.mouse-x, self.y + self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                // The row moves with the handle: where the pointer is on
+                // the slider.
+                let y = self.y + self.mouse-y;
+                if !self.dragging && !root.menu-by-press && Math.abs(y - self.down-y) > 6px {
+                    self.dragging = true;
+                    long-press.running = false;
+                }
+                if self.dragging {
+                    let at = root.layer-at(y);
+                    if at != root.value {
+                        root.value = at;
+                        root.changed(at);
+                    }
+                }
+            }
+        }
+        scroll-event(event) => {
+            let at = Math.clamp(root.value + (event.delta-y > 0 ? 1 : event.delta-y < 0 ? -1 : 0), 0, root.last);
+            if at != root.value {
+                root.value = at;
+                root.changed(at);
+            }
+            accept
+        }
+    }
+
+    // "+" / "…", first in the handle's row: the menu at the handle's layer
+    // (Bambu's add, or edit when a mark is there).
     plus := Rectangle {
         visible: root.count > 0 && root.enabled && root.editable;
-        x: tag-box.x - self.width - 4px;
+        x: (root.on-mark ? here-chip.x : tag-box.x) - self.width - 4px;
         y: root.y-of(root.value) - self.height / 2;
         width: root.plus-size;
         height: root.plus-size;
@@ -447,11 +541,11 @@ export component CodeRuler inherits Rectangle {
     }
 
     // The tooltip of the mark under the mouse, to the left of the slider.
-    if root.hovered >= 0 && root.hovered < root.marks.length: Rectangle {
+    // Not for the handle's own mark: the panel over the view says it.
+    if root.hovered >= 0 && root.hovered < root.marks.length
+        && !(root.on-mark && root.marks[root.hovered].layer == Math.round(root.value)): Rectangle {
         property <length> w: 280px;
-        // Clear of the handle's own mark, whose label sits left of the "+".
-        property <bool> at-handle: root.marks[root.hovered].layer == Math.round(root.value) && root.editable;
-        x: self.at-handle ? plus.x - 84px - self.w : -self.w - 6px;
+        x: root.hit-x - self.w - 6px;
         property <length> at: root.y-of(root.marks[root.hovered].layer);
         // Below a mark in the top third (the notices sit at the view's top).
         y: Math.clamp(self.at < root.height / 3 ? self.at + 14px : self.at - self.height / 2, 0px, root.height - self.height);

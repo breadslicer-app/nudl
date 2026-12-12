@@ -151,14 +151,20 @@ impl App {
                 self.scene_undo(true);
                 let redone = self.codes_items().len() == before + 1;
                 eprintln!("[nudl-gui] codes shot: added {}, undone {}, redone {}", ok(added), ok(undone), ok(redone));
-                // The redo's notice is the hint; the add's notice again.
-                self.codes_go(n * 3 / 4);
-                if let Some(m) = slint::Model::iter(&self.ui.get_code_marks()).find(|m| usize::try_from(m.layer).ok() == Some(n * 3 / 4)) {
-                    self.notify(crate::notices::Level::Info, &m.tip);
-                }
                 wait = Duration::ZERO;
             }
             4 => {
+                // The redo's slice put the handle back on top: on the new
+                // pause, said once, in the panel over the view (no notice).
+                let n = self.st.borrow().layer_z.len();
+                self.codes_go(n * 3 / 4);
+                self.render_now();
+                let panel = self.ui.get_code_here_text().to_string();
+                eprintln!(
+                    "[nudl-gui] codes shot: the new pause said in the panel {}: {}",
+                    ok(panel.contains(&format!("{}", n * 3 / 4)) && panel.contains('•')),
+                    panel.replace('\n', " / ")
+                );
                 save(&format!("{prefix}-added.png"));
                 // The menu at a layer with no mark.
                 let n = self.st.borrow().layer_z.len();
@@ -211,7 +217,12 @@ impl App {
             }
             10 => {
                 save(&format!("{prefix}-to-pause-menu.png"));
+                let held = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
                 self.codes_close_menu();
+                eprintln!(
+                    "[nudl-gui] codes shot: the menu opened on the handle's row, the handle stayed on layer {held} {}",
+                    ok(self.ui.get_code_menu().here >= 0),
+                );
                 let menu = self.ui.get_code_menu();
                 let before = self.codes_items();
                 let change = before.iter().find(|i| i.kind == Kind::ToolChange).cloned();
@@ -236,6 +247,9 @@ impl App {
             }
             11 => {
                 save(&format!("{prefix}-to-pause.png"));
+                let layer = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
+                let went = self.codes_drag_row(layer);
+                eprintln!("[nudl-gui] codes shot: dragging the row's chip moves the handle {} (layer {layer} to {went})", ok(went < layer));
                 let gcode = self.codes_plate_gcode();
                 eprintln!(
                     "[nudl-gui] codes shot: as a pause the G-code has a pause {}, no AMS change to filament 2 {}",
@@ -370,7 +384,9 @@ impl App {
         let at = self.codes_mark_at(layer);
         let win = self.ui.window();
         if self.ui.get_phone() && on_mark {
-            win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+            // A long press on the mark's chip in the handle's row.
+            let chip = self.codes_row_chip(layer);
+            win.dispatch_event(WindowEvent::PointerPressed { position: chip, button: PointerEventButton::Left });
         } else if self.ui.get_phone() {
             // `CodeRuler`: the tag is its digits (13 px mono, ~8 px each)
             // + 10 px wide, ending 8 px left of the track; the 30 px button
@@ -385,6 +401,35 @@ impl App {
             win.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Right });
             win.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Right });
         }
+    }
+
+    /// The middle of the chip of the mark on the handle's layer `layer`, in
+    /// the handle's row: left of the tag (its digits, 13 px mono, ~8 px
+    /// each, + 10 px, ending 8 px left of the track), 4 px apart.
+    fn codes_row_chip(&self, layer: usize) -> slint::LogicalPosition {
+        let at = self.codes_mark_at(layer);
+        let tag = layer.to_string().len() as f32 * 8.0 + 10.0;
+        slint::LogicalPosition::new(at.x - 14.0 - tag, at.y)
+    }
+
+    /// The handle's row dragged by its mark's chip, 48 px down: where the
+    /// handle went (the layer it started on is put back).
+    fn codes_drag_row(&self, layer: usize) -> usize {
+        self.render_now();
+        let chip = self.codes_row_chip(layer);
+        let win = self.ui.window();
+        win.dispatch_event(WindowEvent::PointerMoved { position: chip });
+        win.dispatch_event(WindowEvent::PointerPressed { position: chip, button: PointerEventButton::Left });
+        let mut to = chip;
+        for k in 1..=4u8 {
+            to = slint::LogicalPosition::new(chip.x, chip.y + 12.0 * f32::from(k));
+            win.dispatch_event(WindowEvent::PointerMoved { position: to });
+        }
+        win.dispatch_event(WindowEvent::PointerReleased { position: to, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(20.0, 300.0) });
+        let went = usize::try_from(self.ui.get_layer_hi()).unwrap_or(0);
+        self.codes_go(layer);
+        went
     }
 
     /// The finger lifted (phone) and Escape: the menu closed.

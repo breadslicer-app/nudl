@@ -19,7 +19,6 @@ use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use super::{App, State, slint_colour, slot_colour};
 use crate::i18n::{fill, tr};
-use crate::notices::Level;
 use crate::ui::{CodeMark, CodeMenu, CodeSlot};
 
 /// Bambu's `EPSILON`.
@@ -100,88 +99,114 @@ fn mm(z: f64) -> String {
     format!("{z:.2}")
 }
 
-/// What the printer does at `item`, on layer `layer` of `count` (the
-/// slider's numbers): the tooltip and the add notice.
-fn describe(item: &Item, layer: usize, count: usize, z: f64, change: &Change, template: &str) -> String {
-    let below = layer.saturating_sub(1);
-    match item.kind {
-        Kind::PausePrint => {
-            let first = if layer == 0 {
-                fill(tr("Pause before layer 0 (Z {} mm), before anything is printed; on resume it prints layer 0."), &[&mm(z)])
-            } else {
-                fill(
-                    tr("Pause before layer {} (Z {} mm). Layer {} is finished; on resume it prints layer {}."),
-                    &[&layer, &mm(z), &below, &layer],
-                )
-            };
-            let screen = fill(tr("The printer's screen shows layer {}/{} while it waits."), &[&(layer + 1), &count]);
-            match item.remembered_filament() {
-                Some(f) => {
-                    // The print goes on with the settings of the filament
-                    // printing (temperature, flow), whatever is loaded.
-                    let by_hand = fill(
-                        tr("Made from an AMS filament change: load filament {} by hand, then resume (filament {}'s temperature and flow stay)."),
-                        &[&f, &item.extruder.max(1)],
-                    );
-                    format!("{first}\n{screen}\n{by_hand}")
-                }
-                None => format!("{first}\n{screen}"),
-            }
+/// What the printer does at a mark: a first line, a few short points, and a
+/// custom mark's own G-code last.
+struct Said {
+    head: String,
+    points: Vec<String>,
+    code: Vec<String>,
+}
+
+impl Said {
+    /// The text, with `more` points after the mark's own (what the view
+    /// shows).
+    fn text(&self, more: &[String]) -> String {
+        let mut out = self.head.clone();
+        for p in self.points.iter().chain(more) {
+            out.push_str("\n• ");
+            out.push_str(p);
         }
-        Kind::ToolChange => {
-            let what = match change.to {
-                Ok(to) if item.extruder == to + 1 => fill(
-                    tr("AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}."),
-                    &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1)],
-                ),
+        for line in &self.code {
+            out.push_str("\n    ");
+            out.push_str(line);
+        }
+        out
+    }
+}
+
+/// What the printer does at `item`, on layer `layer` of `count` (the
+/// slider's numbers): the mark's tooltip and the panel on the handle.
+fn describe(item: &Item, layer: usize, count: usize, z: f64, change: &Change, template: &str) -> Said {
+    let below = layer.saturating_sub(1);
+    let z = mm(z);
+    let mut code = Vec::new();
+    let (head, points) = match item.kind {
+        Kind::PausePrint => {
+            let stops = if layer == 0 {
+                fill(tr("Stops before printing anything; the screen shows {}/{}"), &[&1, &count])
+            } else {
+                fill(tr("Stops after layer {}; the screen shows {}/{}"), &[&below, &(layer + 1), &count])
+            };
+            let mut points = vec![stops];
+            match item.remembered_filament() {
+                // The print goes on with the settings of the filament
+                // printing (temperature, flow), whatever is loaded.
+                Some(f) => {
+                    points.push(fill(tr("Load filament {} by hand, then press resume"), &[&f]));
+                    points.push(fill(tr("Filament {}'s temperature and flow stay"), &[&item.extruder.max(1)]));
+                }
+                None => points.push(tr("Press resume on the printer to go on").to_owned()),
+            }
+            (fill(tr("Pause at layer {} (Z {} mm)"), &[&layer, &z]), points)
+        }
+        Kind::ToolChange => match change.to {
+            Ok(to) => {
+                let mut points = Vec::new();
                 // Bambu's `custom_tool_changes`: a filament the print lacks
                 // is the first.
-                Ok(to) => fill(
-                    tr("AMS filament change before layer {} (Z {} mm). Layer {} is finished in filament {}; from layer {} up it prints in filament {}: the mark asks for filament {}, which is not among your {} filaments."),
-                    &[&layer, &mm(z), &below, &(change.from + 1), &layer, &(to + 1), &item.extruder, &change.filaments],
-                ),
-                Err(Skipped::OneFilament) => fill(
-                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the plate prints with one filament. Add filaments to use it, or make it a pause."),
-                    &[&layer, &mm(z), &item.extruder],
-                ),
-                Err(Skipped::ObjectsOnSeveral) => fill(
-                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, the objects use several filaments."),
-                    &[&layer, &mm(z), &item.extruder],
-                ),
-                Err(Skipped::OtherMode) => fill(
-                    tr("AMS filament change before layer {} (Z {} mm) to filament {}: not applied, it was made for objects on several filaments."),
-                    &[&layer, &mm(z), &item.extruder],
-                ),
-            };
-            if change.to.is_ok() {
+                if item.extruder != to + 1 {
+                    points.push(fill(
+                        tr("The mark asks for filament {}, not among your {}: prints filament {}"),
+                        &[&item.extruder, &change.filaments, &(to + 1)],
+                    ));
+                }
+                if layer > 0 {
+                    points.push(fill(
+                        tr("Filament {} up to layer {}, filament {} from layer {}"),
+                        &[&(change.from + 1), &below, &(to + 1), &layer],
+                    ));
+                }
                 // The A1's change block is `M620 S[n]A`: "only if an AMS
                 // is there" (#48).
-                format!(
-                    "{what}\n{}",
-                    tr("The AMS swaps it by itself, without stopping. A printer without AMS skips it and goes on in the same filament: make it a pause to change it by hand.")
-                )
-            } else {
-                what
+                points.push(tr("The AMS swaps it without stopping").to_owned());
+                points.push(tr("No AMS: skipped, the same filament goes on. Make it a pause to swap by hand").to_owned());
+                (fill(tr("AMS change to filament {} at layer {} (Z {} mm)"), &[&(to + 1), &layer, &z]), points)
             }
-        }
-        Kind::ColorChange => fill(
-            tr("Color change before layer {} (Z {} mm), from another slicer: Bambu Studio writes no M600 for it, so the printer does not stop here."),
-            &[&layer, &mm(z)],
+            Err(why) => {
+                let points = match why {
+                    Skipped::OneFilament => {
+                        vec![tr("The plate prints with one filament").to_owned(), tr("Add filaments, or make it a pause").to_owned()]
+                    }
+                    Skipped::ObjectsOnSeveral => vec![tr("The objects use several filaments").to_owned()],
+                    Skipped::OtherMode => vec![tr("It was made for objects on several filaments").to_owned()],
+                };
+                (fill(tr("AMS change to filament {} at layer {} (Z {} mm): not applied"), &[&item.extruder, &layer, &z]), points)
+            }
+        },
+        Kind::ColorChange => (
+            fill(tr("Color change at layer {} (Z {} mm), from another slicer"), &[&layer, &z]),
+            vec![tr("Bambu Studio writes no M600 for it: the printer does not stop").to_owned()],
         ),
         Kind::Custom | Kind::Template | Kind::Unknown => {
             let head = if item.kind == Kind::Template {
-                fill(tr("Template G-code before layer {} (Z {} mm), after layer {} is finished:"), &[&layer, &mm(z), &below])
+                fill(tr("Template G-code at layer {} (Z {} mm)"), &[&layer, &z])
             } else {
-                fill(tr("Custom G-code before layer {} (Z {} mm), after layer {} is finished:"), &[&layer, &mm(z), &below])
+                fill(tr("Custom G-code at layer {} (Z {} mm)"), &[&layer, &z])
             };
-            let code = if item.kind == Kind::Template { template } else { item.extra.as_str() };
-            let mut lines: Vec<&str> = code.lines().take(6).collect();
-            if code.lines().count() > 6 {
-                lines.push("…");
+            let runs = if layer == 0 {
+                tr("Runs before anything is printed").to_owned()
+            } else {
+                fill(tr("Runs after layer {}, before layer {}"), &[&below, &layer])
+            };
+            let text = if item.kind == Kind::Template { template } else { item.extra.as_str() };
+            code = text.lines().take(6).map(str::to_owned).collect();
+            if text.lines().count() > 6 {
+                code.push("…".to_owned());
             }
-            format!("{head}\n{}", lines.join("\n"))
+            (head, vec![runs])
         }
-    }
+    };
+    Said { head, points, code }
 }
 
 /// Bambu's label block (`draw_custom_label_block`), in capitals as nudl's
@@ -234,6 +259,7 @@ impl App {
         let skipped = info.tool_changes_skipped(filaments, object_filaments);
         let applied = applied_changes(info, layer_z, filaments, object_filaments);
         let mut marks = Vec::new();
+        let mut said = Vec::new();
         let mut here: Option<(usize, &Item)> = None;
         for item in &info.items {
             let Some(layer) = layer_of(item, layer_z) else { continue };
@@ -251,14 +277,16 @@ impl App {
             if layer == hi && here.is_none() {
                 here = Some((marks.len(), item));
             }
+            let text = describe(item, layer, n, layer_z[layer], &change, &template);
             marks.push(CodeMark {
                 layer: i32::try_from(layer).unwrap_or(0),
                 kind: kind_number(item.kind),
                 label: label(item.kind).into(),
-                tip: describe(item, layer, n, layer_z[layer], &change, &template).into(),
+                tip: text.text(&[]).into(),
                 colour,
                 muted,
             });
+            said.push(text);
         }
         let slots = st.extra_slots.len() + 1;
         let menu = CodeMenu {
@@ -287,16 +315,18 @@ impl App {
         let code_slots: Vec<CodeSlot> = (0..slots)
             .map(|s| CodeSlot { name: fill(tr("Filament {}"), &[&(s + 1)]).into(), colour: slint_colour(&slot_colour(&st, s)) })
             .collect();
+        // The mark on the handle: said once, in the panel over the view (its
+        // tooltip is not shown on the slider, nor a notice when it is put).
         let here_text = match here {
             Some((k, item)) => {
-                let tip = marks[k].tip.to_string();
-                match item.kind {
-                    Kind::ToolChange if marks[k].muted => tip,
-                    Kind::ToolChange => format!("{tip}\n{}", fill(tr("Shown: up to layer {}, the first in the new filament."), &[&hi])),
-                    Kind::ColorChange => tip,
-                    _ if hi == 0 => format!("{tip}\n{}", tr("Shown: nothing yet, what is printed when it runs.")),
-                    _ => format!("{tip}\n{}", fill(tr("Shown: layers 0–{}, what is printed when it runs."), &[&(hi - 1)])),
-                }
+                let view = match item.kind {
+                    Kind::ToolChange if marks[k].muted => None,
+                    Kind::ToolChange => Some(fill(tr("View: up to layer {}, the first in the new filament"), &[&hi])),
+                    Kind::ColorChange => None,
+                    _ if hi == 0 => Some(tr("View: nothing yet, as printed when it runs").to_owned()),
+                    _ => Some(fill(tr("View: layers 0–{}, as printed when it runs"), &[&(hi - 1)])),
+                };
+                said[k].text(view.as_slice())
             }
             None => String::new(),
         };
@@ -402,8 +432,9 @@ impl App {
         }
     }
 
-    /// Puts `item` on its layer (replacing mark `here`), one undo step, and
-    /// tells where the printer runs it.
+    /// Puts `item` on its layer (replacing mark `here`), one undo step. Where
+    /// the printer runs it is the panel over the view (the handle is on it),
+    /// not a notice as well.
     fn code_put(self: &Rc<Self>, here: Option<usize>, item: Item) {
         self.checkpoint();
         let slots = self.st.borrow().extra_slots.len() + 1;
@@ -423,12 +454,6 @@ impl App {
             info.mode = if slots > 1 { Mode::MultiAsSingle } else { Mode::SingleExtruder };
         }
         self.codes_changed();
-        // Said where the printer runs it, as the mark's tooltip says it.
-        if let Some((layer, _)) = self.code_layer()
-            && let Some(m) = self.ui.get_code_marks().iter().find(|m| usize::try_from(m.layer).ok() == Some(layer))
-        {
-            self.notify(Level::Info, &m.tip);
-        }
     }
 
     /// The menu's delete: the mark on the handle's layer.
@@ -592,20 +617,30 @@ mod tests {
         let applied = applied_changes(&info, &z, 2, 1);
         assert_eq!(applied, vec![(4, 0), (7, 1)]);
         assert_eq!(slot_at(&applied, 5, 1), 0);
-        let text = describe(&info.items[0], 4, 10, 1.0, &Change { from: 1, to: Ok(0), filaments: 2 }, "");
-        assert!(text.contains("prints in filament 1") && text.contains("asks for filament 4"), "{text}");
+        let text = describe(&info.items[0], 4, 10, 1.0, &Change { from: 1, to: Ok(0), filaments: 2 }, "").text(&[]);
+        assert!(text.starts_with("AMS change to filament 1 at layer 4 (Z 1.00 mm)\n"), "{text}");
+        assert!(text.contains("prints filament 1") && text.contains("asks for filament 4"), "{text}");
+        assert!(text.contains("\n• Filament 2 up to layer 3, filament 1 from layer 4"), "{text}");
         // Objects on two filaments: nothing applies, and it says so.
         assert!(applied_changes(&info, &z, 2, 2).is_empty());
-        let text = describe(&info.items[1], 7, 10, 1.6, &Change { from: 0, to: Err(Skipped::ObjectsOnSeveral), filaments: 2 }, "");
+        let text = describe(&info.items[1], 7, 10, 1.6, &Change { from: 0, to: Err(Skipped::ObjectsOnSeveral), filaments: 2 }, "").text(&[]);
         assert!(text.contains("not applied"), "{text}");
     }
 
     #[test]
     fn a_pause_says_which_layer_is_done() {
         let item = Item { print_z: 8.4, kind: Kind::PausePrint, ..Item::default() };
-        let text = describe(&item, 42, 100, 8.4, &Change { from: 0, to: Ok(0), filaments: 1 }, "");
-        assert!(text.contains("before layer 42"), "{text}");
-        assert!(text.contains("Layer 41 is finished"), "{text}");
-        assert!(text.contains("43/100"), "{text}");
+        let text = describe(&item, 42, 100, 8.4, &Change { from: 0, to: Ok(0), filaments: 1 }, "").text(&["View: x".into()]);
+        assert_eq!(
+            text,
+            "Pause at layer 42 (Z 8.40 mm)\n• Stops after layer 41; the screen shows 43/100\n• Press resume on the printer to go on\n• View: x"
+        );
+        // Made from a filament change: what to load, once.
+        let made = Item { extruder: 1, target: 2, ..item };
+        let text = describe(&made, 10, 15, 2.2, &Change { from: 0, to: Ok(0), filaments: 2 }, "").text(&[]);
+        assert_eq!(
+            text,
+            "Pause at layer 10 (Z 2.20 mm)\n• Stops after layer 9; the screen shows 11/15\n• Load filament 2 by hand, then press resume\n• Filament 1's temperature and flow stay"
+        );
     }
 }
