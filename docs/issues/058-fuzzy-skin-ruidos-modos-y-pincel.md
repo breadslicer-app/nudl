@@ -56,10 +56,12 @@ Resultados (nudl contra Bambu; pared exterior por capa; gramos de `nudl compare`
 | fuzzy-side-classic | 100 % | 100 % | +0,07 % | +0,1 % |
 | fuzzy-split-perlin | 100 % | 100 % | +0,01 % | +0,1 % |
 | fuzzy-side-external-perlin | 100 % | 100 % | −0,09 % | +0,1 % |
+| fuzzy-two-perlin | 100 % | 100 % | −0,01 % | +0,3 % |
 
 Con `--sides` (puntos de la pared exterior en +X, −X, +Y, −Y; el lado pintado es +X): fuzzy-side-perlin Bambu
 3965 / 100 / 224 / 158, nudl 3962 / 100 / 224 / 154; fuzzy-split-perlin Bambu 410 / 200 / 24 / 36, nudl 418 / 200
-/ 24 / 32. Las zonas pintadas coinciden.
+/ 24 / 32. Las zonas pintadas coinciden. fuzzy-two (el bloque pintado al lado de otro sin pintar con voladizos): el
+objeto sin pintar sale igual, movimiento por movimiento, que en el mismo proyecto sin pintura, en nudl y en Bambu.
 
 Los gramos del encabezado del G-code quedan entre −0,7 % y −1,0 % de los de Bambu, igual que sin fuzzy skin (benchy
 −0,68 %, benchy-arachne −0,96 %): no lo causa el fuzzy.
@@ -73,11 +75,21 @@ Los gramos del encabezado del G-code quedan entre −0,7 % y −1,0 % de los de 
 - Pintura: las paredes se hacen con los cortes sin dividir (Bambu vuelve a unirlos con 10ε); la segmentación usa
   los cortes finales (ya compensados en XY y pata de elefante), Bambu los de antes de compensar; el orden usa
   `sort` donde Bambu usa `std::sort` (iguales salvo empates).
+- Si el diagrama de Voronoi de una capa falla (el de Boost no falla en Bambu), esa capa queda sin pintar y se
+  avisa en el registro; antes se caía todo el corte.
+- `fuzzy_skin_allows_overhang_slowdown` se decide por isla, con las regiones de fuzzy que la tocan; Bambu lo decide
+  por región de cada objeto. Iguales cuando cada objeto es una isla por capa; en un objeto de varias islas, las que
+  la pintura no toca conservan las velocidades de voladizo, en Bambu no.
 - Classic `classic-arachne-extrusion`: la E por capa queda en 49 % dentro de ±3 % (el área en 100 %) por el azar del
   clásico con el ancho variable de extrusion.
 
 ## Falta
-- Guardar y abrir la pintura de fuzzy skin en `.bread`.
+- Guardar y abrir la pintura de fuzzy skin en `.bread` (hoy se avisa al guardar que no se guardó).
+- El origen del ruido de cada isla (`island_origin`) puede tomar el centro de un objeto vecino (la misma heurística
+  que `infill.rs`); habría que asignar las islas a su objeto por su huella.
+- En capas pintadas todo alrededor, la resolución con que Arachne simplifica sale del fuzzy_skin de la región y no
+  del de la región base (`arachne/mod.rs`; efecto mínimo).
+- La tarjeta de ajustes por objeto ofrece solo `fuzzy_skin`, no todo el grupo de fuzzy skin como Bambu.
 - Pincel en el celular (tampoco hay pincel de soportes en el celular).
 - El aviso de Bambu al elegir extrusion o combined con paredes clásicas (ofrece pasar a Arachne).
 - La lista de Avanzado sigue en orden alfabético, no en el orden de la pestaña de Bambu.
