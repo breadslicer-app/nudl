@@ -108,17 +108,26 @@ struct Said {
 }
 
 impl Said {
-    /// The text, with `more` points after the mark's own (what the view
-    /// shows).
+    /// The text, with `more` points after the mark's own and its G-code
+    /// (what the view shows).
     fn text(&self, more: &[String]) -> String {
         let mut out = self.head.clone();
-        for p in self.points.iter().chain(more) {
+        let point = |out: &mut String, p: &str| {
             out.push_str("\n• ");
             out.push_str(p);
+        };
+        for p in &self.points {
+            point(&mut out, p);
         }
-        for line in &self.code {
-            out.push_str("\n    ");
-            out.push_str(line);
+        if !self.code.is_empty() {
+            point(&mut out, tr("G-code:"));
+            for line in &self.code {
+                out.push_str("\n    ");
+                out.push_str(line);
+            }
+        }
+        for p in more {
+            point(&mut out, p);
         }
         out
     }
@@ -641,6 +650,16 @@ mod tests {
         assert_eq!(
             text,
             "Pause at layer 10 (Z 2.20 mm)\n• Stops after layer 9; the screen shows 11/15\n• Load filament 2 by hand, then press resume\n• Filament 1's temperature and flow stay"
+        );
+    }
+
+    #[test]
+    fn a_custom_mark_says_its_code_before_the_view() {
+        let item = Item { print_z: 1.0, kind: Kind::Custom, extra: "M117 Hi\nG4 S1".into(), ..Item::default() };
+        let text = describe(&item, 5, 10, 1.0, &Change { from: 0, to: Ok(0), filaments: 1 }, "").text(&["View: x".into()]);
+        assert_eq!(
+            text,
+            "Custom G-code at layer 5 (Z 1.00 mm)\n• Runs after layer 4, before layer 5\n• G-code:\n    M117 Hi\n    G4 S1\n• View: x"
         );
     }
 }

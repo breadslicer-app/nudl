@@ -1914,12 +1914,16 @@ msgid "Undone"
 msgstr "Deshecho"
 
 #: apps/gui/src/app/layer_codes.rs
+msgid "G-code:"
+msgstr "G-code:"
+
+#: apps/gui/src/app/layer_codes.rs
 msgid "Stops before printing anything; the screen shows {}/{}"
-msgstr "Para antes de imprimir nada; la pantalla muestra {}/{}"
+msgstr "Se detiene antes de imprimir nada; la pantalla muestra {}/{}"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Stops after layer {}; the screen shows {}/{}"
-msgstr "Para después de la capa {}; la pantalla muestra {}/{}"
+msgstr "Se detiene después de la capa {}; la pantalla muestra {}/{}"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Load filament {} by hand, then press resume"
@@ -1995,11 +1999,11 @@ msgstr "G-code propio en la capa {} (Z {} mm)"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Runs before anything is printed"
-msgstr "Corre antes de imprimir nada"
+msgstr "Se ejecuta antes de imprimir nada"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "Runs after layer {}, before layer {}"
-msgstr "Corre después de la capa {}, antes de la capa {}"
+msgstr "Se ejecuta después de la capa {}, antes de la capa {}"
 
 #: apps/gui/src/app/layer_codes.rs
 msgid "PAUSE"

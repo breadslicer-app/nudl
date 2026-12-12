@@ -455,19 +455,27 @@ export component CodeRuler inherits Rectangle {
     // The handle's row (its mark's chip and the layer) drags the handle, as
     // the slider does, once the pointer moved 6 px (so a long press opens
     // the menu and drags nothing, and a drag opens no menu); a right click
-    // or (phone) a long press on it opens the menu.
+    // or (phone) a long press on it opens the menu. It ends where the marks'
+    // hit boxes start, so a mark near the handle takes its own press; the
+    // rest of the layer is the slider's strip, which drags as well.
     row-touch := TouchArea {
         enabled: root.enabled && root.count > 0;
         x: root.on-mark ? here-chip.x : tag-box.x;
         y: root.y-of(root.value) - 11px;
-        width: tag-box.x + tag-box.width - self.x;
+        width: root.track-x - 26px - self.x;
         height: 22px;
         mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
         property <bool> dragging;
+        property <length> down-x;
         property <length> down-y;
+        // The pointer left the row: no long press from it.
+        changed has-hover => {
+            if !self.has-hover { long-press.running = false; }
+        }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 self.dragging = false;
+                self.down-x = self.x + self.mouse-x;
                 self.down-y = self.y + self.mouse-y;
                 root.press-x = self.x + self.mouse-x;
                 root.press-y = self.y + self.mouse-y;
@@ -487,9 +495,12 @@ export component CodeRuler inherits Rectangle {
                 // The row moves with the handle: where the pointer is on
                 // the slider.
                 let y = self.y + self.mouse-y;
+                // Moved off the press, sideways too: no menu by itself.
+                if Math.abs(self.x + self.mouse-x - self.down-x) > 6px || Math.abs(y - self.down-y) > 6px {
+                    long-press.running = false;
+                }
                 if !self.dragging && !root.menu-by-press && Math.abs(y - self.down-y) > 6px {
                     self.dragging = true;
-                    long-press.running = false;
                 }
                 if self.dragging {
                     let at = root.layer-at(y);

@@ -2495,11 +2495,13 @@ export component MainWindow inherits Window {
                         }
                     }
                     // The handle on a mark: where the printer stops and what
-                    // is printed then.
+                    // is printed then. Centred, and clear of the ruler (190 px
+                    // and its 8 px margin on either side), where the handle's
+                    // row is.
                     if root.show-paths && root.layer-count > 0 && !root.all-paths && root.code-here-text != "": Rectangle {
                         x: (parent.width - self.width) / 2;
                         y: parent.height - self.height - 46px;
-                        width: min(560px, parent.width - 240px);
+                        width: max(200px, min(560px, parent.width - 2 * 210px));
                         height: here-text.preferred-height + 14px;
                         background: Theme.chrome;
                         border-width: 1px;
@@ -3609,10 +3611,12 @@ export component MainWindow inherits Window {
                         to-change(slot) => { root.code-to-change(slot); }
                     }
                 }
+                // Clear of the ruler (200 px, 4 px from the edge), where the
+                // handle's row is.
                 if root.show-paths && root.layer-count > 0 && !root.all-paths && root.code-here-text != "": Rectangle {
                     x: 10px;
                     y: parent.height - 28px - 10px - self.height - 6px;
-                    width: parent.width - 150px;
+                    width: parent.width - 10px - 204px - 6px;
                     height: phone-here.preferred-height + 12px;
                     background: Theme.chrome;
                     border-width: 1px;

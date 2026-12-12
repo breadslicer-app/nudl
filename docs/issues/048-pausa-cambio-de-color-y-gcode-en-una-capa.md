@@ -182,6 +182,11 @@ Ambos heredan `fdm_bbl_3dp_001_common`: `machine_pause_gcode = "M400 U1"`, sin `
   `color` ya no se toman por convertidas: el filamento recordado tiene su propio atributo.)
 - Arrastrar una marca no la cambia de altura: la fila arrastra la manija (como Bambu, cuyas marcas no se arrastran).
   Mover una marca a otra capa sería una función nueva.
+- La franja del deslizador (`CodeRuler`, `touch-area`) no tiene el freno de la fila: si una pulsación larga abrió el
+  menú, seguir moviendo el dedo igual mueve la manija (de antes).
+- La rueda sobre el "…" acerca la vista; sobre la ficha y el número cambia de capa.
+- `codes_shots.rs` paso 10 dice "the handle stayed on layer {held}" sin comprobarlo.
+- La ficha de una marca cercana se pisa con la fila de la manija, ahora más ancha (capas 33-34 en `codes-custom.png`).
 - Enviar a una impresora sin AMS una placa con cambios AMS no avisa. Bambu no convierte marcas: su diálogo de envío
   (`SelectMachine.cpp`) muestra "Multi-color with external" ("Manually change external spool during printing for
   multi-color printing", `m_ext_change_assist`) cuando el firmware lo anuncia (`is_support_ext_change_assist`, bit 48

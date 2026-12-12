@@ -13,7 +13,8 @@
 //! (`codes-to-pause-menu.png`), the change made a pause (`codes-to-pause.png`:
 //! its G-code has the pause and no AMS change) and back to the change; the
 //! custom G-code editor
-//! (`codes-custom.png`); the project saved and read back and the sliced
+//! (`codes-custom.png`); the handle on that mark, low on the slider, the
+//! panel clear of its row (`codes-low.png`); the project saved and read back and the sliced
 //! G-code checked; the status bar on the pause; one filament again, the
 //! filament change greyed as not applied (`codes-skipped.png`); "All
 //! plates" showing and taking no marks; Delete all clearing the plate's
@@ -273,7 +274,8 @@ impl App {
                 eprintln!("[nudl-gui] codes shot: back as a change the G-code changes to filament 2 again {}", ok(gcode.contains("M620 S1A")));
                 // The custom G-code editor on a free layer.
                 let n = self.st.borrow().layer_z.len();
-                self.codes_go(n / 3);
+                // Low on the slider, where the handle's row meets the panel.
+                self.codes_go(n / 20);
                 self.code_add(2, 0);
                 self.ui.set_code_edit_text("M117 Check the print\nG4 S5".into());
             }
@@ -289,6 +291,26 @@ impl App {
                 wait = Duration::ZERO;
             }
             14 => {
+                // The handle on the custom mark, low on the slider: the
+                // panel clear of the handle's row, its G-code before what the
+                // view shows.
+                let layer = {
+                    let st = self.st.borrow();
+                    let z = st.plates.list[st.plates.active].custom_gcodes.items.iter().find(|i| i.kind == Kind::Custom && i.extra.contains("Check the print")).map_or(0.0, |i| i.print_z);
+                    st.layer_z.iter().position(|&lz| lz > z - 1e-4).unwrap_or(0)
+                };
+                self.codes_go(layer);
+                let panel = self.ui.get_code_here_text().to_string();
+                let code = panel.find("G-code:").unwrap_or(usize::MAX);
+                let view = panel.find("View:").or_else(|| panel.find("Vista:")).unwrap_or(0);
+                eprintln!(
+                    "[nudl-gui] codes shot: on the custom mark (layer {layer}) the panel says its G-code before the view {}: {}",
+                    ok(code < view && panel.contains("M117 Check the print")),
+                    panel.replace('\n', " / "),
+                );
+            }
+            15 => {
+                save(&format!("{prefix}-low.png"));
                 self.codes_check_saved();
                 self.codes_check_gcode();
                 // The status bar says what is drawn: on the pause, up to
@@ -302,7 +324,7 @@ impl App {
                 self.slot_remove(1);
                 wait = Duration::ZERO;
             }
-            15 => {
+            16 => {
                 let layer = {
                     let st = self.st.borrow();
                     let z = st.plates.list[st.plates.active].custom_gcodes.items.iter().find(|i| i.kind == Kind::ToolChange).map_or(0.0, |i| i.print_z);
@@ -320,7 +342,7 @@ impl App {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
                 }
             }
-            16 => {
+            17 => {
                 save(&format!("{prefix}-skipped.png"));
                 if !phone {
                     self.ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(20.0, 300.0) });
@@ -347,7 +369,7 @@ impl App {
                 self.ui.set_show_paths(true);
                 wait = Duration::ZERO;
             }
-            17 => {
+            18 => {
                 // Delete all: the plate's marks go with its objects, in the
                 // same undo step.
                 let before = self.codes_items().len();
