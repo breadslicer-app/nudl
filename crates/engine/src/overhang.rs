@@ -205,16 +205,16 @@ enum Class {
 }
 
 /// Splits the walls of one layer by overhang degree. `lower` is the layer
-/// below's outline; `with_degrees` is Bambu's
-/// `fuzzy_skin_allows_overhang_slowdown` (off: a wall is on the layer below
-/// or a full overhang). Returns the paths and their speed limits (empty
+/// below's outline; `with_degrees[k]` is Bambu's
+/// `fuzzy_skin_allows_overhang_slowdown` for path `k` (off: the wall is on
+/// the layer below or a full overhang; missing: on). Returns the paths and their speed limits (empty
 /// when nothing is limited).
 pub(crate) fn split_walls(
     paths: Vec<ExtrusionPath>,
     outline: &Paths,
     lower: &Paths,
     cfg: &PrintConfig,
-    with_degrees: bool,
+    with_degrees: &[bool],
 ) -> (Vec<ExtrusionPath>, Vec<f64>, Vec<f64>) {
     let walls = |r: Role| matches!(r, Role::OuterWall | Role::InnerWall);
     if !cfg.detect_overhang_wall || lower.is_empty() || !paths.iter().any(|p| walls(p.role)) {
@@ -268,7 +268,8 @@ pub(crate) fn split_walls(
     let mut degrees: Vec<f64> = Vec::with_capacity(paths.len());
     let mut any_cap = false;
     let mut any_degree = false;
-    for p in paths {
+    for (pi, p) in paths.into_iter().enumerate() {
+        let with_degrees = with_degrees.get(pi).copied().unwrap_or(true);
         if !walls(p.role) || p.points.len() < 2 {
             out.push(p);
             caps.push(0.0);
@@ -476,7 +477,7 @@ mod tests {
             height: 0.2,
             speed_cap: 0.0,
         };
-        let (paths, caps, _) = split_walls(vec![wall], &square(10.0), &lower, &c, true);
+        let (paths, caps, _) = split_walls(vec![wall], &square(10.0), &lower, &c, &[true]);
         assert!(paths.len() >= 2);
         let over: f64 = paths
             .iter()

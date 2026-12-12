@@ -17,6 +17,10 @@ painted-support oracles in scripts/oracle_suite.sh.
   oracles (fuzzy_skin=none: only that side is fuzzy).
 - fuzzy-split.3mf: the same block, its +X side painted by split triangles
   (one corner of each side triangle, two levels deep).
+- fuzzy-two.3mf: two objects, that block with its +X side painted and,
+  beside it, the sloped block unpainted (its overhang walls slow down by
+  degree); fuzzy-two-none.3mf: the same without paint. The sloped block's
+  walls must be the same in both.
 
 Each model is one welded mesh in one object, laid along Y (Bambu's CLI
 arrange turns long parts to Y on the A1). Strings: "4" is a whole enforcer
@@ -86,29 +90,44 @@ def extrude_xz(profile, y0, y1):
     return p, v, t, sides
 
 
-def model_xml(v, t, paint, attr="paint_supports"):
-    vs = "".join(f'<vertex x="{x:g}" y="{y:g}" z="{z:g}"/>' for x, y, z in v)
-    ts = "".join(
-        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' {attr}="{paint[k]}"' if k in paint else "") + "/>"
-        for k, (a, b, c) in enumerate(t)
-    )
+def object_name(i, objects):
+    return "painted" if len(objects) == 1 else f"painted{i}"
+
+
+def model_xml(objects, attr="paint_supports"):
+    """`objects`: (vertices, triangles, paint) of each object."""
+    res, build = "", ""
+    for i, (v, t, paint) in enumerate(objects, 1):
+        name = object_name(i, objects)
+        vs = "".join(f'<vertex x="{x:g}" y="{y:g}" z="{z:g}"/>' for x, y, z in v)
+        ts = "".join(
+            f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' {attr}="{paint[k]}"' if k in paint else "") + "/>"
+            for k, (a, b, c) in enumerate(t)
+        )
+        res += f'<object id="{i}" name="{name}" type="model"><mesh><vertices>{vs}</vertices><triangles>{ts}</triangles></mesh></object>'
+        build += f'<item objectid="{i}" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>'
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
         '<metadata name="Application">nudl paint test</metadata>'
-        f'<resources><object id="1" name="painted" type="model"><mesh><vertices>{vs}</vertices>'
-        f"<triangles>{ts}</triangles></mesh></object></resources>"
-        '<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/></build></model>'
+        f"<resources>{res}</resources><build>{build}</build></model>"
     )
 
 
 def write_3mf(path, v, t, paint, attr="paint_supports"):
-    settings = (
-        '<?xml version="1.0" encoding="UTF-8"?><config><object id="1">'
-        '<metadata key="name" value="painted"/><metadata key="extruder" value="1"/>'
-        f'<part id="1" subtype="normal_part" firstid="0" lastid="{len(t) - 1}">'
-        '<metadata key="name" value="painted"/></part></object></config>'
-    )
+    write_3mf_objects(path, [(v, t, paint)], attr)
+
+
+def write_3mf_objects(path, objects, attr="paint_supports"):
+    settings = '<?xml version="1.0" encoding="UTF-8"?><config>'
+    for i, (_, t, _) in enumerate(objects, 1):
+        name = object_name(i, objects)
+        settings += (
+            f'<object id="{i}"><metadata key="name" value="{name}"/><metadata key="extruder" value="1"/>'
+            f'<part id="1" subtype="normal_part" firstid="0" lastid="{len(t) - 1}">'
+            f'<metadata key="name" value="{name}"/></part></object>'
+        )
+    settings += "</config>"
     ctypes = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -125,7 +144,7 @@ def write_3mf(path, v, t, paint, attr="paint_supports"):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", ctypes)
         z.writestr("_rels/.rels", rels)
-        z.writestr("3D/3dmodel.model", model_xml(v, t, paint, attr))
+        z.writestr("3D/3dmodel.model", model_xml(objects, attr))
         z.writestr("Metadata/model_settings.config", settings)
 
 
@@ -165,6 +184,13 @@ def main():
     side = sides[edge_of(p, (10 + C, 0), (10 + C, 20))]
     write_3mf(os.path.join(out, "fuzzy-side.3mf"), v, t, {k: ENFORCER for k in side}, "paint_fuzzy_skin")
     write_3mf(os.path.join(out, "fuzzy-split.3mf"), v, t, {k: SPLIT_CORNER for k in side}, "paint_fuzzy_skin")
+
+    # Two objects: the painted block at -X, the unpainted sloped block at +X.
+    painted = ([(x - 25, y, z) for x, y, z in v], t, {k: ENFORCER for k in side})
+    _, sv, st, _ = extrude_xz([(x + C + 15, z) for x, z in [(-10, 0), (10, 0), (10, 10), (25, 25), (25, 30), (-10, 30)]], C - 20, C + 20)
+    slope_obj = (sv, st, {})
+    write_3mf_objects(os.path.join(out, "fuzzy-two.3mf"), [painted, slope_obj], "paint_fuzzy_skin")
+    write_3mf_objects(os.path.join(out, "fuzzy-two-none.3mf"), [(painted[0], t, {}), slope_obj], "paint_fuzzy_skin")
 
 
 if __name__ == "__main__":

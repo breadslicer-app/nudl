@@ -434,6 +434,12 @@ pub(crate) fn apply(
     regions: &[PerimeterRegion],
     origin_of: &dyn Fn(&IslandWalls) -> Point,
 ) {
+    // Bambu decides it per region's walls: here per island, from the
+    // regions that reach it.
+    for isl in islands.iter_mut() {
+        let reach: Vec<PerimeterRegion> = regions.iter().filter(|r| touches(&r.expolygons, &isl.outline)).cloned().collect();
+        isl.overhang_degrees = allows_overhang_slowdown(base, &reach);
+    }
     if !base.is_on() && regions.iter().all(|r| !r.cfg.is_on()) {
         return;
     }
@@ -461,6 +467,16 @@ pub(crate) fn apply(
             apply_on_loop(path, base, regions, (layer, *depth, is_contour), at, &mut Rng(seed));
         }
     }
+}
+
+/// Whether `area` overlaps `island`.
+fn touches(area: &ExPolygons, island: &ExPolygon) -> bool {
+    let (lo, hi) = nudl_geom::bounds_of(std::slice::from_ref(&island.contour));
+    let (alo, ahi) = nudl_geom::bounds_of(&nudl_geom::to_paths(area));
+    if alo.x > hi.x || ahi.x < lo.x || alo.y > hi.y || ahi.y < lo.y {
+        return false;
+    }
+    !nudl_geom::intersection(&nudl_geom::to_paths(area), &island.to_paths()).is_empty()
 }
 
 /// The settings of a region's painted fuzzy skin (Bambu's
@@ -713,5 +729,28 @@ mod tests {
         let (base, regions) = painted_regions(&[(&slices, &ext)], &band);
         assert_eq!(base.kind, "external");
         assert_eq!((regions[0].cfg.kind.as_str(), regions[0].cfg.noise_type.as_str()), ("all", "perlin"));
+    }
+
+    #[test]
+    fn only_the_island_a_painted_band_reaches_loses_its_overhang_degrees() {
+        let island = |x0: f64| IslandWalls {
+            outline: rect(x0, 0.0, x0 + 10.0, 10.0).remove(0),
+            loops: Vec::new(),
+            fill_base: ExPolygons::new(),
+            gap_fill: Vec::new(),
+            arachne: Vec::new(),
+            overhang_degrees: true,
+        };
+        // Two objects on a layer, the band on the first one's +x side.
+        let mut islands = vec![island(0.0), island(20.0)];
+        let slices: ExPolygons = islands.iter().map(|i| i.outline.clone()).collect();
+        let none = cfg("none");
+        let (base, regions) = painted_regions(&[(&slices, &none)], &rect(9.5, 0.0, 10.0, 10.0));
+        apply(&mut islands, 1, 1.0, &base, &regions, &|_| Point::new(0, 0));
+        assert_eq!(islands.iter().map(|i| i.overhang_degrees).collect::<Vec<_>>(), [false, true]);
+        // Fuzzy skin on the whole plate reaches both.
+        let (base, regions) = (cfg("external"), Vec::new());
+        apply(&mut islands, 1, 1.0, &base, &regions, &|_| Point::new(0, 0));
+        assert!(islands.iter().all(|i| !i.overhang_degrees));
     }
 }

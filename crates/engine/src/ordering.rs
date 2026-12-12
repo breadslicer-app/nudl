@@ -321,7 +321,9 @@ impl WallOrder {
 
 /// Orders layer `li`. `fills[i]` are the infill groups of `islands[i]`;
 /// `caps[i]`, when given, the outer and inner wall speed limits of
-/// `islands[i]` (a modifier region slower than the plate).
+/// `islands[i]` (a modifier region slower than the plate). Beside the
+/// paths, whether each may get overhang degrees (its island's
+/// `overhang_degrees`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn order_layer(
     islands: &[IslandWalls],
@@ -332,10 +334,11 @@ pub(crate) fn order_layer(
     li: usize,
     order: WallOrder,
     caps: &[(f64, f64)],
-) -> Vec<ExtrusionPath> {
+) -> (Vec<ExtrusionPath>, Vec<bool>) {
     struct Island {
         /// Arachne walls, already in Bambu's print order.
         arachne: Vec<ExtrusionPath>,
+        degrees: bool,
         walls: Walls,
         gap: Vec<ExtrusionPath>,
         fill: Vec<FillGroup>,
@@ -392,6 +395,7 @@ pub(crate) fn order_layer(
             let polys: Vec<&[Point]> = kept.iter().map(|lp| lp.path.as_slice()).collect();
             Island {
                 arachne,
+                degrees: walls.overhang_degrees,
                 walls: Walls::new(loops, &depths, contour, &polys),
                 gap: walls.gap_fill.clone(),
                 fill,
@@ -401,6 +405,7 @@ pub(crate) fn order_layer(
         .collect();
 
     let mut out = Vec::new();
+    let mut degrees = Vec::new();
     let mut pos = start;
     while !pending.is_empty() {
         // The island whose first printed item starts nearest.
@@ -444,6 +449,7 @@ pub(crate) fn order_layer(
         }));
         pos = chain_groups(fill, pos, &mut out);
         pos = chain_groups(ironing, pos, &mut out);
+        degrees.resize(out.len(), isl.degrees);
     }
-    out
+    (out, degrees)
 }

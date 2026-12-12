@@ -409,8 +409,6 @@ pub(crate) struct RegionWalls {
     pub(crate) island_region: Vec<usize>,
     /// The infill area of each region, as non-zero paths.
     pub(crate) fills: Vec<Paths>,
-    /// Bambu's `fuzzy_skin_allows_overhang_slowdown` for the layer's walls.
-    pub(crate) overhang_degrees: bool,
 }
 
 /// Which layer [`make_walls`] works on, for the fuzzy skin: its index,
@@ -442,7 +440,6 @@ pub(crate) fn make_walls(
         islands: Vec::new(),
         island_region: Vec::new(),
         fills: vec![Paths::new(); n],
-        overhang_degrees: true,
     };
     let mut done = vec![false; n];
     for r in 0..n {
@@ -486,8 +483,6 @@ pub(crate) fn make_walls(
             ),
         };
         crate::fuzzy::apply(&mut islands, at.layer, at.slice_z, &base, &perimeter_regions, at.origin_of);
-        // Bambu decides it per group; nudl's overhang split is per layer.
-        out.overhang_degrees &= crate::fuzzy::allows_overhang_slowdown(&base, &perimeter_regions);
         let fill: Paths = islands.iter().flat_map(|isl| nudl_geom::to_paths(&isl.fill_base)).collect();
         if group.len() == 1 {
             out.fills[r] = fill;

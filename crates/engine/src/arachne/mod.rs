@@ -206,6 +206,7 @@ pub(crate) fn island_walls(
         fill_base,
         gap_fill: Vec::new(),
         arachne,
+        overhang_degrees: true,
     })
 }
 

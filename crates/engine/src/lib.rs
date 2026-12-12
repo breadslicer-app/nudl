@@ -506,13 +506,12 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                 }
                 Some(r) => {
                     // Per layer: its islands, and each island's region with each region's infill area.
-                    // ...and whether its walls may slow down by overhang degree.
-                    type LayerRegionWalls = (Vec<perimeters::IslandWalls>, ((Vec<usize>, Vec<Paths>), bool));
+                    type LayerRegionWalls = (Vec<perimeters::IslandWalls>, (Vec<usize>, Vec<Paths>));
                     let rw: Vec<LayerRegionWalls> = (0..slices.len())
                         .into_par_iter()
                         .map(|i| {
                             if cancel.asked() {
-                                return (Vec::new(), ((Vec::new(), Vec::new()), true));
+                                return (Vec::new(), (Vec::new(), Vec::new()));
                             }
                             let w: Vec<LayerWidths> = r.configs.iter().map(|c| LayerWidths::for_layer(c, i == 0)).collect();
                             let at = volumes::WallsAt { layer: i, slice_z: specs[i].slice_z, origin_of: &origin_of };
@@ -526,12 +525,11 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                                     }
                                 }
                             }
-                            (out.islands, ((out.island_region, out.fills), out.overhang_degrees))
+                            (out.islands, (out.island_region, out.fills))
                         })
                         .collect();
                     let (walls, info): (Vec<_>, Vec<_>) = rw.into_iter().unzip();
-                    let (info, degrees): (Vec<_>, Vec<_>) = info.into_iter().unzip();
-                    (walls, Some((info, degrees)))
+                    (walls, Some(info))
                 }
             };
             let t_walls = t.elapsed() - t_slice;
@@ -544,26 +542,20 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
     // Fuzzy skin moves the wall loops before anything follows them (Bambu
     // fuzzes the loop polygons in the perimeter generator; per region, in
     // `volumes::make_walls`).
-    let (region_walls, overhang_degrees) =
-        if let Some((info, degrees)) = region_walls {
-            (Some(info), degrees)
-        } else {
-            let degrees: Vec<bool> = walls
-                .par_iter_mut()
-                .enumerate()
-                .map(|(i, islands)| {
-                    // Painted fuzzy skin: the painted region's area, or all
-                    // of it when the layer is painted all round.
-                    let (base, regions) = match fuzzy_bands.get(i).filter(|b| !b.is_empty()) {
-                        Some(band) => fuzzy::painted_regions(&[(&slices[i], &cfg.fuzzy_skin)], band),
-                        None => (cfg.fuzzy_skin.clone(), Vec::new()),
-                    };
-                    fuzzy::apply(islands, i, specs[i].slice_z, &base, &regions, &origin_of);
-                    fuzzy::allows_overhang_slowdown(&base, &regions)
-                })
-                .collect();
-            (None, degrees)
-        };
+    if region_walls.is_none() {
+        walls
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(i, islands)| {
+                // Painted fuzzy skin: the painted region's area, or all
+                // of it when the layer is painted all round.
+                let (base, regions) = match fuzzy_bands.get(i).filter(|b| !b.is_empty()) {
+                    Some(band) => fuzzy::painted_regions(&[(&slices[i], &cfg.fuzzy_skin)], band),
+                    None => (cfg.fuzzy_skin.clone(), Vec::new()),
+                };
+                fuzzy::apply(islands, i, specs[i].slice_z, &base, &regions, &origin_of);
+            });
+    }
     lap("front", &mut timings)?;
     let total = timings.pop().map_or(Duration::ZERO, |t| t.1);
     timings.push(("slice", t_slice));
@@ -794,7 +786,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
                     .collect(),
                 _ => Vec::new(),
             };
-            let ordered = ordering::order_layer(
+            let (ordered, with_degrees) = ordering::order_layer(
                 islands,
                 fills,
                 specs[i].height(),
@@ -807,7 +799,7 @@ fn slice_body(group: &ObjectGroup<'_>, others: &[&IndexedMesh], cancel: Cancel<'
             let (mut paths, mut speed_caps, mut overhang_degrees) = if i == 0 {
                 (ordered, Vec::new(), Vec::new())
             } else {
-                overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg, overhang_degrees[i])
+                overhang::split_walls(ordered, &outlines[i], &outlines[i - 1], cfg, &with_degrees)
             };
             // Paths with their own limit (the zonal pre-roof).
             if paths.iter().any(|p| p.speed_cap > 0.0) {

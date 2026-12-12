@@ -25,7 +25,8 @@
 # noise is random in both slicers, so only totals match; the per-layer outer
 # wall check is scripts/fuzzy_compare.py. fuzzy-* are blocks with one side
 # painted with fuzzy skin (scripts/make_paint_models.py); `fuzzy_compare.py
-# --sides` shows where the fuzz is.
+# --sides` shows where the fuzz is. fuzzy-two: a painted block beside an
+# unpainted one with overhangs, which keeps its overhang speeds.
 #
 # Usage: scripts/oracle_suite.sh [nudl binary] [--make-oracles]
 set -euo pipefail
@@ -88,10 +89,11 @@ fuzzy-side-perlin|fuzzy-side.3mf|fuzzy_skin_noise_type=perlin
 fuzzy-side-classic|fuzzy-side.3mf|
 fuzzy-split-perlin|fuzzy-split.3mf|fuzzy_skin_noise_type=perlin
 fuzzy-side-external-perlin|fuzzy-side.3mf|fuzzy_skin=external fuzzy_skin_noise_type=perlin
+fuzzy-two-perlin|fuzzy-two.3mf|fuzzy_skin_noise_type=perlin
 "
 [ -f "$M/shelf.stl" ] || python -I "$here/scripts/make_test_models.py" "$M" >/dev/null
 [ -f "$M/wedge.stl" ] || python -I "$here/scripts/make_arachne_models.py" "$M" >/dev/null
-[ -f "$M/fuzzy-split.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
+[ -f "$M/fuzzy-two.3mf" ] || python -I "$here/scripts/make_paint_models.py" "$M" >/dev/null
 [ -f "$M/vol-blocker.3mf" ] || python -I "$here/scripts/make_volume_models.py" "$M" >/dev/null
 echo "$suite" | while IFS='|' read -r name model sets colours; do
   [ -n "$name" ] || continue

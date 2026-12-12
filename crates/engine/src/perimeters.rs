@@ -75,6 +75,10 @@ pub(crate) struct IslandWalls {
     /// arachne`); empty for classic walls. `loops` then mirrors the closed
     /// ones, for the seam placer only.
     pub(crate) arachne: Vec<arachne::ArachneWall>,
+    /// Bambu's `fuzzy_skin_allows_overhang_slowdown` for these walls: false
+    /// when fuzzy skin reaches them, and then they get no overhang degrees
+    /// (set by `fuzzy::apply`).
+    pub(crate) overhang_degrees: bool,
 }
 
 /// Line widths of the walls and infill on a layer, mm.
@@ -429,6 +433,7 @@ fn island_walls(
         fill_base,
         gap_fill,
         arachne: Vec::new(),
+        overhang_degrees: true,
     }
 }
 
